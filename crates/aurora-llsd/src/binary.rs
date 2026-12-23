@@ -179,67 +179,154 @@ fn parse(data: &[u8], budget: Budget) -> Result<(Llsd, usize, Budget), LlsdError
     Ok((v, r.pos, r.budget))
 }
 
-fn write(v: &Llsd, out: &mut Vec<u8>) {
-    match v {
-        Llsd::Undef => out.push(b'!'),
-        Llsd::Boolean(b) => out.push(if *b { b'1' } else { b'0' }),
-        Llsd::Integer(i) => {
-            out.push(b'i');
-            out.extend_from_slice(&i.to_be_bytes());
-        }
-        Llsd::Real(r) => {
-            out.push(b'r');
-            out.extend_from_slice(&r.to_be_bytes());
-        }
-        Llsd::Date(d) => {
-            out.push(b'd');
-            out.extend_from_slice(&d.to_le_bytes());
-        }
-        Llsd::Uuid(u) => {
-            out.push(b'u');
-            out.extend_from_slice(u.as_bytes());
-        }
-        Llsd::String(s) => {
-            out.push(b's');
-            out.extend_from_slice(&(s.len() as u32).to_be_bytes());
-            out.extend_from_slice(s.as_bytes());
-        }
-        Llsd::Uri(s) => {
-            out.push(b'l');
-            out.extend_from_slice(&(s.len() as u32).to_be_bytes());
-            out.extend_from_slice(s.as_bytes());
-        }
-        Llsd::Binary(b) => {
-            out.push(b'b');
-            out.extend_from_slice(&(b.len() as u32).to_be_bytes());
-            out.extend_from_slice(b);
-        }
-        Llsd::Array(a) => {
-            out.push(b'[');
-            out.extend_from_slice(&(a.len() as u32).to_be_bytes());
-            for e in a {
-                write(e, out);
+/// Where a [`Writer`] puts its bytes: a buffer, or only their count.
+pub trait Sink {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl Sink for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+/// A sink that only counts: the exact length of an encoding, to size its
+/// buffer before the real pass.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Count(pub usize);
+
+impl Sink for Count {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0 += bytes.len();
+    }
+}
+
+/// Binary LLSD written as it goes, without building the [`Llsd`] tree: for
+/// a large document made from data the caller already holds (the inventory
+/// cache, where the tree was several times the size of its encoding). A map
+/// or an array is opened with its exact count of entries, then each entry
+/// follows (a map's as [`Writer::key`] then its value) and it is closed;
+/// the counts are the caller's to get right, as the format has no other
+/// end marker a reader trusts.
+pub struct Writer<S> {
+    out: S,
+}
+
+impl<S: Sink> Writer<S> {
+    pub fn new(out: S) -> Self {
+        Writer { out }
+    }
+
+    pub fn into_inner(self) -> S {
+        self.out
+    }
+
+    fn sized(&mut self, tag: u8, bytes: &[u8]) {
+        self.out.put(&[tag]);
+        self.out.put(&(bytes.len() as u32).to_be_bytes());
+        self.out.put(bytes);
+    }
+
+    pub fn undef(&mut self) {
+        self.out.put(b"!");
+    }
+
+    pub fn boolean(&mut self, b: bool) {
+        self.out.put(if b { b"1" } else { b"0" });
+    }
+
+    pub fn integer(&mut self, i: i32) {
+        self.out.put(b"i");
+        self.out.put(&i.to_be_bytes());
+    }
+
+    pub fn real(&mut self, r: f64) {
+        self.out.put(b"r");
+        self.out.put(&r.to_be_bytes());
+    }
+
+    pub fn date(&mut self, d: f64) {
+        self.out.put(b"d");
+        self.out.put(&d.to_le_bytes());
+    }
+
+    pub fn uuid(&mut self, u: &Uuid) {
+        self.out.put(b"u");
+        self.out.put(u.as_bytes());
+    }
+
+    pub fn string(&mut self, s: &str) {
+        self.sized(b's', s.as_bytes());
+    }
+
+    pub fn uri(&mut self, s: &str) {
+        self.sized(b'l', s.as_bytes());
+    }
+
+    pub fn binary(&mut self, b: &[u8]) {
+        self.sized(b'b', b);
+    }
+
+    /// Open an array of `len` values.
+    pub fn begin_array(&mut self, len: usize) {
+        self.out.put(b"[");
+        self.out.put(&(len as u32).to_be_bytes());
+    }
+
+    pub fn end_array(&mut self) {
+        self.out.put(b"]");
+    }
+
+    /// Open a map of `len` entries.
+    pub fn begin_map(&mut self, len: usize) {
+        self.out.put(b"{");
+        self.out.put(&(len as u32).to_be_bytes());
+    }
+
+    /// A map entry's key; its value is the next one written.
+    pub fn key(&mut self, k: &str) {
+        self.sized(b'k', k.as_bytes());
+    }
+
+    pub fn end_map(&mut self) {
+        self.out.put(b"}");
+    }
+
+    /// A whole [`Llsd`] value.
+    pub fn value(&mut self, v: &Llsd) {
+        match v {
+            Llsd::Undef => self.undef(),
+            Llsd::Boolean(b) => self.boolean(*b),
+            Llsd::Integer(i) => self.integer(*i),
+            Llsd::Real(r) => self.real(*r),
+            Llsd::Date(d) => self.date(*d),
+            Llsd::Uuid(u) => self.uuid(u),
+            Llsd::String(s) => self.string(s),
+            Llsd::Uri(s) => self.uri(s),
+            Llsd::Binary(b) => self.binary(b),
+            Llsd::Array(a) => {
+                self.begin_array(a.len());
+                for e in a {
+                    self.value(e);
+                }
+                self.end_array();
             }
-            out.push(b']');
-        }
-        Llsd::Map(m) => {
-            out.push(b'{');
-            out.extend_from_slice(&(m.len() as u32).to_be_bytes());
-            for (k, e) in m {
-                out.push(b'k');
-                out.extend_from_slice(&(k.len() as u32).to_be_bytes());
-                out.extend_from_slice(k.as_bytes());
-                write(e, out);
+            Llsd::Map(m) => {
+                self.begin_map(m.len());
+                for (k, e) in m {
+                    self.key(k);
+                    self.value(e);
+                }
+                self.end_map();
             }
-            out.push(b'}');
         }
     }
 }
 
 pub fn to_binary(v: &Llsd) -> Vec<u8> {
-    let mut out = Vec::new();
-    write(v, &mut out);
-    out
+    let mut w = Writer::new(Vec::new());
+    w.value(v);
+    w.into_inner()
 }
 
 #[cfg(test)]

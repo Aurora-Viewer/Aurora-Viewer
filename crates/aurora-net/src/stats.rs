@@ -42,6 +42,7 @@ impl SimulatorMotion {
 
 #[derive(Default, Debug)]
 pub struct NetStats {
+    pub connectivity: crate::connectivity::Connectivity,
     /// One coherent snapshot: neighbor packets must not keep the main circuit alive.
     pub simulator_motion: Mutex<SimulatorMotion>,
     /// The same for every simulator of the session, the agent's included:
@@ -82,8 +83,11 @@ pub struct NetStats {
     /// Objects received in full (ObjectUpdate, ObjectUpdateCompressed).
     pub objects_full: AtomicU64,
     /// ObjectUpdate blocks not read (an ObjectData size the parser does not
-    /// know): those objects never show (issue #2747).
+    /// know) and ObjectUpdateCompressed ones cut short: those objects never
+    /// show (issue #2747).
     pub objects_unread: AtomicU64,
+    /// What came of the worn objects (AURORA_WORN_TRACE, worn_trace.rs).
+    pub worn: Mutex<crate::worn_trace::WornTrace>,
     /// Provisional sequence holes, and those filled before their deadline.
     /// These are diagnostics, not confirmed losses.
     pub seq_gaps: AtomicU64,

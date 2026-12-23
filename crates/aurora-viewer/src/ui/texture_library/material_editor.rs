@@ -119,7 +119,7 @@ impl Editor {
         footer.show(ui, |ui| self.footer(ui, p, item, world, actions));
         let editable = can_edit(world, item);
         let mut value = (*self.draft).clone();
-        let output = egui::ScrollArea::vertical()
+        let output = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("material_settings")
             .auto_shrink([false; 2])
             .min_scrolled_height(0.0)
@@ -147,12 +147,18 @@ impl Editor {
                 ui.horizontal(|ui| {
                     ui.add_space(((ui.available_width() - side) * 0.5).max(0.0));
                     view.background = previews::view(p).background;
+                    let shows_model = model.is_some();
                     let response = if let Some(model) = model {
                         aurora_render::preview::paint(ui, ui.scope_id().with(item.id), model, view, Vec2::splat(side))
                     } else {
                         widgets::picture(ui, p, None, Vec2::splat(side), "cube-3d-sphere", "")
                     }
                     .on_hover_text(aurora_i18n::tr!("import-preview-gestures"));
+                    if shows_model {
+                        // the middle-drag pans the 3D view: not the auto-scroll of
+                        // Preferences › Accessibility › Scrolling in the list around it
+                        crate::ui::scroll_area::claim_middle(ui, &response);
+                    }
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(egui::Id::unique(("resource_material_scene", item.id)), response.rect));
                 });
@@ -357,19 +363,8 @@ impl Editor {
                                 .map(|(name, _)| name.clone())
                                 .or_else(|| {
                                     map.map(|id| {
-                                        world
-                                            .inventory
-                                            .items
-                                            .values()
-                                            .find(|it| it.asset_id == id)
-                                            .map(|it| it.name.clone())
-                                            .unwrap_or_else(|| {
-                                                if copy_uuid {
-                                                    id.to_string()
-                                                } else {
-                                                    aurora_i18n::tr!("resource-preview-map-protected").into()
-                                                }
-                                            })
+                                        rules::asset_label(&world.inventory, id, god)
+                                            .unwrap_or_else(|| aurora_i18n::tr!("resource-preview-map-protected").into())
                                     })
                                 })
                                 .unwrap_or_else(|| aurora_i18n::tr!("import-no-map").into()),
@@ -711,6 +706,8 @@ mod tests {
     fn local_material_maps_save_roundtrip_reopen_and_save_as_without_uploading() {
         let mut ui = crate::ui::texture_picker::tests::PickerUi::new();
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(5);
+        world.inventory.owner = world.agent_id;
         let local = Uuid::from_u128(90);
         world.local_assets.insert(local, ("Local map.png".into(), false));
         let item = aurora_net::inventory::InvItem {
@@ -871,31 +868,36 @@ mod tests {
     }
     #[test]
     fn only_fully_permissive_textures_fill_a_map() {
+        let inv = crate::world::inventory::Inventory {
+            owner: Uuid::from_u128(5),
+            ..Default::default()
+        };
         let texture = |asset_type, owner_mask| aurora_net::inventory::InvItem {
             asset_type,
+            owner: inv.owner,
             owner_mask,
             ..Default::default()
         };
         let full = rules::COPY | rules::MODIFY | rules::TRANSFER;
-        assert!(map_source(&Default::default(), &texture(0, full), false));
-        assert!(map_source(&Default::default(), &texture(0, rules::COPY | rules::TRANSFER), false));
-        assert!(!map_source(&Default::default(), &texture(0, rules::COPY | rules::MODIFY), false));
-        assert!(!map_source(
-            &Default::default(),
-            &texture(0, rules::MODIFY | rules::TRANSFER),
-            false
-        ));
-        assert!(!map_source(&Default::default(), &texture(7, full), false));
+        assert!(map_source(&inv, &texture(0, full), false));
+        assert!(map_source(&inv, &texture(0, rules::COPY | rules::TRANSFER), false));
+        assert!(!map_source(&inv, &texture(0, rules::COPY | rules::MODIFY), false));
+        assert!(!map_source(&inv, &texture(0, rules::MODIFY | rules::TRANSFER), false));
+        assert!(!map_source(&inv, &texture(7, full), false));
         // a god's picker takes any texture (LLMaterialEditor::postBuild)
-        assert!(map_source(&Default::default(), &texture(0, rules::MODIFY), true));
+        assert!(map_source(&inv, &texture(0, rules::MODIFY), true));
     }
     #[test]
     fn a_picker_choice_fills_a_map_under_the_same_rule() {
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(5);
+        world.inventory.owner = world.agent_id;
+        let agent = world.agent_id;
         let item = |n: u128, owner_mask| aurora_net::inventory::InvItem {
             id: Uuid::from_u128(0xe100 + n),
             asset_id: Uuid::from_u128(0xe200 + n),
             asset_type: 0,
+            owner: agent,
             owner_mask,
             ..Default::default()
         };

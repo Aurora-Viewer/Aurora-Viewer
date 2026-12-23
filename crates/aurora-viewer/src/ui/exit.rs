@@ -117,7 +117,8 @@ impl ExitPrompt {
                     .size(13.0)
                     .color(p.muted),
                 )
-                .wrap(),
+                .wrap()
+                .selectable(true),
             );
             ui.add_space(6.0);
             ui.add_enabled_ui(!busy, |ui| {

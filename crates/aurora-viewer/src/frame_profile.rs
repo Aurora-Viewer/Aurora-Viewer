@@ -17,8 +17,9 @@
 //! for the render thread (`wait_render`, both inside the `render` lap) and
 //! how long the render thread waited for a packet (`rt_idle`).
 
+use aurora_render::gpu_outside::GpuOutside;
 use aurora_render::light_tiles::LightCulling;
-use aurora_render::{BlendDiscard, GpuElement, RENDER_PHASES, RenderStats, thread_cpu};
+use aurora_render::{BlendDiscard, GpuElement, MemoryWork, RENDER_PHASES, RenderStats, thread_cpu};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
@@ -86,6 +87,8 @@ fn click_frame(frame: &[f32; LAPS], render: &RenderStats) -> String {
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(("", 0.0), |(e, ms)| (e.key(), ms));
         line += &format!(" gpu={:.1} g_{top}={ms:.1}", g.iter().sum::<f32>());
+    } else if let Some(ms) = render.gpu_ms {
+        line += &format!(" gpu={ms:.1}");
     }
     line
 }
@@ -173,8 +176,13 @@ pub enum Part {
     SyncList,
     /// `Scene::sync`: placement of the listed objects (in parallel).
     SyncPlan,
+    /// `Scene::sync`: the bake slots the attachments of the avatars synced
+    /// in full show, looked at again where needed (in parallel).
+    SyncMasks,
     /// `Scene::sync`: moves applied, full syncs within the time budget.
     SyncApply,
+    /// `Scene::sync`: the avatars' full syncs (part of `SyncApply`).
+    SyncAvatars,
     /// `Scene::sync`: anchors of the worn objects the GPU places, palettes
     /// uploaded, centres of the anchored objects.
     SyncAnchors,
@@ -201,6 +209,21 @@ pub enum Part {
     /// Reflection probes (candidate scan, slots, face to capture), then
     /// the frame parameters put together.
     ParamsProbes,
+    /// `Scene::update_loading`: avatars still loading, their clouds and
+    /// progress bars (`Extras`).
+    ExtrasLoading,
+    /// `Scene::update_rez`: the rez effect (`Extras`).
+    ExtrasRez,
+    /// `Scene::update_lod_fades`: smooth changes of level of detail
+    /// (`Extras`).
+    ExtrasLodFades,
+    /// The loading clouds' particles and the rez effect's clouds dropped
+    /// (`Extras`).
+    ExtrasClouds,
+    /// Textures lost by the GPU sent again (`Extras`).
+    ExtrasLostTextures,
+    /// Ban lines, portals and the other animated markers (`Extras`).
+    ExtrasLines,
     /// Top and bottom bars.
     UiBars,
     /// Avatar name tags and hover text of the prims.
@@ -234,7 +257,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 37] = [
+    pub const ALL: [Part; 45] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -247,7 +270,9 @@ impl Part {
         Part::Diag,
         Part::SyncList,
         Part::SyncPlan,
+        Part::SyncMasks,
         Part::SyncApply,
+        Part::SyncAvatars,
         Part::SyncAnchors,
         Part::SyncFlexibles,
         Part::SyncAlpha,
@@ -259,6 +284,12 @@ impl Part {
         Part::ParamsPartList,
         Part::ParamsLights,
         Part::ParamsProbes,
+        Part::ExtrasLoading,
+        Part::ExtrasRez,
+        Part::ExtrasLodFades,
+        Part::ExtrasClouds,
+        Part::ExtrasLostTextures,
+        Part::ExtrasLines,
         Part::UiBars,
         Part::UiTags,
         Part::UiOverlays,
@@ -278,7 +309,8 @@ impl Part {
     fn prefix(self) -> &'static str {
         match self as usize {
             i if i < Part::ParamsScreen as usize => "s_",
-            i if i < Part::UiBars as usize => "p_",
+            i if i < Part::ExtrasLoading as usize => "p_",
+            i if i < Part::UiBars as usize => "e_",
             _ => "u_",
         }
     }
@@ -297,7 +329,9 @@ impl Part {
             Part::Diag => "diag",
             Part::SyncList => "sync_list",
             Part::SyncPlan => "sync_plan",
+            Part::SyncMasks => "sync_masks",
             Part::SyncApply => "sync_apply",
+            Part::SyncAvatars => "sync_avatars",
             Part::SyncAnchors => "sync_anchors",
             Part::SyncFlexibles => "sync_flexibles",
             Part::SyncAlpha => "sync_alpha",
@@ -309,6 +343,12 @@ impl Part {
             Part::ParamsPartList => "part_list",
             Part::ParamsLights => "lights",
             Part::ParamsProbes => "probes",
+            Part::ExtrasLoading => "loading",
+            Part::ExtrasRez => "rez",
+            Part::ExtrasLodFades => "lod_fades",
+            Part::ExtrasClouds => "clouds",
+            Part::ExtrasLostTextures => "lost_textures",
+            Part::ExtrasLines => "lines",
             Part::UiBars => "bars",
             Part::UiTags => "tags",
             Part::UiOverlays => "overlays",
@@ -405,6 +445,16 @@ pub struct SceneCounts {
 #[derive(Default)]
 struct Period {
     frames: u32,
+    /// Laps of the main thread whose core kind was read, those that ended
+    /// on an efficiency core, and the frames with at least one of them
+    /// (sys_probe/cores.rs).
+    core_laps: u32,
+    core_laps_efficient: u32,
+    core_frames_efficient: u32,
+    /// Laps checked against the cores kept for the frame
+    /// (sys_probe/cores.rs), and those that ended on one.
+    core_reserve_laps: u32,
+    core_reserved_laps: u32,
     /// Draw lists culled on the GPU in the last frame (gpu_cull.rs).
     gpu_cull: bool,
     /// Frames drawn by the render thread (last frame).
@@ -414,6 +464,12 @@ struct Period {
     thread: [f32; THREAD_KEYS.len()],
     thread_max: [f32; THREAD_KEYS.len()],
     journal_bytes: u64,
+    /// Video memory work of the frames besides their passes, summed, and
+    /// the frames that made the textures' bind group again.
+    memory: MemoryWork,
+    rebuilds: u32,
+    /// The GPU's time outside the passes (gpu_outside.rs).
+    outside: GpuOutside,
     /// Frame times (ms), for the 95th percentile and the maximum.
     frame_ms: Vec<f32>,
     laps: [f32; LAPS],
@@ -433,17 +489,34 @@ struct Period {
     gpu_ssao: f32,
     /// The contact shadows alone (inside g_effects).
     gpu_contact: f32,
+    /// The ray-traced passes alone (inside g_effects; 0 while off).
+    gpu_traced: f32,
     /// The volumetric clouds' compute alone (inside g_terrain_sky).
     gpu_clouds: f32,
+    /// The far terrain's draws alone (inside g_objects).
+    gpu_far: f32,
+    far_terrain: (u32, u32, u64),
     gpu_soft: f32,
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
     gpu_fg: f32,
     /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
     gpu_effects: [f32; 4],
-    /// g_weather in parts: shelter map, memories, wet ground, drops.
-    gpu_weather: [f32; 5],
+    /// g_weather in parts: shelter map, memories, wet ground, drops, fog,
+    /// debris, deep snow's surface.
+    gpu_weather: [f32; 7],
+    /// g_probe in parts: the probe's shadow map, the radiance face, the
+    /// irradiance face, the filtering.
+    gpu_probe: [f32; 4],
+    /// What the local probes' captures drew: draws, shadow map draws,
+    /// triangles; and the captures counted.
+    probe_counts: [u64; 3],
+    probe_captures: u32,
     gpu_frames: u32,
+    /// The frames' whole GPU time, for the GPUs that time a frame but not
+    /// its elements (Apple GPUs: renderer.rs `GpuTimer::marks`).
+    gpu_total: f32,
+    gpu_total_frames: u32,
     /// Parts of the shadows and depth GPU time (`ShadowStats::gpu_ms`).
     gpu_shadow: [f32; 5],
     gpu_shadow_frames: u32,
@@ -489,6 +562,8 @@ struct Period {
     outside_draws: u64,
     outside_ms: f32,
     outside_ms_max: f32,
+    /// The named steps of the main thread (`step`), totals.
+    steps: Vec<(&'static str, f32)>,
 }
 
 /// The windows outside in a summary, when one was drawn: draws per frame
@@ -530,7 +605,24 @@ pub struct FrameProfile {
     mark: &'static str,
     /// The frames that follow a click on the world (`click frames`).
     click: Option<ClickFrames>,
+    /// The last period's median frame (ms), what a `slow frame` is
+    /// measured against.
+    median: Option<f32>,
+    /// `slow frame` lines written this period.
+    slow_logged: u32,
+    /// Laps of the frame whose core kind was read (bit `Lap as usize`),
+    /// on a hybrid processor (sys_probe/cores.rs).
+    frame_sampled: u32,
+    /// Those of them that ended on an efficiency core.
+    frame_efficient: u32,
+    /// Laps of the frame checked against the cores kept for the frame
+    /// (sys_probe/cores.rs), and those that ended off them.
+    frame_reserve_sampled: u32,
+    frame_off_reserved: u32,
 }
+
+// (the laps of a frame are bits of a u32)
+const _: () = assert!(LAPS <= 32);
 
 /// AURORA_PROFILE: the frames from a click on the world to a few frames
 /// after it is answered, one line for them all, so that a spike in the
@@ -553,6 +645,11 @@ impl Default for FrameProfile {
 
 impl FrameProfile {
     pub fn new(enabled: bool) -> Self {
+        // the named steps follow the summaries; a profile turned off and on
+        // again (Dev Toolbox P6) starts without the steps of the frames in
+        // between
+        COLLECTING.store(enabled, std::sync::atomic::Ordering::Relaxed);
+        STEPS.with_borrow_mut(Vec::clear);
         FrameProfile {
             enabled,
             live: false,
@@ -567,6 +664,12 @@ impl FrameProfile {
             settings: String::new(),
             mark: "",
             click: None,
+            median: None,
+            slow_logged: 0,
+            frame_sampled: 0,
+            frame_efficient: 0,
+            frame_reserve_sampled: 0,
+            frame_off_reserved: 0,
         }
     }
 
@@ -644,6 +747,20 @@ impl FrameProfile {
     pub fn lap(&mut self, lap: Lap) {
         if self.measuring() {
             self.lap_cpu_at(lap, Instant::now(), thread_cpu::cycles());
+            if let Some(efficient) = crate::sys_probe::cores::on_efficient_core() {
+                let bit = 1u32 << lap as u32;
+                self.frame_sampled |= bit;
+                if efficient {
+                    self.frame_efficient |= bit;
+                }
+            }
+            if let Some(reserved) = crate::sys_probe::cores::on_reserved_core() {
+                let bit = 1u32 << lap as u32;
+                self.frame_reserve_sampled |= bit;
+                if !reserved {
+                    self.frame_off_reserved |= bit;
+                }
+            }
         }
     }
 
@@ -694,6 +811,10 @@ impl FrameProfile {
         let started = *self.started.get_or_insert(now);
         let frame = std::mem::replace(&mut self.frame, [0.0; LAPS]);
         let cycles = std::mem::replace(&mut self.frame_cycles, [0; LAPS]);
+        let sampled = std::mem::take(&mut self.frame_sampled);
+        let efficient = std::mem::take(&mut self.frame_efficient);
+        let reserve_sampled = std::mem::take(&mut self.frame_reserve_sampled);
+        let off_reserved = std::mem::take(&mut self.frame_off_reserved);
         if let Some(c) = &mut self.click {
             c.frames.push(click_frame(&frame, render));
             if c.frames.len() >= CLICK_FRAMES {
@@ -701,8 +822,29 @@ impl FrameProfile {
                 self.click = None;
             }
         }
+        let total: f32 = frame.iter().sum();
+        if self.enabled
+            && let Some(median) = self.median
+            && slow_frame_due(total, median, self.slow_logged)
+        {
+            self.slow_logged += 1;
+            let efficient = (sampled != 0).then_some(efficient);
+            let off_reserved = (reserve_sampled != 0).then_some(off_reserved);
+            let line = STEPS.with_borrow(|steps| slow_frame_text(&frame, &cycles, steps, median, efficient, off_reserved));
+            log::info!("slow frame: {line}");
+        }
         let p = &mut self.period;
         p.frames += 1;
+        p.core_laps += sampled.count_ones();
+        p.core_laps_efficient += efficient.count_ones();
+        p.core_frames_efficient += u32::from(efficient != 0);
+        p.core_reserve_laps += reserve_sampled.count_ones();
+        p.core_reserved_laps += (reserve_sampled & !off_reserved).count_ones();
+        STEPS.with_borrow_mut(|frame| {
+            for (name, ms) in frame.drain(..) {
+                add_step(&mut p.steps, name, ms);
+            }
+        });
         p.frame_ms.push(frame.iter().sum());
         add(&mut p.laps, &frame);
         add(&mut p.phases, &render.cpu_phases);
@@ -727,16 +869,28 @@ impl FrameProfile {
         keep_max(&mut p.thread_max, &thread);
         p.threaded = render.render_thread;
         p.journal_bytes += render.journal_bytes;
+        p.memory.add(&render.memory_work);
+        p.rebuilds += u32::from(render.memory_work.rebuilt);
+        if let Some(o) = &render.gpu_outside {
+            p.outside.merge(o);
+        }
         if let Some(g) = render.gpu_elements {
             add(&mut p.gpu, &g);
             p.gpu_frames += 1;
+        }
+        if let Some(ms) = render.gpu_ms {
+            p.gpu_total += ms;
+            p.gpu_total_frames += 1;
         }
         if let Some(d) = render.gpu_depth {
             add(&mut p.gpu_depth, &d);
         }
         p.gpu_ssao += render.gpu_ssao.unwrap_or(0.0);
         p.gpu_contact += render.gpu_contact.unwrap_or(0.0);
+        p.gpu_traced += render.gpu_traced.unwrap_or(0.0);
         p.gpu_clouds += render.gpu_clouds.unwrap_or(0.0);
+        p.gpu_far += render.gpu_far.unwrap_or(0.0);
+        p.far_terrain = render.far_terrain;
         p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
         p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
@@ -745,6 +899,15 @@ impl FrameProfile {
         }
         if let Some(w) = render.gpu_weather {
             add(&mut p.gpu_weather, &w);
+        }
+        if let Some(t) = render.gpu_probe {
+            add(&mut p.gpu_probe, &t.ms);
+        }
+        if let Some(c) = render.probe_counts {
+            p.probe_counts[0] += u64::from(c.draws);
+            p.probe_counts[1] += u64::from(c.shadow_draws);
+            p.probe_counts[2] += u64::from(c.triangles);
+            p.probe_captures += 1;
         }
         p.draws += render.draws as u64;
         p.blend_triangles += render.blend_triangles;
@@ -815,13 +978,23 @@ impl FrameProfile {
         self.started = Some(now);
         self.periods += 1;
         let mut p = std::mem::take(&mut self.period);
+        self.median = median(&p.frame_ms);
+        self.slow_logged = 0;
         self.averages = Some(Averages::of(&p, elapsed));
         if !self.enabled {
             return Some(String::new());
         }
         // (with AURORA_SHADOW_LEGACY=ab, the next period compares the other path)
         p.shadow_path = aurora_render::shadow_cull::next_path();
-        Some(summary(&p, elapsed))
+        let mut line = summary(&p, elapsed);
+        line.push_str(&cores_text(
+            p.core_laps,
+            p.core_laps_efficient,
+            p.core_frames_efficient,
+            p.core_reserve_laps,
+            p.core_reserved_laps,
+        ));
+        Some(line)
     }
 }
 
@@ -923,13 +1096,104 @@ const SLOW_FACTOR: f32 = 1.5;
 
 /// Number of frames over [`SLOW_FACTOR`] times the median frame time.
 fn slow_frames(frames: &[f32]) -> usize {
-    if frames.is_empty() {
+    let Some(median) = median(frames) else {
         return 0;
+    };
+    frames.iter().filter(|&&f| f > median * SLOW_FACTOR).count()
+}
+
+/// The median frame time (ms), none without frames.
+fn median(frames: &[f32]) -> Option<f32> {
+    if frames.is_empty() {
+        return None;
     }
     let mut v = frames.to_vec();
     v.sort_by(f32::total_cmp);
-    let median = v[v.len() / 2];
-    frames.iter().filter(|&&f| f > median * SLOW_FACTOR).count()
+    Some(v[v.len() / 2])
+}
+
+/// A frame this many times the last period's median or slower gets a
+/// `slow frame` line of its own: the steps of that frame alone, which the
+/// summary's averages over the second thin out.
+const SLOW_FRAME_FACTOR: f32 = 2.0;
+
+/// At most this many `slow frame` lines a period (a loading burst).
+const SLOW_FRAMES_LOGGED: u32 = 4;
+
+fn slow_frame_due(total: f32, median: f32, logged: u32) -> bool {
+    logged < SLOW_FRAMES_LOGGED && median > 0.0 && total >= median * SLOW_FRAME_FACTOR
+}
+
+/// The `slow frame` line: the frame's time, its laps of 1 ms or more, the
+/// time they spent off the processor (a lock, a file, a core taken:
+/// `off_cpu:`), and the frame's own named steps from 0.1 ms, longest
+/// first.
+/// `efficient`: the laps that ended on an efficiency core, on a hybrid
+/// processor (`e_laps:`); `off_reserved`: those that ended off the cores
+/// kept for the frame (`off_r:`, sys_probe/cores.rs).
+fn slow_frame_text(
+    frame: &[f32; LAPS],
+    cycles: &[u64; LAPS],
+    steps: &[(&str, f32)],
+    median: f32,
+    efficient: Option<u32>,
+    off_reserved: Option<u32>,
+) -> String {
+    let mut line = format!("{:.1} ms, median {median:.1} | laps:", frame.iter().sum::<f32>());
+    for (lap, ms) in Lap::ALL.iter().zip(frame) {
+        if *ms >= 1.0 {
+            let _ = write!(line, " {}={ms:.1}", lap.key());
+        }
+    }
+    let mut off = String::new();
+    for ((lap, ms), c) in Lap::ALL.iter().zip(frame).zip(cycles) {
+        let waited = thread_cpu::waited_ms(*ms, *c);
+        if waited >= 1.0 {
+            let _ = write!(off, " {}={waited:.1}", lap.key());
+        }
+    }
+    if !off.is_empty() {
+        let _ = write!(line, " | off_cpu:{off}");
+    }
+    for (name, laps) in [(" | e_laps:", efficient), (" | off_r:", off_reserved)] {
+        let Some(laps) = laps else { continue };
+        line.push_str(name);
+        if laps == 0 {
+            line.push_str(" -");
+        }
+        for (i, lap) in Lap::ALL.iter().enumerate() {
+            if laps & (1 << i) != 0 {
+                let _ = write!(line, " {}", lap.key());
+            }
+        }
+    }
+    let mut top: Vec<(&str, f32)> = steps.iter().copied().filter(|(_, ms)| *ms >= 0.1).collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    line.push_str(" | steps:");
+    if top.is_empty() {
+        line.push_str(" -");
+    }
+    for (name, ms) in top.into_iter().take(STEPS_SHOWN) {
+        let _ = write!(line, " {name}={ms:.1}");
+    }
+    line
+}
+
+/// The main thread's laps on efficiency cores over the period, on a
+/// hybrid processor (` | cores: main_e=12.5% frames_e=40`: the share of the
+/// laps that ended on one, and the frames with at least one such lap), and
+/// where cores are kept for the frame the share that ended on one of them
+/// (`main_r=`); nothing elsewhere.
+fn cores_text(laps: u32, efficient: u32, frames: u32, reserve_laps: u32, reserved: u32) -> String {
+    let share = |n: u32, of: u32| f64::from(n) * 100.0 / f64::from(of);
+    let mut out = String::new();
+    if laps > 0 {
+        let _ = write!(out, " main_e={:.1}% frames_e={frames}", share(efficient, laps));
+    }
+    if reserve_laps > 0 {
+        let _ = write!(out, " main_r={:.1}%", share(reserved, reserve_laps));
+    }
+    if out.is_empty() { out } else { format!(" | cores:{out}") }
 }
 
 /// The frame times of the period by whole millisecond, the empty ones left
@@ -1051,18 +1315,53 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     );
     out.push_str(&outside_text(p.outside_draws, p.outside_ms, p.outside_ms_max, n));
     let gpu_n = p.gpu_frames.max(1) as f32;
-    let _ = write!(out, " | gpu={:.2}", p.gpu.iter().sum::<f32>() / gpu_n);
+    // without the elements, the frames' own time
+    let gpu = if p.gpu_frames > 0 {
+        p.gpu.iter().sum::<f32>() / gpu_n
+    } else {
+        p.gpu_total / p.gpu_total_frames.max(1) as f32
+    };
+    let _ = write!(out, " | gpu={gpu:.2}");
     for (el, ms) in GpuElement::ALL.iter().zip(p.gpu) {
         let _ = write!(out, " g_{}={:.3}", el.key(), ms / gpu_n);
     }
     // DLSS frame generation's work, after the frame's and not in gpu
     let _ = write!(out, " g_fg={:.3}", p.gpu_fg / gpu_n);
-    // the rest of g_effects, beside g_ssao and g_contact
+    // the GPU's time outside the passes, not in gpu either (gpu_outside.rs):
+    // between two frames, the streamed copies before the passes, the
+    // interface after them; average and longest
+    for (i, key) in GpuOutside::KEYS.iter().enumerate() {
+        let frames = p.outside.frames[i].max(1) as f32;
+        let _ = write!(
+            out,
+            " g_{key}={:.3} g_{key}_max={:.2}",
+            p.outside.sum_ms[i] / frames,
+            p.outside.max_ms[i]
+        );
+    }
+    // the ray-traced passes alone (inside g_effects; 0 while off)
+    let _ = write!(out, " g_traced={:.3}", p.gpu_traced / gpu_n);
+    // the rest of g_effects, beside g_ssao, g_contact, g_traced and g_soft
     for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
+    // g_probe in parts; what a capture pass draws, on average
+    for (key, ms) in ["probe_shadow", "probe_radiance", "probe_irradiance", "probe_filter"]
+        .iter()
+        .zip(p.gpu_probe)
+    {
+        let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
+    }
+    let captures = p.probe_captures.max(1) as f32;
+    let _ = write!(
+        out,
+        " probe_draws={:.0} probe_shadow_draws={:.0} probe_tris_k={:.1}",
+        p.probe_counts[0] as f32 / captures,
+        p.probe_counts[1] as f32 / captures,
+        p.probe_counts[2] as f32 / captures / 1000.0
+    );
     // g_weather in parts
-    for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog"]
+    for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog", "debris", "deep_snow"]
         .iter()
         .zip(p.gpu_weather)
     {
@@ -1086,6 +1385,16 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(out, " g_soft={:.3}", p.gpu_soft / gpu_n);
     // the bloom levels alone (inside g_post)
     let _ = write!(out, " g_bloom={:.3}", p.gpu_bloom / gpu_n);
+    // the far terrain's draws alone (inside g_objects; 0 while off), its
+    // patches and the video memory it holds
+    let _ = write!(
+        out,
+        " g_far={:.3} far_patches={} far_tris={} far_vram_mb={:.1}",
+        p.gpu_far / gpu_n,
+        p.far_terrain.0,
+        p.far_terrain.1,
+        p.far_terrain.2 as f64 / 1e6
+    );
     let _ = write!(out, " | shadow_path={}", aurora_render::shadow_cull::path_name(p.shadow_path));
     for (key, by_cascade, unit) in [
         ("sd", p.shadow[0], 1.0),
@@ -1143,12 +1452,190 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         count(s[9]),
         count(s[10]),
     );
+    out.push_str(&memory_text(&p.memory, p.rebuilds));
+    out.push_str(&steps_text(&p.steps, n));
     out
+}
+
+/// Named steps shown in a summary.
+const STEPS_SHOWN: usize = 24;
+
+/// The costliest named steps of the period (`step`), per frame, longest
+/// first: ` | steps: name=ms …`, `-` when none took 0.01 ms a frame.
+fn steps_text(steps: &[(&str, f32)], frames: f32) -> String {
+    let mut top: Vec<(&str, f32)> = steps
+        .iter()
+        .map(|(name, ms)| (*name, ms / frames))
+        .filter(|(_, ms)| *ms >= 0.01)
+        .collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut out = String::from(" | steps:");
+    if top.is_empty() {
+        out.push_str(" -");
+    }
+    for (name, ms) in top.into_iter().take(STEPS_SHOWN) {
+        let _ = write!(out, " {name}={ms:.2}");
+    }
+    out
+}
+
+/// The video memory work of the period, totals: what can keep the GPU or
+/// its driver busy outside the passes (RenderStats::memory_work).
+fn memory_text(m: &MemoryWork, rebuilds: u32) -> String {
+    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+    format!(
+        " | w_staged_mb={:.1} w_moved_mb={:.1} w_pages_new={} w_pages_new_mb={:.0} w_pages_freed={} w_pages_freed_mb={:.0} \
+         w_rebuilds={rebuilds} w_grown_mb={:.0} w_ui_tex_kb={:.0}",
+        mb(m.staged_bytes),
+        mb(m.moved_bytes),
+        m.pages_new,
+        mb(m.pages_new_bytes),
+        m.pages_freed,
+        mb(m.pages_freed_bytes),
+        mb(m.grown_bytes),
+        m.ui_texture_bytes as f64 / 1024.0,
+    )
+}
+
+/// AURORA_PROFILE is set.
+fn profiling() -> bool {
+    static PROFILING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROFILING.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some())
+}
+
+/// Whether the named steps are collected (`step`): while a frame profile
+/// logs its summaries, from AURORA_PROFILE or turned on later (Dev
+/// Toolbox P6), so that a summary's `steps:` is never empty for want of
+/// collecting them.
+static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn collecting() -> bool {
+    COLLECTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+thread_local! {
+    /// The named steps of the frame so far (`step`).
+    static STEPS: std::cell::RefCell<Vec<(&'static str, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Add the time since `started` to the step `name` of this frame, while
+/// profiling: the summary lists the costliest steps of the main thread
+/// (`steps:`), finer than its parts (the windows' `timed!` calls, the
+/// pieces of the bars and of the name tags). Returns now, the start of
+/// the next step.
+pub fn step(name: &'static str, started: Instant) -> Instant {
+    // (nothing to read while not collecting: `started` stands for now)
+    if !collecting() {
+        return started;
+    }
+    let now = Instant::now();
+    let ms = (now - started).as_secs_f32() * 1000.0;
+    STEPS.with_borrow_mut(|steps| add_step(steps, name, ms));
+    now
+}
+
+/// The font atlas's fill at the last frame, while profiling (`f32` bits).
+static ATLAS_FILL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The font atlas's height at the last frame, in pixels, while profiling.
+static ATLAS_HEIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Notes in the log, while profiling, a font atlas egui emptied: at 80 %
+/// full it forgets every glyph and every laid-out text (epaint's
+/// `Fonts::begin_pass`), and the texts of that frame are laid out and
+/// drawn again from nothing. Called once a frame, after the name tags.
+pub fn font_atlas(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering;
+    if !collecting() {
+        return;
+    }
+    let (fill, height) = ctx.fonts(|f| (f.font_atlas_fill_ratio(), f.font_image_size()[1]));
+    let was = f32::from_bits(ATLAS_FILL.swap(fill.to_bits(), Ordering::Relaxed));
+    // egui makes a new atlas, 32 pixels tall, when it empties it
+    // (GlyphAtlas::clear); otherwise the atlas only grows, and its fill can
+    // fall then too (a square atlas doubling its height)
+    if height < ATLAS_HEIGHT.swap(height, Ordering::Relaxed) {
+        log::info!("font atlas emptied: {:.0} % full before, {:.0} % now", was * 100.0, fill * 100.0);
+    }
+}
+
+/// A step timed until the end of its scope, while profiling: each turn of
+/// a loop adds to its step, whichever way it leaves the turn.
+pub struct Scope(Option<(&'static str, Instant)>);
+
+impl Scope {
+    pub fn new(name: &'static str) -> Self {
+        Scope(collecting().then(|| (name, Instant::now())))
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if let Some((name, started)) = self.0 {
+            step(name, started);
+        }
+    }
+}
+
+fn add_step(steps: &mut Vec<(&'static str, f32)>, name: &'static str, ms: f32) {
+    match steps.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, total)) => *total += ms,
+        None => steps.push((name, ms)),
+    }
+}
+
+/// A step of the frame that takes this long is named in the log while
+/// profiling (AURORA_PROFILE): the laps say which part of the frame
+/// stalled, this line says which call.
+pub const SLOW_STEP: Duration = Duration::from_millis(20);
+
+/// Log `name` when the step started at `started` took [`SLOW_STEP`] or
+/// more, while profiling.
+pub fn slow_step(name: &str, started: Instant) {
+    if !profiling() {
+        return;
+    }
+    let took = started.elapsed();
+    if took >= SLOW_STEP {
+        log::info!("slow step: {name} took {:.1} ms", took.as_secs_f64() * 1000.0);
+    }
+}
+
+/// The start of a value's `Debug` text, at most `max` bytes, without
+/// formatting the rest (an inventory reply can hold thousands of items).
+pub fn debug_head(value: &dyn std::fmt::Debug, max: usize) -> String {
+    struct Head(String, usize);
+    impl Write for Head {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let room = self.1.saturating_sub(self.0.len());
+            if s.len() <= room {
+                self.0.push_str(s);
+                return Ok(());
+            }
+            let mut cut = room;
+            while !s.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            self.0.push_str(&s[..cut]);
+            Err(std::fmt::Error)
+        }
+    }
+    let mut head = Head(String::new(), max);
+    let _ = write!(head, "{value:?}");
+    head.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_head_stops_at_its_length() {
+        let long: Vec<u32> = (0..100_000).collect();
+        let head = debug_head(&long, 12);
+        assert_eq!(head, "[0, 1, 2, 3,");
+        assert_eq!(debug_head(&Some("é"), 7), "Some(\"");
+        assert_eq!(debug_head(&3u8, 40), "3");
+    }
 
     #[test]
     fn the_windows_outside_are_in_the_summary_only_when_one_was_drawn() {
@@ -1221,7 +1708,7 @@ mod tests {
         assert!(l.contains(" r_finish=0.00 ") && l.contains(" g_objects=0.000 "), "{l}");
         assert!(
             l.contains(
-                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 | shadow_path="
+                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 g_far=0.000 far_patches=0 far_tris=0 far_vram_mb=0.0 | shadow_path="
             ),
             "{l}"
         );
@@ -1308,14 +1795,66 @@ mod tests {
         assert!(l.contains(" s_upload=0.12 "), "{l}");
         // the parts of the scene sync are listed with the streaming ones
         assert!(
-            l.contains(" s_sync_list=0.00 s_sync_plan=0.00 s_sync_apply=0.50 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_alpha=0.00 "),
+            l.contains(
+                " s_sync_list=0.00 s_sync_plan=0.00 s_sync_masks=0.00 s_sync_apply=0.50 s_sync_avatars=0.00 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_alpha=0.00 "
+            ),
             "{l}"
         );
-        assert!(l.ends_with(" sync_backlog=0"), "{l}");
+        assert!(l.contains(" sync_backlog=0 | w_staged_mb=0.0 "), "{l}");
         assert!(!max.contains("sync="), "{max}");
         // nothing over 1 ms
         let quiet = summary(&Period::default(), PERIOD);
         assert!(quiet.contains(" | max: - |"), "{quiet}");
+    }
+
+    /// The video memory work of the second is summed, and the GPU's time
+    /// outside the passes averaged over the frames measured.
+    #[test]
+    fn summary_sums_the_memory_work_and_the_gpu_outside_the_passes() {
+        let mut p = FrameProfile::new(true);
+        let mut at = Instant::now();
+        let mut lines = Vec::new();
+        for i in 0..=50u64 {
+            p.lap_at(Lap::Sync, at);
+            at += ms(20);
+            p.lap_at(Lap::Render, at);
+            let mut render = RenderStats::default();
+            if i == 10 || i == 30 {
+                render.memory_work = MemoryWork {
+                    staged_bytes: 3 << 20,
+                    moved_bytes: 1 << 20,
+                    pages_new: 1,
+                    pages_new_bytes: 30 << 20,
+                    pages_freed: 2,
+                    pages_freed_bytes: 8 << 20,
+                    rebuilt: true,
+                    grown_bytes: 0,
+                    ui_texture_bytes: 2048,
+                };
+            }
+            if i == 20 {
+                let mut o = GpuOutside::default();
+                o.add([Some(2.0), Some(0.5), Some(0.25)]);
+                o.add([Some(14.0), None, Some(0.25)]);
+                render.gpu_outside = Some(o);
+            }
+            if let Some(l) = p.end_frame_at(&render, &SceneCounts::default(), &Parts::default(), at) {
+                lines.push(l);
+            }
+        }
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let l = &lines[0];
+        assert!(
+            l.contains(
+                " | w_staged_mb=6.0 w_moved_mb=2.0 w_pages_new=2 w_pages_new_mb=60 w_pages_freed=4 w_pages_freed_mb=16 \
+                 w_rebuilds=2 w_grown_mb=0 w_ui_tex_kb=4"
+            ),
+            "{l}"
+        );
+        assert!(
+            l.contains(" g_between=8.000 g_between_max=14.00 g_copies=0.500 g_copies_max=0.50 g_interface=0.250 g_interface_max=0.25 "),
+            "{l}"
+        );
     }
 
     #[test]
@@ -1413,7 +1952,7 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"
@@ -1462,5 +2001,76 @@ mod tests {
         p.end_frame(&RenderStats::default(), &SceneCounts::default(), &Parts::default());
         assert!(p.last.is_none());
         assert_eq!(p.period.frames, 0);
+    }
+
+    #[test]
+    fn a_new_profile_starts_without_the_steps_of_earlier_frames() {
+        STEPS.with_borrow_mut(|steps| add_step(steps, "before", 1.0));
+        let _profile = FrameProfile::new(true);
+        assert!(STEPS.with_borrow(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_slow_frame_is_twice_the_median_a_few_times_a_period() {
+        assert!(slow_frame_due(14.0, 7.0, 0));
+        assert!(!slow_frame_due(13.9, 7.0, 0));
+        assert!(!slow_frame_due(30.0, 7.0, SLOW_FRAMES_LOGGED));
+        assert!(!slow_frame_due(30.0, 0.0, 0));
+    }
+
+    #[test]
+    fn a_slow_frame_line_names_its_laps_and_its_steps_longest_first() {
+        let mut frame = [0.0; LAPS];
+        frame[Lap::Ui as usize] = 21.0;
+        frame[Lap::Between as usize] = 0.5;
+        let steps = [("options_count", 2.0), ("options_page", 17.5), ("tiny", 0.05)];
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &steps, 6.9, None, None);
+        assert!(line.starts_with("21.5 ms, median 6.9 | laps: "), "{line}");
+        assert!(line.contains(&format!(" {}=21.0", Lap::Ui.key())), "{line}");
+        assert!(!line.contains("off_cpu"), "no wait while the thread ran: {line}");
+        assert!(line.ends_with(" | steps: options_page=17.5 options_count=2.0"), "{line}");
+        assert!(slow_frame_text(&[0.0; LAPS], &[0; LAPS], &[], 1.0, None, None).ends_with(" | steps: -"));
+    }
+
+    #[test]
+    fn a_slow_frame_line_names_the_laps_ended_on_an_efficiency_core() {
+        let mut frame = [0.0; LAPS];
+        frame[Lap::Sync as usize] = 9.0;
+        frame[Lap::Ui as usize] = 4.0;
+        let efficient = (1 << Lap::Sync as u32) | (1 << Lap::Ui as u32);
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &[], 6.0, Some(efficient), None);
+        let expected = format!(" | e_laps: {} {} | steps: -", Lap::Sync.key(), Lap::Ui.key());
+        assert!(line.ends_with(&expected), "{line}");
+        // read, and none on one; not read (one kind of core): nothing
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &[], 6.0, Some(0), None);
+        assert!(line.ends_with(" | e_laps: - | steps: -"), "{line}");
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &[], 6.0, None, None);
+        assert!(!line.contains("e_laps"), "{line}");
+        // with cores kept for the frame, the laps that ended off them
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &[], 6.0, Some(0), Some(1 << Lap::Sync as u32));
+        let expected = format!(" | e_laps: - | off_r: {} | steps: -", Lap::Sync.key());
+        assert!(line.ends_with(&expected), "{line}");
+    }
+
+    #[test]
+    fn the_summary_tells_the_share_of_laps_on_efficiency_cores() {
+        assert_eq!(cores_text(200, 25, 9, 0, 0), " | cores: main_e=12.5% frames_e=9");
+        assert_eq!(cores_text(0, 0, 0, 0, 0), "", "not a hybrid processor");
+        assert_eq!(cores_text(200, 0, 0, 200, 150), " | cores: main_e=0.0% frames_e=0 main_r=75.0%");
+        assert_eq!(cores_text(0, 0, 0, 100, 100), " | cores: main_r=100.0%", "cores kept on one kind");
+    }
+
+    #[test]
+    fn the_summary_lists_the_costliest_steps_per_frame() {
+        let mut steps = Vec::new();
+        for (name, ms) in [("a", 0.5), ("b", 2.0), ("a", 0.5), ("tiny", 0.01)] {
+            add_step(&mut steps, name, ms);
+        }
+        assert_eq!(steps, [("a", 1.0), ("b", 2.0), ("tiny", 0.01)]);
+        // over 2 frames, longest first, under 0.01 ms a frame left out
+        assert_eq!(steps_text(&steps, 2.0), " | steps: b=1.00 a=0.50");
+        assert_eq!(steps_text(&[], 2.0), " | steps: -");
+        let many: Vec<(&str, f32)> = ["s"; STEPS_SHOWN + 6].iter().map(|n| (*n, 1.0)).collect();
+        assert_eq!(steps_text(&many, 1.0).matches("s=").count(), STEPS_SHOWN);
     }
 }

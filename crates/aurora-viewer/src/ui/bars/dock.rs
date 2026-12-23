@@ -109,6 +109,7 @@ pub fn geometry(screen: Rect, chat_width: f32, buttons: usize, mic: bool) -> Geo
         Style::default(),
         |square| (0..buttons).map(|i| if mic && i == 0 { DOCK_MIC_W } else { square }).collect(),
         |_, _, _| 0.0,
+        |_, _, _| 0.0,
     )
 }
 
@@ -121,9 +122,10 @@ pub fn geometry(screen: Rect, chat_width: f32, buttons: usize, mic: bool) -> Geo
 /// reduced size (`MIN_BUTTON`) and their labels are cut, and a chat island
 /// that would still push the dock out shrinks. Both islands are as high as
 /// the buttons and their margins. The conversations' thumbnails take
-/// `thumbs(room, button, height)` after the chat island, within the room
-/// the dock leaves at its size: the dock keeps its place unless it would
-/// cover them, then stands right after them.
+/// `thumbs(room, button, height)` after the chat island. A centred dock
+/// keeps its place when `centred_gap` finds a strip with at least one face
+/// in the gap (#3552); if not, the strip stays left of the dock (lone "+N"
+/// kept in the bar). Blocks and stretch follow the dock's room after the strip.
 #[cfg(test)]
 pub fn geometry_styled(
     screen: Rect,
@@ -131,8 +133,23 @@ pub fn geometry_styled(
     style: Style,
     natural: impl Fn(f32) -> Vec<f32>,
     thumbs: impl Fn(f32, f32, f32) -> f32,
+    // centred-gap probe only: 0 when a lone "+N" should shove instead
+    centred_gap: impl Fn(f32, f32, f32) -> f32,
 ) -> Geometry {
-    geometry_fixed(screen, chat_width, style, natural, thumbs, &[], &[], false, &[], true)
+    geometry_fixed(
+        screen,
+        chat_width,
+        style,
+        natural,
+        |_, _| {},
+        thumbs,
+        centred_gap,
+        &[],
+        &[],
+        false,
+        &[],
+        true,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -141,7 +158,9 @@ fn geometry_fixed(
     chat_width: f32,
     style: Style,
     natural: impl Fn(f32) -> Vec<f32>,
+    grow: impl Fn(&mut [f32], f32),
     thumbs: impl Fn(f32, f32, f32) -> f32,
+    centred_gap: impl Fn(f32, f32, f32) -> f32,
     fixed: &[bool],
     stretch: &[bool],
     blocks: bool,
@@ -184,7 +203,10 @@ fn geometry_fixed(
         style.sizing
     };
     let row = |button: f32| {
-        let natural = natural(button);
+        let mut natural = natural(button);
+        // (the navigation block grown before stretch spaces share the
+        // rest: `sizing::grow_navigation`, #5338)
+        grow(&mut natural, room - PAD * 2.0);
         if scopes.is_empty() {
             sizing::fit_fixed(&natural, fixed, sizing, labelled, room - PAD * 2.0, GAP, MIN_BUTTON)
         } else {
@@ -199,7 +221,23 @@ fn geometry_fixed(
     }
     let width = row_width(&widths, button);
     let height = button.max(if blocks { super::islands::HEIGHT } else { 0.0 }) + V_PAD * 2.0;
-    let thumbs_w = thumbs(right - start - width - AFTER_CHAT, button, height).max(0.0);
+    // Screen-centred gap probe (#3552) only when the dock is really placed by
+    // the centred branch: an aligned block or a stretch separator goes through
+    // align_blocks / distribute instead, so capping the strip would only hide
+    // faces without keeping the dock put.
+    let screen_centred = style.align == Align::Center && !sizing::any_aligned(scopes) && !stretch.iter().any(|flag| *flag);
+    let thumbs_w = if screen_centred {
+        let centred = (left + ((right - left - width) / 2.0).round()).max(start);
+        let gap = (centred - start - AFTER_CHAT).max(0.0);
+        let gap_w = centred_gap(gap, button, height).max(0.0);
+        if gap_w > 0.0 {
+            gap_w
+        } else {
+            thumbs((right - start - width - AFTER_CHAT).max(0.0), button, height).max(0.0)
+        }
+    } else {
+        thumbs((right - start - width - AFTER_CHAT).max(0.0), button, height).max(0.0)
+    };
     let available = room - if thumbs_w > 0.0 { thumbs_w + AFTER_CHAT } else { 0.0 };
     crate::ui::toolbar::structure::distribute(&mut widths, stretch, available - PAD * 2.0, GAP);
     let aligned = sizing::align_blocks(&mut widths, scopes, available - PAD * 2.0, GAP, style.align);
@@ -271,7 +309,9 @@ pub fn bottom(
                 .map(|b| natural_width(&ctx, b, style.mode, square, BUTTON_ICON.min(square - 6.0), DOCK_MIC_W))
                 .collect()
         },
+        |natural, room| sizing::grow_navigation(&ctx, buttons, natural, room, GAP),
         |room, button, height| chat.thumbnails.bar_width(thumb(button), (height - thumb(button)) / 2.0, room),
+        |room, button, height| chat.thumbnails.dock_gap_width(thumb(button), (height - thumb(button)) / 2.0, room),
         &fixed,
         &crate::ui::toolbar::structure::stretch(&ctx, buttons),
         blocks,
@@ -304,7 +344,7 @@ pub fn bottom(
 
     // the conversations' thumbnails between the chat island and the dock
     // (#1134), drawn after the bars (none here: at the top right)
-    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true);
+    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true, None);
 
     // Autohidden (#1009), the island shows while the chat is used, without
     // its button when any toolbar holds Conversations (#2993); out of use it
@@ -487,17 +527,31 @@ pub(super) fn chat_island(
     let on_smile = smile_resp.contains_pointer();
     let hot = smile_resp.hovered() || chat.bar_emoji_open;
     paint_icon(ui, icons, "mood-smile-filled", smile, EMOJI_ICON, slot_ink(p, hot, true));
-    if smile_resp.on_hover_text(aurora_i18n::tr!("ui-chat-emoji")).clicked() {
+    // the tooltip says what the right click does where the bar has a row,
+    // as the arrow is only drawn there
+    let smile_resp = smile_resp.on_hover_text(if emoji.is_some() {
+        chat.recent_emojis.emoji_tip()
+    } else {
+        aurora_i18n::tr!("ui-chat-emoji").to_owned()
+    });
+    if smile_resp.clicked() {
         chat.bar_emoji_open = !chat.bar_emoji_open;
+    }
+    // its right click turns the recent emojis' row when Preferences › Chat
+    // chooses it over the arrow
+    if emoji.is_some() && smile_resp.secondary_clicked() && chat.recent_emojis.right_click_toggles() {
+        chat.recent_emojis.ask_toggle();
+        chat.focus_request = true;
     }
     if super::demo::get().open == Some(super::demo::Open::Emoji) && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) == 300 {
         chat.bar_emoji_open = true;
     }
 
     // the recent emojis' arrow, before the emoji (the human's request,
-    // 2026-11-27; `emoji::recent`): up shows the row, down hides it
+    // 2026-11-27; `emoji::recent`): up shows the row, down hides it; none
+    // when Preferences › Chat chooses the right click or neither
     let mut text_right = smile.left();
-    if emoji.is_some() {
+    if emoji.is_some() && chat.recent_emojis.arrow_shown() {
         let arrow = Rect::from_center_size(
             Pos2::new(smile.left() - 8.0 - EMOJI_ICON / 2.0, smile.center().y),
             Vec2::splat(EMOJI_ICON),
@@ -618,7 +672,12 @@ fn emoji_picker(
     let mut close = false;
     let mut escape = false;
     let mut starred = false;
+    crate::ui::bar_scale::mark_local(
+        ui.ctx(),
+        egui::LayerId::new(egui::Order::Foreground, Id::unique("chat_island_emoji_picker")),
+    );
     let shown = egui::Area::new(Id::unique("chat_island_emoji_picker"))
+        .constrain_to(crate::ui::bar_scale::screen(ui.ctx()))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(match bar {
@@ -792,6 +851,47 @@ impl DockLayout {
 mod tests {
     use super::*;
 
+    /// #5338 on the bottom islands: the growth gets the room the dock
+    /// has once the chat island is placed, and the block it grows keeps
+    /// that width in the dock's layout.
+    #[test]
+    fn the_bottom_dock_grows_the_navigation_block_within_its_room() {
+        let screen = screen(1600.0);
+        let natural = |_| vec![120.0, 12.0, 34.0];
+        let fixed = [false, true, false];
+        let stretch = [false, true, false];
+        let plain = geometry_fixed(
+            screen,
+            0.0,
+            Style::default(),
+            natural,
+            |_, _| {},
+            |_, _, _| 0.0,
+            |_, _, _| 0.0,
+            &fixed,
+            &stretch,
+            false,
+            &[],
+            true,
+        );
+        let grown = geometry_fixed(
+            screen,
+            0.0,
+            Style::default(),
+            natural,
+            |natural, room| sizing::grow_within(natural, 0, 300.0, room, GAP),
+            |_, _, _| 0.0,
+            |_, _, _| 0.0,
+            &fixed,
+            &stretch,
+            false,
+            &[],
+            true,
+        );
+        assert!(grown.widths[0] > plain.widths[0], "{:?} against {:?}", grown.widths, plain.widths);
+        assert!(grown.widths[0] <= 300.0 + 0.5);
+    }
+
     #[test]
     fn elastic_separators_leave_the_conversation_thumbnails_their_room() {
         let screen = screen(1600.0);
@@ -800,7 +900,9 @@ mod tests {
             0.0,
             Style::default(),
             |_| vec![34.0, 12.0, 34.0],
+            |_, _| {},
             |room, _, _| room.clamp(0.0, 80.0),
+            |_, _, _| 0.0,
             &[false, true, false],
             &[false, true, false],
             false,
@@ -811,6 +913,51 @@ mod tests {
         assert!(geo.widths[1] > 12.0);
         assert!(geo.dock.left() >= geo.thumbs.right() + AFTER_CHAT);
         assert!((geo.dock.right() - (screen.right() - MARGIN)).abs() < 0.5);
+    }
+
+    /// Aligned blocks and stretch separators place the dock outside the
+    /// screen-centred branch, so the strip must keep `main`'s width (the
+    /// gap probe would only hide faces).
+    #[test]
+    fn aligned_or_stretch_dock_keeps_main_thumbnail_strip() {
+        let screen = screen(1440.0);
+        let style = Style::default();
+        assert_eq!(style.align, Align::Center);
+        let natural = |square: f32| vec![square, 12.0, square, square];
+        let thumbs = |room: f32, _: f32, _: f32| room.clamp(0.0, 80.0);
+        // A small probe answer that would wrongly cap the strip if it ran.
+        let probe = |_: f32, _: f32, _: f32| 28.0;
+        let stretch = geometry_fixed(
+            screen,
+            0.0,
+            style,
+            natural,
+            |_, _| {},
+            thumbs,
+            probe,
+            &[false, true, false, false],
+            &[false, true, false, false],
+            false,
+            &[],
+            true,
+        );
+        assert_eq!(stretch.thumbs.width(), 80.0, "{:?}", stretch.thumbs);
+        let scopes = [sizing::test_block(0..1, Some(Align::Start)), sizing::test_block(2..4, None)];
+        let aligned = geometry_fixed(
+            screen,
+            0.0,
+            style,
+            natural,
+            |_, _| {},
+            thumbs,
+            probe,
+            &[false, true, false, false],
+            &[false, false, false, false],
+            true,
+            &scopes,
+            true,
+        );
+        assert_eq!(aligned.thumbs.width(), 80.0, "{:?}", aligned.thumbs);
     }
 
     fn screen(w: f32) -> Rect {
@@ -1537,6 +1684,64 @@ mod tests {
         assert!(!has(dock.of(&skin, false)));
         assert!(has(dock.of(&skin, true)));
         assert!(!has(dock.of(&skin, false)));
+    }
+
+    /// #3552: conversation thumbnails fill only the gap before a centred
+    /// dock; they never shove it off centre (LLChicletPanel keeps its strip
+    /// and scrolls instead).
+    #[test]
+    fn many_conversation_thumbnails_do_not_move_a_centred_dock() {
+        let s = screen(1920.0);
+        let style = Style::default();
+        assert_eq!(style.align, Align::Center);
+        let natural = |square: f32| vec![square; 12];
+        let empty = geometry_styled(s, 0.0, style, natural, |_, _, _| 0.0, |_, _, _| 0.0);
+        let full = geometry_styled(s, 0.0, style, natural, |room, _, _| room, |room, _, _| room);
+        assert!((empty.dock.center().x - s.center().x).abs() <= 1.0, "{:?}", empty.dock);
+        assert_eq!(empty.dock.left(), full.dock.left());
+        assert!(full.thumbs.width() > 0.0, "{:?}", full.thumbs);
+        assert!(
+            full.thumbs.right() + AFTER_CHAT <= full.dock.left() + 0.5,
+            "thumbs {:?} dock {:?}",
+            full.thumbs,
+            full.dock
+        );
+        // the option off (the probe answers 0): the strip takes the room
+        // `main` gave it and the dock stands right after it, off centre
+        let moved = geometry_styled(s, 0.0, style, natural, |room, _, _| room, |_, _, _| 0.0);
+        assert!(moved.thumbs.width() > full.thumbs.width(), "{:?} {:?}", moved.thumbs, full.thumbs);
+        assert!(moved.dock.left() > full.dock.left(), "{:?} {:?}", moved.dock, full.dock);
+        assert!(
+            (moved.dock.left() - (moved.thumbs.right() + AFTER_CHAT)).abs() < 0.5,
+            "thumbs {:?} dock {:?}",
+            moved.thumbs,
+            moved.dock
+        );
+        // start-aligned: thumbnails stay beside the chat, dock after them
+        let left = Style {
+            align: Align::Start,
+            ..style
+        };
+        let left = geometry_styled(s, 0.0, left, natural, |room, _, _| room.min(80.0), |_, _, _| 0.0);
+        assert!(left.thumbs.width() > 0.0, "{:?}", left.thumbs);
+        assert!(
+            (left.dock.left() - (left.thumbs.right() + AFTER_CHAT)).abs() < 0.5,
+            "thumbs {:?} dock {:?}",
+            left.thumbs,
+            left.dock
+        );
+        // narrow centred: gap before the dock holds no square, so the strip
+        // stays left of the dock and the dock moves after it
+        let narrow = screen(1280.0);
+        let room_thumbs = |room: f32, _: f32, _: f32| if room < 30.0 { 0.0 } else { 28.0 };
+        let crowded = geometry_styled(narrow, 0.0, style, |square| vec![square; 21], room_thumbs, room_thumbs);
+        assert!(crowded.thumbs.width() > 0.0, "{:?}", crowded.thumbs);
+        assert!(
+            crowded.thumbs.right() + AFTER_CHAT <= crowded.dock.left() + 0.5,
+            "thumbs {:?} dock {:?}",
+            crowded.thumbs,
+            crowded.dock
+        );
     }
 
     /// The handle on the island's right edge sets its width, saved on

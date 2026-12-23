@@ -48,8 +48,14 @@ impl App {
             }
             return;
         }
+        if mode == "freeze-other" {
+            self.demo_worn_freeze_other_steps();
+            return;
+        }
         let freeze = mode == "freeze";
-        let (edit, inspect) = (matches!(mode.as_str(), "edit" | "move" | "freeze"), mode == "inspect");
+        let cube = matches!(mode.as_str(), "cube-move" | "cube-orbit");
+        let move_arrow = matches!(mode.as_str(), "move" | "cube-move");
+        let (edit, inspect) = (cube || matches!(mode.as_str(), "edit" | "move" | "freeze"), mode == "inspect");
         let detach_delete = matches!(mode.as_str(), "detach-delete" | "detach-delete-confirm");
         if mode == "detach-delete-confirm" {
             let (confirm, log) = (self.frame_count == 780, [760, 800, 900, 1200].contains(&self.frame_count));
@@ -69,6 +75,21 @@ impl App {
             return;
         };
         let now = Instant::now();
+        if cube
+            && (matches!(self.frame_count, 655 | 742) || (mode == "cube-orbit" && (781..=820).contains(&self.frame_count)))
+            && let Some((center, _, _)) = Scene::object_transform(&self.world, idx, now, 0)
+            && let Some((_, basis)) = crate::build::edit_parent(&self.world, idx, now)
+            && let Some(avatar) = self.world.objects.index_of_uuid(&self.world.agent_id)
+            && let Some((_, wearer, _)) = Scene::object_transform(&self.world, avatar, now, 0)
+        {
+            let side = (basis.inverse() * (wearer * Vec3::new(0.55, -0.22, 0.10))).signum();
+            let angle = self.frame_count.saturating_sub(780) as f32 * 0.004;
+            let offset = basis * (glam::Quat::from_rotation_z(angle) * (side * Vec3::new(0.115, 0.093, 0.054)));
+            self.camera
+                .set_view(center + offset, center, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+            self.settings.build.snap = false;
+        }
         match self.frame_count {
             // right click on the root prim, where it is drawn
             700 => {
@@ -95,7 +116,7 @@ impl App {
                 self.context_menu = None;
             }
             // the arrow along the attachment point's Z, 45 px from the pivot
-            780 if mode == "move" => {
+            780 if move_arrow => {
                 if let Some(b) = self.build.bounds(&self.world, now)
                     && let Some((_, frame)) = crate::build::edit_parent(&self.world, idx, now)
                 {
@@ -106,8 +127,8 @@ impl App {
                     }
                 }
             }
-            781..=820 if mode == "move" => self.cursor_pos.1 -= 2.0,
-            830 if mode == "move" => {
+            781..=820 if move_arrow => self.cursor_pos.1 -= if cube { 0.5 } else { 2.0 },
+            830 if move_arrow => {
                 self.on_left_release();
                 if let Some(o) = self.world.objects.get(idx) {
                     log::info!(
@@ -327,6 +348,96 @@ impl App {
                 self.scene.paused_skeletons.contains(&agent),
                 self.build.selection.len(),
                 self.scene.head_world(&self.world, &agent, Instant::now())
+            );
+        }
+    }
+
+    /// AURORA_DEMO_WORN=freeze-other: the resident nearest to us (drawn in
+    /// full: a silhouette shows no attachment, so add AURORA_DEMO_CROWD)
+    /// dances with the backpack on (600). A right click on that backpack
+    /// selects it (700), Inspect opens on it (740) as the menu closes, and
+    /// the Inspect window closes at 1000: that resident stands still in
+    /// between, on our screen only (anim_pause::held_skeletons after the
+    /// menu's selection is released).
+    fn demo_worn_freeze_other_steps(&mut self) {
+        let agent = self.world.agent_id;
+        let me = self
+            .world
+            .objects
+            .index_of_uuid(&agent)
+            .and_then(|i| self.world.objects.get(i))
+            .map_or(Vec3::ZERO, |o| o.position);
+        let backpack = self
+            .world
+            .objects
+            .iter()
+            .find(|(_, o)| o.key.local_id == crate::demo::worn::OTHER_ROOT)
+            .map(|(i, o)| (i, o.full_id));
+        // once dressed, the resident wearing it, whoever walks nearer since
+        let worn_by = backpack
+            .and_then(|(i, _)| ui::context::wearer(&self.world, i))
+            .and_then(|id| self.world.objects.index_of_uuid(&id));
+        let wearer = match worn_by {
+            Some(i) => self.world.objects.get(i).map(|o| (o.key.local_id, o.full_id)),
+            None => self
+                .world
+                .objects
+                .iter()
+                .filter(|(i, o)| o.is_avatar() && o.full_id != agent && !self.scene.too_complex.contains(i))
+                .min_by(|(_, a), (_, b)| a.position.distance(me).total_cmp(&b.position.distance(me)))
+                .map(|(_, o)| (o.key.local_id, o.full_id)),
+        };
+        let Some((local_id, wearer)) = wearer else {
+            return;
+        };
+        let backpack = backpack.map(|(_, id)| id);
+        match self.frame_count {
+            600 => {
+                self.world.apply(crate::demo::worn::worn_by(local_id, wearer));
+                let rig = self.scene.avatar_lib.rig.clone();
+                self.scene.anims.insert(
+                    crate::demo::CROWD_DANCE_ANIM,
+                    Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::crowd_dance_animation(), &rig)),
+                );
+                self.world.apply(NetEvent::AvatarAnimations {
+                    sources: Vec::new(),
+                    avatar: wearer,
+                    anims: vec![(crate::demo::CROWD_DANCE_ANIM, 1)],
+                });
+            }
+            // the selection a right click on their backpack makes for its menu
+            // (App::select_for_menu); the menu itself is not drawn: a scripted
+            // click would depend on where the camera finds them
+            700 => {
+                if let Some(idx) = backpack.and_then(|id| self.world.objects.index_of_uuid(&id)) {
+                    self.build
+                        .select_for_menu_near(&mut self.world, &self.settings.build, idx, false, true);
+                    self.flush_build();
+                }
+            }
+            // its menu's Inspect: the window opens and the menu's selection goes
+            740 => {
+                if let Some(id) = backpack {
+                    self.on_ctx_action(CtxAction::Inspect(id));
+                }
+                self.build.release_menu_selection(&self.world);
+                self.flush_build();
+            }
+            1000 => {
+                self.inspect_ui.open = false;
+                self.inspect_closed();
+            }
+            _ => {}
+        }
+        if matches!(self.frame_count, 690 | 720 | 900 | 999 | 1030 | 1100) {
+            log::info!(
+                "demo worn freeze-other: frame {} paused={} ours_paused={} selection={} inspect={} head={:.3?}",
+                self.frame_count,
+                self.scene.paused_skeletons.contains(&wearer),
+                self.scene.paused_skeletons.contains(&agent),
+                self.build.selection.len(),
+                self.inspect_ui.open,
+                self.scene.head_world(&self.world, &wearer, Instant::now())
             );
         }
     }

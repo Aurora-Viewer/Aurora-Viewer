@@ -15,7 +15,8 @@
 // The currency symbol follows Firestorm's llcommon/tea.cpp and tea.h, which are
 // under the Boost Software License. Their notice:
 //
-// Copyright (C) 2012 arminweatherwax
+// Copyright (C) 2012 arminweatherwax (at) lavabit.com
+// You can use it under the following license:
 //
 // Boost Software License - Version 1.0 - August 17th, 2003
 //
@@ -54,7 +55,7 @@
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock, RwLock};
 
 pub use fluent_bundle::FluentValue;
@@ -90,6 +91,8 @@ static CUSTOM: AtomicBool = AtomicBool::new(false);
 /// few strings live for the process like the catalogs.
 static WRAPPED: LazyLock<RwLock<HashMap<(usize, &'static str), &'static str>>> = LazyLock::new(Default::default);
 static SYMBOLS: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
+/// The changes of the catalog in use and of the money symbol (`changes`).
+static CHANGES: AtomicU64 = AtomicU64::new(0);
 
 /// Cache composite label tables independently for every bundled locale.
 /// Switching languages selects another table without allocating per frame.
@@ -381,7 +384,22 @@ pub fn select_with(preference: &str, user: bool, process_override: Option<&str>)
         };
         index(code).unwrap_or_else(english)
     };
+    // counted before it shows: a reader that sees the new catalog sees the
+    // new count too (`changes`)
+    if CURRENT.load(Ordering::Acquire) != next {
+        CHANGES.fetch_add(1, Ordering::AcqRel);
+    }
     CURRENT.swap(next, Ordering::AcqRel) != next
+}
+
+/// Counts the changes of the catalog in use and of the money symbol: text
+/// written from the catalog before a change may read otherwise after it. A
+/// reader that built something from many messages compares the count
+/// before and after, to know that one catalog and one symbol wrote it: a
+/// change is counted before it shows, so a reader that met a new catalog or
+/// symbol on its way also finds a new count at its end.
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::Acquire)
 }
 
 fn current() -> &'static Catalog {
@@ -533,6 +551,8 @@ pub fn set_currency(symbol: &str) {
             }
         }
     };
+    // counted before it shows (`changes`)
+    CHANGES.fetch_add(1, Ordering::AcqRel);
     *CURRENCY.write().unwrap_or_else(|e| e.into_inner()) = interned;
     CUSTOM.store(interned != LINDEN, Ordering::Release);
 }
@@ -720,7 +740,10 @@ mod tests {
         // the only test that changes the symbol: put back before the end
         assert_eq!(currency(), "L$");
         assert_eq!(text_in("en", "currency-title"), "Buy L$");
+        let before = changes();
         set_currency("KC");
+        // (other tests select languages meanwhile: the count only grows)
+        assert!(changes() > before, "a new symbol counts as a change");
         assert_eq!(currency(), "KC");
         assert_eq!(text_in("en", "currency-title"), "Buy KC");
         assert_eq!(text_in("fr", "currency-title").matches("KC").count(), 1);

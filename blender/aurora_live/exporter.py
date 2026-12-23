@@ -194,6 +194,41 @@ def _uses_default_rest(armature):
                 and not any("bind_mat" in bone.keys() for bone in armature.data.bones))
 
 
+def avastar_shape_scale(bone, bone_transform):
+    """Inverse of the shape scale an Avastar rig gives a bone, in SL axes.
+
+    Avastar draws its rig in a shape: the shape's bone scales (egg head,
+    head size, squash/stretch head…) are built into the rest bones, so a head
+    devkit's face bones sit closer to mHead than the joint positions its head
+    asks for in world (`orelhead`). Each bone keeps that scale in `scale`, a
+    change from its default `scale0`, in the armature's axes. A rig without
+    bind data still binds in that shape, like its export with the rig's scale
+    applied, so the inverse bind undoes it before the wearer's shape applies.
+    Ignoring it sank a head devkit's accessory 7 mm into the worn head (1 cm
+    at most). Collision volumes are left as they are: their default scale
+    already comes from the viewer's axes. None when the bone has no such scale.
+    """
+    if bone.name.isupper() or "scale" not in bone.keys() or "scale0" not in bone.keys():
+        return None
+    try:
+        change = [float(value) for value in bone["scale"]]
+        rest = [float(value) for value in bone["scale0"]]
+    except (TypeError, ValueError):
+        return None
+    if len(change) != 3 or len(rest) != 3:
+        return None
+    factors = []
+    for delta, default in zip(change, rest):
+        total = default + delta
+        if not (math.isfinite(delta) and math.isfinite(default)) or abs(default) < 1e-6 or not 0.05 < total / default < 20.0:
+            return None
+        factors.append(total / default)
+    if all(abs(factor - 1.0) < 1e-6 for factor in factors):
+        return None
+    sl = bone_transform.to_quaternion().to_matrix()
+    return (sl @ Matrix.Diagonal(factors) @ sl.transposed()).inverted().to_4x4()
+
+
 def inverse_bind_linear(armature, bone, bone_transform, axes, shift=Vector(), default_rest=None):
     """Rotation and scale of the joint's inverse bind in SL axes.
 
@@ -211,24 +246,28 @@ def inverse_bind_linear(armature, bone, bone_transform, axes, shift=Vector(), de
     (`rig_use_bind_pose`) rotates each bone from its default rest matrix
     `mat0`, as Avastar's export does (rig.calculate_bind_matrix, pose_mat).
     `default_rest` is that test once for the whole mesh (it reads every bone).
+    Without bind data, an Avastar bone's shape scale is undone as well
+    (`avastar_shape_scale`); a `bind_mat` already holds it.
     """
     if default_rest is None:
         default_rest = _uses_default_rest(armature)
+    shape = avastar_shape_scale(bone, bone_transform)
+    shaped = (lambda linear: shape @ linear) if shape is not None else (lambda linear: linear)
     if default_rest:
         while bone.parent and bone.name.isupper():
             bone = bone.parent  # Collision volumes follow their bone.
         rest = _matrix_property(bone["mat0"]) if "mat0" in bone.keys() and bone.parent else None
         if rest is None or abs(rest.to_3x3().determinant()) < 1e-8:
-            return axes
+            return shaped(axes)
         sl = bone_transform.to_quaternion().to_matrix()
         pose = (bone.matrix_local.to_3x3() @ rest.to_3x3().inverted()).to_quaternion().to_matrix()
-        return axes @ (sl @ pose @ sl.transposed()).transposed().to_4x4()
+        return shaped(axes @ (sl @ pose @ sl.transposed()).transposed().to_4x4())
     own = True
     while bone is not None and "bind_mat" not in bone.keys():
         bone, own = bone.parent, False
     bind = _stored_bind(bone, bone_transform, shift) if bone is not None else None
     if bind is None:
-        return axes
+        return shaped(axes)
     if own:
         return bind.inverted()
     return axes @ bind.to_quaternion().to_matrix().transposed().to_4x4()

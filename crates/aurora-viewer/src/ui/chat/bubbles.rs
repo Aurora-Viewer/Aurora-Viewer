@@ -256,13 +256,14 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                 .unwrap_or_else(|| super::super::colors::sender_color(line));
             // a moderator's name style (`conversation_options::moderator`)
             let emphasis = super::moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
+            let behind = super::select::head_begin(ui);
             let r = ui.add(
                 super::super::widgets::elided_label(
                     ui,
                     emphasis
                         .rich_text(
                             ui.ctx(),
-                            super::chat_header_name(world, line, &name),
+                            super::chat_header_name(world, line, &name, env.usernames),
                             chat_size(ui.ctx(), 11.5),
                             col,
                         )
@@ -271,6 +272,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                 )
                 .sense(egui::Sense::click()),
             );
+            super::select::head_end(ui, behind, r.rect);
             if object {
                 super::line_object_sender(r, p, world, line, env.menu);
             } else if !avatar.is_nil() {
@@ -579,6 +581,7 @@ mod tests {
                     plain_history: false,
                     compact_automated: false,
                     compact_notices: false,
+                    usernames: true,
                     menu: None,
                     bubbles: Some(true),
                     previews: None,

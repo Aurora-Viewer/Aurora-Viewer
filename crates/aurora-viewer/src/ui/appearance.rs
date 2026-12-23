@@ -51,6 +51,7 @@ mod perf_tests;
 pub(crate) mod portrait;
 mod selection;
 mod showcase;
+mod stamp;
 pub(crate) mod wearable_favorites;
 pub use clipboard::{PasteTo, Request as ClipboardRequest};
 
@@ -70,7 +71,7 @@ pub struct AppearanceUi {
     pictures_read: Option<Uuid>,
     /// The pictures found inside the outfits that have no thumbnail
     /// (`outfit_picture`), and the inventory generation they were found at.
-    fallback_pictures: (u64, HashMap<Uuid, Uuid>),
+    fallback_pictures: (u64, HashMap<Uuid, (Option<u64>, Uuid)>),
     pub(crate) json: json::State,
     pub tab: usize,
     pub fill_previews: bool,
@@ -151,12 +152,15 @@ pub struct AppearanceUi {
     /// The heights of the rows last drawn, for those left out.
     rows: RowHeights,
     selection_info: Option<SelectionInfo>,
+    /// When the outfits and the Current Outfit changed, for the caches
+    /// above (`stamp.rs`).
+    stamps: stamp::Stamps,
     /// The Favorite Wearables window, which shares the rows and their menu.
     pub(crate) wearable_favorites: wearable_favorites::State,
 }
 
 struct SelectionInfo {
-    generation: u64,
+    stamp: u64,
     ids: Vec<Uuid>,
     items: usize,
     ready: bool,
@@ -195,21 +199,18 @@ impl RowHeights {
 }
 
 /// The folders `prepare` keeps loaded, and per folder the link targets it
-/// found missing with the folder's version and item count at the time.
+/// found missing, with when the folder last changed (`Stamps::folder`).
 struct Prepared {
-    generation: u64,
+    stamp: (u64, u64),
     filtering_contents: bool,
-    /// The inventory's item count: when items go away, an original once
-    /// there may be missing in a folder that did not change.
-    items: usize,
     folders: Vec<Uuid>,
-    missing: HashMap<Uuid, ((i32, usize), Vec<Uuid>)>,
+    missing: HashMap<Uuid, ((Option<u64>, Option<u64>), Vec<Uuid>)>,
 }
 
 /// The groups and outfits of My Outfits that match the filter, in display
 /// order, without what closed groups hide.
 struct Shown {
-    generation: u64,
+    stamp: u64,
     search: String,
     sort: crate::world::outfit_folders::Sort,
     closed: u64,
@@ -421,8 +422,10 @@ impl AppearanceUi {
     }
 
     fn selection_info(&mut self, inv: &crate::world::inventory::Inventory, ids: Vec<Uuid>) -> (usize, bool) {
+        self.stamps.update(inv);
+        let stamp = self.stamps.outfits();
         if let Some(info) = &self.selection_info
-            && info.generation == inv.generation
+            && info.stamp == stamp
             && info.ids == ids
         {
             return (info.items, info.ready);
@@ -447,7 +450,7 @@ impl AppearanceUi {
         let count = items.len();
         ready &= !skipped || count > 0;
         self.selection_info = Some(SelectionInfo {
-            generation: inv.generation,
+            stamp,
             ids,
             items: count,
             ready,
@@ -510,7 +513,9 @@ impl AppearanceUi {
     ) -> Vec<aurora_net::NetCommand> {
         let filtering_contents = self.tab < 2 && !self.search.trim().is_empty();
         let scope_changed = self.prepared.as_ref().is_none_or(|p| p.filtering_contents != filtering_contents);
-        let changed = scope_changed || self.prepared.as_ref().is_none_or(|p| p.generation != inv.generation);
+        self.stamps.update(inv);
+        let stamp = self.stamps.all();
+        let changed = scope_changed || self.prepared.as_ref().is_none_or(|p| p.stamp != stamp);
         if changed {
             let folders = model::prepare_folders(inv);
             let mut nested = HashSet::new();
@@ -537,25 +542,21 @@ impl AppearanceUi {
                     }
                 }
             }
-            let mut known = self
-                .prepared
-                .take()
-                .filter(|p| inv.items.len() >= p.items)
-                .map(|p| p.missing)
-                .unwrap_or_default();
+            // a folder whose links and their originals did not change keeps
+            // its targets: wearing one item no longer walks every outfit
+            let mut known = self.prepared.take().map(|p| p.missing).unwrap_or_default();
             let mut missing = HashMap::with_capacity(folders.len() + nested.len());
             for id in folders.iter().chain(&nested) {
-                let key = inv.folders.get(id).map_or((0, 0), |f| (f.info.version, f.items.len()));
+                let key = self.stamps.folder(*id);
                 let targets = match known.remove(id) {
-                    Some((was, targets)) if was == key => targets,
+                    Some((was, targets)) if was == key && key != (None, None) => targets,
                     _ => model::missing_targets(inv, *id).collect(),
                 };
                 missing.insert(*id, (key, targets));
             }
             self.prepared = Some(Prepared {
-                generation: inv.generation,
+                stamp,
                 filtering_contents,
-                items: inv.items.len(),
                 folders,
                 missing,
             });
@@ -601,8 +602,10 @@ impl AppearanceUi {
         // the gallery shows a group's section before its subgroups'
         let order = if self.tab == 0 { Order::Gallery } else { Order::List };
         let showcase = self.showcase && self.tab == 0;
+        self.stamps.update(inv);
+        let stamp = self.stamps.outfits();
         let fresh = self.shown.as_ref().is_some_and(|shown| {
-            shown.generation == inv.generation
+            shown.stamp == stamp
                 && shown.search == self.search
                 && shown.sort == self.sort
                 && shown.closed == self.closed_version
@@ -626,7 +629,7 @@ impl AppearanceUi {
             let outfits: Vec<_> = entries.iter().filter(|e| !e.group).map(|e| e.id).collect();
             self.outfit_selection.retain(&outfits);
             self.shown = Some(Shown {
-                generation: inv.generation,
+                stamp,
                 search: self.search.clone(),
                 sort: self.sort,
                 closed: self.closed_version,
@@ -707,12 +710,24 @@ impl AppearanceUi {
         if !folder.info.thumbnail.is_nil() {
             return folder.info.thumbnail;
         }
-        let (generation, found) = &mut self.fallback_pictures;
-        if *generation != inv.generation {
-            *generation = inv.generation;
+        self.stamps.update(inv);
+        let stamp = self.stamps.outfits();
+        let (seen, found) = &mut self.fallback_pictures;
+        if *seen != stamp {
+            *seen = stamp;
             found.clear();
         }
-        *found.entry(outfit).or_insert_with(|| model::outfit_image(inv, outfit))
+        // an outfit outside My Outfits is not followed by the stamps: it is
+        // walked again at every change of the inventory
+        let key = (self.stamps.folder(outfit) == (None, None)).then_some(inv.generation);
+        match found.get(&outfit) {
+            Some((was, picture)) if *was == key => *picture,
+            _ => {
+                let picture = model::outfit_image(inv, outfit);
+                found.insert(outfit, (key, picture));
+                picture
+            }
+        }
     }
 
     pub fn refresh(&mut self, inv: &mut crate::world::inventory::Inventory) {
@@ -1268,7 +1283,7 @@ fn outfit_list(
         // an outfit of a group stands below its header; every outfit row is
         // one child `Ui`, the one automatic id `skip_row` leaves
         let mut room = ui.available_rect_before_wrap();
-        room.min.x += entry.depth as f32 * ui.spacing().indent;
+        room.min.x += folders::indent(entry.depth, ui.spacing().indent, room.width());
         let open = ui
             .scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
                 let is_current = current == Some(*id);
@@ -2034,8 +2049,23 @@ pub fn show(
         let below_id = ui.scope_id().with(("appearance_below_list", view));
         let estimate = if st.editing || st.tab == 2 { 130.0 } else { 154.0 };
         let reserved = ui.ctx().data(|d| d.get_temp::<f32>(below_id)).unwrap_or(estimate);
+        // The list and its rows are laid out in the room the window has, and
+        // only that room is taken from it: the window follows its content,
+        // so a frame whose rows outgrew the measure (a section opening, its
+        // height growing at every frame of its animation) made the window
+        // that much taller for good, the list taking the new room (#6027).
+        // That frame is clipped and discarded instead. Only rows the list
+        // cannot make room for, at its least height, grow the window, from
+        // the frame that measured them (many temporary attachments, a large
+        // text scale).
+        let room = ui.available_rect_before_wrap();
+        let height = (room.height() - reserved).max(100.0);
+        let room = room.with_max_y(room.max.y.max(room.min.y + height + reserved));
+        let outer = ui;
+        let mut rows = outer.new_child(egui::UiBuilder::new().id_salt("appearance_list_rows").max_rect(room));
+        rows.shrink_clip_rect(room);
+        let ui = &mut rows;
         let list_top = ui.cursor().top();
-        let height = (ui.available_height() - reserved).max(100.0);
         let showcase = view == ListView::Showcase;
         if showcase {
             // the framed list's height: its own and its margins
@@ -2049,7 +2079,7 @@ pub fn show(
                     ui.set_width(ui.available_width());
                     let list_width = ui.available_width();
                     clipboard::list_focus(ui, egui::Rect::from_min_size(ui.cursor().min, Vec2::new(list_width, height)));
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt(("appearance_list", view))
                         .max_height(height)
                         .min_scrolled_height(height)
@@ -2265,11 +2295,16 @@ pub fn show(
             }
         });
         let below = buttons.response.rect.bottom() - list_top - height;
-        // egui's sizing pass of a new window measures them 2 points short
-        if !ui.is_sizing_pass() && (below - reserved).abs() > 0.5 {
+        // egui's sizing pass of a new window measures them 2 points short.
+        // Rows a fraction taller than reserved are taken at once, or their
+        // last fraction of a point stays clipped; rows shorter by less than
+        // half a point only leave a sliver.
+        if !ui.is_sizing_pass() && (below > reserved + 0.01 || below < reserved - 0.5) {
             ui.ctx().data_mut(|d| d.insert_temp(below_id, below));
             ui.ctx().request_discard("appearance rows below the list changed height");
         }
+        let used = rows.min_rect().intersect(room);
+        outer.advance_cursor_after_rect(used);
     });
     st.was_open = *open && !widgets::floater_minimized(ctx, "appearance");
     if let Some(mut name) = st.save_as.clone() {
@@ -2354,7 +2389,7 @@ fn save_in(ui: &mut egui::Ui, inv: &crate::world::inventory::Inventory, st: &mut
             .selected_text(chosen.map(|(id, depth)| name(id, depth)).unwrap_or_default())
             .show_ui(ui, |ui| {
                 for (id, depth) in &targets {
-                    let label = format!("{}{}", "   ".repeat(*depth), name(*id, *depth));
+                    let label = format!("{}{}", folders::menu_indent(*depth), name(*id, *depth));
                     if ui.selectable_label(chosen.is_some_and(|(c, _)| c == *id), label).clicked() {
                         st.save_in = Some(*id);
                     }
@@ -3400,6 +3435,77 @@ mod tests {
             assert_eq!(rest.size(), dragged.size(), "the window stops where it was released");
             assert!(rest.height() <= rect.height() + 0.5, "{edge:?}: {rect:?} -> {rest:?}");
         }
+    }
+
+    /// #6027: the Worn tab with Temporary attachments opened keeps its size,
+    /// the list making room for the section, and the section shows.
+    #[test]
+    fn worn_tab_keeps_its_size_with_temporary_attachments_open() {
+        for scale in [1.0, 1.1, 1.15, 1.25, 1.35] {
+            let (before, sizes, shown) = worn_tab_with_temporary_attachments_open(scale);
+            assert!(shown, "scale {scale}: the section's line is inside the window");
+            assert!(
+                sizes.windows(2).all(|w| w[0] == w[1]),
+                "scale {scale}: {before:?} -> {:?} … {:?}",
+                sizes[0],
+                sizes[59]
+            );
+            assert_eq!(
+                sizes[59],
+                before.size(),
+                "scale {scale}: opening the section leaves the window as it was"
+            );
+        }
+    }
+
+    /// The window's rect before, its sizes over the 60 frames after the
+    /// section is opened, and whether its empty line is then inside it.
+    fn worn_tab_with_temporary_attachments_open(scale: f32) -> (egui::Rect, Vec<Vec2>, bool) {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, scale);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        let mut st = AppearanceUi {
+            tab: 2,
+            ..Default::default()
+        };
+        let area = |ctx: &egui::Context| ctx.memory(|m| m.area_rect(egui::Id::unique("appearance"))).expect("floater");
+        for _ in 0..10 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let before = area(&ctx);
+        let title = aurora_i18n::tr!("ui-appearance-temporary-items", count = 0).to_string();
+        let pos = label_position(&ctx, &mut world, &mut st, &title);
+        for pressed in [true, false] {
+            draw_input(
+                &ctx,
+                &mut world,
+                &mut st,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+        }
+        let mut sizes = Vec::new();
+        for _ in 0..60 {
+            draw(&ctx, &mut world, &mut st, None);
+            sizes.push(area(&ctx).size());
+        }
+        let label = aurora_i18n::tr!("ui-appearance-no-temporary-items").to_string();
+        let line = label_position(&ctx, &mut world, &mut st, &label);
+        let shown = area(&ctx).contains(line);
+        (before, sizes, shown)
     }
 
     #[test]
@@ -4570,6 +4676,30 @@ mod tests {
         inv.expire_given_up(std::time::Instant::now() + crate::world::inventory::ITEM_GIVE_UP);
         assert!(fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
         assert!(inv.take_item_retry(&unrelated));
+    }
+
+    /// A read that fails again changes no folder and no record: the open
+    /// view still takes the retry each failure leaves, up to the last try.
+    #[test]
+    fn an_open_view_asks_again_after_each_failed_read() {
+        let mut world = wardrobe(0);
+        let agent = world.agent_id;
+        let inv = &mut world.inventory;
+        let target = Uuid::from_u128(723);
+        assert!(inv.items.remove(&target).is_some());
+        let mut st = AppearanceUi::default();
+        assert!(fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
+        for attempt in 1..crate::world::inventory::ITEM_FETCH_ATTEMPTS {
+            inv.items_failed(&[target]);
+            assert!(
+                fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target),
+                "asked again after failure {attempt}"
+            );
+        }
+        // the last try failed: unreadable until the next round
+        inv.items_failed(&[target]);
+        assert!(inv.read_exhausted(&target));
+        assert!(!fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
     }
 
     #[test]

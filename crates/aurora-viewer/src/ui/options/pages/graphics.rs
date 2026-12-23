@@ -3,6 +3,14 @@
 //   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml,
+//   newview/skins/default/xui/en/panel_preferences_graphics1.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Beq Janus (FIRE-16728, focus point follows the pointer
+//     and focus lock; FIRE-32023, focus point shown), Techwolf Lupindo
+//     (Phoenix, draw distance stepping) and Whirly Fizzle (patch provided,
+//     FIRE-4460, glow toggle)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -134,6 +142,50 @@ fn environment(cx: &mut Cx) {
                 },
             );
         });
+        // an Aurora difference: the land past the draw distance
+        cx.experimental().toggle(
+            tr!("ui-options-far-terrain"),
+            tr!("ui-options-far-terrain-help"),
+            &field!(far_terrain),
+        );
+        let near = !cx.s.far_terrain;
+        cx.subs(near, |cx| {
+            cx.slider_step(
+                tr!("ui-options-far-terrain-distance"),
+                tr!("ui-options-far-terrain-distance-help"),
+                &field!(far_terrain_km),
+                crate::settings::FAR_TERRAIN_KM,
+                crate::settings::FAR_TERRAIN_KM_STEP,
+                " km",
+            );
+            cx.experimental().toggle(
+                tr!("ui-options-far-objects"),
+                tr!("ui-options-far-objects-help"),
+                &field!(far_objects),
+            );
+        });
+        let p = cx.p;
+        cx.link_as("graphics.saved_regions").row_with(
+            tr!("ui-options-far-regions"),
+            tr!("ui-options-far-regions-help"),
+            &Nothing,
+            |ui, _, _, r| {
+                use crate::ui::widgets::{ActionKind, action_button};
+                if action_button(
+                    ui,
+                    &p,
+                    "map",
+                    tr!("ui-options-far-regions-open"),
+                    ActionKind::Flat,
+                    egui::Vec2::new(0.0, 24.0),
+                )
+                .clicked()
+                {
+                    r.open_far_regions = true;
+                }
+                false
+            },
+        );
         cx.toggle(
             tr!("ui-options-keep-environment"),
             tr!("ui-options-restore-the-local-environment-selected-sky-water-and-day"),
@@ -349,6 +401,62 @@ fn dlss_blocked(cx: &Cx) -> Option<Option<String>> {
     })
 }
 
+/// Why Apple MetalFX (aurora-render's metalfx.rs) does not draw on this Mac:
+/// `None` when it draws or can be chosen.
+fn metalfx_blocked(cx: &Cx) -> Option<String> {
+    use aurora_i18n::tr;
+    use aurora_render::MetalFxSupport as Support;
+    match cx.st.metalfx {
+        Support::Ready | Support::NotMacOs => None,
+        Support::NoDevice => Some(tr!("ui-options-metalfx-no-device").to_string()),
+        Support::Failed => Some(tr!("ui-options-metalfx-failed").to_string()),
+    }
+}
+
+/// MetalFX chosen and able to draw here: the CAS sharpens after it, and
+/// FSR's sharpening is hidden, as under DLSS.
+fn metalfx_draws(cx: &Cx) -> bool {
+    cx.s.antialiasing == 7 && aurora_render::metalfx_wanted(cx.s.metalfx) && cx.st.metalfx == aurora_render::MetalFxSupport::Ready
+}
+
+/// The anti-aliasing list on a Mac: Apple MetalFX is its own choice, kept
+/// in the settings file as FSR (7) with `metalfx` on, as DLSS is elsewhere
+/// (`anti_aliasing`). Greyed on a Mac without it; while it cannot draw at
+/// the window's size, it stays chosen, FSR draws and the note says why.
+fn anti_aliasing_metalfx(cx: &mut Cx, label: &str, hint: &str, base: &[(u8, &str)]) {
+    use aurora_i18n::tr;
+    const METALFX: u8 = 9;
+    let blocked = metalfx_blocked(cx);
+    let greyed = (cx.st.metalfx == aurora_render::MetalFxSupport::NoDevice)
+        .then_some(blocked.as_deref())
+        .flatten();
+    let mut choices: Vec<(u8, &str, Option<&str>)> = base.iter().map(|&(v, l)| (v, l, None)).collect();
+    choices.push((METALFX, tr!("ui-options-metalfx"), greyed));
+    let words: Vec<&str> = choices.iter().map(|(_, l, _)| *l).collect();
+    cx.keywords(&words.join(" "));
+    cx.row(label, hint, &fields!(antialiasing, dlss, metalfx), |ui, s| {
+        // (`AURORA_METALFX` for a test overrides the setting: the list
+        // shows what draws, aurora_render::metalfx_wanted)
+        let mut v = if s.antialiasing == 7 && aurora_render::metalfx_wanted(s.metalfx) {
+            METALFX
+        } else {
+            s.antialiasing
+        };
+        let changed = crate::ui::options::combo_blocked(ui, &mut v, &choices);
+        if changed {
+            (s.antialiasing, s.metalfx) = if v == METALFX { (7, true) } else { (v, false) };
+            s.dlss = false;
+        }
+        changed
+    });
+    if let Some(why) = &blocked
+        && cx.s.antialiasing == 7
+        && aurora_render::metalfx_wanted(cx.s.metalfx)
+    {
+        cx.note(&tr!("ui-options-metalfx-fallback", why = why.as_str()));
+    }
+}
+
 /// DLSS can be chosen: the device was opened for it. After NVIDIA's
 /// library refused it, it stays chosen while FSR draws, the note says why,
 /// and the button under the note tries again (`anti_aliasing`).
@@ -376,6 +484,10 @@ fn anti_aliasing(cx: &mut Cx) {
         (6, "SMAA"),
         (7, "FSR 3.1"),
     ];
+    if cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs {
+        anti_aliasing_metalfx(cx, label, hint, &base);
+        return;
+    }
     let Some(blocked) = dlss_blocked(cx) else {
         // (a build without DLSS: an anti-aliasing chosen here ends the
         // DLSS a DLSS build saved as FSR with `dlss` on, which that build
@@ -487,12 +599,21 @@ fn graphics_card(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-graphics-card"), |cx| {
         // why the dedicated card may not be the one drawing, the startup
-        // log's notice in words a user can act on
+        // log's notice in words a user can act on; a software renderer
+        // drawing says so first, as the login screen does (#3740)
+        use crate::ui::login::software_notice;
         use aurora_render::adapter_choice::Notice;
-        match cx.st.gpu_notice {
-            Some(Notice::NoDiscrete) => cx.note(tr!("ui-options-graphics-card-no-discrete")),
-            Some(Notice::DiscreteCannotPresent) => cx.note(tr!("ui-options-graphics-card-cannot-present")),
-            None => {}
+        if let Some(s) = cx.st.gpu_software.clone() {
+            cx.note(&software_notice::text(&s));
+            if let Some(why) = software_notice::reason(&s) {
+                cx.note(&why);
+            }
+        } else {
+            match cx.st.gpu_notice {
+                Some(Notice::NoDiscrete) => cx.note(tr!("ui-options-graphics-card-no-discrete")),
+                Some(Notice::DiscreteCannotPresent) => cx.note(tr!("ui-options-graphics-card-cannot-present")),
+                None => {}
+            }
         }
         let in_use = tr!("ui-options-graphics-card-in-use", name = cx.st.gpu_in_use.clone());
         let hint = format!("{} {in_use}", tr!("ui-options-graphics-card-help"));
@@ -602,6 +723,10 @@ fn frames_per_second(cx: &mut Cx) {
                 tr!("status-fps"),
             );
         });
+        // only where the system reports a power state: elsewhere the two
+        // switches would do nothing, on their page or found by a search,
+        // but a reset still covers them
+        cx.where_supported(crate::power_state::reported(), power_saving);
         cx.unfolded().toggle(
             tr!("ui-options-pause-when-card-busy"),
             tr!("ui-options-pause-when-card-busy-tip"),
@@ -618,6 +743,50 @@ fn frames_per_second(cx: &mut Cx) {
             &field!(gaming_mode_leave_on_focus),
         );
     });
+}
+
+/// Power saving's limits (power_saving.rs): the frame rate in Low Power
+/// Mode and on a hot computer (experimental), each under its switch like
+/// the limits above, then the rate held now and why.
+fn power_saving(cx: &mut Cx) {
+    use crate::power_saving::{CRITICAL_FPS, LIMIT_MAX, LIMIT_MIN, Reason};
+    use aurora_i18n::tr;
+    cx.unfolded().toggle(
+        tr!("ui-options-low-power-limit"),
+        tr!("ui-options-low-power-limit-tip"),
+        &field!(low_power_fps_cap),
+    );
+    let off = !cx.s.low_power_fps_cap;
+    cx.subs(off, |cx| {
+        cx.slider(
+            tr!("ui-options-low-power-limit-value"),
+            "",
+            &field!(low_power_fps_limit),
+            LIMIT_MIN..=LIMIT_MAX,
+            tr!("status-fps"),
+        );
+    });
+    cx.experimental().unfolded().toggle(
+        tr!("ui-options-heat-limit"),
+        &tr!("ui-options-heat-limit-tip", critical = CRITICAL_FPS),
+        &field!(heat_fps_cap),
+    );
+    let off = !cx.s.heat_fps_cap;
+    cx.subs(off, |cx| {
+        cx.slider(
+            tr!("ui-options-heat-limit-value"),
+            "",
+            &field!(heat_fps_limit),
+            LIMIT_MIN..=LIMIT_MAX,
+            tr!("status-fps"),
+        );
+    });
+    if let Some(held) = cx.st.power_limit {
+        cx.note(&match held.reason {
+            Reason::LowPower => tr!("ui-options-power-saving-low-power", fps = held.fps),
+            Reason::Heat => tr!("ui-options-power-saving-heat", fps = held.fps),
+        });
+    }
 }
 
 fn parcels(cx: &mut Cx) {
@@ -670,19 +839,29 @@ fn quality(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-presets"), |cx| {
         let p = cx.p;
-        cx.wide().keywords(tr!("ui-options-preset-custom")).row_with(
-            tr!("ui-options-preset-level"),
-            tr!("ui-options-preset-level-help"),
-            // a level writes the page's settings: they are the rows below
+        cx.link_as("graphics.level")
+            .wide()
+            .keywords(tr!("ui-options-preset-custom"))
+            .row_with(
+                tr!("ui-options-preset-level"),
+                tr!("ui-options-preset-level-help"),
+                // a level writes the page's settings: they are the rows below
+                &Nothing,
+                |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing, st.gpu_close_risk_until),
+            );
+        cx.link_as("graphics.saved_profiles").below().row_with(
+            tr!("graphics-saved-title"),
+            tr!("graphics-saved-help"),
             &Nothing,
-            |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing),
+            |ui, s, st, _| super::super::saved_graphics::controls(ui, &p, s, st),
         );
-        cx.below()
-            .row_with(tr!("graphics-saved-title"), tr!("graphics-saved-help"), &Nothing, |ui, s, st, _| {
-                super::super::saved_graphics::controls(ui, &p, s, st)
-            });
     });
     cx.group(tr!("ui-options-distance-and-detail"), |cx| {
+        cx.wide().keywords("PBR glTF material textures terrain").toggle(
+            tr!("ui-options-pbr-rendering"),
+            tr!("ui-options-pbr-rendering-hint"),
+            &field!(pbr_enabled),
+        );
         cx.slider(
             tr!("common-draw-distance"),
             tr!("ui-options-objects-beyond-this-distance-are-not-drawn-96-m"),
@@ -709,6 +888,18 @@ fn quality(cx: &mut Cx) {
                 )
                 .changed()
             },
+        );
+        // Aurora's own (scene/lod_fade.rs): the Second Life viewer, Firestorm
+        // and Alchemy swap an object's level of detail at once
+        cx.keywords("LOD fade transition pop")
+            .toggle(tr!("ui-options-smooth-lod"), tr!("ui-options-smooth-lod-hint"), &field!(smooth_lod));
+        // Aurora's own, apart from the smooth detail changes, on by default
+        // (2026-12-08): the Second Life viewer, Firestorm and Alchemy draw
+        // an object whole or not at all (scene/edge_fade.rs)
+        cx.keywords("draw distance fade in out dither pop").toggle(
+            tr!("ui-options-object-fade"),
+            tr!("ui-options-object-fade-help"),
+            &field!(object_fade),
         );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
@@ -818,6 +1009,58 @@ fn quality(cx: &mut Cx) {
             &field!(max_texture_resolution),
             &choices,
         );
+        cx.combo(
+            tr!("ui-options-adaptive-texture-loading"),
+            tr!("ui-options-adaptive-texture-loading-hint"),
+            &field!(adaptive_texture_loading),
+            &[
+                (0, tr!("ui-options-adaptive-texture-loading-auto")),
+                (1, tr!("common-always")),
+                (2, tr!("common-disabled")),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-world-texture-priority"),
+            tr!("ui-options-world-texture-priority-hint"),
+            &field!(prioritize_world_textures),
+        );
+    });
+    // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
+    // Alchemy draw every level of a mesh as uploaded. Marked experimental
+    // until it is validated on the grid (the human's request, 2026-12-09)
+    cx.group(tr!("ui-options-mesh-optimization"), |cx| {
+        cx.keywords("LOD mesh decimate simplify collapse optimization")
+            .experimental()
+            .toggle(tr!("ui-options-lod-repair"), tr!("ui-options-lod-repair-hint"), &field!(lod_repair));
+        cx.keywords("LOD mesh decimate simplify triangles performance optimization high")
+            .experimental()
+            .toggle(
+                tr!("ui-options-lod-lighten"),
+                tr!("ui-options-lod-lighten-hint"),
+                &field!(lod_lighten),
+            );
+        let as_uploaded = !cx.s.lod_lighten;
+        cx.subs(as_uploaded, |cx| {
+            cx.keywords("LOD mesh avatar rigged attachment close-up original optimization")
+                .toggle(
+                    tr!("ui-options-lod-worn-original"),
+                    tr!("ui-options-lod-worn-original-hint"),
+                    &field!(lod_worn_original),
+                );
+            cx.keywords("LOD mesh avatar rigged attachment close-up optimization").slider(
+                tr!("ui-options-lod-worn-distance"),
+                tr!("ui-options-lod-worn-distance-hint"),
+                &field!(lod_worn_distance),
+                crate::scene::WORN_NEAR_BOUNDS,
+                " m",
+            );
+        });
+        // app/lod_repair_bar.rs; off by default (the human's request, 2026-12-09)
+        cx.keywords("LOD mesh optimization test bar compare flash highlight").toggle(
+            tr!("ui-options-lod-test-bar"),
+            tr!("ui-options-lod-test-bar-hint"),
+            &field!(lod_test_bar),
+        );
     });
     cx.group(tr!("ui-options-avatars"), |cx| {
         cx.slider(
@@ -884,6 +1127,16 @@ fn quality(cx: &mut Cx) {
             &field!(complexity_notice_seconds),
             0..=60,
             " s",
+        );
+        cx.combo(
+            tr!("ui-options-avatar-loading-mode"),
+            tr!("ui-options-avatar-loading-display-hint"),
+            &field!(avatar_loading_mode),
+            &[
+                (0, tr!("ui-options-avatar-loading-progressive")),
+                (1, tr!("ui-options-avatar-loading-logo")),
+                (2, tr!("ui-options-avatar-loading-hide")),
+            ],
         );
         cx.stepped(
             tr!("ui-options-loading-avatars"),
@@ -1253,7 +1506,7 @@ fn reflections_and_water(cx: &mut Cx) {
         cx.subs(off, |cx| {
             cx.stepped(
                 tr!("water-effects-quality"),
-                tr!("water-effects-quality-help"),
+                tr!("water-effects-quality-detail-help"),
                 &field!(water_effects.quality),
                 &[
                     tr!("ui-options-low"),
@@ -1273,6 +1526,11 @@ fn reflections_and_water(cx: &mut Cx) {
             cx.toggle(tr!("water-effects-caustics"), "", &field!(water_effects.caustics));
             cx.toggle(tr!("water-effects-splashes"), "", &field!(water_effects.splashes));
             cx.toggle(tr!("water-effects-bubbles"), "", &field!(water_effects.bubbles));
+            cx.toggle(
+                tr!("water-effects-wet-avatars"),
+                tr!("water-effects-wet-avatars-help"),
+                &field!(water_effects.wet_avatars),
+            );
         });
     });
 }
@@ -1313,6 +1571,7 @@ fn image(cx: &mut Cx) {
     // CAS below asks whether DLSS really draws)
     let dlss = cx.s.antialiasing == 7 && aurora_render::dlss_wanted(cx.s.dlss) && dlss_choosable(cx);
     let dlss_draws = dlss && matches!(dlss_blocked(cx), Some(None));
+    let metalfx_drawing = metalfx_draws(cx);
     let title = if dlss { tr!("ui-options-dlss") } else { tr!("ui-options-fsr") };
     cx.group(title, |cx| {
         cx.note(if dlss {
@@ -1372,7 +1631,8 @@ fn image(cx: &mut Cx) {
             // memory freed); not when Streamline said it is not available here
             let refused = aurora_render::dlss_rr_refused();
             // refused for a photo or film frame alone: the window keeps
-            // it, the captures draw super resolution until a retry
+            // it, the captures draw super resolution until more video
+            // memory is free, or a retry
             let capture_refused = aurora_render::dlss_rr_snapshot_refused();
             let blocked = (!aurora_render::dlss_rr_ready()).then(|| {
                 if refused {
@@ -1404,7 +1664,11 @@ fn image(cx: &mut Cx) {
                 // it, which it does not then
                 cx.note(tr!("ui-options-dlss-rr-idle"));
             } else if on && capture_refused {
-                cx.note(tr!("ui-options-dlss-rr-snapshot-refused"));
+                if aurora_render::dlss_rr_snapshot_waits() {
+                    cx.note(tr!("ui-options-dlss-rr-snapshot-waits"));
+                } else {
+                    cx.note(tr!("ui-options-dlss-rr-snapshot-refused"));
+                }
             }
             // Try again whenever Streamline refused it for the window, chosen or
             // not: off, the switch is greyed until a retry. Refused for the
@@ -1520,7 +1784,10 @@ fn image(cx: &mut Cx) {
         // On (`reflex_pick`)
         cx.conditional(dlss && cfg!(any(target_os = "linux", windows)), |cx| {
             let chosen = aurora_render::dlss_reflex_wanted(aurora_render::DlssReflex::from_index(cx.s.dlss_reflex));
-            let fg = aurora_render::dlss_fg_wanted(cx.s.dlss_fg) && aurora_render::dlss_fg_ready();
+            let fg = fg_with_reflex(
+                aurora_render::dlss_fg_wanted(cx.s.dlss_fg) && aurora_render::dlss_fg_ready(),
+                &aurora_render::dlss_fg_status(),
+            );
             let choices = [
                 (0u8, tr!("ui-options-dlss-reflex-off")),
                 (1, tr!("ui-options-dlss-reflex-on")),
@@ -1572,9 +1839,9 @@ fn image(cx: &mut Cx) {
                 None => {}
             }
         });
-        // FSR's sharpening, hidden under DLSS, which the CAS below
-        // sharpens instead
-        cx.conditional(!dlss, |cx| {
+        // FSR's sharpening, hidden under DLSS and MetalFX, which the CAS
+        // below sharpens instead
+        cx.conditional(!dlss && !metalfx_drawing, |cx| {
             cx.slider(
                 tr!("ui-options-fsr-sharpness"),
                 tr!("ui-options-fsr-sharpness-help"),
@@ -1599,7 +1866,73 @@ fn image(cx: &mut Cx) {
                 cx.note(tr!("ui-options-fsr-fg-needs"));
             }
         });
+        // MetalFX's reactive mask (aurora_render metalfx.rs), an Aurora
+        // addition, experimental, off by default: with MetalFX chosen on a
+        // Mac, greyed before macOS 14.4, which has no reactive mask
+        let metalfx_chosen = cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs
+            && cx.s.antialiasing == 7
+            && aurora_render::metalfx_wanted(cx.s.metalfx);
+        cx.conditional(metalfx_chosen, |cx| {
+            let usable = aurora_render::metalfx_reactive_supported();
+            cx.also_greyed(!usable);
+            cx.experimental().keywords("MetalFX").toggle(
+                tr!("ui-options-metalfx-reactive"),
+                tr!("ui-options-metalfx-reactive-help"),
+                &field!(metalfx_reactive),
+            );
+            if !usable {
+                cx.note(tr!("ui-options-metalfx-reactive-needs"));
+            }
+        });
     });
+    // MetalFX's frame interpolation (aurora_render metalfx_fg.rs), an
+    // Aurora addition, experimental, off by default: on a Mac, with any
+    // anti-aliasing; greyed where MetalFX has none (before macOS 26, or
+    // on a GPU it does not interpolate on)
+    if cx.st.metalfx_fg != aurora_render::MetalFxSupport::NotMacOs {
+        cx.group(tr!("ui-options-frame-generation"), |cx| {
+            let p = cx.p;
+            // (`AURORA_METALFX_FG` for a test overrides the setting: the
+            // switch and the note follow what runs, as the DLSS row does)
+            let on = aurora_render::metalfx_fg_wanted(cx.s.metalfx_fg);
+            let no_device = cx.st.metalfx_fg == aurora_render::MetalFxSupport::NoDevice;
+            // (it rests while power saving holds the frame rate, app.rs
+            // `frame_generation_allowed`: the switch stays as saved, the
+            // note says why no frame is made)
+            let note = metalfx_fg_note(cx.st.metalfx_fg, on, cx.st.power_limit.is_some()).map(|note| match note {
+                MetalFxFgNote::NoDevice => tr!("ui-options-metalfx-fg-no-device"),
+                MetalFxFgNote::Failed => tr!("ui-options-metalfx-fg-failed"),
+                MetalFxFgNote::PowerSaving => tr!("ui-options-metalfx-fg-power-saving"),
+            });
+            cx.experimental().keywords("MetalFX frame generation").row(
+                tr!("ui-options-metalfx-fg"),
+                tr!("ui-options-metalfx-fg-help"),
+                &field!(metalfx_fg),
+                |ui, s| {
+                    // (a click saves the setting, which the variable still
+                    // overrides)
+                    let mut shown = aurora_render::metalfx_fg_wanted(s.metalfx_fg);
+                    let r = ui.add_enabled_ui(!no_device, |ui| toggle(ui, &p, &mut shown));
+                    // said on the switch too: the notes below are not drawn
+                    // in the rows the search and the Modified list show
+                    if let Some(note) = note {
+                        if no_device {
+                            r.response.on_disabled_hover_text(note);
+                        } else {
+                            r.response.on_hover_text(note);
+                        }
+                    }
+                    if r.inner {
+                        s.metalfx_fg = shown;
+                    }
+                    r.inner
+                },
+            );
+            if let Some(note) = note {
+                cx.note(note);
+            }
+        });
+    }
     cx.group(tr!("ui-options-color-and-sharpness"), |cx| {
         // "HDR and Emissive" (RenderDisableVintageMode): off, the tone
         // mapping, its mix and the sharpening are greyed, as in
@@ -1658,8 +1991,8 @@ fn image(cx: &mut Cx) {
             |ui, s| {
                 // FSR's RCAS takes its place: both on top of each other
                 // turn FSR's faint sub-pixel pattern into a visible one.
-                // DLSS has no sharpening of its own: CAS stays
-                let fsr = s.antialiasing == 7 && !dlss_draws;
+                // DLSS and MetalFX have no sharpening of their own: CAS stays
+                let fsr = s.antialiasing == 7 && !dlss_draws && !metalfx_drawing;
                 let r = ui.add_enabled_ui(hdr && !fsr, |ui| {
                     ui.add(
                         egui::Slider::new(&mut s.sharpen, 0.0..=1.0)
@@ -1731,7 +2064,7 @@ fn world_look(cx: &mut Cx) {
             &field!(world_look.on),
         );
         let p = cx.p;
-        cx.row_with(
+        cx.link_as("graphics.world_look_filters").row_with(
             tr!("ui-options-world-look-choose"),
             tr!("ui-options-world-look-choose-help"),
             &Nothing,
@@ -1950,7 +2283,7 @@ fn parcel_rows<'a, T, K: egui::AsIdSalt>(
     use crate::ui::widgets;
     use aurora_i18n::tr;
     let mut remove = None;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(salt)
         .max_height(180.0)
         // Cx measures controls from a short first-frame placeholder.
@@ -2002,6 +2335,13 @@ fn reflex_shown(wanted: aurora_render::DlssReflex, fg: bool, ready: bool) -> (au
 /// it, and its line says Reflex is off: the Reflex list then keeps Off.
 fn fg_runs_reflex(status: &aurora_render::DlssFgStatus, windows: bool) -> bool {
     windows || status.reflex
+}
+
+/// Whether the Reflex list counts frame generation on: its setting on and
+/// able to run (`on`), and not turned off after failures in a row (Linux),
+/// where Reflex runs without it, as with its setting off.
+fn fg_with_reflex(on: bool, status: &aurora_render::DlssFgStatus) -> bool {
+    on && !matches!(status.shown, aurora_render::DlssFgShown::GaveUp { .. })
 }
 
 /// The setting a click in the Reflex list saves: the choice clicked
@@ -2086,6 +2426,12 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown};
     let line = match &status.shown {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
+        // (its feature not made for want of video memory)
+        DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
+        // (the viewer turned it off after failures in a row, its
+        // one try again still to come or used)
+        DlssFgShown::GaveUp { retries: true } => return tr!("ui-options-dlss-fg-status-gave-up").to_owned(),
+        DlssFgShown::GaveUp { retries: false } => return tr!("ui-options-dlss-fg-status-gave-up-again").to_owned(),
         DlssFgShown::Presenter => tr!("ui-options-dlss-fg-status-presenter").to_owned(),
         DlssFgShown::Streamline(None) => tr!("ui-options-dlss-fg-status-streamline").to_owned(),
         DlssFgShown::Streamline(Some(status)) => {
@@ -2188,7 +2534,7 @@ pub(in crate::ui::options) fn dlss_install_modal(
                 });
                 ui.add_space(4.0);
                 widgets::surface(ui, p, |ui| {
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(text.shown.as_str()).small());
                     });
@@ -2318,6 +2664,43 @@ mod fg_status_tests {
     }
 
     #[test]
+    fn frame_generation_held_for_video_memory_says_it_waits_for_room() {
+        let line = fg_status_line(&DlssFgStatus {
+            shown: DlssFgShown::HeldForMemory,
+            ..DlssFgStatus::default()
+        });
+        // (the held line alone: nothing of Reflex after it)
+        assert_eq!(line, text("ui-options-dlss-fg-status-held-room"));
+        let en = text_in("en", "ui-options-dlss-fg-status-held-room");
+        assert!(
+            en.contains("Not running") && en.contains("video memory") && en.contains("by itself"),
+            "{en}"
+        );
+    }
+
+    #[test]
+    fn frame_generation_turned_off_after_failures_says_how_it_comes_back() {
+        // (the viewer's own try is promised only while it is still to come)
+        for (retries, key) in [
+            (true, "ui-options-dlss-fg-status-gave-up"),
+            (false, "ui-options-dlss-fg-status-gave-up-again"),
+        ] {
+            let line = fg_status_line(&DlssFgStatus {
+                shown: DlssFgShown::GaveUp { retries },
+                ..DlssFgStatus::default()
+            });
+            // (the line alone: nothing of Reflex after it)
+            assert_eq!(line, text(key));
+            let en = text_in("en", key);
+            assert!(
+                en.contains("Not running") && en.contains("in a row") && en.contains("off and on"),
+                "{en}"
+            );
+            assert_eq!(en.contains("by itself"), retries, "{en}");
+        }
+    }
+
+    #[test]
     fn a_forced_present_mode_says_so_not_half_the_refresh_rate() {
         let status = DlssFgStatus {
             shown: DlssFgShown::TwoPresents(Some(DlssFgRefusal::PresentMode)),
@@ -2374,9 +2757,50 @@ mod fg_status_tests {
     }
 }
 
+/// What is said under MetalFX frame interpolation's switch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MetalFxFgNote {
+    /// MetalFX has none on this Mac.
+    NoDevice,
+    /// It could not be made at this window size.
+    Failed,
+    /// It rests while power saving holds the frame rate.
+    PowerSaving,
+}
+
+/// `on`: the switch as it runs; `power_held`: power saving lowers the frame
+/// rate now (`State::power_limit`).
+fn metalfx_fg_note(support: aurora_render::MetalFxSupport, on: bool, power_held: bool) -> Option<MetalFxFgNote> {
+    use aurora_render::MetalFxSupport as S;
+    match support {
+        S::NoDevice => Some(MetalFxFgNote::NoDevice),
+        S::Failed if on => Some(MetalFxFgNote::Failed),
+        _ if on && power_held => Some(MetalFxFgNote::PowerSaving),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod metalfx_fg_note_tests {
+    use super::{MetalFxFgNote as N, metalfx_fg_note};
+    use aurora_render::MetalFxSupport as S;
+
+    #[test]
+    fn frame_interpolation_says_it_rests_only_while_on_and_held() {
+        assert_eq!(metalfx_fg_note(S::Ready, true, true), Some(N::PowerSaving));
+        assert_eq!(metalfx_fg_note(S::Ready, true, false), None, "the hold over: nothing to say");
+        assert_eq!(metalfx_fg_note(S::Ready, false, true), None, "off: nothing rests");
+        // what keeps it from running at all is said first
+        assert_eq!(metalfx_fg_note(S::NoDevice, true, true), Some(N::NoDevice));
+        assert_eq!(metalfx_fg_note(S::NoDevice, false, false), Some(N::NoDevice));
+        assert_eq!(metalfx_fg_note(S::Failed, true, true), Some(N::Failed));
+        assert_eq!(metalfx_fg_note(S::Failed, false, true), None);
+    }
+}
+
 #[cfg(test)]
 mod reflex_note_tests {
-    use super::{ReflexNote, fg_runs_reflex, reflex_alone_line, reflex_note, reflex_pick, reflex_shown};
+    use super::{ReflexNote, fg_runs_reflex, fg_with_reflex, reflex_alone_line, reflex_note, reflex_pick, reflex_shown};
     use aurora_render::{DlssFgRefusal, DlssReflex as R, DlssReflexAlone as A};
 
     #[test]
@@ -2406,6 +2830,28 @@ mod reflex_note_tests {
             // list keeps the choice and the note says Reflex is not here
             assert_eq!(reflex_shown(mode, true, false), (mode, false));
         }
+    }
+
+    /// Turned off after failures in a row, frame generation keeps Reflex on
+    /// no longer: Off can be had again, even with Reflex still running.
+    #[test]
+    fn frame_generation_turned_off_after_failures_leaves_off_free() {
+        use aurora_render::{DlssFgShown, DlssFgStatus};
+        let status = |shown| DlssFgStatus {
+            shown,
+            ..DlssFgStatus::default()
+        };
+        for retries in [true, false] {
+            let gave_up = fg_with_reflex(true, &status(DlssFgShown::GaveUp { retries }));
+            assert_eq!(reflex_shown(R::Off, gave_up, true), (R::Off, false));
+            // Reflex chosen Off and not to be had: no note that it is
+            // missing, as frame generation wants it no longer
+            assert_eq!(reflex_note(R::Off, gave_up, false, false), None);
+        }
+        // on and not running yet, frame generation still wants it
+        let waiting = fg_with_reflex(true, &status(DlssFgShown::Off));
+        assert_eq!(reflex_note(R::Off, waiting, false, false), Some(ReflexNote::Unavailable));
+        assert!(!fg_with_reflex(false, &status(DlssFgShown::Off)));
     }
 
     #[test]

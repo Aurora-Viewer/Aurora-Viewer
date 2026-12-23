@@ -73,7 +73,11 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         tokio::spawn(async move {
             match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => match r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                Ok(r) if r.status().is_success() => match crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                {
                     Some(v) => {
                         let _ = events.send(NetEvent::ProductInfo(search::product_info(&v)));
                     }

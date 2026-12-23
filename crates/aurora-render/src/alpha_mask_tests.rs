@@ -2,10 +2,8 @@
 use crate::pipeline_cache::CachedPipelines;
 use wgpu::util::DeviceExt;
 
-#[test]
-#[ignore = "requires a GPU"]
-fn mask_rejection_preserves_gpu_colour_and_sample_depth() {
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+fn mask_test_shader() -> String {
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut fragments = String::new();
     for name in ["mask_color", "fs_mask", "fs_mask_g"] {
         let start = object.find(&format!("fn {name}(")).expect("production function");
@@ -17,7 +15,12 @@ fn mask_rejection_preserves_gpu_colour_and_sample_depth() {
         );
         fragments.push('\n');
     }
-    let source = format!(
+    // Exercise the same far-plane vertex as the main sky over Mask's sample coverage.
+    let env = include_str!("shaders/env.wgsl").replace("\r\n", "\n");
+    let sky = &env[env.find("struct SkyOut {").expect("sky vertex output")..];
+    let vs = sky.find("fn vs_sky(").expect("sky vertex");
+    let sky_vertex = &sky[..vs + sky[vs..].find("\n}").expect("sky vertex end") + 2];
+    format!(
         r#"
 override ALPHA_TO_COVERAGE:bool=false;
 override REFERENCE:bool=false;
@@ -26,6 +29,11 @@ struct DrawRecord {{params:vec4<f32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) uv:vec2<f32>,
     @location(1) @interpolate(flat) record:u32}};
+fn mask_cutoff(r:DrawRecord)->f32 {{return r.params.w;}}
+// The reference covers alpha-masked faces at a fixed LOD and distance.
+fn lod_fade_opaque(r:DrawRecord)->bool {{return false;}}
+fn lod_fade_clip(r:DrawRecord,pixel:vec2<f32>) {{}}
+fn edge_out(record:u32,pixel:vec2<f32>)->bool {{return false;}}
 struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 // (object.wgsl's third output, the base colour, has no target here: dropped)
@@ -45,9 +53,7 @@ fn vertex(i:u32,inst:u32)->VsOut {{
     return VsOut(vec4<f32>(p,0.25,1.0),p*0.5+0.5,inst);
 }}
 @vertex fn vs(@builtin(vertex_index) i:u32,@builtin(instance_index) inst:u32)->VsOut {{return vertex(i,inst);}}
-@vertex fn vs_back(@builtin(vertex_index) i:u32)->VsOut {{
-    var v=vertex(i,0u);v.clip.z=0.75;return v;
-}}
+{sky_vertex}
 @fragment fn foreground(v:VsOut,@builtin(front_facing) front:bool)->GOut {{
     if (REFERENCE) {{
         let s=shade(v,front);
@@ -58,9 +64,21 @@ fn vertex(i:u32,inst:u32)->VsOut {{
 }}
 // Drawn behind the tested face: different per-sample depth writes become
 // visible in the resolved colour, including partial alpha-to-coverage.
-@fragment fn background(v:VsOut)->GOut {{return GOut(vec4<f32>(0.05,0.8,0.1,1.0),vec4<f32>(0.0,1.0,0.0,1.0),vec4<f32>(0.0));}}
+@fragment fn background(v:SkyOut)->GOut {{return GOut(vec4<f32>(0.05,0.8,0.1,1.0),vec4<f32>(0.0,1.0,0.0,1.0),vec4<f32>(0.0));}}
 "#
-    );
+    )
+}
+
+#[test]
+fn mask_comparison_shader_parses() {
+    let source = mask_test_shader();
+    naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn mask_rejection_preserves_gpu_colour_and_sample_depth() {
+    let source = mask_test_shader();
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("Mask validation requires a GPU");
@@ -95,15 +113,19 @@ fn vertex(i:u32,inst:u32)->VsOut {{
             layout: None,
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some(if background { "vs_back" } else { "vs" }),
+                entry_point: Some(if background { "vs_sky" } else { "vs" }),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_write_enabled: Some(!background),
+                depth_compare: Some(if background && !reference {
+                    crate::renderer::SKY_DEPTH_COMPARE
+                } else {
+                    wgpu::CompareFunction::GreaterEqual
+                }),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -203,7 +225,7 @@ fn vertex(i:u32,inst:u32)->VsOut {{
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: &depth,
                             depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(1.0),
+                                load: wgpu::LoadOp::Clear(0.0),
                                 store: wgpu::StoreOp::Store,
                             }),
                             stencil_ops: None,
