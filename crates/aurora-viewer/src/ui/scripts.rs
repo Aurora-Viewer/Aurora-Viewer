@@ -760,8 +760,12 @@ impl Editors {
                 e.compile_failed = !saved.compiled;
                 if saved.compiled {
                     e.resume_running = false;
-                } else if e.run_intent_revision == pending.run_intent_revision {
-                    e.resume_running = pending.running;
+                } else {
+                    e.resume_running = if e.run_intent_revision == pending.run_intent_revision {
+                        pending.running
+                    } else {
+                        e.requested_running.unwrap_or(e.running.unwrap_or(pending.running))
+                    };
                 }
                 // #5064: the lines of a preprocessed upload are the
                 // preprocessor's; an error is told where it is in the script
@@ -892,12 +896,17 @@ impl Editors {
                         }
                         e.errors = output.warnings;
                         if let Some(pending) = e.saving.as_ref() {
+                            let running = if e.run_intent_revision == pending.run_intent_revision {
+                                pending.running
+                            } else {
+                                e.requested_running.unwrap_or(e.running.unwrap_or(pending.running))
+                            };
                             actions.push(Action::Save {
                                 request: pending.request,
                                 target: e.target,
                                 options: ScriptOptions {
                                     compile: pending.compile,
-                                    running: pending.running,
+                                    running,
                                     experience: pending.experience.unwrap_or_default(),
                                 },
                                 source: output.uploaded,
@@ -2089,6 +2098,93 @@ print(\"bye\")"
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(upload_running, Some(true), "the preprocessed upload must resume the script");
+    }
+
+    #[test]
+    fn a_new_stop_during_preprocessing_overrides_the_pending_upload_run_state() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(83),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].processor_settings.preprocessor = true;
+        editors.documents[0].source = "default { state_entry() {} }".into();
+        assert!(editors.documents[0].save().is_none());
+
+        editors.request_running(target, false);
+
+        let ctx = egui::Context::default();
+        let palette = crate::theme::Theme::default().palette();
+        let mut settings = settings::ScriptSettings {
+            preprocessor: true,
+            ..Default::default()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut upload_running = None;
+        while std::time::Instant::now() < deadline && upload_running.is_none() {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                actions = editors.show(
+                    ui.ctx(),
+                    &palette,
+                    &mut settings,
+                    &mut super::super::color_picker::Preferences::default(),
+                );
+            });
+            output.textures_delta.clear();
+            upload_running = actions.into_iter().find_map(|action| match action {
+                Action::Save { options, .. } => Some(options.running),
+                _ => None,
+            });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            upload_running,
+            Some(false),
+            "the newer Stop must override the pending Run; status: {}, errors: {:?}",
+            editors.documents[0].status,
+            editors.documents[0].errors
+        );
+    }
+
+    #[test]
+    fn a_newer_run_report_sets_compile_recovery_intent() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(86),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, false, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].source = "syntax error".into();
+
+        let Some(Action::Save { request, options, .. }) = editors.documents[0].save() else {
+            panic!("save the invalid source")
+        };
+        assert!(!options.running);
+        editors.request_running(target, true);
+        editors.running(target, true, None);
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(87),
+                compiled: false,
+                checked: true,
+                errors: vec!["syntax error".into()],
+            }),
+        );
+
+        let Some(Action::Save { options, .. }) = editors.documents[0].save() else {
+            panic!("retry the failed compile")
+        };
+        assert!(options.running, "recovery must use the newer reported Run choice");
     }
 
     #[test]
