@@ -652,7 +652,7 @@ rate.
 | `AURORA_DEMO_JOYSTICK=<mode>` | Synthetic controller input and preferences, avatar camera cycling, lens reset gestures or six-axis camera flight |
 | `AURORA_DEMO_GAME_CONTROL=<scenario>` | Game Controls: a synthetic gamepad walks, flies the flycam or moves the cursor, or a Preferences › Game Controls tab opens |
 | `AURORA_CAPTURE=<file.png>` | Saves a screenshot of the frame |
-| `AURORA_CAPTURE_FRAMES=<n>` | Frame captured (240 by default) |
+| `AURORA_CAPTURE_FRAMES=<n>` | Frame captured (240 by default), or a later one while the pipelines of the settings asked compile (Details, `AURORA_CAPTURE`) |
 | `AURORA_CAPTURE_EXIT=1` | Quits after the screenshot |
 | `AURORA_DEMO_RENDER_TEXTURE=1` | Captures the demo world through a caller-owned render target |
 | `AURORA_DEMO_XR_DEVICE=1` | Uses OpenXR-compatible Vulkan initialization for the Linux demo |
@@ -900,6 +900,15 @@ previous session (without ever writing it): this is what is needed to see
 what a saved layout gives in a window of another size (the windows keep
 their edge). A layout is only written by a normal exit, for example
 `AURORA_DEMO_EXIT=quit` without `AURORA_CAPTURE`.
+
+`AURORA_CAPTURE` shows the settings asked for: while the pipelines for new
+MSAA samples, for SSR or for the stochastic order of transparent surfaces
+(`AURORA_BLEND_ORDER=5`) compile on their worker, the screenshot waits, and is
+then of a later frame than `AURORA_CAPTURE_FRAMES` says, the scene having gone
+on. With warm shader caches there is next to nothing to wait for. When the
+driver refuses the stochastic order's pipelines, the screenshot is taken in
+the sorted order, and the log says so (`oit stochastic: no pipelines for …`).
+A photo (`AURORA_DEMO_SNAPSHOT`) does not wait for that order.
 
 `AURORA_CAPTURE` with a sky scenario (`AURORA_DEMO_CLOUDS`,
 `AURORA_DEMO_SKY_OPTICS`, `AURORA_DEMO_NIGHT_SKY`) or `AURORA_DEMO_LAMP_ROWS`:
@@ -5446,6 +5455,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
+| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences would: the log gives the longest frame |
 | `AURORA_RAIN=<0..1>` | Rain of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW=<0..1>` | Snow of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW_LYING=<0..1>` | Snow held at least this deep on the ground |
@@ -5977,6 +5987,20 @@ both open states and the selection count. Capture at frame 620.
   With `AURORA_PROFILE=1`, the `rt shadows:` line gives the same for every
   skeleton (`… left waiting at most, for … frames at most, … m behind at
   most; a frame may pose … vertices`).
+- **`AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,<frame>:<order>…]`**:
+  the order of transparent surfaces changes at each frame given (orders of
+  `AURORA_BLEND_ORDER`, above), as Preferences › Graphics would. The log
+  gives `demo blend order: the longest frame before the change took … ms`,
+  then `the longest of the … frames after order <n> was chosen took … ms`
+  at the next change, or 1,800 frames later; a picture the render thread
+  holds counts for as long as it is held. The frames keep the sorted order
+  until the stochastic one's pipelines are ready; `AURORA_CAPTURE` waits for
+  them. A capture still waiting when the next change comes is saved in that
+  later order: leave the pipelines time to be made between two changes. To
+  see the driver compile the stochastic order's pipelines as on a first use,
+  start in another order (`AURORA_BLEND_ORDER=0`) and add
+  `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
+  `__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`, a new one for each run.
 - **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
   shadows turned on at the first frame, as Preferences › Graphics would
   (leave `AURORA_RT_SHADOWS` unset: the setting is off in the demo), then at
@@ -18587,9 +18611,17 @@ What the inventory must show with these scenarios:
   ratio and added to the scene's glow (check with
   `AURORA_DEMO_GLOW_LAYERS=1` or `shell`, `AURORA_DEBUG_GLOW=1`: the same
   glow as `AURORA_OIT=0`). The method is made the first frame it is on and
-  not before (the log's `oit stochastic: made` and `pipelines for <n>
-  sample(s) made in <ms>` lines: the first frame with it on pays them once);
-  off, nothing of it exists and the scene module does not hold its shaders.
+  not before (the log's `oit stochastic: made` line), its pipelines on a
+  worker thread (`making the pipelines for <n> sample(s) on a worker`, then
+  `pipelines for <n> sample(s) made in <ms> on a worker`): until then the
+  frames draw the blended faces in the sorted order and keep coming (no
+  `has not finished a frame` line, no stall notice), and the "Compiling
+  shader" notice shows where the choice was made with the world in view.
+  `AURORA_DEMO_BLEND_ORDER_SWITCH` measures it. Where the driver refuses
+  them, the log says `no pipelines for <n> sample(s)` and the sorted order
+  stays with that number of samples until the method is turned off and on
+  again or the shaders are reloaded; another number is tried for itself.
+  Off, nothing of it exists and the scene module does not hold its shaders.
   A face that gives a value that is not a finite number (a NaN alpha, an
   infinite light) costs its own pixel at most: the resolve counts such a
   sample for nothing (an infinite one for the most the target holds), and

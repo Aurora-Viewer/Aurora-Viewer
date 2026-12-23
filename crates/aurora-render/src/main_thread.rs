@@ -531,6 +531,9 @@ pub struct Renderer {
     pub capture_scene: bool,
     /// Last captured frame (width, height, RGBA8).
     pub captured: Option<(u32, u32, Vec<u8>)>,
+    /// `order_pending` of the frame `captured` shows: `last_stats` may be a
+    /// later frame's when the picture came late (`CAPTURE_WAIT`).
+    captured_order_pending: bool,
     /// A frame of a film for the next frame (film_readback.rs): not waited
     /// for, its pixels come in `films` with a later frame. A photo asked
     /// meanwhile goes first.
@@ -1201,6 +1204,7 @@ impl Renderer {
             capture_request: false,
             capture_scene: false,
             captured: None,
+            captured_order_pending: false,
             film_request: None,
             films: Vec::new(),
             films_sent: 0,
@@ -1739,6 +1743,20 @@ impl Renderer {
         self.last_stats.photo_settings == Some(self.settings)
     }
 
+    /// The last frame the backend finished had the sorted order in place of
+    /// the stochastic one, whose pipelines are still to come. Apart from
+    /// [`Self::settings_applied`] and [`Self::photo_ready`]: a photo does not
+    /// wait for them.
+    pub fn order_pending(&self) -> bool {
+        self.last_stats.order_pending
+    }
+
+    /// [`Self::order_pending`] for the frame the last picture in `captured`
+    /// shows.
+    pub fn captured_order_pending(&self) -> bool {
+        self.captured_order_pending
+    }
+
     /// Enhanced water's settings last applied (the scene's camera waterline,
     /// as the frame's: `WaterGround::camera_level`).
     pub fn water_effects(&self) -> crate::water_effects::WaterEffects {
@@ -1932,6 +1950,7 @@ impl Renderer {
             self.snapshot = Some(r.captured);
         } else if let Some(c) = r.captured {
             self.captured = Some(c);
+            self.captured_order_pending = r.stats.order_pending;
             self.capture_request = false;
             self.capture_scene = false;
         }
