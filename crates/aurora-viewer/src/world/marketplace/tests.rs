@@ -11,6 +11,8 @@ fn id(n: u128) -> Uuid {
 
 const ROOT: u128 = 1;
 const LISTINGS_ROOT: u128 = 2;
+/// The agent whose inventory the fixture is.
+const AGENT: u128 = 3;
 
 #[test]
 fn clipboard_copies_normalize_only_the_copies_and_moves_keep_stock_rules() {
@@ -109,6 +111,7 @@ fn pending_listing_updates_cover_items_and_stock_descendants() {
 fn inventory() -> Inventory {
     let mut inv = Inventory {
         root: id(ROOT),
+        owner: id(AGENT),
         ..Default::default()
     };
     inv.folders.insert(
@@ -161,6 +164,7 @@ fn item(n: u128, parent: u128, name: &str, copy: bool) -> InvItem {
         name: name.into(),
         asset_type: 6,
         inv_type: 6,
+        owner: id(AGENT),
         owner_mask: if copy { COPY | TRANSFER } else { TRANSFER },
         next_owner_mask: TRANSFER,
         ..Default::default()

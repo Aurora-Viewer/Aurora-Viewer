@@ -16,6 +16,7 @@
 
 use crate::{AssetError, ByteReader};
 use glam::{Quat, Vec3};
+use std::marker::PhantomData;
 
 const MAX_ANIM_DURATION: f32 = 60.0;
 const MAX_JOINTS: usize = 256;
@@ -42,8 +43,10 @@ pub struct JointMotion {
     pub pos_keys: Vec<PosKey>,
 }
 
+/// A keyframe animation. Its joints are `JointMotion`, whose keys can be
+/// edited, or `StoredJoint` (`StoredAnimation`), whose keys are kept small.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Animation {
+pub struct Animation<J = JointMotion> {
     pub base_priority: i32,
     pub duration: f32,
     pub emote_name: String,
@@ -57,7 +60,248 @@ pub struct Animation {
     pub ease_in: f32,
     pub ease_out: f32,
     pub hand_pose: u32,
-    pub joints: Vec<JointMotion>,
+    pub joints: Vec<J>,
+}
+
+/// An animation kept for playback. Downloaded animations stay for the whole
+/// session, as in the Second Life viewer (LLKeyframeDataCache), so their keys
+/// keep the size they have in the file.
+pub type StoredAnimation = Animation<StoredJoint>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredJoint {
+    pub joint_name: String,
+    pub priority: i32,
+    pub rot_keys: Keys<RotKey>,
+    pub pos_keys: Keys<PosKey>,
+}
+
+/// The keys of one track, sorted by time, without two at the same time.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Keys<K> {
+    /// Keys no file holds in 16 bits: those of a version 0.1 file, and of an
+    /// animation built in code.
+    Full(Vec<K>),
+    /// The four numbers of each key as a version 1.0 file has them, 8 bytes a
+    /// key where a `RotKey` takes 32. Unpacked each time one is read, by the
+    /// same steps as `parse_animation`, so both give the same values.
+    Packed { duration: f32, keys: Box<[[u16; 4]]> },
+}
+
+/// One key of a track: a time and three numbers in the file.
+pub trait Key: Clone {
+    type Value: Copy;
+    /// The names of the three numbers, for the error of a file cut short.
+    const FIELDS: [&'static str; 3];
+    const INVALID: &'static str;
+    fn unpack(raw: [u16; 4], duration: f32) -> Self;
+    /// The key of a version 0.1 file.
+    fn from_old(time: f32, v: Vec3) -> Self;
+    fn time(&self) -> f32;
+    fn value(&self) -> Self::Value;
+    fn is_finite(&self) -> bool;
+    fn between(a: Self::Value, b: Self::Value, u: f32) -> Self::Value;
+}
+
+fn unpack_time(raw: [u16; 4], duration: f32) -> f32 {
+    u16_to_f32(raw[0], 0.0, duration)
+}
+
+fn unpack_vec(raw: [u16; 4], limit: f32) -> Vec3 {
+    Vec3::new(
+        u16_to_f32(raw[1], -limit, limit),
+        u16_to_f32(raw[2], -limit, limit),
+        u16_to_f32(raw[3], -limit, limit),
+    )
+}
+
+impl Key for RotKey {
+    type Value = Quat;
+    const FIELDS: [&'static str; 3] = ["rx", "ry", "rz"];
+    const INVALID: &'static str = "animation rotation key";
+    fn unpack(raw: [u16; 4], duration: f32) -> Self {
+        Self {
+            time: unpack_time(raw, duration),
+            rotation: unpack_quat(unpack_vec(raw, 1.0)),
+        }
+    }
+    fn from_old(time: f32, v: Vec3) -> Self {
+        Self {
+            time,
+            rotation: ll_euler(v),
+        }
+    }
+    fn time(&self) -> f32 {
+        self.time
+    }
+    fn value(&self) -> Quat {
+        self.rotation
+    }
+    fn is_finite(&self) -> bool {
+        self.time.is_finite() && self.rotation.is_finite()
+    }
+    fn between(a: Quat, b: Quat, u: f32) -> Quat {
+        a.slerp(b, u)
+    }
+}
+
+impl Key for PosKey {
+    type Value = Vec3;
+    const FIELDS: [&'static str; 3] = ["px", "py", "pz"];
+    const INVALID: &'static str = "animation position key";
+    fn unpack(raw: [u16; 4], duration: f32) -> Self {
+        Self {
+            time: unpack_time(raw, duration),
+            position: unpack_vec(raw, LL_MAX_PELVIS_OFFSET),
+        }
+    }
+    fn from_old(time: f32, position: Vec3) -> Self {
+        Self { time, position }
+    }
+    fn time(&self) -> f32 {
+        self.time
+    }
+    fn value(&self) -> Vec3 {
+        self.position
+    }
+    fn is_finite(&self) -> bool {
+        self.time.is_finite() && self.position.is_finite()
+    }
+    fn between(a: Vec3, b: Vec3, u: f32) -> Vec3 {
+        a.lerp(b, u)
+    }
+}
+
+impl<K: Key> Keys<K> {
+    /// `count` keys of a file. Keys that are not finite are left out.
+    fn read(r: &mut ByteReader, count: usize, old_version: bool, duration: f32, upload: bool) -> Result<Self, AssetError> {
+        let [x, y, z] = K::FIELDS;
+        let check = |key: &K| {
+            if upload && !(key.is_finite() && (0.0..=duration).contains(&key.time())) {
+                return Err(AssetError::invalid(K::INVALID));
+            }
+            Ok(())
+        };
+        if old_version {
+            let mut keys = Vec::with_capacity(count);
+            for _ in 0..count {
+                let time = r.f32("time")?;
+                let key = K::from_old(time, Vec3::new(r.f32(x)?, r.f32(y)?, r.f32(z)?));
+                check(&key)?;
+                if key.is_finite() {
+                    keys.push(key);
+                }
+            }
+            sort_keys(&mut keys, K::time);
+            return Ok(Self::Full(keys));
+        }
+        let mut keys = Vec::with_capacity(count);
+        for _ in 0..count {
+            let raw = [r.u16("time")?, r.u16(x)?, r.u16(y)?, r.u16(z)?];
+            check(&K::unpack(raw, duration))?;
+            keys.push(raw);
+        }
+        sort_keys(&mut keys, |raw| unpack_time(*raw, duration));
+        Ok(Self::Packed {
+            duration,
+            keys: keys.into_boxed_slice(),
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Full(keys) => keys.len(),
+            Self::Packed { keys, .. } => keys.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = K> + '_ {
+        let (full, packed, duration) = match self {
+            Self::Full(keys) => (keys.as_slice(), &[][..], 0.0),
+            Self::Packed { duration, keys } => (&[][..], &keys[..], *duration),
+        };
+        full.iter().cloned().chain(packed.iter().map(move |raw| K::unpack(*raw, duration)))
+    }
+
+    fn into_vec(self) -> Vec<K> {
+        match self {
+            Self::Full(keys) => keys,
+            Self::Packed { .. } => self.iter().collect(),
+        }
+    }
+
+    fn sample(&self, t: f32, range: Option<(f32, f32)>, cursor: Option<&mut u16>) -> Option<K::Value> {
+        match self {
+            Self::Full(keys) => sample_curve(keys.as_slice(), t, range, cursor),
+            Self::Packed { duration, keys } => sample_curve(
+                &PackedTrack {
+                    duration: *duration,
+                    keys,
+                    key: PhantomData::<K>,
+                },
+                t,
+                range,
+                cursor,
+            ),
+        }
+    }
+}
+
+impl<K> From<Vec<K>> for Keys<K> {
+    fn from(keys: Vec<K>) -> Self {
+        Self::Full(keys)
+    }
+}
+
+/// LLKeyframeMotion::deserialize assigns mKeys[time]: the last serialized
+/// value wins when quantized timestamps coincide.
+fn sort_keys<K: Clone>(keys: &mut Vec<K>, time: impl Fn(&K) -> f32) {
+    keys.sort_by(|a, b| time(a).total_cmp(&time(b)));
+    keys.dedup_by(|later, earlier| {
+        let same = time(later) == time(earlier);
+        if same {
+            *earlier = later.clone();
+        }
+        same
+    });
+}
+
+impl From<StoredJoint> for JointMotion {
+    fn from(joint: StoredJoint) -> Self {
+        Self {
+            joint_name: joint.joint_name,
+            priority: joint.priority,
+            rot_keys: joint.rot_keys.into_vec(),
+            pos_keys: joint.pos_keys.into_vec(),
+        }
+    }
+}
+
+impl From<JointMotion> for StoredJoint {
+    fn from(joint: JointMotion) -> Self {
+        Self {
+            joint_name: joint.joint_name,
+            priority: joint.priority,
+            rot_keys: joint.rot_keys.into(),
+            pos_keys: joint.pos_keys.into(),
+        }
+    }
+}
+
+impl From<StoredAnimation> for Animation {
+    fn from(animation: StoredAnimation) -> Self {
+        animation.with_joints()
+    }
+}
+
+impl From<Animation> for StoredAnimation {
+    fn from(animation: Animation) -> Self {
+        animation.with_joints()
+    }
 }
 
 #[inline]
@@ -108,7 +352,7 @@ fn cstring(r: &mut ByteReader) -> Result<String, AssetError> {
 }
 
 pub fn parse_animation(data: &[u8]) -> Result<Animation, AssetError> {
-    parse(data, false).map(|(animation, _)| animation)
+    parse(data, false).map(|(animation, _)| animation.into())
 }
 
 /// One joint constraint of a keyframe animation
@@ -132,7 +376,7 @@ pub struct Constraint {
 
 /// The animation with its constraints. A file that ends before them or holds
 /// a malformed one still plays its keyframes, without constraints.
-pub fn parse_animation_with_constraints(data: &[u8]) -> Result<(Animation, Vec<Constraint>), AssetError> {
+pub fn parse_animation_with_constraints(data: &[u8]) -> Result<(StoredAnimation, Vec<Constraint>), AssetError> {
     let (animation, Layout { length, .. }) = parse(data, false)?;
     let constraints = data
         .get(length..)
@@ -186,7 +430,7 @@ fn read_constraints(tail: &[u8], num_joints: usize) -> Option<Vec<Constraint>> {
 /// Validate the entire native file before paying for its upload. Playback
 /// tolerates old files without constraints; imports retain and validate them.
 pub fn parse_animation_upload(data: &[u8]) -> Result<Animation, AssetError> {
-    parse_upload(data).map(|(animation, _)| animation)
+    parse_upload(data).map(|(animation, _)| animation.into())
 }
 
 /// The animation of a native file and the bytes to upload. The upload path
@@ -196,7 +440,7 @@ pub fn prepare_animation_upload(data: &[u8]) -> Result<(Animation, Vec<u8>), Ass
     let (animation, Layout { length, .. }) = parse_upload(data)?;
     let mut bytes = data[..length].to_vec();
     bytes[4..8].copy_from_slice(&animation.base_priority.to_le_bytes());
-    Ok((animation, bytes))
+    Ok((animation.into(), bytes))
 }
 
 /// A joint's priority once the animation's base priority moves from `from` to
@@ -299,7 +543,7 @@ struct Layout {
     joint_priorities: Vec<usize>,
 }
 
-fn parse_upload(data: &[u8]) -> Result<(Animation, Layout), AssetError> {
+fn parse_upload(data: &[u8]) -> Result<(StoredAnimation, Layout), AssetError> {
     if data.len() > 64 * 1024 * 1024 {
         return Err(AssetError::TooLarge("animation file"));
     }
@@ -307,7 +551,7 @@ fn parse_upload(data: &[u8]) -> Result<(Animation, Layout), AssetError> {
 }
 
 /// The animation and where its parts sit in `data`.
-fn parse(data: &[u8], upload: bool) -> Result<(Animation, Layout), AssetError> {
+fn parse(data: &[u8], upload: bool) -> Result<(StoredAnimation, Layout), AssetError> {
     let mut r = ByteReader::new(data);
     let version = r.u16("version")?;
     let sub_version = r.u16("sub_version")?;
@@ -359,72 +603,14 @@ fn parse(data: &[u8], upload: bool) -> Result<(Animation, Layout), AssetError> {
         if nrot < 0 || nrot as usize > MAX_KEYS {
             return Err(AssetError::invalid("bad rot key count"));
         }
-        let mut rot_keys = Vec::with_capacity(nrot as usize);
-        for _ in 0..nrot {
-            let (time, rotation) = if old_version {
-                let t = r.f32("time")?;
-                let v = Vec3::new(r.f32("rx")?, r.f32("ry")?, r.f32("rz")?);
-                (t, ll_euler(v))
-            } else {
-                let t = u16_to_f32(r.u16("time")?, 0.0, duration);
-                let x = u16_to_f32(r.u16("rx")?, -1.0, 1.0);
-                let y = u16_to_f32(r.u16("ry")?, -1.0, 1.0);
-                let z = u16_to_f32(r.u16("rz")?, -1.0, 1.0);
-                (t, unpack_quat(Vec3::new(x, y, z)))
-            };
-            if upload && (!time.is_finite() || time < 0.0 || time > duration || !rotation.is_finite()) {
-                return Err(AssetError::invalid("animation rotation key"));
-            }
-            if time.is_finite() && rotation.is_finite() {
-                rot_keys.push(RotKey { time, rotation });
-            }
-        }
+        let rot_keys = Keys::read(&mut r, nrot as usize, old_version, duration, upload)?;
         let npos = r.i32("num_pos_keys")?;
         if npos < 0 || npos as usize > MAX_KEYS {
             return Err(AssetError::invalid("bad pos key count"));
         }
-        let mut pos_keys = Vec::with_capacity(npos as usize);
-        for _ in 0..npos {
-            let (time, position) = if old_version {
-                let t = r.f32("time")?;
-                (t, Vec3::new(r.f32("px")?, r.f32("py")?, r.f32("pz")?))
-            } else {
-                let t = u16_to_f32(r.u16("time")?, 0.0, duration);
-                let m = LL_MAX_PELVIS_OFFSET;
-                let x = u16_to_f32(r.u16("px")?, -m, m);
-                let y = u16_to_f32(r.u16("py")?, -m, m);
-                let z = u16_to_f32(r.u16("pz")?, -m, m);
-                (t, Vec3::new(x, y, z))
-            };
-            if upload && (!time.is_finite() || time < 0.0 || time > duration || !position.is_finite()) {
-                return Err(AssetError::invalid("animation position key"));
-            }
-            if time.is_finite() && position.is_finite() {
-                pos_keys.push(PosKey { time, position });
-            }
-        }
-        rot_keys.sort_by(|a, b| a.time.total_cmp(&b.time));
-        pos_keys.sort_by(|a, b| a.time.total_cmp(&b.time));
-        // LLKeyframeMotion::deserialize assigns mKeys[time]: the last
-        // serialized value wins when quantized timestamps coincide.
-        rot_keys.dedup_by(|later, earlier| {
-            if later.time == earlier.time {
-                *earlier = later.clone();
-                true
-            } else {
-                false
-            }
-        });
-        pos_keys.dedup_by(|later, earlier| {
-            if later.time == earlier.time {
-                *earlier = later.clone();
-                true
-            } else {
-                false
-            }
-        });
+        let pos_keys = Keys::read(&mut r, npos as usize, old_version, duration, upload)?;
         if joint_name != "mScreen" && joint_name != "mRoot" {
-            joints.push(JointMotion {
+            joints.push(StoredJoint {
                 joint_name,
                 priority,
                 rot_keys,
@@ -526,7 +712,23 @@ fn legacy_loop_end(duration: f32, loop_in: f32, loop_out: f32) -> Option<f32> {
 /// 120 frames per second.
 const LOOP_END_TOLERANCE: f32 = 0.001;
 
-impl Animation {
+impl<J> Animation<J> {
+    fn with_joints<T: From<J>>(self) -> Animation<T> {
+        Animation {
+            base_priority: self.base_priority,
+            duration: self.duration,
+            emote_name: self.emote_name,
+            loop_in: self.loop_in,
+            loop_out: self.loop_out,
+            looping: self.looping,
+            ends_after: self.ends_after,
+            ease_in: self.ease_in,
+            ease_out: self.ease_out,
+            hand_pose: self.hand_pose,
+            joints: self.joints.into_iter().map(T::from).collect(),
+        }
+    }
+
     /// Local animation time for an animation started `elapsed` seconds ago.
     /// Port of LLKeyframeMotion::onUpdate; keep the introduction and the
     /// first passage through loop_out. Only key sampling narrows to f32.
@@ -576,6 +778,14 @@ pub fn cubic_step(u: f64) -> f32 {
     (u * u * (3.0 - 2.0 * u)) as f32
 }
 
+/// Recent left keys for sampling one joint over consecutive frames.
+/// Safe to reuse after seeking or switching tracks. No key values are cached.
+#[derive(Clone, Copy, Default)]
+pub struct JointCursor {
+    rotation: u16,
+    position: u16,
+}
+
 impl JointMotion {
     pub fn rotation_at(&self, t: f32) -> Option<Quat> {
         self.rotation_at_loop(t, None)
@@ -586,72 +796,242 @@ impl JointMotion {
     }
 
     pub fn rotation_at_loop(&self, t: f32, range: Option<(f32, f32)>) -> Option<Quat> {
-        sample_curve(&self.rot_keys, t, range, &|k| (k.time, k.rotation), &|a, b, u| a.slerp(b, u))
+        sample_curve(self.rot_keys.as_slice(), t, range, None)
+    }
+
+    /// Sample as in `rotation_at_loop`, using the previous interval when possible.
+    #[inline]
+    pub fn rotation_at_loop_with_cursor(&self, t: f32, range: Option<(f32, f32)>, cursor: &mut JointCursor) -> Option<Quat> {
+        let cursor = (self.rot_keys.len() >= 3).then_some(&mut cursor.rotation);
+        sample_curve(self.rot_keys.as_slice(), t, range, cursor)
     }
 
     pub fn position_at_loop(&self, t: f32, range: Option<(f32, f32)>) -> Option<Vec3> {
-        sample_curve(&self.pos_keys, t, range, &|k| (k.time, k.position), &|a, b, u| a.lerp(b, u))
+        sample_curve(self.pos_keys.as_slice(), t, range, None)
+    }
+
+    /// Sample as in `position_at_loop`, using the previous interval when possible.
+    #[inline]
+    pub fn position_at_loop_with_cursor(&self, t: f32, range: Option<(f32, f32)>, cursor: &mut JointCursor) -> Option<Vec3> {
+        let cursor = (self.pos_keys.len() >= 3).then_some(&mut cursor.position);
+        sample_curve(self.pos_keys.as_slice(), t, range, cursor)
     }
 }
 
-fn sample_curve<K, T: Copy>(
-    keys: &[K],
+impl StoredJoint {
+    pub fn rotation_at(&self, t: f32) -> Option<Quat> {
+        self.rotation_at_loop(t, None)
+    }
+
+    pub fn position_at(&self, t: f32) -> Option<Vec3> {
+        self.position_at_loop(t, None)
+    }
+
+    pub fn rotation_at_loop(&self, t: f32, range: Option<(f32, f32)>) -> Option<Quat> {
+        self.rot_keys.sample(t, range, None)
+    }
+
+    /// Sample as in `rotation_at_loop`, using the previous interval when possible.
+    #[inline]
+    pub fn rotation_at_loop_with_cursor(&self, t: f32, range: Option<(f32, f32)>, cursor: &mut JointCursor) -> Option<Quat> {
+        let cursor = (self.rot_keys.len() >= 3).then_some(&mut cursor.rotation);
+        self.rot_keys.sample(t, range, cursor)
+    }
+
+    pub fn position_at_loop(&self, t: f32, range: Option<(f32, f32)>) -> Option<Vec3> {
+        self.pos_keys.sample(t, range, None)
+    }
+
+    /// Sample as in `position_at_loop`, using the previous interval when possible.
+    #[inline]
+    pub fn position_at_loop_with_cursor(&self, t: f32, range: Option<(f32, f32)>, cursor: &mut JointCursor) -> Option<Vec3> {
+        let cursor = (self.pos_keys.len() >= 3).then_some(&mut cursor.position);
+        self.pos_keys.sample(t, range, cursor)
+    }
+}
+
+/// What `sample_curve` reads. The time and the value of a key are asked for
+/// apart: a search needs only times, and a packed rotation costs a square root.
+trait Track {
+    type Key: Key;
+    fn len(&self) -> usize;
+    fn time(&self, i: usize) -> f32;
+    fn value(&self, i: usize) -> <Self::Key as Key>::Value;
+    /// The first key past `t`.
+    fn after(&self, t: f32) -> usize;
+}
+
+impl<K: Key> Track for [K] {
+    type Key = K;
+    fn len(&self) -> usize {
+        self.len()
+    }
+    fn time(&self, i: usize) -> f32 {
+        self[i].time()
+    }
+    fn value(&self, i: usize) -> K::Value {
+        self[i].value()
+    }
+    fn after(&self, t: f32) -> usize {
+        self.partition_point(|k| k.time() <= t)
+    }
+}
+
+struct PackedTrack<'a, K> {
+    duration: f32,
+    keys: &'a [[u16; 4]],
+    key: PhantomData<K>,
+}
+
+impl<K: Key> Track for PackedTrack<'_, K> {
+    type Key = K;
+    fn len(&self) -> usize {
+        self.keys.len()
+    }
+    fn time(&self, i: usize) -> f32 {
+        unpack_time(self.keys[i], self.duration)
+    }
+    fn value(&self, i: usize) -> K::Value {
+        K::unpack(self.keys[i], self.duration).value()
+    }
+    fn after(&self, t: f32) -> usize {
+        self.keys.partition_point(|raw| unpack_time(*raw, self.duration) <= t)
+    }
+}
+
+fn sample_curve<T: Track + ?Sized>(
+    keys: &T,
     t: f32,
     range: Option<(f32, f32)>,
-    key: &impl Fn(&K) -> (f32, T),
-    interpolate: &impl Fn(T, T, f32) -> T,
-) -> Option<T> {
-    let point = |k: &K| {
-        let (time, value) = key(k);
-        (f64::from(time), value)
-    };
-    let first = point(keys.first()?);
-    let last = point(keys.last()?);
+    cursor: Option<&mut u16>,
+) -> Option<<T::Key as Key>::Value> {
+    let count = keys.len();
+    let end_key = count.checked_sub(1)?;
+    let time = |i: usize| f64::from(keys.time(i));
+    let (first, last) = (time(0), time(end_key));
     let sample_time = f64::from(t);
-    let between = |left: (f64, T), right: (f64, T)| {
+    let between = |left: (f64, <T::Key as Key>::Value), right: (f64, <T::Key as Key>::Value)| {
         let span = right.0 - left.0;
         let u = if span > 0.0 {
             ((sample_time - left.0) / span).clamp(0.0, 1.0) as f32
         } else {
             1.0
         };
-        interpolate(left.1, right.1, u)
+        T::Key::between(left.1, right.1, u)
     };
     if let Some((a, b)) = range.filter(|&(a, b)| b > a && t >= a && t <= b) {
         let (start, end) = (f64::from(a), f64::from(b));
         // Never replace explicit keys at either boundary. When intro/exit
         // keys exist, sample their boundary value with the ordinary sampler.
-        if sample_time < first.0 && first.0 <= end {
-            let left = if last.0 <= end {
-                (last.0 - (end - start), last.1)
+        if sample_time < first && first <= end {
+            let left = if last <= end {
+                (last - (end - start), keys.value(end_key))
             } else {
-                (start, sample_curve(keys, b, None, key, interpolate)?)
+                (start, sample_curve(keys, b, None, None)?)
             };
-            return Some(between(left, first));
+            return Some(between(left, (first, keys.value(0))));
         }
-        if sample_time > last.0 && last.0 >= start {
-            let right = if first.0 >= start {
-                (first.0 + (end - start), first.1)
+        if sample_time > last && last >= start {
+            let right = if first >= start {
+                (first + (end - start), keys.value(0))
             } else {
-                (end, sample_curve(keys, a, None, key, interpolate)?)
+                (end, sample_curve(keys, a, None, None)?)
             };
-            return Some(between(last, right));
+            return Some(between((last, keys.value(end_key)), right));
         }
     }
-    if sample_time <= first.0 {
-        return Some(first.1);
+    if sample_time <= first {
+        return Some(keys.value(0));
     }
-    let right = keys.partition_point(|k| key(k).0 <= t);
-    if right == keys.len() {
-        Some(last.1)
+    let right = if let Some(cursor) = cursor {
+        // Walk forward from a validated lower bound, including exact keys.
+        // Fall back to the same binary search on seeks, wraps or large jumps.
+        const MAX_STEPS: usize = 8;
+        let left = usize::from(*cursor);
+        let right = if left < count && keys.time(left) <= t {
+            let mut next = left + 1;
+            while next < count && next <= left + MAX_STEPS && keys.time(next) <= t {
+                next += 1;
+            }
+            if next <= left + MAX_STEPS || next == count {
+                next
+            } else {
+                keys.after(t)
+            }
+        } else {
+            keys.after(t)
+        };
+        // Asset parsing caps track lengths at 16,384 keys.
+        *cursor = u16::try_from(right - 1).unwrap_or_default();
+        right
     } else {
-        Some(between(point(&keys[right - 1]), point(&keys[right])))
+        keys.after(t)
+    };
+    if right == count {
+        Some(keys.value(end_key))
+    } else {
+        Some(between((time(right - 1), keys.value(right - 1)), (time(right), keys.value(right))))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joint_cursor_matches_on_seeks_track_changes_and_loop_seams() {
+        let dense: Vec<_> = (0..=64).map(|i| i as f32 / 64.0).collect();
+        let tracks = [
+            &[][..],
+            &[0.3],
+            &[0.1, 0.9],
+            &[0.1, 0.4, 0.65, 0.9],
+            &[0.1, 0.4, 0.65, 0.9],
+            &[0.1, 0.18, 0.25, 0.9],
+            &[0.0, 0.5, 0.8],
+            &[0.2, 0.5, 1.0],
+            &dense,
+            &dense,
+        ];
+        let mut cursor = JointCursor::default();
+        for range in [None, Some((0.0, 1.0)), Some((0.15, 0.85))] {
+            for t in [-0.1, 0.0, 0.1, 0.15, 0.2, 0.4, 0.41, 0.5, 0.65, 0.85, 0.9, 1.0, 1.1, 0.35] {
+                for (j, times) in tracks.iter().enumerate() {
+                    let track = JointMotion {
+                        joint_name: String::new(),
+                        priority: 1,
+                        rot_keys: times
+                            .iter()
+                            .map(|&time| RotKey {
+                                time,
+                                rotation: Quat::from_rotation_x(j as f32 * 0.2 + time),
+                            })
+                            .collect(),
+                        pos_keys: times
+                            .iter()
+                            .rev()
+                            .map(|&time| PosKey {
+                                time: 1.0 - time,
+                                position: Vec3::new(time, j as f32, -time),
+                            })
+                            .collect(),
+                    };
+                    let bits = |rotation: Quat| rotation.to_array().map(f32::to_bits);
+                    assert_eq!(
+                        track.rotation_at_loop_with_cursor(t, range, &mut cursor).map(bits),
+                        track.rotation_at_loop(t, range).map(bits),
+                        "rotation {j} at {t} in {range:?}"
+                    );
+                    let bits = |position: Vec3| position.to_array().map(f32::to_bits);
+                    assert_eq!(
+                        track.position_at_loop_with_cursor(t, range, &mut cursor).map(bits),
+                        track.position_at_loop(t, range).map(bits),
+                        "position {j} at {t} in {range:?}"
+                    );
+                }
+            }
+        }
+    }
 
     fn build() -> Vec<u8> {
         build_keys(&[(0, 32767), (65535, 40000)], &[])
@@ -1059,5 +1439,209 @@ mod tests {
         let zero = parse_animation(&data).expect("zero loop out");
         assert_eq!(zero.loop_out, 0.0);
         assert_eq!(zero.local_time(10.0), 0.0);
+    }
+
+    /// `build_keys` with the keys of a version 0.1 file: 32-bit floats.
+    fn build_old_keys(rot: &[[f32; 4]], pos: &[[f32; 4]]) -> Vec<u8> {
+        let head = build_keys(&[], &[]);
+        // the two key counts and the constraint count end that file
+        let mut v = head[..head.len() - 12].to_vec();
+        v[..4].copy_from_slice(&[0, 0, 1, 0]);
+        for keys in [rot, pos] {
+            v.extend_from_slice(&(keys.len() as i32).to_le_bytes());
+            for number in keys.iter().flatten() {
+                v.extend_from_slice(&number.to_le_bytes());
+            }
+        }
+        v.extend_from_slice(&0i32.to_le_bytes());
+        v
+    }
+
+    fn rotation_bits(rotation: Quat) -> [u32; 4] {
+        rotation.to_array().map(f32::to_bits)
+    }
+
+    fn position_bits(position: Vec3) -> [u32; 3] {
+        position.to_array().map(f32::to_bits)
+    }
+
+    /// Every sample of the stored joint is, to the bit, that of its keys
+    /// unpacked: the whole track, before and past it, and both ways of looping.
+    fn assert_stored_samples_match(stored: &StoredJoint) {
+        let full = JointMotion::from(stored.clone());
+        let mut times: Vec<f32> = (-40..=440).map(|i| i as f32 * 0.005).collect();
+        for time in full.rot_keys.iter().map(|k| k.time).chain(full.pos_keys.iter().map(|k| k.time)) {
+            times.extend([time.next_down(), time, time.next_up()]);
+        }
+        // back and forth, so a cursor also has to seek
+        let seeks: Vec<f32> = times.iter().rev().step_by(7).copied().collect();
+        times.extend(seeks);
+        let (mut stored_cursor, mut full_cursor) = (JointCursor::default(), JointCursor::default());
+        for range in [None, Some((0.0, 2.0)), Some((0.3, 1.7)), Some((0.9, 1.1))] {
+            for &t in &times {
+                let rotation = full.rotation_at_loop(t, range).map(rotation_bits);
+                assert_eq!(stored.rotation_at_loop(t, range).map(rotation_bits), rotation, "{t} in {range:?}");
+                for sample in [
+                    stored.rotation_at_loop_with_cursor(t, range, &mut stored_cursor),
+                    full.rotation_at_loop_with_cursor(t, range, &mut full_cursor),
+                ] {
+                    assert_eq!(sample.map(rotation_bits), rotation, "cursor, {t} in {range:?}");
+                }
+                let position = full.position_at_loop(t, range).map(position_bits);
+                assert_eq!(stored.position_at_loop(t, range).map(position_bits), position, "{t} in {range:?}");
+                for sample in [
+                    stored.position_at_loop_with_cursor(t, range, &mut stored_cursor),
+                    full.position_at_loop_with_cursor(t, range, &mut full_cursor),
+                ] {
+                    assert_eq!(sample.map(position_bits), position, "cursor, {t} in {range:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stored_keys_sample_to_the_bit_as_the_unpacked_ones() {
+        let dense: Vec<(u16, u16)> = (0..=300u16).map(|i| (i * 218, i.wrapping_mul(7919))).collect();
+        let tracks: [&[(u16, u16)]; 6] = [
+            &[],
+            &[(30000, 65535)],
+            &[(0, 0), (65535, 65535)],
+            // out of order, two at one time, and ends inside the loop
+            &[(50000, 40000), (9000, 0), (50000, 45000), (20000, 60000)],
+            &[(0, 32767), (32767, 32768), (65535, 32767)],
+            &dense,
+        ];
+        for (i, rot) in tracks.iter().enumerate() {
+            let pos = tracks[tracks.len() - 1 - i];
+            let (stored, _) = parse_animation_with_constraints(&build_keys(rot, pos)).expect("animation");
+            assert_stored_samples_match(&stored.joints[0]);
+        }
+    }
+
+    #[test]
+    fn stored_keys_keep_an_overlong_quaternion_and_a_file_without_length() {
+        // x and y at 1 as well: more than a unit quaternion has room for
+        let mut data = build_keys(&[(0, 65535), (30000, 0), (65535, 65535)], &[]);
+        let keys = data.len() - 8 - 3 * 8;
+        data[keys + 2..keys + 6].copy_from_slice(&[0xff; 4]);
+        let (stored, _) = parse_animation_with_constraints(&data).expect("animation");
+        let first = stored.joints[0].rotation_at(0.0).expect("first key");
+        assert!((first.length() - 1.0).abs() < 1e-6 && first.w == 0.0, "{first}");
+        assert_stored_samples_match(&stored.joints[0]);
+
+        // every key of an animation 0 s long is at one time: the last counts
+        let mut data = build_keys(&[(0, 0), (30000, 50000), (65535, 40000)], &[(0, 0), (65535, 65535)]);
+        data[8..12].copy_from_slice(&0.0f32.to_le_bytes());
+        data[13..21].fill(0);
+        let (stored, _) = parse_animation_with_constraints(&data).expect("animation");
+        let joint = &stored.joints[0];
+        assert_eq!((joint.rot_keys.len(), joint.pos_keys.len()), (1, 1));
+        assert_eq!(joint.position_at(0.0).expect("position").x, LL_MAX_PELVIS_OFFSET);
+        assert_stored_samples_match(joint);
+    }
+
+    #[test]
+    fn stored_keys_take_the_size_of_the_file() {
+        let (stored, _) = parse_animation_with_constraints(&build_keys(&[(0, 1), (9, 2), (65535, 3)], &[(5, 6)])).expect("animation");
+        let joint = &stored.joints[0];
+        let (Keys::Packed { keys: rot, .. }, Keys::Packed { keys: pos, .. }) = (&joint.rot_keys, &joint.pos_keys) else {
+            panic!("a version 1.0 file keeps its 16-bit keys");
+        };
+        assert_eq!((size_of_val(&rot[..]), size_of_val(&pos[..])), (3 * 8, 8));
+    }
+
+    #[test]
+    fn stored_keys_of_an_old_file_keep_their_floats() {
+        let data = build_old_keys(
+            &[
+                [1.5, 0.1, 0.2, 0.3],
+                [0.25, -0.4, 0.0, 1.0],
+                [f32::NAN, 0.0, 0.0, 0.0],
+                [1.5, 0.3, 0.2, 0.1],
+            ],
+            &[[0.123_456_7, 7.5, -9.25, 0.001]],
+        );
+        let (stored, _) = parse_animation_with_constraints(&data).expect("version 0.1");
+        let joint = &stored.joints[0];
+        assert!(matches!((&joint.rot_keys, &joint.pos_keys), (Keys::Full(_), Keys::Full(_))));
+        let rot: Vec<_> = joint.rot_keys.iter().collect();
+        assert_eq!(
+            rot.iter().map(|k| k.time).collect::<Vec<_>>(),
+            [0.25, 1.5],
+            "sorted, the NaN left out"
+        );
+        assert_eq!(rot[1].rotation, ll_euler(Vec3::new(0.3, 0.2, 0.1)), "the last at one time counts");
+        assert_eq!(
+            joint.position_at(0.0),
+            Some(Vec3::new(7.5, -9.25, 0.001)),
+            "past the 5 m a 16-bit key reaches"
+        );
+        assert_stored_samples_match(joint);
+    }
+
+    /// The bits are those the parser gave when it still unpacked every key at
+    /// load. They are written out, not worked out here, so a wrong field, range
+    /// or rounding in the shared steps shows. The numbers are ones that round
+    /// the same however a processor adds up and divides when it normalizes.
+    #[test]
+    fn stored_keys_unpack_to_the_known_bits() {
+        let mut new = build_keys(&[(0, 0); 2], &[(0, 0); 2]);
+        let end = new.len() - 4;
+        let raw = |keys: [[u16; 4]; 2]| keys.as_flattened().iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>();
+        new[end - 36..end - 20].copy_from_slice(&raw([[13107, 45000, 20000, 38000], [40000, 32767, 50000, 10000]]));
+        new[end - 16..end].copy_from_slice(&raw([[13107, 45000, 20000, 38000], [40000, 32767, 0, 65535]]));
+        let old = build_old_keys(&[[1.5, 0.7, 1.45, 0.35]], &[[0.5, 7.5, -9.25, 0.001]]);
+        type Bits<const N: usize> = Vec<(u32, [u32; N])>;
+        let files: [(&str, Vec<u8>, Bits<4>, Bits<3>); 2] = [
+            (
+                "version 1.0",
+                new,
+                vec![
+                    (0x3ecc_cccd, [0x3ebf_22c0, 0xbec7_7ec8, 0x3e23_84a0, 0x3f53_9e23]),
+                    (0x3f9c_409c, [0, 0x3f06_a186, 0xbf31_dfb2, 0x3efb_2b28]),
+                ],
+                vec![
+                    (0x3ecc_cccd, [0x3fee_eb70, 0xbff9_5e7a, 0x3f4c_65c8]),
+                    (0x3f9c_409c, [0, 0xc0a0_0000, 0x40a0_0000]),
+                ],
+            ),
+            (
+                "version 0.1",
+                old,
+                vec![(0x3fc0_0000, [0x3e13_be7a, 0x3f28_7977, 0xbdcf_dd08, 0x3f3b_6272])],
+                vec![(0x3f00_0000, [0x40f0_0000, 0xc114_0000, 0x3a83_126f])],
+            ),
+        ];
+        for (version, data, rot, pos) in files {
+            let loaded = &parse_animation(&data).expect(version).joints[0];
+            let keys: Vec<_> = loaded
+                .rot_keys
+                .iter()
+                .map(|k| (k.time.to_bits(), rotation_bits(k.rotation)))
+                .collect();
+            assert_eq!(keys, rot, "rotation, {version}");
+            let keys: Vec<_> = loaded
+                .pos_keys
+                .iter()
+                .map(|k| (k.time.to_bits(), position_bits(k.position)))
+                .collect();
+            assert_eq!(keys, pos, "position, {version}");
+
+            // before the first key and after the last, a sample is that key
+            let (stored, _) = parse_animation_with_constraints(&data).expect(version);
+            let joint = &stored.joints[0];
+            for (t, i) in [(0.0, 0), (2.0, rot.len() - 1)] {
+                assert_eq!(
+                    joint.rotation_at(t).map(rotation_bits),
+                    Some(rot[i].1),
+                    "rotation at {t}, {version}"
+                );
+                assert_eq!(
+                    joint.position_at(t).map(position_bits),
+                    Some(pos[i].1),
+                    "position at {t}, {version}"
+                );
+            }
+        }
     }
 }

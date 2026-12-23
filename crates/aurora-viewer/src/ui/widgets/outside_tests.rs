@@ -80,7 +80,14 @@ fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
     let p = crate::theme::Theme::default().palette();
     let name = "test tear-off gesture";
     let id = egui::Id::unique(name);
-    for (from_title, group) in [(false, None), (true, None), (true, Some(CascadeGroup::Texture))] {
+    // the last: tear-off left off in Preferences, the window slides off the
+    // screen as a Firestorm floater does and stays inside
+    for (from_title, group, tear_off) in [
+        (false, None, true),
+        (true, None, true),
+        (true, Some(CascadeGroup::Texture), true),
+        (true, None, false),
+    ] {
         let mut frames = elide_tests::Frames::new();
         let mut open = true;
         let mut body_point = egui::Pos2::ZERO;
@@ -91,6 +98,10 @@ fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
         {
             let mut draw = |ui: &mut egui::Ui| {
                 crate::ui::layout::frame(ui.ctx(), &p, false);
+                crate::ui::layout::set_window_tear_off(ui.ctx(), tear_off);
+                if !tear_off {
+                    crate::ui::layout::set_window_edges(ui.ctx(), crate::ui::layout::Edges::OPEN);
+                }
                 floater().show(ui.ctx(), &p, &mut open, |ui| {
                     body_point = ui.cursor().min + egui::vec2(35.0, 25.0);
                 });
@@ -105,6 +116,10 @@ fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
         let press = if from_title { title.center() } else { body_point };
         let mut draw = |ui: &mut egui::Ui| {
             crate::ui::layout::frame(ui.ctx(), &p, false);
+            crate::ui::layout::set_window_tear_off(ui.ctx(), tear_off);
+            if !tear_off {
+                crate::ui::layout::set_window_edges(ui.ctx(), crate::ui::layout::Edges::OPEN);
+            }
             floater().show(ui.ctx(), &p, &mut open, |_| {});
         };
         frames.run(
@@ -129,8 +144,14 @@ fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
         }
         let outside = egui::pos2(frames.screen_size.x + 10.0, press.y);
         frames.run(vec![egui::Event::PointerMoved(outside)], &mut draw);
-        assert_eq!(crate::outside::wanted(&frames.ctx, id), from_title);
-        if !from_title {
+        assert_eq!(crate::outside::wanted(&frames.ctx, id), from_title && tear_off);
+        if !tear_off {
+            // still held by its title, past the right edge but its grip
+            let rect = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater kept inside");
+            assert!(rect.right() > frames.screen_size.x, "{rect:?}");
+            assert!(rect.left() < frames.screen_size.x, "{rect:?}");
+        }
+        if !(from_title && tear_off) {
             continue;
         }
 
@@ -681,6 +702,76 @@ fn close_all_windows_closes_a_window_outside_too() {
     assert!(!inside);
 }
 
+/// The cross of a window outside closes it, and it opens inside the
+/// viewer's window the next time (issue #6985: the wish is kept until
+/// then).
+#[test]
+fn the_cross_of_a_window_outside_forgets_it_was_outside() {
+    let mut frames = elide_tests::Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let window = egui::Id::unique("test outside crossed");
+    crate::outside::want(&frames.ctx, window, true);
+    crate::outside::set_native(&frames.ctx, window, true);
+    let frame = |frames: &mut elide_tests::Frames, open: &mut bool| {
+        frames.run(Vec::new(), |ui| {
+            Floater::new("test outside crossed", "Outside", egui::pos2(10.0, 10.0), Vec2::new(200.0, 100.0))
+                .silent()
+                .show(ui.ctx(), &p, open, |_| ());
+        });
+    };
+    let mut open = true;
+    frame(&mut frames, &mut open);
+    assert!(open);
+    close_window(&frames.ctx, window);
+    frame(&mut frames, &mut open);
+    assert!(!open);
+    assert!(!crate::outside::wanted(&frames.ctx, window));
+}
+
+/// A window outside whose code stops drawing it (a logout, a panel closed
+/// by its code) keeps the wish: drawn again, it goes outside again.
+#[test]
+fn a_window_outside_its_code_closed_keeps_the_wish() {
+    let mut frames = elide_tests::Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let window = egui::Id::unique("test outside code closed");
+    crate::outside::want(&frames.ctx, window, true);
+    crate::outside::set_native(&frames.ctx, window, true);
+    let mut frame = |open: &mut bool| {
+        frames.run(Vec::new(), |ui| {
+            Floater::new(
+                "test outside code closed",
+                "Outside",
+                egui::pos2(10.0, 10.0),
+                Vec2::new(200.0, 100.0),
+            )
+            .silent()
+            .show(ui.ctx(), &p, open, |_| ());
+        });
+    };
+    let mut open = true;
+    frame(&mut open);
+    open = false;
+    frame(&mut open);
+    frame(&mut open);
+    assert!(crate::outside::wanted(&frames.ctx, window));
+    // and one never opened in this session, its wish read from the layout
+    let never = egui::Id::unique("test outside never opened");
+    crate::outside::want(&frames.ctx, never, true);
+    let mut closed = false;
+    frames.run(Vec::new(), |ui| {
+        Floater::new(
+            "test outside never opened",
+            "Outside",
+            egui::pos2(10.0, 10.0),
+            Vec2::new(200.0, 100.0),
+        )
+        .silent()
+        .show(ui.ctx(), &p, &mut closed, |_| ());
+    });
+    assert!(crate::outside::wanted(&frames.ctx, never));
+}
+
 /// Ctrl+W pressed in the window outside itself closes it, at the next
 /// frame of the interface; the key is taken from its fields.
 #[test]
@@ -763,6 +854,34 @@ fn the_button_of_a_window_outside_brings_it_in_front_before_it_closes_it() {
     let mut people = true;
     toggle_floater(&ctx, "people", &mut people);
     assert!(!people);
+}
+
+/// Its toolbar button, menu entry or shortcut closes a window outside as its
+/// cross does: it opens inside the next time. A press that only brings it in
+/// front, or expands it, leaves it outside.
+#[test]
+fn a_window_outside_closed_by_its_button_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("inventory");
+    crate::outside::want(&ctx, id, true);
+    crate::outside::set_native(&ctx, id, true);
+    let mut open = true;
+    // behind: in front
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(open && crate::outside::wanted(&ctx, id));
+    // minimized, with the focus: expanded
+    crate::outside::set_front(&ctx, Some(id));
+    minimize_floater(&ctx, "inventory");
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(open && crate::outside::wanted(&ctx, id));
+    // (as its next frame does)
+    unminimize_floater(&ctx, "inventory");
+    // closed
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(!open && !crate::outside::wanted(&ctx, id));
+    crate::outside::set_native(&ctx, id, false);
+    toggle_floater(&ctx, "inventory", &mut open);
+    assert!(open && !crate::outside::wanted(&ctx, id));
 }
 
 /// A document's name is drawn in its window outside, whose title is the
@@ -922,6 +1041,224 @@ fn a_window_asked_to_the_front_from_outside_goes_up_when_drawn() {
     assert!(floater_above(&ctx, "test front a", "test front b"));
 }
 
+fn one_frame_tap(pos: egui::Pos2) -> Vec<egui::Event> {
+    let mut events = vec![egui::Event::PointerMoved(pos)];
+    events.extend([true, false].map(|pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }));
+    events
+}
+
+/// A fast tap on a button in the front window raises both its source and
+/// destination in one egui pass. The destination must win without waiting
+/// for the next displayed frame, and a later click must still raise its source.
+#[test]
+fn one_frame_button_tap_raises_the_requested_floater() {
+    let mut frames = elide_tests::Frames::new();
+    let ctx = frames.ctx.clone();
+    let p = crate::theme::Theme::default().palette();
+    let source = "activation source";
+    let destination = "activation destination";
+    let mut source_open = true;
+    let mut destination_open = true;
+    let mut draw = |frames: &mut elide_tests::Frames, events, raise_source: bool| {
+        let mut passes = 0;
+        let mut clicked = false;
+        let mut button_pos = egui::Pos2::ZERO;
+        frames.run(events, |ui| {
+            passes += 1;
+            if raise_source && ui.ctx().current_pass_index() == 0 {
+                bring_floater_front(ui.ctx(), source);
+            }
+            let pressed = Floater::new(source, "People", egui::pos2(240.0, 60.0), Vec2::new(300.0, 200.0))
+                .silent()
+                .show(ui.ctx(), &p, &mut source_open, |ui| {
+                    let response = ui.button("Open profile");
+                    button_pos = response.rect.center();
+                    response.clicked()
+                });
+            if pressed == Some(true) {
+                clicked = true;
+                show_floater(ui.ctx(), destination, &mut destination_open);
+            }
+            Floater::new(destination, "Profile", egui::pos2(20.0, 20.0), Vec2::new(300.0, 200.0))
+                .silent()
+                .show(ui.ctx(), &p, &mut destination_open, |ui| {
+                    ui.label("body");
+                });
+        });
+        (button_pos, passes, clicked)
+    };
+    draw(&mut frames, Vec::new(), false);
+    draw(&mut frames, Vec::new(), true);
+    let (button, passes, _) = draw(&mut frames, Vec::new(), false);
+    assert_eq!(passes, 1);
+    assert!(floater_above(&ctx, source, destination));
+    draw(&mut frames, vec![egui::Event::PointerMoved(button)], false);
+    let (_, passes, clicked) = draw(&mut frames, one_frame_tap(button), false);
+    assert!(clicked, "the button received a press and release in one frame");
+    assert_eq!(passes, 2, "the competing pointer raise needs one correction");
+    assert!(floater_above(&ctx, destination, source), "the requested profile wins");
+
+    let rect = ctx.memory(|m| m.area_rect(egui::Id::unique(source))).expect("source rect");
+    let exposed = egui::pos2(rect.right() - 40.0, rect.center().y);
+    assert_eq!(ctx.layer_id_at(exposed).map(|layer| layer.id), Some(egui::Id::unique(source)));
+    draw(&mut frames, vec![egui::Event::PointerMoved(exposed)], false);
+    let (_, passes, _) = draw(&mut frames, one_frame_tap(exposed), false);
+    assert_eq!(passes, 1, "a later click needs no correction");
+    assert!(floater_above(&ctx, source, destination));
+}
+
+/// The bottom bar is an ordinary area, but a newly opened window is already
+/// above it. A one-frame tap must not request a second layout.
+#[test]
+fn one_frame_toolbar_tap_opens_a_new_floater_in_one_pass() {
+    let mut frames = elide_tests::Frames::new();
+    let ctx = frames.ctx.clone();
+    let p = crate::theme::Theme::default().palette();
+    let toolbar = "activation toolbar";
+    let destination = "activation preferences";
+    let mut open = false;
+    let mut draw = |frames: &mut elide_tests::Frames, events| {
+        let mut passes = 0;
+        let mut clicked = false;
+        let mut button_pos = egui::Pos2::ZERO;
+        frames.run(events, |ui| {
+            passes += 1;
+            let button = egui::Area::new(egui::Id::unique(toolbar))
+                .order(egui::Order::Middle)
+                .fixed_pos(egui::pos2(20.0, 800.0))
+                .show(ui.ctx(), |ui| ui.button("Open Preferences"))
+                .inner;
+            button_pos = button.rect.center();
+            if button.clicked() && !clicked {
+                clicked = true;
+                toggle_floater(ui.ctx(), destination, &mut open);
+            }
+            window_named(destination).show(ui.ctx(), &p, &mut open, |ui| {
+                ui.label("body");
+            });
+        });
+        (button_pos, passes, clicked)
+    };
+    draw(&mut frames, Vec::new());
+    let (button, _, _) = draw(&mut frames, Vec::new());
+    draw(&mut frames, vec![egui::Event::PointerMoved(button)]);
+    assert_eq!(
+        ctx.layer_id_at(button),
+        Some(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(toolbar)))
+    );
+    let (_, passes, clicked) = draw(&mut frames, one_frame_tap(button));
+    assert!(clicked, "the toolbar button opened the floater");
+    assert!(floater_above(&ctx, destination, toolbar));
+    assert_eq!(passes, 1, "the newly opened floater is already above the toolbar");
+}
+
+/// Ordinary helper-driven opens and repeated raises must not double the
+/// interface work on frames with no competing input.
+#[test]
+fn uncontested_floater_helpers_do_not_discard_the_interface_pass() {
+    let mut frames = elide_tests::Frames::new();
+    let ctx = frames.ctx.clone();
+    let p = crate::theme::Theme::default().palette();
+    let name = "uncontested activation";
+    let mut open = true;
+    let mut draw = |frames: &mut elide_tests::Frames, request: bool| {
+        let mut passes = 0;
+        frames.run(Vec::new(), |ui| {
+            passes += 1;
+            if request && ui.ctx().current_pass_index() == 0 {
+                show_floater(ui.ctx(), name, &mut open);
+            }
+            window_named(name).show(ui.ctx(), &p, &mut open, |ui| {
+                ui.label("body");
+            });
+        });
+        passes
+    };
+    draw(&mut frames, false);
+    draw(&mut frames, false);
+    for _ in 0..5 {
+        assert_eq!(draw(&mut frames, true), 1);
+    }
+    // A toolbar or action handler may queue an open after the interface
+    // pass, when there is no competing raise in the next frame.
+    open = false;
+    toggle_floater(&ctx, name, &mut open);
+    let mut passes = 0;
+    frames.run(Vec::new(), |ui| {
+        passes += 1;
+        window_named(name).show(ui.ctx(), &p, &mut open, |ui| {
+            ui.label("body");
+        });
+    });
+    assert!(open);
+    assert_eq!(passes, 1);
+}
+
+/// A request that never opens its window must not raise it unexpectedly
+/// on a much later frame.
+#[test]
+fn an_unfulfilled_floater_open_request_expires() {
+    let mut frames = elide_tests::Frames::new();
+    let ctx = frames.ctx.clone();
+    let name = "unfulfilled open";
+    let window = egui::Id::unique(name);
+    assert!(toggle_floater_closing(&ctx, name, false));
+    for _ in 0..3 {
+        frames.run(Vec::new(), |_| {});
+    }
+    let mut passes = 0;
+    frames.run(Vec::new(), |ui| {
+        passes += 1;
+        apply_floater_front(ui.ctx(), egui::LayerId::new(egui::Order::Middle, window));
+    });
+    assert_eq!(passes, 1);
+    assert!(!ctx.memory(|m| m.layer_ids().any(|layer| layer.id == window)));
+    assert_eq!(ctx.data(|d| d.get_temp::<u64>(window.with(FRONT))), None);
+    assert!(ctx.data(|d| d.get_temp::<FrontActivation>(front_activation_id())).is_none());
+}
+
+/// A modal or other foreground layer remains above an explicitly raised
+/// ordinary floater. A newer activation replaces an older pending retry.
+#[test]
+fn floater_helpers_respect_newer_requests_and_foreground_order() {
+    let mut frames = elide_tests::Frames::new();
+    let ctx = frames.ctx.clone();
+    let p = crate::theme::Theme::default().palette();
+    let names = ["activation a", "activation b", "activation foreground"];
+    let mut open = [true, true, true];
+    let mut draw = |frames: &mut elide_tests::Frames, requests: &[usize]| {
+        frames.run(Vec::new(), |ui| {
+            if ui.ctx().current_pass_index() == 0 {
+                for &n in requests {
+                    expand_floater(ui.ctx(), names[n]);
+                }
+            }
+            for (n, name) in names.into_iter().enumerate() {
+                let mut floater = window_named(name);
+                if n == 2 {
+                    floater.order = egui::Order::Foreground;
+                }
+                floater.show(ui.ctx(), &p, &mut open[n], |ui| {
+                    ui.label("body");
+                });
+            }
+        });
+    };
+    draw(&mut frames, &[]);
+    draw(&mut frames, &[]);
+    draw(&mut frames, &[1, 0]);
+    assert!(floater_above(&ctx, names[0], names[1]), "the latest request wins");
+    assert!(floater_above(&ctx, names[2], names[0]), "foreground keeps precedence");
+    draw(&mut frames, &[1]);
+    assert!(floater_above(&ctx, names[1], names[0]));
+    assert!(floater_above(&ctx, names[2], names[1]));
+}
+
 /// A window outside expanded by a button is drawn in front in its own
 /// window: the ask to the front among the viewer's layers is not kept to
 /// lift it over the others when it comes back inside.
@@ -944,7 +1281,7 @@ fn an_expand_outside_leaves_no_ask_to_the_front_for_inside() {
         });
     });
     assert!(!floater_minimized(&ctx, name));
-    assert_eq!(ctx.data(|d| d.get_temp::<bool>(window.with(FRONT))), None);
+    assert_eq!(ctx.data(|d| d.get_temp::<u64>(window.with(FRONT))), None);
 }
 
 fn window_named(name: &str) -> Floater<'_> {

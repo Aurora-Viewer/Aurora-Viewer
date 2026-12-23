@@ -13,6 +13,8 @@
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, block report in nearby
+//     chat) and Tonya Souther (FS:TS, autoresponse to muted residents)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -412,6 +414,7 @@ impl World {
                 return self.derender.sound_blocked(asset, owner, 0);
             }
             let mut worn = false;
+            let mut unresolved = false;
             for _ in 0..64 {
                 let Some(o) = idx.and_then(|i| self.objects.get(i)) else {
                     break;
@@ -420,9 +423,25 @@ impl World {
                     worn = true;
                     break;
                 }
+                if o.parent_id == 0 {
+                    break;
+                }
                 idx = self.objects.parent_of(o);
+                if idx.is_none() {
+                    // the ancestry leaves the store (a parent not arrived
+                    // yet at a crossing): fail closed for both worn-only
+                    // and rezzed-only sound blocks, until it resolves
+                    unresolved = true;
+                    break;
+                }
             }
-            if worn { 1 } else { 2 }
+            if unresolved {
+                3
+            } else if worn {
+                1
+            } else {
+                2
+            }
         };
         self.derender.sound_blocked(asset, owner, flag)
     }
@@ -439,10 +458,32 @@ impl World {
 
     /// Commands queued by groups, sessions and the block list.
     pub fn take_social_commands(&mut self) -> Vec<NetCommand> {
+        let now = std::time::Instant::now();
+        self.expire_rights_grants(now);
+        self.status.save_confirmed(now, false);
         let mut cmds = self.groups.take_commands();
         cmds.extend(self.group_data.take_commands());
         cmds.extend(self.group_money.take_commands());
         cmds
+    }
+}
+
+impl World {
+    /// Grants of rights whose answer never came (friend_rights): the
+    /// friend's newest choice leaves, or what the server said is shown.
+    pub(super) fn expire_rights_grants(&mut self, now: std::time::Instant) {
+        use super::friend_rights::Answer;
+        for (friend, answer) in self.social.rights_sync.expired(now) {
+            match answer {
+                Answer::Send(rights) => self.groups.out.push(NetCommand::GrantUserRights { friend, rights }),
+                Answer::Show(rights) => {
+                    if let Some(f) = self.social.friends.iter_mut().find(|f| f.id == friend) {
+                        f.rights_given = rights;
+                    }
+                }
+                Answer::Keep => {}
+            }
+        }
     }
 }
 
@@ -636,6 +677,44 @@ mod tests {
             position: glam::Vec3::ZERO,
             message: String::new(),
         }
+    }
+
+    #[test]
+    fn a_worn_only_sound_block_still_matches_while_the_wearer_is_missing() {
+        use crate::world::derender::{Entry, Kind};
+        let (mut w, child, _root) = worn_world();
+        let owner = w.agent_id;
+        let asset = Uuid::from_u128(71);
+        w.derender.add_sound(
+            owner,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(1),
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(w.sound_blacklisted(asset, child, owner), "worn while the ancestry resolves");
+        // the parent (and with it the wearer) leaves the store: the
+        // ancestry is unresolved, and the worn-only block still matches
+        let idx = w.objects.index_of_uuid(&child).unwrap();
+        w.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        assert!(w.sound_blacklisted(asset, child, owner), "worn while the ancestry is unresolved");
+        // a rezzed-only block from another owner (so only it can
+        // match) also fails closed while the ancestry is unresolved
+        let other = Uuid::from_u128(72);
+        w.derender.add_sound(
+            other,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(2),
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(w.sound_blacklisted(asset, child, other), "rezzed while the ancestry is unresolved");
     }
 
     #[test]
@@ -895,5 +974,53 @@ mod tests {
             said(&mut w, JANES_BOX, JANE, ChatSourceType::Object, "buy now");
             assert!(w.chat.is_empty(), "{mode:?}");
         }
+    }
+
+    /// The bubbles above objects (`object_bubble_chat`): an object's said,
+    /// whispered or shouted line, never its llOwnerSay nor the debug
+    /// channel's, nothing from a blocked object or a blocked owner's, nothing
+    /// in do not disturb; the residents' bubbles keep their own store.
+    #[test]
+    fn an_objects_line_goes_to_the_bubbles_above_objects() {
+        let line = |from: Uuid, owner: Uuid, chat_type| {
+            aurora_net::NetEvent::Chat(ChatMessage {
+                from_name: "Greeter".into(),
+                source_id: from,
+                owner_id: owner,
+                source_type: ChatSourceType::Object,
+                chat_type,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: format!("Welcome ({chat_type:?})"),
+            })
+        };
+        let now = std::time::Instant::now;
+        let greeter = Uuid::from_u128(10);
+        let mut w = blocked_world(crate::settings::BlockedChat::Hidden);
+        for t in [
+            aurora_net::ChatType::Normal,
+            aurora_net::ChatType::Whisper,
+            aurora_net::ChatType::Shout,
+        ] {
+            w.apply(line(greeter, BOB, t));
+        }
+        assert_eq!(w.object_bubble_chat.lines(&greeter, now()).count(), 3);
+        assert!(!w.bubble_chat.has_lines(&greeter, now()));
+        let owner_say = Uuid::from_u128(11);
+        w.apply(line(owner_say, w.agent_id, aurora_net::ChatType::OwnerSay));
+        w.apply(line(owner_say, w.agent_id, aurora_net::ChatType::Debug));
+        assert!(!w.object_bubble_chat.has_lines(&owner_say, now()));
+        w.apply(line(SPAM_BOX, BOB, aurora_net::ChatType::Normal));
+        w.apply(line(JANES_BOX, JANE, aurora_net::ChatType::Normal));
+        assert!(!w.object_bubble_chat.has_lines(&SPAM_BOX, now()));
+        assert!(!w.object_bubble_chat.has_lines(&JANES_BOX, now()));
+        // a resident's line stays in the residents' bubbles
+        said(&mut w, BOB, Uuid::nil(), ChatSourceType::Agent, "hi");
+        assert!(w.bubble_chat.has_lines(&BOB, now()));
+        assert!(!w.object_bubble_chat.has_lines(&BOB, now()));
+        let mut w = blocked_world(crate::settings::BlockedChat::Hidden);
+        w.status.dnd = true;
+        w.apply(line(greeter, BOB, aurora_net::ChatType::Normal));
+        assert!(!w.object_bubble_chat.has_lines(&greeter, now()));
     }
 }

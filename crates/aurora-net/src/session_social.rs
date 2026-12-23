@@ -495,6 +495,12 @@ impl Session<'_> {
             "AgentGroupDataUpdate" => {
                 emit(self.sh, NetEvent::Groups(social::parse_group_data(b)));
             }
+            // OpenSim sends a profile's groups here, never by UDP
+            "AvatarGroupsReply" => {
+                if let Some((avatar, groups)) = crate::profile::parse_avatar_groups(b) {
+                    emit(self.sh, NetEvent::AvatarGroups { avatar, groups });
+                }
+            }
             "AgentDropGroup" => {
                 let g = b["AgentData"][0]["GroupID"].as_uuid();
                 if !g.is_nil() {

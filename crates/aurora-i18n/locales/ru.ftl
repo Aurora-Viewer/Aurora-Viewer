@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Russian localization based on the contribution by deontodi-ctrl in Aurora-Viewer/Aurora-Viewer#3878.
 
 language-name = Русский
@@ -1070,64 +1077,30 @@ login-accounts-forget-password = Удалить сохранённый паро�
 login-accounts-remove = Удалить аккаунт
 login-accounts-confirm = Действие затронет только { $name }. Продолжить?
 import-title = Импорт ресурсов
-import-type-title = Импорт — { $type }
 import-open-inventory = Показать в инвентаре
 import-lod-high = Высокий
 import-lod-medium = Средний
 import-lod-low = Низкий
 import-lod-lowest = Минимальный
-import-source-file = Файл
-import-lod-auto = Автоматическое создание
-import-lod-reliable = Надёжное создание
-import-lod-above = LOD уровнем выше
-import-mesh-info =
-    { $models } { $models ->
-        [one] модель
-        [few] модели
-        [many] моделей
-       *[other] модели
-    } · { $instances } { $instances ->
-        [one] экземпляр
-        [few] экземпляра
-        [many] экземпляров
-       *[other] экземпляра
-    } · { $triangles } { $triangles ->
-        [one] треугольник
-        [few] треугольника
-        [many] треугольников
-       *[other] треугольника
-    }
 import-lods = Уровни детализации (LOD)
 import-browse = Обзор…
-import-error-threshold = Порог погрешности
 import-lod-result-help = На этом уровне детализации сохраняется { $remaining }% от исходного числа треугольников ({ $original }).
-import-error-threshold-help = Ограничивает отклонение геометрии в процентах от размера модели. Меньшие значения сохраняют больше деталей, большие позволяют сильнее упростить модель. Швы и границы граней могут ограничить упрощение.
-import-triangles = Треугольники:
-import-generate-normals = Создать нормали
 import-crease-angle = Угол излома
-import-convex-only = Только выпуклая оболочка
 import-bounding-box = Ограничивающий параллелепипед
-import-decompose = Проанализировать выпуклые оболочки
-import-retain = Сохраняемые треугольники столкновений
 import-fill-surface = Только поверхность
 import-fill-flood = Заливка изнутри
 import-fill-raycast = Заполнение трассировкой лучей
 import-physics-cube = Куб
 import-physics-hex = Шестиугольник
 import-user-physics = Свой шаблон физики
-import-generated-model-limit = Дополнительные модели при разбиении
-import-mesh-upload-timeout = Время ожидания передачи меша (с)
 import-load-preset = Загрузить шаблон
 import-save-preset = Сохранить как шаблон
-import-analysis-progress = Анализ: { $percent }%
-import-animation-settings = Настройки анимации
 import-gltf-resource-limit = Внешний ресурс glTF слишком большой: { $bytes } байт; не более { $limit } байт на ресурс.
 import-mesh-fee-required = Перед загрузкой рассчитайте стоимость.
 import-hands-spread-right = Правая кисть с растопыренными пальцами
 import-local-mesh-selection = Выберите в мире прим или меш, чтобы применить локальный предпросмотр.
 import-local-mesh-scale = Использовать размеры импортированной модели
 import-local-meters = Считать единицы измерения метрами
-import-local-mesh-rez-hint = Щёлкните в мире, чтобы создать прим для локального предпросмотра.
 import-voxel-resolution = Разрешение
 import-physics-resolution-low = Низкое
 import-physics-resolution-normal = Обычное
@@ -1140,42 +1113,28 @@ import-physics-resolution-help = Точность трёхмерной сетк�
 import-max-hulls = Максимум оболочек
 import-hull-vertices = Вершин на оболочку
 import-error-tolerance = Допуск погрешности
-import-modifiers = Модификаторы
 import-scale = Масштаб импорта
 import-include-textures = Включить текстуры
-import-rigging = Привязка к скелету
 import-include-weights = Включить веса привязки
 import-include-joints = Включить положения суставов
 import-lock-scale = Зафиксировать масштаб смещённых суставов
 import-pelvis-offset = Смещение по Z (поднять или опустить аватара)
-import-calculate-fee = Рассчитать стоимость
 import-land-impact = Нагрузка на участок
-import-streaming-cost = Загрузка данных
-import-server-cost = Сервер
-import-physics-cost = Физика
 import-physics = Физика
 import-textures = Текстуры
 import-edges = Рёбра
 import-uv-guide = Сетка UV
 import-pause = Приостановить или продолжить
-import-preview-own-avatar = Воспроизвести и на моём аватаре
 import-local = Локальный предпросмотр
-import-load-settings = Загрузить настройки
-import-auto-weights = Автоматически включать веса
-import-auto-preview-weights = Автоматически показывать веса
-import-default-reliable = По умолчанию использовать надёжное создание
 import-suffix-sl = Стандарт SL
 import-suffix-games = Стандарт игровых движков
 import-suffix-words = Понятные суффиксы
 import-show-payment = Показывать платежи за загрузку
 import-preview-weights = Веса привязки
-import-preview-joints = Суставы
 import-preview-overrides = Импортированные положения суставов
 import-explode-hulls = Раздвинуть оболочки
 import-local-free = Бесплатный локальный предпросмотр
-import-local-apply = Применить к выделению
 import-local-images-only = Выберите текстуру или материал для локального предпросмотра.
-import-local-staging-busy = Видеокарта ещё готовит данные. Повторите попытку чуть позже.
 import-base-standing = Стояние
 import-base-walking = Ходьба
 import-base-sitting = Сидение
@@ -1187,31 +1146,14 @@ import-animation-model-remove = Убрать { $name } из списка
 import-animation-model-kept = Предыдущий предпросмотр сохранён.
 import-animation-model-help = Добавьте локальные модели DAE, glTF или GLB с привязкой к скелету один раз и выбирайте их из списка. Выбор действует для всех анимаций в очереди и запоминается для будущего импорта. Модели должны использовать кости Second Life, включая Bento. Если убрать модель из списка, её файл останется на диске. Модели используются только для предпросмотра и не загружаются на сервер.
 import-animation-model-rigged = Выберите модель с весами, привязанными к скелету Second Life.
-import-animation-base = Базовая анимация для предпросмотра
 import-animation-base-help = Эта анимация воспроизводится на манекене предпросмотра вместе с выбранной анимацией. Импортируемый файл от этого не меняется.
-import-mesh-choose-high = Загрузить модели высокого LOD…
-import-mesh-section-lods = LOD
-import-mesh-section-physics = Столкновения
-import-mesh-section-upload = Параметры
-import-lods-help = С расстоянием детализация снижается: высокий LOD нужен вблизи, минимальный — вдали. Возьмите уровни из своих файлов или создайте их здесь.
 import-lod-preview-help = Показать этот уровень детализации в предпросмотре.
-import-lod-count = Треугольников: { $count }
-import-lod-level = LOD { $level }
-import-source = Источник
-import-triangle-target = Целевое число треугольников
-import-physics-source = Форма столкновений
-import-physics-help = Задаёт твёрдые поверхности модели. Используйте упрощённый файл, один из уровней детализации или готовую форму.
-import-choose-physics = Выбрать файл формы столкновений…
 import-no-source-file = Файл не выбран
-import-upload-options-help = Задайте размеры и текстуры перед загрузкой.
 import-physics-preview = Столкновения
-import-physics-preview-help = Показать форму столкновений в предпросмотре.
 import-preview-camera-help = Перетаскивание — вращение · Shift или средняя кнопка при перетаскивании — сдвиг · колёсико — масштаб · двойной щелчок — сброс
 import-preview-reset-view = Сбросить вид
-import-preview-model = Модель для предпросмотра
 import-preview-sphere = Сфера
 import-preview-cube = Куб
-import-preview-aurora = Aurora 3D
 import-no-map = Нет
 keybinds-import-files = Открыть окно импорта
 keybinds-hide-interface = Показать или скрыть интерфейс
@@ -1224,11 +1166,8 @@ keybinds-look-at-last-chatter = Посмотреть на последнего �
 keybinds-mute-all-sound = Включить или отключить весь звук
 keybinds-double-click-teleport = Включить или отключить телепортацию двойным щелчком
 keybinds-selection-outlines = Показать или скрыть контуры выделения
-import-preview-tools = Инструменты предпросмотра
 import-local-mesh-instance = Применяемая модель
 import-local-mesh-scene = Все части по размеру прима
-import-suffix-help = Эти настройки действуют со следующей загрузки. После изменений загрузите модель заново.
-import-file-associations = Сопоставление файлов
 import-emote-none = Без выражения
 import-emote-open-mouth = Открытый рот
 import-emote-afraid = Испуг
@@ -1263,24 +1202,12 @@ import-hands-salute = Отдать честь правой рукой
 import-hands-typing = Набор текста
 import-hands-peace = Знак мира правой рукой
 import-menu = Импорт
-import-settings-title = Настройки импорта
 import-texture = Текстура
 import-sound = Звук
-import-sound-volume = Громкость при импорте
-import-sound-split = Разбить на фрагменты
-import-sound-piece-max = Макс.
-import-sound-pieces = Фрагментов: { $count } · { $first } … { $last }
 import-sound-too-long = За один импорт можно загрузить до { $limit } с. Обрежьте или разбейте выбранный фрагмент.
-import-sound-clipping = Оранжевые пики превышают предельный уровень и будут срезаны.
-import-sound-start = Начало
-import-sound-end = Конец
-import-sound-selection = Выбрано: { $duration } с
-import-sound-crop-help = Перетащите метки начала и конца, чтобы обрезать звук.
 import-sound-edit-invalid = Выберите непустой фрагмент звука.
 import-animation-hands = Поза кистей
 import-animation-expression = Выражение лица
-import-animation-seconds = Секунды
-import-animation-frame = Кадр
 import-animation = Анимация
 import-material = PBR-материал
 import-mesh = Меш
@@ -1288,8 +1215,6 @@ import-bulk = Несколько файлов
 import-choose-files = Добавить файлы…
 import-loading = Чтение файлов…
 import-files = Файлы
-import-destination = Папка назначения
-import-no-folder = Нет доступных папок
 import-empty = Выберите файлы, чтобы просмотреть их и настроить импорт.
 import-ready = Готово
 import-restore-draft = Продолжить работу с черновиком
@@ -1310,8 +1235,6 @@ import-everyone-copy = Все могут копировать
 import-total = Общая стоимость: L${ $cost }
 import-upload = Импортировать
 import-cancel-remaining = Отменить оставшиеся
-import-confirm-title = Подтверждение импорта
-import-confirm-price = Стоимость импорта: L${ $cost }.
 import-confirm-shared-textures = Общие текстуры будут загружены только один раз.
 import-price-unavailable = Стоимость неизвестна. Войдите в аккаунт перед загрузкой.
 import-insufficient-balance = На балансе недостаточно средств для импорта.
@@ -1332,13 +1255,10 @@ import-unverified = Загрузка завершилась, но не удал�
 import-price-changed = Стоимость изменилась. Проверьте новую цену, прежде чем подтвердить импорт.
 import-new-price = Новая стоимость: L${ $cost }. Загрузите файл заново и подтвердите новую цену.
 import-resume = Продолжить загрузку оставшихся файлов
-import-paid = Платёж за загрузку: L${ $cost }.
 import-local-live = Обновлять автоматически
-import-log = Журнал и предупреждения
 import-preview = Предпросмотр
 import-preview-colors = Цвета предпросмотра
 import-reset-settings = Сбросить параметры
-import-dimensions = Размеры: { $x } × { $y } × { $z } м
 import-preview-background = Фон
 import-preview-physics-fill = Заливка формы столкновений
 import-preview-physics-edges = Рёбра формы столкновений
@@ -1351,7 +1271,6 @@ import-degenerate-physics =
         [many] Нужно исправить форму столкновений: { $count } треугольников слишком малы, узки или вырождены.
        *[other] Непригодных для столкновений треугольников: { $count }. Исправьте форму столкновений.
     }
-import-physics-convex-repair = Создать выпуклые оболочки для столкновений
 import-physics-convex-help = Выпуклые оболочки приближённо описывают форму столкновений и могут закрыть отверстия. Визуальные уровни детализации сохраняются. Проверьте форму столкновений в предпросмотре перед расчётом стоимости.
 import-texture-size = Размер при загрузке: { $width } × { $height } пикс.
 import-lossless = Сжатие без потерь
@@ -1365,7 +1284,6 @@ import-animation-info =
         [many] суставов
        *[other] сустава
     }
-import-animation-frames = Кадров: { $frames } · { $rate } кадр/с
 import-priority = Приоритет
 import-loop = Повторять
 import-loop-in = Начало цикла
@@ -1386,7 +1304,6 @@ import-alpha-blend = Смешивание
 import-alpha-mask = Маска
 import-alpha-cutoff = Порог прозрачности
 import-double-sided = Двусторонний материал
-import-no-local-image = Локальное изображение не выбрано
 import-preview-image = Изображение
 import-preview-hair = Волосы
 import-preview-female-head = Женская голова
@@ -2099,7 +2016,6 @@ keybinds-numpad-2 = + (цифровой блок)
 keybinds-numpad-3 = - (цифровой блок)
 ui-land-dialogs-select = — Выберите —
 cli-fps-limit-requires-a-value-between-1-and-500 = Для --fps-limit укажите число от 1 до 500
-cli-login-requires-three-values = Для --login укажите имя, фамилию и пароль
 cli-unknown-grid = Неизвестный грид для --grid: { $grid } (укажите agni, aditi, название сохранённого грида или URI входа)
 keybinds-numpad-4 = . (цифровой блок)
 keybinds-numpad-5 = / (цифровой блок)
@@ -2628,16 +2544,14 @@ splash-update-installing = Установка обновления…
 splash-update-cache = Очистка кеша…
 splash-update-launching = Запуск новой версии…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: не удалось запустить Metal. " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     Для Aurora Viewer не осталось свободной видеопамяти. Она занята другой программой.
 
     Что можно сделать:
     • закройте программы, использующие видеокарту, например другой клиент, игру или редактор видео или 3D, а затем снова запустите Aurora Viewer;
     • на ноутбуке с двумя видеокартами проверьте, какую из них использует Aurora Viewer.
-
-    Журнал этого запуска: { $log }
 app-graphics-start-failed-title = Не удалось запустить Aurora Viewer
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer не удалось получить доступ к видеокарте для отрисовки окна.
 
     Что можно сделать:
@@ -2647,8 +2561,7 @@ app-graphics-start-failed =
     • перезагрузите компьютер.
 
     Подробности: { $e }
-
-    Журнал этого запуска: { $log }
+app-graphics-start-log = Журнал этого запуска: { $log }
 app-gpu-stall-title = Aurora Viewer: видеокарта не отвечает
 app-gpu-stall =
     Видеокарта не смогла отрисовать кадр за { $seconds } с. Мир, звук и чат продолжают работать. Изображение появится, когда видеокарта снова ответит.
@@ -3606,8 +3519,6 @@ common-debug = Отладка
 world-mod-requesting-teleport = Запрос телепорта…
 common-request-teleport = Запросить телепорт
 ui-contacts-ask-to-teleport-you = { "Попросить жителя " }{ $value0 }{ " телепортировать вас?" }
-ui-contacts-message-hint = Сообщение (необязательно)
-ui-contacts-enter-to-confirm = Нажмите Enter для подтверждения
 ui-contacts-offer-teleport-to = { "Предложить жителю " }{ $value0 }{ " телепорт к вам со следующим сообщением?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3624,7 +3535,6 @@ ui-environment-blue-density = Плотность синего
 ui-environment-haze-density = Плотность дымки
 build-ui-features-density-in-100-kg-m-3 = { "Плотность в\u000A100 кг/м³" }
 ui-inventory-controls-since-last-logout = С последнего выхода
-ui-login-latest = Последние новости
 ui-land-covenant-last-modified = Последнее изменение: { $when }
 ui-login-last-location = Последнее место
 ui-login-favorites = Избранное
@@ -4946,7 +4856,6 @@ inspect-creator-profile-tip = Профиль первоначального со
 inspect-totals-visible = Видимые грани
 inspect-totals-complexity = Сложность
 inspect-totals-textures = Текстуры
-ui-login-installed = Установлено
 world-inventory-demo-instructions = Инструкции
 build-ui-features-intensity = Интенсивность
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Интенсивность световых эффектов, таких как реалистичное яркое небо и динамическая экспозиция. По умолчанию 1. При 0 эффекты выключены. Промежуточные значения смешивают рассеянное и HDR-освещение.
@@ -4986,7 +4895,6 @@ media-plugins-page-waiting = Загрузка медиаплагинов: { $per
 media-plugins-page-failed = Медиаплагины пока не удалось загрузить («Настройки → Звук и голос → Медиа»)
 media-plugins-page-offer = Для веб-страниц и медиа нужны плагины Aurora, около { $size } МБ.
 media-plugins-consent-title = Загрузить поддержку веб-страниц и медиа?
-media-plugins-consent = Для веб-страниц (профилей, поиска, браузера) и медиа на объектах нужны плагины Aurora. Один раз загрузится около { $size } МБ с GitHub, затем плагины будут храниться на компьютере.
 media-plugins-consent-later = Не сейчас
 media-plugins-consent-later-hint = Плагины можно загрузить позже в разделе «Настройки → Звук и голос → Медиа» или при открытии веб-страницы или медиа.
 common-inventory = Инвентарь
@@ -5400,7 +5308,6 @@ ui-options-stream-title-announce = Отправлять название в ка
 ui-options-stream-title-announce-help = Также отправляет название шёпотом в этот канал, чтобы его могли получить скрипты.
 ui-options-stream-title-channel = Канал
 ui-options-mute-when-minimized = Выключать звук при сворачивании
-ui-options-mute-when-minimized-help = Полностью выключает звук, пока вьюер свёрнут на панель задач. Потери фокуса недостаточно. На Wayland настройка недоступна, поскольку он не сообщает окнам о сворачивании.
 ui-options-camera-smoothing = Сглаживание
 build-land-smooth = Сгладить
 ui-bars-block-list = Список заблокированных
@@ -6525,7 +6432,6 @@ ui-options-private-edit-beam = Скрыть луч редактирования
 ui-options-private-edit-beam-help = Полностью скрывает луч при редактировании или захвате объектов как на вашем экране, так и для других. Не влияет на подсказки цели выбора и лучи передачи или сброса предметов.
 ui-options-private-look-at-help = Другие жители видят, что аватар смотрит прямо перед собой.
 ui-options-private-local-look-at = Отключить точку взгляда и на своём экране
-ui-options-private-local-look-at-help = Голова и глаза аватара смотрят прямо перед собой даже на вашем экране. Если включён и параметр выше, точка взгляда не отправляется совсем.
 ui-options-limit-look-at-distance = Ограничить расстояние от головы
 ui-options-head-follows-mouse = Голова следует за мышью
 ui-options-head-vertical-range = Вертикальный диапазон
@@ -6636,8 +6542,6 @@ controls-pan-tip = Нажмите и потяните, чтобы сдвинут
 controls-pan = Сдвиг
 controls-object-view = Вид объекта
 controls-object-view-tip = Щелчок в мире наводит камеру на точку, как при нажатой Alt.
-controls-reset-camera = Сбросить камеру (как в разделе «Настройки → Камера»)
-controls-reset-view = Вернуться к аватару
 controls-shots = Профили камеры
 controls-shots-none = Нет профиля камеры
 controls-shot-name = Название ракурса
@@ -6846,7 +6750,6 @@ ui-options-network = Сеть
 ui-options-maximum-bandwidth = Максимальная пропускная способность
 ui-options-maximum-bandwidth-hint = Ограничивает объём данных от симуляторов. При большем значении объекты, аватары и надетые предметы загружаются быстрее. При потерях пакетов вьюер автоматически запрашивает меньше.
 ui-options-download-connections = Подключения для загрузки
-ui-options-download-connections-hint = Сколько текстур и мешей скачивается одновременно. Автоматический режим подстраивается под подключение. Ограниченный помогает, если при загрузке региона пропадает сеть. Если обнаружен адаптер, который теряет связь при большом числе загрузок, ограничение действует всегда. Применяется при следующем запуске.
 ui-options-download-connections-detected = На этом компьютере действует ограничение загрузок, поскольку обнаружен { $adapter }.
 ui-options-download-connections-blocked = Недоступно. Адаптер { $adapter } теряет связь при большом числе одновременных загрузок.
 ui-options-download-connections-automatic = Автоматически
@@ -7158,7 +7061,6 @@ ui-options-mouse = Мышь
 keybinds-mouse-back = Кнопка «Назад» на мыши
 keybinds-mouse-forward = Кнопка «Вперёд» на мыши
 keybinds-mouse = { "Кнопка мыши " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Под именем на табличке, рядом с ним в чате
 ui-options-below-the-name-from-green-to-red-based-on = Под именем. Цвет меняется от зелёного до красного в зависимости от предела сложности, как в классическом вьюере.
 ui-options-below-the-name-from-green-to-red-based-on-2 = Под именем. Цвет меняется от зелёного до красного в зависимости от предела сложности, как в классическом вьюере. Ваше значение серое.
 common-subdivide = Разделить
@@ -7802,7 +7704,6 @@ login-camera-limits-title = Ограничения камеры восстано
 login-camera-limits = Как в классическом вьюере, камера снова остаётся в пределах дальности прорисовки и останавливается перед стенами и объектами. Чтобы снять ограничения, откройте «Настройки → Камера → Поведение» и включите «Камера без ограничений» и «Отключить столкновения камеры».
 login-camera-limits-ok = ОК
 login-camera-limits-preferences = Настройки камеры
-ui-perf-downloaded = Загружено
 common-teleport-2 = Телепортироваться
 common-teleport-accepted = Телепорт принят…
 world-mod-teleporting = Телепортация…
@@ -7884,7 +7785,6 @@ build-ui-features-glass = Стекло
 build-ui-object-locked = Заблокировано
 ui-options-commands-to-an-avatar = К аватару
 ui-options-commands-to-a-region = В регион
-ui-login-version = Версия
 ui-perf-compact-version = Компактный вид
 ui-login-development-version = Версия для разработки
 ui-minimap-green = Зелёный
@@ -7896,7 +7796,6 @@ common-empty-trash = Очистить корзину
 ui-options-clear-cache = Очистить кеш
 ui-options-cache-folder = Расположение
 ui-options-cache-folder-help = Папка кеша. Новая папка используется со следующего запуска. Кеш в старой папке будет удалён, данные загрузятся заново по мере необходимости.
-ui-options-cache-folder-next-start = При следующем запуске: { $path } (текущий кеш будет удалён)
 ui-options-change-folder = Сменить папку
 ui-options-default-folder = Папка по умолчанию
 ui-profile-real-life = Реальная жизнь
@@ -8257,7 +8156,6 @@ photo-quality-warning-title = Установить графику на макс�
 photo-quality-warning-text = Пока открыто окно снимка, «Качество для снимков» поднимает до максимума дальность прорисовки, уровни детализации (LOD), тени и отражения, включает полноразмерные текстуры, MSAA 8× и отрисовку в двойном разрешении. На слабом компьютере или видеокарте вьюер может сильно замедлиться, зависнуть или закрыться. Ваши настройки вернутся при отключении режима или закрытии окна.
 photo-quality-warning-ok = Всё равно включить
 photo-quality-loading = Загрузка деталей… (текстур: { $count })
-photo-quality-reduced = Качество снижено: видеопамять почти заполнена
 photo-quality-off-after-crash = Выключать качество для снимков после сбоя
 photo-quality-off-after-crash-help = Если Aurora завершится со сбоем или будет остановлена в этом режиме, при следующем запуске он выключится. Об этом сообщит экран входа.
 photo-freeze-hint = Кадр создаётся сейчас и остаётся на экране до сохранения.
@@ -9101,7 +8999,6 @@ ui-bars-conversations-open = Открыть разговоры
 ui-bars-conversations-no-nearby-flash = Не подсвечивать для общего чата
 ui-bars-unread = { $value0 }{ " (не прочитано: " }{ $unread }{ ")" }
 ui-options-mb-of-video-memory-detected = { "Обнаружено видеопамяти: " }{ $value0 }{ " МБ" }
-ui-perf-active-queued = { "Активно: " }{ $value0 }{ " · в очереди: " }{ $value1 }
 ui-environment-skies-waters-day-cycles = { "Небо: " }{ $value0 }{ " · вода: " }{ $value1 }{ " · суточные циклы: " }{ $value2 }
 ui-land-access-entries-imported = { "Импортировано записей: " }{ $value0 }.
 build-mod-object-s-sent-to-trash = { "Перемещено в корзину объектов: " }{ $value0 }
@@ -9273,8 +9170,6 @@ common-scale = Масштаб
 demo-scale-scale-alpha-mask = Масштабирование (SCALE), альфа-маска
 ui-environment-hdr-scale = Интенсивность HDR
 ui-land-media-automatic-scaling = Автоматическое масштабирование
-ui-options-interface-scale = Масштаб интерфейса
-ui-options-interface-scale-help = Перетащите, чтобы сразу изменить размер интерфейса. В центре исходный размер (100%). Можно также ввести процент и нажать Enter.
 ui-environment-personal-lighting = Личное освещение
 common-personal-lighting = Личное освещение…
 ui-options-listen = Слушать
@@ -9540,7 +9435,6 @@ hud-move-locked = Заблокировать быстрое перемещени
 hud-local-scale-reset = Сбросить до 100%
 hud-local-scale-forget = Удалить сохранённый размер
 hud-local-scale-help = Удерживайте клавишу HUD. Перетаскивание левой кнопкой перемещает, колёсико меняет размер, Shift уменьшает шаг. Размер сохраняется на этом компьютере для аккаунта по имени и создателю HUD. При редактировании HUD колёсико без этой клавиши меняет масштаб просмотра всех HUD.
-cli-help = { "Aurora Viewer\u000A\u000AИспользование: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                            [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Задать название окна (\"Aurora Viewer <version> - <text>\") и журнала\u000A                   (aurora-<text>.log, в демонстрации — aurora-demo-<text>.log)\u000A  --fps-limit <fps>  Ограничить частоту кадров этого процесса (1–500 FPS) без сохранения настроек\u000A  --language <code>  Задать язык интерфейса для этого запуска (" }{ $languages }{ ")\u000A  --grid <name>    Запуститься в agni, aditi, сохранённом гриде или по URI входа (также --loginuri <uri>)\u000A  --login <first> <last> <password>  Сразу войти в этот аккаунт\u000A  <slurl>, --url <slurl>  Войти в указанное место. Аргументы после него игнорируются.\u000A                   Если вьюер уже открыт, ссылка передаётся ему\u000A  --vr             Включить VR после загрузки мира (при подключённой гарнитуре)\u000A  -V, --version   Показать версию сборки без запуска вьюера\u000A  --uninstall      Удалить компоненты, зарегистрированные вне папок Aurora (обработчик ссылок,\u000A                   хранилище учётных данных, дополнение Blender), вывести список удалённого\u000A                   и оставшихся папок, затем выйти\u000A  -h, --help       Показать справку\u000A\u000AРежимы тестирования задаются переменными среды (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Aсм. README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Медиа Aurora</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Нажато!'\" style='font-size:48px;padding:10px 40px'>Нажать</button><br><input placeholder='Введите текст' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Кинотеатр на площади</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Кинотеатр</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Соседний участок</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>По соседству</h1></body></html>" }
@@ -10163,13 +10057,7 @@ update-title = Доступно обновление
 update-downloading-title = Загрузка обновления
 update-ready-title = Обновление готово к установке
 update-intro = Доступна новая версия Aurora.
-update-current = ТЕКУЩАЯ ВЕРСИЯ
-update-new = НОВАЯ ВЕРСИЯ
 update-release-notes = Что нового
-update-demo-notes =
-    • Более удобный интерфейс на английском и французском.
-    • Улучшения стабильности и производительности.
-    • Проверенная установка с возвратом к предыдущей версии при сбое запуска.
 update-downloading = Идёт загрузка…
 update-transfer = { $downloaded } / { $total } МБ
 update-ready = Загрузка завершена.
@@ -10690,8 +10578,6 @@ workspace-outfit-items =
 ui-inventory-received-purchases = Полученные предметы
 ui-inventory-no-received-purchases = Полученных предметов пока нет.
 import-local-settings = Настройки загрузки меша
-import-local-clear = Убрать из выделения
-import-local-rez = Разместить прим для предпросмотра
 ui-context-sit-stand = Сесть / встать
 ui-context-save-backup = Резервная копия
 ui-context-save-collada = Collada
@@ -11620,8 +11506,6 @@ search-aurora-remind = Напомнить
 ui-context-do-not-show-again = Больше не показывать
 ui-options-confirm-teleports = Подтверждать телепорты
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Спрашивать перед телепортом по закладке, записи истории или ссылке
-ui-options-confirm-inventory-delete = Подтверждать удаление предметов инвентаря
-ui-options-confirm-inventory-delete-help = Спрашивать перед перемещением в корзину. Окончательное удаление из корзины всегда требует подтверждения.
 ui-options-warn-hypergrid-suitcase = Предупреждать о надетых предметах, которые останутся здесь
 ui-options-warn-hypergrid-suitcase-help = Перед телепортом через Hypergrid перечислить надетые предметы вне папки My Suitcase. Другой грид не сможет их загрузить.
 ui-hypergrid-suitcase-title = Некоторые надетые предметы останутся здесь
@@ -11681,11 +11565,8 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Обзор
 ui-land-overview-manage-tab = Управление
-ui-land-overview-people-tab = Люди и объекты
 ui-land-overview-change-picture = Сменить изображение
 ui-land-overview-public-land = Общедоступная земля
-ui-land-overview-group-owner = Принадлежит группе
-ui-land-overview-group-word = группа
 ui-land-overview-objects-free =
     { $n ->
         [one] свободно: { $count }
@@ -11693,9 +11574,6 @@ ui-land-overview-objects-free =
         [many] свободно: { $count }
        *[other] свободно: { $count }
     }
-ui-land-overview-access = Доступ
-ui-land-overview-arrival = Прибытие
-ui-land-overview-open-to-all = Открыт для всех
 ui-land-overview-group-and-list = Группа и список
 ui-land-overview-list-only = Только список
 ui-land-overview-arrival-blocked = Заблокировано
@@ -11703,11 +11581,6 @@ ui-land-overview-arrival-fixed = Точка прибытия
 ui-land-overview-arrival-fixed-at = Точка прибытия ({ $position })
 ui-land-overview-arrival-anywhere = В любом месте
 ui-land-overview-build = Строительство
-ui-land-overview-build-group = Строительство для группы
-ui-land-overview-no-build = Без строительства
-ui-land-overview-scripts = Скрипты
-ui-land-overview-scripts-group = Скрипты для группы
-ui-land-overview-no-scripts = Без скриптов
 ui-land-overview-fly = Полёт
 ui-land-overview-no-fly = Без полётов
 ui-land-overview-push = Толчки
@@ -11717,15 +11590,11 @@ ui-land-overview-damage = Урон
 ui-land-overview-damage-tip = Урон разрешён. Здесь можно получить урон.
 ui-land-overview-voice = Голос
 ui-land-overview-no-voice = Без голоса
-ui-land-overview-object-entry = Перенос объектов разрешён
-ui-land-overview-object-entry-group = Перенос объектов разрешён группе
-ui-land-overview-no-object-entry = Перенос объектов запрещён
 ui-land-overview-no-object-entry-tip = Объекты с других участков не могут попасть на этот участок
 ui-land-overview-go-to-landing-point = Перейти в точку прибытия
 ui-land-overview-go-to-parcel = Перейти на участок
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Встаньте на этот участок, чтобы создать закладку.
-ui-land-overview-buy = Купить…
 ui-land-overview-report = Пожаловаться
 ui-land-overview-more = Другие действия
 ui-land-overview-copy-land-id = Копировать ID участка
@@ -11749,22 +11618,13 @@ ui-land-overview-never-modified = Изменений не было
 ui-land-overview-date = { $day } { $month } { $year }
 ui-land-overview-info = Сведения
 ui-land-overview-estate = Землевладение
-ui-land-overview-region = Регион
 ui-land-overview-in-search = В поиске
 ui-land-overview-traffic = Посещаемость
-ui-land-overview-acquired = Дата получения
-ui-land-overview-sale = Продажа
-ui-land-overview-for-sale-price = Продаётся за L$ { $price }
 ui-land-overview-land-id = ID участка
-ui-land-overview-click-to-copy = Щёлкните, чтобы скопировать
-ui-land-overview-media-and-sound = Медиа и звук
-ui-land-overview-media = Медиа
 ui-land-overview-none = Нет
-ui-land-overview-no-page = нет страницы
 ui-land-overview-visitor = Посетитель
 ui-land-overview-officer = Должностное лицо группы
 ui-land-overview-view-as = Смотреть как
-ui-land-overview-view-as-tip = Показывает участок глазами посетителя. В этом режиме изменения недоступны.
 region-title = Регион / землевладение
 region-help = Текущий регион и его землевладение: правила, состояние симулятора и соглашение
 region-people-tab = Люди
@@ -12268,24 +12128,14 @@ region-grid-position = Положение
 region-server = Сервер
 region-experiences-value = { $trusted } доверенных · { $allowed } разрешённых
 ui-land-manage-access = Кто может войти
-ui-land-manage-rules = Что разрешено посетителям
-ui-land-manage-objects = Объекты и примы
-ui-land-manage-visibility = Видимость и поиск
-ui-land-manage-media = Медиа и звук
-ui-land-manage-environment = Окружающая среда
 ui-land-manage-experiences = Приключения
-ui-land-manage-sale = Продажа и владение
 ui-land-manage-build = Строительство
 ui-land-manage-group = Группа
 ui-land-manage-apparent-time = Видимое время суток
-ui-land-manage-home-page = Домашняя страница
 ui-land-manage-replace-texture = Заменяемая текстура
 ui-land-manage-avatar-sounds = Звуки аватаров
 ui-land-manage-size = Размер
 ui-land-manage-type = Тип
-ui-land-manage-xp-allowed = Разрешённые приключения
-ui-land-manage-xp-blocked = Заблокированные приключения
-ui-land-manage-sold-to = покупатель: { $who }
 ui-land-scripts-parcel-tab = Этот участок
 ui-land-scripts-mine-tab = Мои вложения
 ui-land-scripts-waiting = Запрос сведений…
@@ -12314,7 +12164,6 @@ ui-land-scripts-attachments-search = Название объекта…
 ui-land-scripts-results = Объекты: { $shown } / { $total }
 ui-land-scripts-sort-tip = Щёлкните, чтобы отсортировать, и щёлкните снова, чтобы изменить порядок на обратный.
 ui-land-manage-choose = Выбрать…
-ui-land-manage-env-custom-tip = «Из инвентаря» открывает выбор настроек. «Своё» открывает редактор суточного цикла участка.
 ui-land-picker-experience-title = Выберите приключение
 ui-land-picker-experience-hint = Название приключения
 ui-land-picker-experience-rating = Категория до
@@ -12342,62 +12191,30 @@ ui-land-manage-lock-public = Параметры доступны для прос
 ui-land-manage-lock-group = Параметры доступны для просмотра. Изменять их могут только участники группы { $group } с соответствующими правами.
 ui-land-manage-lock-owner = Параметры доступны только для просмотра. Изменять их может только владелец участка.
 ui-land-manage-missing-power = Только чтение. Требуется право группы «{ $power }».
-ui-land-manage-access-why = Выберите, кто может войти. Если доступ открыт не всем, остальные увидят красные линии вокруг участка.
 ui-land-manage-access-estate = Правила землевладения запрещают участкам ограничивать доступ.
 ui-land-manage-set-by-estate = Задано землевладением.
 ui-land-manage-see-in-region = Открыть «Регион / землевладение» ›
 ui-land-manage-age = Возраст от 18 лет
 ui-land-manage-age-desc = Владелец землевладения также может включить это ограничение для всего землевладения.
 ui-land-manage-payment = Платёжные данные указаны
-ui-land-manage-group-enters = Группа { $group } входит без ограничений
-ui-land-manage-passes = Продавать пропуска
-ui-land-manage-passes-desc = Пропуск даёт временный доступ тем, кого нет в списке.
 ui-land-manage-routing = Прибытие при телепортации
-ui-land-manage-routing-desc = Место, куда попадают жители при телепортации на участок.
 ui-land-manage-landing-point = Точка прибытия
-ui-land-manage-landing-point-at = ({ $position }), направление { $heading }°. Чтобы задать точку, нужно находиться на участке.
-ui-land-manage-landing-point-none = Точка не задана. Чтобы задать её, нужно находиться на участке.
 ui-land-manage-clear = Очистить
-ui-land-manage-set-here = Назначить здесь
-ui-land-manage-lists-elsewhere = Списки доступа и блокировки находятся в разделе «Люди и объекты».
-ui-land-manage-rules-why = «Все» включает группу. Землевладение может задавать отдельные правила, например для урона и толчков.
-ui-land-manage-everyone-head = ВСЕ
-ui-land-manage-group-head = ГРУППА
 ui-land-manage-object-entry = Переносить объекты на участок
 ui-land-manage-run-scripts = Запускать скрипты
-ui-land-manage-use-with-care = используйте с осторожностью
 ui-land-manage-safe = Без урона (безопасно)
-ui-land-manage-safe-desc = Бои здесь не отнимают здоровье.
 ui-land-manage-push-desc = Скрипты других жителей не могут толкать вас.
 ui-land-manage-push-region = Правила региона имеют приоритет.
 ui-land-manage-see-avatars = Видеть аватаров с соседних участков и общаться с ними
-ui-land-manage-others = Другие
-ui-land-manage-impact = Нагрузка { $impact } / { $capacity } на участке · { $used } / { $max } в регионе
-ui-land-manage-selected-sat = Выделено или занято сидящими: { $count }
 ui-land-manage-auto-return = Автовозврат чужих объектов
-ui-land-manage-auto-return-desc = По истечении этого времени объекты, оставленные не участниками группы, вернутся владельцам. Значение 0 отключает автовозврат.
-ui-land-manage-return = Вернуть объекты
-ui-land-manage-return-desc = Возврат по категориям. Для возврата по владельцам откройте «Люди и объекты».
-ui-land-manage-return-others = Чужие
-ui-land-manage-return-group = Группы
-ui-land-manage-return-owner = Владельца
 ui-land-manage-show-tip = Подсветить эти объекты в мире
 ui-land-people-show-tip = Подсветить в мире объекты этого владельца
 ui-land-manage-search-desc = L$ { $fee } в неделю. В результатах поиска используются категория, возрастная категория, изображение и описание.
-ui-land-manage-category-rating = Категория и возрастное ограничение
-ui-land-manage-visibility-advanced = Дополнительно: название, описание и изображение. Название и изображение также видны в заголовке.
-ui-land-manage-name = Название
 ui-land-manage-picture-desc = Показывается в поиске и заголовке.
-ui-land-manage-show = Показать
-ui-land-manage-hide = Скрыть
-ui-land-manage-media-why = Музыка (URL, избранное), медиа участка (тип, страница, заменяемая текстура, размер и повтор), звуки жестов и объектов, звуки аватаров (все или группа), голос (включение, границы участка) и скрытие медиа на примах.
-ui-land-manage-parcel-media = Медиа участка
 ui-land-manage-env-region = Окружающая среда региона
 ui-land-manage-env-inventory = Из инвентаря
 ui-land-manage-env-custom = Своё
-ui-land-manage-environment-why = Небо, вода и суточный цикл, видимые на участке.
 ui-land-manage-environment-advanced = Дополнительно: длительность и смещение суток, высоты неба
-ui-land-manage-ground-water = Земля и вода
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] Разрешено: { $allowed }
@@ -12410,12 +12227,8 @@ ui-land-manage-experiences-count =
         [many] заблокировано: { $blocked }
        *[other] заблокировано: { $blocked }
     }
-ui-land-manage-sale-why = Продажа (цена, покупатель и объекты), отмена продажи, выбор группы, передача группе с земельным взносом, отказ от участка, возврат земли и сведения о скриптах.
-ui-land-manage-ownership = Владение
-ui-land-manage-acquired-on = Получено { $date }
 ui-land-people-allowed = Всегда разрешено
 ui-land-people-banned = Заблокированные
-ui-land-people-ban = Запретить доступ
 ui-land-people-left = Осталось: { $left }
 ui-land-people-allowed-hint = Могут войти даже при ограниченном доступе.
 ui-land-people-banned-hint = Заблокированные жители не могут войти на участок или пролететь над ним.
@@ -12427,7 +12240,6 @@ ui-land-people-selected =
        *[other] Выбрано: { $count }
     }
 ui-land-people-remove = Убрать
-ui-land-people-duration = Длительность…
 ui-land-people-owners = Объекты по владельцам
 ui-land-people-owners-count =
     { $objects ->
@@ -13005,8 +12817,6 @@ demo-buy-land-plan-annual = Premium, 99,00 долл. США в год, спис�
 demo-buy-land-land-use-up = Увеличит плату за землю до 15,00 долл. США в месяц.
 demo-buy-land-land-use-same = Плата за землю сохранится прежней.
 demo-buy-land-bought = Демонстрация покупки: участок теперь ваш.
-import-permissions-tab = Права доступа
-import-permissions-help = Эти настройки применяются к загружаемым текстурам, звукам, анимациям, материалам и мешам.
 import-permissions-sharing = Общий доступ
 import-preview-enlarge = Увеличить предпросмотр
 import-preview-enlarged = Увеличенный предпросмотр · { $name }
@@ -13015,9 +12825,6 @@ import-permissions-basic-help = Задайте права для каждого 
 import-permissions-type = Тип импорта
 import-permissions-fair-use = Если копирование запрещено, передача должна быть разрешена.
 import-alpha-cutoff-short = Порог
-import-triangles-unit = треугольников
-import-lod-count-short = Треугольников: { $count }
-import-lod-retained = Сохраняется { $percent }%
 import-mesh-account-denied = У этого аккаунта нет разрешения на загрузку мешей.
 import-fix-errors-before-upload = Исправьте ошибки файла перед загрузкой.
 import-price-pending = Стоимость загрузки для этого типа ресурса недоступна.
@@ -13784,7 +13591,6 @@ water-effects-title = Вода
 water-effects-enabled = Улучшенные эффекты воды
 water-effects-help = Локальные визуальные эффекты для воды в регионе. Физику объектов и аватаров по-прежнему рассчитывает симулятор.
 water-effects-quality = Качество эффектов
-water-effects-quality-help = Определяет дальность взаимодействий, детализацию симуляции и количество капель и пузырьков. Настройки отдельных эффектов сохраняются.
 water-effects-waves = Волны с изменением геометрии
 water-effects-shore = Пена у берега
 water-effects-contact = Пена вокруг объектов
@@ -13809,11 +13615,6 @@ texture-library-open-hint = Откройте двойным щелчком. Пе
 import-preview-settings = Параметры предпросмотра
 import-section-avatar = Аватар
 import-section-journal = Журнал
-import-collision-step-source = Уровень детализации
-import-collision-step-hulls = Создать выпуклые оболочки
-import-collision-use-triangles = Использовать сетку из треугольников
-import-collision-results = Результат · Треугольники: { $triangles } · Вершины: { $vertices } · Оболочки: { $hulls }
-import-collision-results-pending = Результат · Треугольники: н/д · Вершины: н/д · Оболочки: н/д
 import-avatar-joints = Суставы:
 import-avatar-model = Модель
 import-avatar-positions = Переопределение позиции сустава «{ $joint }»:
@@ -13842,7 +13643,6 @@ import-log-loaded =
 import-log-calculating = Расчёт данных модели.
 import-log-lod-ready = LOD { $level } · Подготовлено треугольников: { $triangles }.
 import-log-model-detail = Модель { $model }, LOD { $level } · Вершин: { $vertices }, граней: { $faces }.
-import-collision-analyze = Анализировать
 import-collision-analyzing = Анализ…
 import-fill-mode = Режим заполнения
 poser-title = Редактор поз
@@ -14030,7 +13830,6 @@ poser-bone-toe = Пальцы стопы
 poser-mode-rotation = Вращение
 poser-mode-position = Положение
 poser-mode-scale = Масштаб
-poser-delta = Ползунки показывают только величину изменения. Без изменений значение равно 0.
 poser-mirror = Отразить на другую сторону
 poser-flip = Отразить
 poser-symmetry-lr = Слева направо
@@ -14154,8 +13953,6 @@ poser-options-overwrite = Спрашивать перед заменой поз�
 poser-show-gizmo = Показать элементы управления на выбранном суставе
 poser-handles = Элементы управления
 poser-values-total = Полный угол
-poser-tip-values-total = Каждый ползунок показывает полный угол сустава с учётом исходного изгиба.
-poser-tip-values-change = Каждый ползунок показывает только изменение с начала настройки позы. Без изменений значение равно 0.
 poser-values-change = Изменение
 poser-handles-show = Показать
 poser-handles-hide = Скрыть
@@ -14702,10 +14499,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Неверный или повторяющийся идентификатор объекта LiveMesh.
 blender-live-connection = Подключение
 blender-live-objects = Объекты
-blender-live-plugins = Плагины
-blender-shape-send = Добавить скелет с моей фигурой
 import-preview-bend = Проверка сгиба (°)
-blender-shape-apply = Применить мою фигуру к выбранному скелету
 blender-shape-missing = Сначала должны загрузиться надетая фигура и её права в инвентаре.
 blender-shape-no-modify = Эту фигуру нельзя изменять в Second Life. Передача недоступна.
 blender-shape-sending = Передача фигуры…
@@ -14713,9 +14507,7 @@ blender-shape-changed = Надетая фигура или право на её 
 blender-shape-failed = Не удалось передать фигуру: { $error }
 blender-shape-invalid = Фигура не содержит пригодного определения аватара.
 blender-shape-too-large = Размер этой фигуры превышает допустимые для передачи 8 МиБ.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Найти Blender
-blender-live-choose-blender = Установить в Blender…
 blender-live-choose-executable = Выберите исполняемый файл Blender для установки плагина
 blender-live-choosing = Выбрать исполняемый файл Blender…
 blender-live-checking = Проверка выбранной установки Blender…
@@ -14740,7 +14532,6 @@ blender-live-invalid-executable = Выберите исполняемый фай
 blender-live-installer-timeout = Blender не завершил операцию вовремя. Повторите попытку. При установке сохраняются резервные копии прежних файлов.
 blender-live-installer-no-report = Blender не смог завершить операцию. Проверьте, что выбранный файл запускается, и повторите попытку.
 blender-live-empty = В предпросмотре нет объектов.
-blender-live-visible = Показать этот объект на моём аватаре
 blender-live-upload = Импортировать
 blender-live-restore = Восстановить убранные объекты
 blender-live-upload-frozen = Снимок LiveMesh. Дальнейшие изменения в Blender не повлияют на этот черновик. Снова нажмите «Импортировать», чтобы получить новый снимок.
@@ -14767,7 +14558,6 @@ blender-live-invalid-color = Пустая поверхность или недо
 blender-live-invalid-weights = Вершина без весов, недопустимая нормаль или неверный индекс сустава.
 blender-live-invalid-revision = В рамках одного подключения номера ревизий должны возрастать.
 blender-live-port = Порт
-blender-live-addon-outdated = Устаревший плагин Blender не может подключиться. Обновите его на вкладке «Плагины» и перезапустите Blender.
 blender-live-stopped = Предпросмотр выключен
 blender-live-start = Включить предпросмотр
 blender-live-stop = Остановить и удалить
@@ -14784,7 +14574,6 @@ blender-live-counts =
         [many] { $triangles } треугольников
        *[other] { $triangles } треугольника
     }
-blender-live-revision = Ревизия { $revision }
 blender-live-error = Предпросмотр: { $error }
 blender-live-no-avatar = Ваш аватар ещё недоступен. Повторите отправку, когда он появится.
 blender-live-instructions = Установите Aurora LiveMesh в Blender, выделите меши и выберите «Боковая панель › Aurora › Connect to Aurora».
@@ -14848,23 +14637,6 @@ blender-live-invalid-link = Недопустимая иерархия объек
 blender-object-root = { $name } (корневой прим)
 blender-object-child = { $name } · Связан с { $root }
 blender-object-child-frame = Положение и вращение относительно корневого прима: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } объект
-        [few] { $objects } объекта
-        [many] { $objects } объектов
-       *[other] { $objects } объекта
-    } · { $prims ->
-        [one] { $prims } прим
-        [few] { $prims } прима
-        [many] { $prims } примов
-       *[other] { $prims } прима
-    } · { $triangles ->
-        [one] { $triangles } треугольник
-        [few] { $triangles } треугольника
-        [many] { $triangles } треугольников
-       *[other] { $triangles } треугольника
-    }
 blender-object-linkset = { $name } · Корневой прим № 1 · Всего примов: { $prims }
 blender-object-linked-prim = № { $number } · { $name }
 inventory-bulk-permissions = Массовое изменение прав
@@ -14996,7 +14768,6 @@ wearable-not-worn = Наденьте этот предмет перед реда
 wearable-changed = Предмет внешности изменился или был снят. Откройте его снова, чтобы редактировать.
 wearable-error = Не удалось прочитать или сохранить ресурс внешности.
 wearable-readonly = Этот предмет нельзя изменять.
-wearable-texture-inventory = Выберите текстуру из инвентаря.
 wearable-local-preview = При сохранении ссылки на локальные текстуры сохраняются без отправки изображений на сервер.
 wearable-loading = Загрузка предмета внешности…
 wearable-saving = Сохранение…
@@ -15201,7 +14972,6 @@ about-commit = Коммит сборки
 about-build = Профиль сборки
 about-language = Язык
 about-window-size = Размер окна
-about-ui-scale = Масштаб интерфейса
 about-rlva = API RestrainedLove
 about-off = Выкл.
 about-os = Версия ОС
@@ -15404,21 +15174,11 @@ local-appearance-library = Открыть локальные предпросм�
 local-appearance-remove = Удалить все локальные текстуры и материалы…
 local-appearance-confirm-title = Удалить локальные текстуры и материалы?
 local-appearance-confirm-body = Восстановится серверный вид сохранённых объектов этой учётной записи и грида, в том числе временно отсутствующих. Всего объектов: { $count }. После переподключения эти изменения больше не восстановятся. Локальные файлы, библиотека предпросмотров и предпросмотры мешей сохранятся.
-import-folders = Папки
 import-choose-folder = Добавить папку…
-import-folders-enable = Разложить загружаемые файлы по папкам
 import-folders-arrange = Структура
 import-folders-mirror = Повторить исходную структуру
 import-folders-type = Группировать по типу
 import-folders-flat = В одну папку
-import-folders-preview = Предпросмотр структуры инвентаря
-import-folders-path = Путь к папке
-import-folders-path-help = Укажите относительный путь через /. Оставьте поле пустым для загрузки прямо в папку назначения.
-import-folders-edit-help = Измените папку назначения на вкладке «Папки».
-import-folders-summary = Папок: { $folders } · Выбрано файлов: { $files }
-import-folders-create = Создать папки
-import-folders-ready = Папки назначения готовы. Проверьте файлы и подтвердите загрузку ниже.
-import-folders-prepare-first = Создайте запланированные папки перед расчётом стоимости или загрузкой.
 import-folders-invalid-path = Используйте непустые имена папок длиной до 63 байт и разделяйте их символом /. Управляющие символы и имена |, . и .. не допускаются.
 import-folders-failed = Не удалось создать папки. Подтверждённые папки сохранены. Проверьте назначение перед повторной попыткой. Загрузка не началась.
 import-folders-empty = В этой папке нет файлов поддерживаемых форматов для массовой загрузки.
@@ -15431,22 +15191,14 @@ import-folders-materials = Материалы
 import-folders-meshes = Меши
 import-folders-other = Прочее
 import-window-title = Импорт
-import-queue = Очередь импорта
 import-queue-empty = Нет видимых файлов в очереди.
 import-queue-clear = Очистить очередь
-import-queue-resize = Перетащите, чтобы изменить ширину списка файлов. Двойной щелчок возвращает исходную ширину.
-import-tab-batch = Файлы
-import-tab-folder = Предпросмотр папок
-import-tab-permissions = Права доступа
-import-use-default-folders = Использовать папки по умолчанию
 import-folders-auto-create = Недостающие папки назначения будут созданы после подтверждения загрузки.
 import-include-source-folder = Включить исходную папку
 import-create-folder = Создать папку
 import-create-folder-help = Помещает добавленные по отдельности файлы в новую вложенную папку назначения. Папка создаётся после подтверждения импорта.
 import-folder-name = Имя папки
 import-source-folder-name-help = Название папки инвентаря для { $source }. Папка на вашем компьютере сохранит своё имя.
-import-local-stage-upload = Добавить к загрузке ({ $count })
-import-local-stage-upload-help = Сохраняет локальные предпросмотры и готовит к загрузке отмеченные файлы, в том числе скрытые. Плата за загрузку подтверждается отдельно.
 vr-view = Режим VR
 vr-unavailable = VR недоступна. Проверьте, что запущена среда OpenXR и подключена гарнитура.
 vr-restart-title = Гарнитура подключена
@@ -15522,7 +15274,6 @@ ui-weather-northern-lights-direction-tip = Направление сияния �
 ui-weather-northern-lights-height = Высота
 ui-weather-northern-lights-height-tip = Высота нижнего края сияния от горизонта до зенита
 ui-weather-northern-lights-colours = Цвета
-ui-weather-northern-lights-colours-tip = Полностью зелёное, с фиолетовым верхом или с красным верхом, как при сильной магнитной буре
 ui-weather-northern-lights-green = Зелёный
 ui-weather-northern-lights-violet = Фиолетовый
 ui-weather-northern-lights-red = Красный
@@ -15719,7 +15470,6 @@ debug-settings-warning-ignore = Больше не показывать это п
 debug-settings-type-color = Цвет
 ui-options-trees = Деревья
 ui-options-trees-hint = Детализация деревьев Linden на расстоянии. По умолчанию — 0,5. При 0 деревья и трава не отрисовываются.
-ui-options-about-build = Начальные параметры прима, создаваемого инструментом «Создать».
 ui-options-build-new-objects = Новые объекты
 ui-options-build-new-objects-note = Эти настройки применяются при создании прима инструментом «Создать».
 ui-options-build-size-hint = Ширина, глубина и высота в метрах (от 0,01 до 10)

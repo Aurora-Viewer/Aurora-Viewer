@@ -260,6 +260,7 @@ impl Settings {
         self.debug = current.debug;
         self.hover_height_account = current.hover_height_account;
         self.autoresponse_account = current.autoresponse_account.clone();
+        self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.photo_held = current.photo_held.clone();
         self.draw_stepping = current.draw_stepping;
@@ -270,6 +271,7 @@ impl Settings {
         self.new_profile = current.new_profile;
         self.camera_limits_restored = current.camera_limits_restored;
         self.mfa_hash = current.mfa_hash.clone();
+        self.mfa_hash_for = current.mfa_hash_for.clone();
         self.build.select_probes = current.build.select_probes;
         self.radar.alert_sounds = current.radar.alert_sounds;
         self.world_overlays.land_owners = current.world_overlays.land_owners;

@@ -1,11 +1,18 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llpanelgroupbulkban.cpp, newview/llpanelgroupbulkban.h,
+//   [Firestorm] newview/llpanelgroupbulkban.cpp, newview/llpanelgroupbulkban.h,
 //   newview/llpanelgroupcreate.cpp, newview/llpanelgroupcreate.h,
 //   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
 //   newview/llpanelgrouproles.cpp, newview/roles_constants.h
 //     Copyright (C) 2010-2019, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, ban list filter)
+//   [Firestorm] newview/skins/default/xui/en/panel_group_roles.xml
+//     no copyright line in its header: the sources' authors
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Second Life viewer] newview/skins/default/xui/en/panel_group_roles.xml
+//     no copyright line in its header: the sources' authors
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -37,12 +44,14 @@ use super::view::{self, View};
 use super::{GroupAction, GroupWindow};
 use crate::theme::Palette;
 use crate::ui::avatar_picker::AvatarPicker;
+use crate::ui::context::{self, CtxAction};
 use crate::ui::place_details::Ctx;
 use crate::ui::texture_picker::TexturePicker;
 use crate::ui::widgets::{self, ActionKind};
 use crate::world::World;
 use crate::world::group_data::GroupData;
 use crate::world::names::NameScope;
+use aurora_i18n::UiUpper;
 use aurora_net::groups::{GroupInfo, GroupRole, RoleUpdate, powers, role_change};
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -98,12 +107,77 @@ pub struct AdminState {
     /// The ability chosen in "Abilities".
     ability: Option<u32>,
     bans_asked: Option<Uuid>,
-    bans_checked: Vec<Uuid>,
+    pub(super) bans_checked: Vec<Uuid>,
+    /// The ban list's filter on the name (Firestorm's "Filter Ban List").
+    pub(super) bans_filter: String,
+    pub(super) bans_sort: BanSort,
+    /// Sorted the other way from the column's natural order.
+    pub(super) bans_reversed: bool,
+    /// The ban list as shown, and what it was made from, and when.
+    bans_rows: Vec<(Uuid, f64, String)>,
+    bans_made: Option<(String, BanSort, bool, usize, u128)>,
+    bans_made_at: f64,
     picker: AvatarPicker,
     texture: TexturePicker,
     /// Residents chosen in the picker, banned at the next frame.
     to_ban: Vec<Uuid>,
 }
+
+/// The ban list's columns one can sort on: the Second Life viewer's
+/// "Resident" and "Date Banned" headings (panel_group_roles.xml,
+/// `ban_list`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum BanSort {
+    /// Firestorm's order when the list opens (`sort_column="0"`).
+    #[default]
+    Name,
+    Date,
+}
+
+/// The ban list as shown: filtered on the name, as Firestorm's filter
+/// works on the Resident column (`setFilterColumn(0)`, FIRE-31653,
+/// llpanelgrouproles.cpp), sorted by name, or by the date banned with the
+/// latest first; `reversed` turns the order round, as a second click on a
+/// heading does in both viewers. `names` gives the name shown, `search`
+/// the names the filter also reads (`ban_search_text`): the column of both
+/// viewers shows the complete name (`short_names` false on `ban_list`), so
+/// an account name is found there.
+pub(super) fn ban_rows(
+    list: &[(Uuid, f64)],
+    names: &dyn Fn(&Uuid) -> String,
+    search: &dyn Fn(&Uuid) -> String,
+    filter: &str,
+    sort: BanSort,
+    reversed: bool,
+) -> Vec<(Uuid, f64, String)> {
+    let filter = filter.trim().to_lowercase();
+    let mut rows: Vec<(Uuid, f64, String)> = list
+        .iter()
+        .filter(|(id, _)| filter.is_empty() || names(id).to_lowercase().contains(&filter) || search(id).to_lowercase().contains(&filter))
+        .map(|(id, date)| (*id, *date, names(id)))
+        .collect();
+    rows.sort_by(|(a, ad, an), (b, bd, bn)| {
+        let by_name = crate::natural_order::cmp(an, bn).then(a.cmp(b));
+        let order = match sort {
+            BanSort::Name => by_name,
+            BanSort::Date => bd.total_cmp(ad).then(by_name),
+        };
+        if reversed { order.reverse() } else { order }
+    });
+    rows
+}
+
+/// The names a filter of the ban list finds a resident by: the display
+/// name, the account name ("jane.doe") and the legacy name ("Jane Doe"),
+/// as the server gave them, whatever the name options show (the complete
+/// name drops the account name, or writes it as the legacy name, under some
+/// of them). One per line, so that a filter never matches across two.
+pub(super) fn ban_search_text(name: &crate::world::names::AvatarName) -> String {
+    format!("{}\n{}\n{}", name.display_name, name.username, name.legacy_name())
+}
+
+/// The height of a row of the ban list.
+const BAN_ROW_H: f32 = 30.0;
 
 /// Below this width the section list becomes a row of pills.
 const NARROW: f32 = 560.0;
@@ -415,7 +489,7 @@ fn field(ui: &mut egui::Ui, p: &Palette, label: &str, text: &mut String, enabled
             } else {
                 egui::TextEdit::singleline(text)
             };
-            changed = ui.add(edit.char_limit(limit).desired_width(f32::INFINITY)).changed();
+            changed = crate::ui::widgets::text_edit(ui, edit.char_limit(limit).desired_width(f32::INFINITY)).changed();
         });
     });
     changed
@@ -453,7 +527,7 @@ fn roles(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Gro
     );
     l.set_clip_rect(left.intersect(ui.clip_rect()));
     let note_h = if list.len() >= MAX_ROLES { 18.0 } else { 0.0 };
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_role_list")
         .max_height((left.height() - 40.0 - note_h).max(42.0))
         .auto_shrink([false, true])
@@ -564,7 +638,7 @@ fn roles(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Gro
     let is_owner_role = role.id == owner_role && !owner_role.is_nil();
     let props = v.can(powers::ROLE_PROPERTIES);
     let actions_ok = v.can(powers::ROLE_CHANGE_ACTIONS) && !is_owner_role;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_role")
         .max_height((right.height() - 40.0).max(80.0))
         .auto_shrink([false, false])
@@ -796,7 +870,7 @@ fn dialog(st: &mut GroupWindow, ctx: &egui::Context, p: &Palette, v: &View, d: &
     let mut done: Option<bool> = None;
     let modal = widgets::Modal::new(egui::Id::unique("group_admin_dialog")).show(ctx, |ui| {
         ui.set_width(400.0);
-        ui.label(egui::RichText::new(&text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.ink));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);
@@ -845,7 +919,7 @@ fn identity(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
     let info = st.admin.identity.get_or_insert_with(|| saved.clone());
     let ident = v.can(powers::GROUP_CHANGE_IDENTITY);
     let options = v.can(powers::MEMBER_OPTIONS);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_identity")
         .max_height((ui.available_height() - 40.0).max(80.0))
         .auto_shrink([false, false])
@@ -973,7 +1047,8 @@ pub(super) fn identity_cards(
         None,
         |ui| {
             ui.add_enabled_ui(ident, |ui| {
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(&mut info.charter)
                         .char_limit(charter_limit)
                         .desired_rows(6)
@@ -1080,7 +1155,7 @@ fn abilities_section(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &V
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     l.set_clip_rect(left.intersect(ui.clip_rect()));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_abilities")
         .auto_shrink([false, false])
         .show(&mut l, |ui| {
@@ -1192,7 +1267,7 @@ fn abilities_section(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &V
     members.sort_by_cached_key(|m| crate::natural_order::key(&m.1));
     let title = aurora_i18n::tr!("ui-group-admin-members-with", count = members.len() as i64);
     view::card(&mut r, p, "users", p.muted_dim, &title, None, |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("group_admin_ability_members")
             .max_height(260.0)
             .show(ui, |ui| {
@@ -1247,39 +1322,182 @@ fn bans(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Grou
         });
     });
     ui.add_space(6.0);
+    // Firestorm's "Filter Ban List" (FIRE-31653): the Resident column
+    widgets::search_field(
+        ui,
+        p,
+        &mut st.admin.bans_filter,
+        aurora_i18n::tr!("ui-group-admin-bans-filter"),
+        ui.available_width(),
+    );
+    ui.add_space(6.0);
     let Some(list) = &d.bans else {
         ui.label(egui::RichText::new(aurora_i18n::tr!("common-loading-2")).size(12.5).color(p.muted));
         return;
     };
+    // the rows again when what they come from changed, and once a second
+    // for the names that arrived
+    let now = ui.input(|i| i.time);
+    // the dates too: a ban of ours is listed without one until the
+    // server's list comes
+    let ids = list
+        .iter()
+        .fold(0u128, |a, (id, date)| a ^ id.as_u128() ^ u128::from(date.to_bits()));
+    let key = (
+        st.admin.bans_filter.clone(),
+        st.admin.bans_sort,
+        st.admin.bans_reversed,
+        list.len(),
+        ids,
+    );
+    if st.admin.bans_made.as_ref() != Some(&key) || now - st.admin.bans_made_at > 1.0 || now < st.admin.bans_made_at {
+        let world = c.world;
+        st.admin.bans_rows = ban_rows(
+            list,
+            &|id| world.social.display_name_in(NameScope::Roster, id),
+            &|id| match world.social.avatar_names.get_in(NameScope::Roster, id) {
+                Some(n) => ban_search_text(n),
+                None => world.social.name_in(NameScope::Roster, id),
+            },
+            &st.admin.bans_filter,
+            st.admin.bans_sort,
+            st.admin.bans_reversed,
+        );
+        // the names still unknown are asked (all of them: the filter and
+        // the order need them)
+        c.want_names.extend(
+            list.iter()
+                .map(|(id, _)| *id)
+                .filter(|id| world.social.display_name_in(NameScope::Roster, id) == "…"),
+        );
+        // Unban acts on the rows shown: a filter drops the ticks it hides,
+        // as Firestorm's filter deselects the list (a tick is only made on
+        // a row shown, so this is needed only when the rows change)
+        let shown: HashSet<Uuid> = st.admin.bans_rows.iter().map(|(id, ..)| *id).collect();
+        st.admin.bans_checked.retain(|id| shown.contains(id));
+        st.admin.bans_made = Some(key);
+        st.admin.bans_made_at = now;
+    }
+    // the headings and the rows share one width (the Members list's), and
+    // the date column is wide enough for its heading in every language
+    let width = widgets::scrolled_width(ui);
+    let heading = |ui: &egui::Ui, label: &str, on: bool| {
+        let mut job = egui::text::LayoutJob::default();
+        let mut format =
+            crate::ui::fonts::semibold_format(&crate::ui::fonts::semibold(ui.ctx()), 10.5, if on { p.muted } else { p.muted_dim });
+        format.extra_letter_spacing = 0.4;
+        job.append(&label.ui_upper(), 0.0, format);
+        ui.painter().layout_job(job)
+    };
+    const CARET: f32 = 9.0;
+    let date_label = heading(
+        ui,
+        aurora_i18n::tr!("ui-group-admin-bans-col-date"),
+        st.admin.bans_sort == BanSort::Date,
+    );
+    let date_w = (width * 0.4)
+        .min(140.0)
+        .max(date_label.size().x + widgets::caret_room(CARET) + 16.0);
     if list.is_empty() {
         ui.label(
             egui::RichText::new(aurora_i18n::tr!("ui-group-admin-no-bans"))
                 .size(12.5)
                 .color(p.muted),
         );
+    } else {
+        // the headings: a click sorts on the column, a second one turns
+        // the order round
+        let (head, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+        let split = head.right() - date_w;
+        let cols = [
+            (
+                BanSort::Name,
+                aurora_i18n::tr!("ui-group-admin-bans-col-resident"),
+                Rect::from_min_max(head.min, Pos2::new(split, head.bottom())),
+            ),
+            (
+                BanSort::Date,
+                aurora_i18n::tr!("ui-group-admin-bans-col-date"),
+                Rect::from_min_max(Pos2::new(split, head.top()), head.max),
+            ),
+        ];
+        for (i, (sort, label, cell)) in cols.into_iter().enumerate() {
+            let on = st.admin.bans_sort == sort;
+            let galley = if sort == BanSort::Date {
+                date_label.clone()
+            } else {
+                heading(ui, label, on)
+            };
+            let caret_w = if on { widgets::caret_room(CARET) } else { 0.0 };
+            let y = cell.center().y - galley.size().y / 2.0;
+            // the names start past the ticks, the dates end at the right
+            let pos = if sort == BanSort::Date {
+                Pos2::new(cell.right() - 8.0 - galley.size().x - caret_w, y)
+            } else {
+                Pos2::new(cell.left() + 32.0, y)
+            };
+            if on {
+                let center = Pos2::new(pos.x + galley.size().x + caret_w - CARET / 2.0, cell.center().y);
+                widgets::paint_glyph(ui.painter(), widgets::sort_caret(st.admin.bans_reversed), center, CARET, p.muted);
+            }
+            ui.painter().galley(pos.round(), galley, p.muted_dim);
+            let r = ui.interact(cell, ui.scope_id().with(("group_bans_head", i)), Sense::click());
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if on {
+                    st.admin.bans_reversed = !st.admin.bans_reversed;
+                } else {
+                    st.admin.bans_sort = sort;
+                    st.admin.bans_reversed = false;
+                }
+            }
+        }
+        if st.admin.bans_rows.is_empty() {
+            ui.label(
+                egui::RichText::new(aurora_i18n::tr!("ui-group-admin-bans-none-found"))
+                    .size(12.5)
+                    .color(p.muted),
+            );
+        }
     }
-    st.admin.bans_checked.retain(|id| list.iter().any(|(b, _)| b == id));
-    egui::ScrollArea::vertical()
+    let mut open_profile = None;
+    let count = st.admin.bans_rows.len();
+    // show_rows measures its rows with the spacing it is given: none, as
+    // the rows are drawn
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_bans")
         .max_height((ui.available_height() - 40.0).max(60.0))
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (id, date) in list {
-                let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-                let on = st.admin.bans_checked.contains(id);
+        .show_rows(ui, BAN_ROW_H, count, |ui, range| {
+            for i in range {
+                let (id, date, name) = st.admin.bans_rows[i].clone();
+                // the row's id is the resident's: a menu left open stays on
+                // its resident when the rows move (names arriving)
+                let (row, _) = ui.allocate_exact_size(Vec2::new(width, BAN_ROW_H), Sense::hover());
+                let resp = ui.interact(row, ui.scope_id().with(("group_ban_row", id)), Sense::click());
+                let on = st.admin.bans_checked.contains(&id);
                 if on {
                     ui.painter().rect_filled(row, 0.0, p.violet.gamma_multiply(0.16));
                 } else if resp.hovered() {
                     ui.painter().rect_filled(row, 0.0, p.raised.gamma_multiply(0.35));
                 }
                 if resp.clicked() {
-                    if let Some(i) = st.admin.bans_checked.iter().position(|x| x == id) {
+                    if let Some(i) = st.admin.bans_checked.iter().position(|x| *x == id) {
                         st.admin.bans_checked.remove(i);
                     } else {
-                        st.admin.bans_checked.push(*id);
+                        st.admin.bans_checked.push(id);
                     }
                 }
+                // the resident's profile, as the Members list opens it; the
+                // Second Life viewer's name list has its profile button,
+                // Firestorm's its avatar menu
+                if resp.double_clicked() {
+                    open_profile = Some(id);
+                }
+                crate::ui::menu::context_menu(&resp, p, |ui| {
+                    context::avatar_roster_menu(ui, p, c.world, id, context::AvatarList::Name);
+                });
                 let (icon, color) = if on {
                     ("square-check-filled", p.violet_light)
                 } else {
@@ -1293,26 +1511,28 @@ fn bans(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Grou
                         color,
                     );
                 }
-                let name = c.world.social.display_name_in(NameScope::Roster, id);
-                if name == "…" {
-                    c.want_names.insert(*id);
-                }
                 widgets::paint_elided(
                     ui,
                     &name,
                     Pos2::new(row.left() + 32.0, row.center().y),
-                    row.width() * 0.6,
+                    (row.width() - 40.0 - date_w).max(40.0),
                     FontId::new(12.5, crate::ui::fonts::semibold(ui.ctx())),
                     p.ink,
                 );
-                if *date > 0.0 {
-                    let text = crate::world::profiles::slt_date(*date as u32);
+                if date > 0.0 {
+                    let text = crate::world::profiles::slt_date(date as u32);
                     let g = ui.painter().layout_no_wrap(text, FontId::proportional(12.0), p.muted);
                     let at = crate::ui::widgets::row_text_origin(ui.painter(), &g, row.right() - 8.0 - g.size().x, row.center().y);
                     ui.painter().galley(at, g, p.muted);
                 }
             }
         });
+    // the area moved the cursor on with no spacing: the gap above Unban
+    ui.spacing_mut().item_spacing.y = spacing;
+    ui.add_space(spacing);
+    if let Some(id) = open_profile {
+        context::request(ui.ctx(), CtxAction::RosterProfile(id));
+    }
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let n = st.admin.bans_checked.len();
