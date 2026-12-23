@@ -60,6 +60,8 @@ mod tests;
 #[cfg(test)]
 mod unified_tests;
 mod zoom;
+#[cfg(test)]
+pub(super) use zoom::loupe_asks;
 
 // egui's menu style and button strokes can change the padding between states.
 // Keep popup row geometry fixed while still using native keyboard interaction.
@@ -136,6 +138,8 @@ pub(crate) fn factor_swatch(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::
 
 pub enum Action {
     Files,
+    /// The Aurora AO window (the pose menu, for the moves it lacks).
+    OpenAo,
     Choose(Choice),
     Folder,
     Start,
@@ -526,11 +530,12 @@ fn quick_preview(
                 apply_preview_colors(&mut entry.view, p, prefs);
                 metadata_controls(ui, entry);
                 ui.add_space(8.0);
-                if matches!(&entry.source, Some(Source::Texture(image)) if image.width.max(image.height) > 1024) {
+                if matches!(&entry.source, Some(Source::Texture(image) | Source::Stored(image, _)) if image.width.max(image.height) > 1024)
+                {
                     image_size_limit(ui, entry, prefs);
                     ui.add_space(4.0);
                 }
-                if let Some(Source::Texture(image)) = &entry.source {
+                if let Some(Source::Texture(image) | Source::Stored(image, _)) = &entry.source {
                     texture(
                         ui,
                         p,
@@ -648,7 +653,6 @@ fn preview_colors_fields(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences
 }
 
 fn preview_colors_button(ui: &mut egui::Ui, p: &Palette, id: Uuid, prefs: &mut Preferences) {
-    let key = egui::Id::unique(("import_preview_colors_open", id));
     let position = ui.next_widget_position();
     ui.ctx().data_mut(|data| {
         data.insert_temp(
@@ -656,10 +660,29 @@ fn preview_colors_button(ui: &mut egui::Ui, p: &Palette, id: Uuid, prefs: &mut P
             egui::Rect::from_min_size(position, Vec2::splat(20.0)),
         )
     });
-    let mut open = ui.ctx().data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
     if widgets::icon_button(ui, p, "palette-filled", aurora_i18n::tr!("import-preview-colors"), true) {
-        open = !open;
+        toggle_preview_colors(ui.ctx(), id);
     }
+    preview_colors_window(ui, p, id, prefs, position);
+}
+
+fn preview_colors_key(id: Uuid) -> egui::Id {
+    egui::Id::unique(("import_preview_colors_open", id))
+}
+
+/// Opens the preview colours' window of row `id`, or closes it.
+fn toggle_preview_colors(ctx: &egui::Context, id: Uuid) {
+    let key = preview_colors_key(id);
+    let mut open = ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    widgets::flip_floater(ctx, "import_preview_colors", &mut open);
+    ctx.data_mut(|data| data.insert_temp(key, open));
+}
+
+/// The preview colours' window of row `id` while it is open, beside
+/// `position` (its button's, or the menu's that opened it).
+fn preview_colors_window(ui: &mut egui::Ui, p: &Palette, id: Uuid, prefs: &mut Preferences, position: egui::Pos2) {
+    let key = preview_colors_key(id);
+    let mut open = ui.ctx().data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
     if open {
         let mut floater = Floater::new(
             "import_preview_colors",
@@ -689,6 +712,17 @@ fn apply_preview_colors(view: &mut aurora_render::preview::View, p: &Palette, pr
         linear_color(prefs.preview_degenerate_fill.unwrap_or_else(|| palette_color(p.danger))),
         prefs.preview_degenerate_edges.unwrap_or_else(|| palette_color(p.warn)),
     ];
+    use crate::imports::preview::rig_colors;
+    let mut ground = palette_color(p.violet_light);
+    ground[3] = 0.7;
+    let mut guides = [[1.0; 4]; aurora_render::preview::GUIDE_COLORS];
+    guides[rig_colors::VOLUME] = palette_color(p.violet);
+    guides[rig_colors::OTHER] = palette_color(p.muted);
+    guides[rig_colors::RIGGED] = palette_color(p.teal);
+    guides[rig_colors::MOVED] = palette_color(p.amber);
+    guides[rig_colors::SELECTED] = palette_color(p.ink);
+    guides[rig_colors::GROUND] = ground;
+    view.guide_colors = guides;
 }
 
 fn palette_color(color: egui::Color32) -> [f32; 4] {
@@ -706,7 +740,7 @@ fn linear_color(color: [f32; 4]) -> [f32; 4] {
 fn image_size_limit(ui: &mut egui::Ui, entry: &mut Entry, prefs: &Preferences) {
     let old = entry.image_size_limit;
     ui.horizontal_wrapped(|ui| {
-        ui.label(if matches!(entry.source, Some(Source::Texture(_))) {
+        ui.label(if matches!(entry.source, Some(Source::Texture(_) | Source::Stored(..))) {
             aurora_i18n::tr!("import-image-size-single")
         } else {
             aurora_i18n::tr!("import-image-size-limit")

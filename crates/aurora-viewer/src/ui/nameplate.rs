@@ -1104,7 +1104,9 @@ impl Plates {
                 grow,
                 still: self.still,
             };
-            aurora_render::world_label_at(painter.ctx(), Some(tag.at));
+            // (frame generation follows each avatar's plate from frame to
+            // frame, its point pulled toward the eye and moving with it)
+            aurora_render::world_label_of(painter.ctx(), tag.at, &("name tag", tag.id));
             let (rect, surface, slot) = paint::plate(&env, tag, &state, &mut entry.cache);
             placed(tag.id, rect, tag.at, slot);
             if self.click_combo && entry.combo.busy(now) {
