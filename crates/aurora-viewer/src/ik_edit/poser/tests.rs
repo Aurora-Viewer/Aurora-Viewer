@@ -212,6 +212,42 @@ fn a_loaded_translation_leaves_the_stored_pose_of_switched_off_joints() {
         );
     }
 }
+/// The same for a pose file: a joint switched off that it does not place
+/// keeps the place it was moved to, and the arm above it does not bend.
+#[test]
+fn a_loaded_pose_file_leaves_the_place_of_a_switched_off_joint_it_does_not_name() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (wrist, elbow, head) = (rig.names["mWristLeft"], rig.names["mElbowLeft"], rig.names["mHead"]);
+    let fresh = || data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
+    let mut source = fresh();
+    Arc::make_mut(&mut source.pose).rotations[head] = Quat::from_rotation_z(0.5);
+    let whole = document::Document::capture(rig, &source, "Head".into(), 4);
+    let mut partial = serde_json::to_value(&whole).unwrap();
+    let joints = partial["joints"].as_array_mut().unwrap();
+    joints.retain(|j| j["name"] == "mHead" || j["name"] == "mWristLeft");
+    joints.iter_mut().find(|j| j["name"] == "mWristLeft").unwrap()["enabled"] = false.into();
+    let with_wrist: document::Document = serde_json::from_value(partial.clone()).unwrap();
+    partial["joints"].as_array_mut().unwrap().retain(|j| j["name"] == "mHead");
+    let head_only: document::Document = serde_json::from_value(partial).unwrap();
+    for (document, mode) in [
+        (&head_only, document::LoadMode::All),
+        (&head_only, document::LoadMode::Selective),
+        (&head_only, document::LoadMode::Rotations),
+        // the wrist named and off in the file too, but its place not taken
+        (&with_wrist, document::LoadMode::Rotations),
+    ] {
+        let mut session = fresh();
+        Arc::make_mut(&mut session.pose).positions[wrist] += Vec3::new(0.0, 0.0, -0.1);
+        session.set_joints_enabled([wrist], false);
+        let before = session.pose.clone();
+        assert!(document.apply(rig, &mut session, mode, Mat4::IDENTITY));
+        assert_eq!(session.pose.positions[wrist], before.positions[wrist], "{mode:?}");
+        assert!(near(session.pose.rotations[elbow], before.rotations[elbow]), "{mode:?}");
+        assert!(near(session.pose.rotations[head], source.pose.rotations[head]), "{mode:?}");
+    }
+}
 /// A saved or exported pose bakes the pins, but a joint switched off above
 /// a pinned one keeps its stored pose; the joints that are on keep the solve.
 #[test]

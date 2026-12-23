@@ -298,9 +298,26 @@ impl SubjectPose {
         self.positions = pose.positions;
         true
     }
+    /// `keep_offsets` after a load that gave a place to the `placed` joints. A
+    /// joint switched off that it gave none keeps its stored pose: its place
+    /// is neither retargeted nor a reason to bend the joints above it.
+    pub(super) fn retarget(&mut self, rig: &Rig, reference: &Self, placed: &[bool]) {
+        let kept: Vec<_> = (0..rig.len())
+            .filter(|&b| !self.enabled[b] && !placed[b])
+            .map(|b| (b, self.rotations[b], self.positions[b]))
+            .collect();
+        for (bone, ..) in &kept {
+            self.positions[*bone] = reference.positions[*bone];
+        }
+        self.keep_offsets(rig, reference);
+        for (bone, rotation, position) in kept {
+            self.rotations[bone] = rotation;
+            self.positions[bone] = position;
+        }
+    }
     /// Retarget imported translations without changing the subject's shaped
     /// parent offsets. Only an unparented root may translate freely.
-    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self) {
+    fn keep_offsets(&mut self, rig: &Rig, reference: &Self) {
         let requested = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
         let translated: Vec<_> = rig
             .order
