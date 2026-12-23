@@ -136,12 +136,18 @@ try {
 
     # Where a branch was pushed, in a fixture repository whose git reads no
     # global or system setting (a pushDefault of the PC would change it).
+    # The fixture is inside the real clone: the ceiling keeps git from looking
+    # for a repository above it, should one of the fixture's be missing.
+    $savedCeiling = $env:GIT_CEILING_DIRECTORIES; $env:GIT_CEILING_DIRECTORIES = $fixture
     $repo = Join-Path $fixture 'repo'
     $savedGlobal = $env:GIT_CONFIG_GLOBAL; $savedNoSystem = $env:GIT_CONFIG_NOSYSTEM
     $env:GIT_CONFIG_GLOBAL = Join-Path $fixture 'empty.gitconfig'; $env:GIT_CONFIG_NOSYSTEM = '1'
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
     try {
+        # a clone in a deep folder: the PC's own core.longpaths is hidden here
+        git config --file $env:GIT_CONFIG_GLOBAL core.longpaths true
         git init -q $repo
+        Assert-CleanupTest ($LASTEXITCODE -eq 0) "git init of the fixture repository failed (exit code $LASTEXITCODE, git's own message is above): $repo"
         git -C $repo -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m fixture
         git -C $repo remote add origin https://github.com/Upstream/Aurora-Viewer.git
         git -C $repo remote add fork git@github.com:Me/Aurora-Viewer.git
@@ -175,6 +181,7 @@ try {
         # a clone of a personal fork: origin is the fork, upstream the main one
         $forkClone = Join-Path $fixture 'fork-clone'
         git init -q $forkClone
+        Assert-CleanupTest ($LASTEXITCODE -eq 0) "git init of the fixture's fork clone failed (exit code $LASTEXITCODE, git's own message is above): $forkClone"
         git -C $forkClone remote add origin git@github.com:Me/Aurora-Viewer.git
         Assert-CleanupTest ((Get-MainRepo $forkClone) -eq 'Me/Aurora-Viewer') 'Only origin: origin.'
         # gh repo set-default with no remote for the chosen repository writes
@@ -229,6 +236,7 @@ try {
         Assert-CleanupTest ((Select-BranchPr $ours @('Upstream', 'Me') $repo $head).number -eq 6) 'Every head holds an older branch: the newest PR.'
     } finally {
         $env:GIT_CONFIG_GLOBAL = $savedGlobal; $env:GIT_CONFIG_NOSYSTEM = $savedNoSystem
+        $env:GIT_CEILING_DIRECTORIES = $savedCeiling
     }
 
     # git config of an unset key and show-ref of a missing ref exit with 1:
