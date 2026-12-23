@@ -74,8 +74,11 @@ fn dictionaries() {
 /// release must not ship without its icon again.
 fn windows_resources() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("Cargo supplies CARGO_MANIFEST_DIR");
-    let icon = Path::new(&manifest).join("../../assets/branding/aurora.ico");
-    println!("cargo:rerun-if-changed={}", icon.display());
+    // Relative to the crate's folder, where rc.exe runs and which winresource
+    // gives it as an include folder: the path lands in the generated .rc, and
+    // an absolute one made that file differ from one checkout to the next.
+    let icon = "../../assets/branding/aurora.ico";
+    println!("cargo:rerun-if-changed={}", Path::new(&manifest).join(icon).display());
 
     let display = std::env::var("DEP_AURORA_VERSION_DISPLAY").expect("aurora-version's build script supplies the version");
     let numeric = std::env::var("DEP_AURORA_VERSION_NUMERIC").expect("aurora-version's build script supplies the version");
@@ -87,7 +90,7 @@ fn windows_resources() {
         .fold(0u64, |acc, part| (acc << 16) | part.parse::<u64>().unwrap_or(0).min(0xFFFF));
 
     let mut res = winresource::WindowsResource::new();
-    res.set_icon(&icon.to_string_lossy())
+    res.set_icon(icon)
         .set("ProductName", "Aurora Viewer")
         .set("FileDescription", "Aurora Viewer")
         .set("OriginalFilename", "aurora-viewer.exe")
