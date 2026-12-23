@@ -14,7 +14,7 @@
 //! The check itself is the sync's, with the exact `lod_for`: levels change
 //! at the same distances as before, without the wait for the object's turn.
 
-use glam::Vec3;
+use glam::{Vec3, Vec4};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -94,7 +94,16 @@ pub struct LodWatch {
     stamp: Vec<u32>,
     next_stamp: u32,
     watched: usize,
+    /// The sphere of each object whose level was chosen while the second
+    /// camera did not see it (`SyncCtx::lod_frame`), radius in w; negative:
+    /// seen, or no second camera. Coming into that view changes its distance
+    /// at once, which no slack foresees (`enter`).
+    outside: Vec<Vec4>,
+    enter_next: usize,
 }
+
+/// No sphere waits in `LodWatch::outside`.
+const SEEN: Vec4 = Vec4::new(0.0, 0.0, 0.0, -1.0);
 
 impl LodWatch {
     /// A change to the adaptive geometry policy can move a level boundary
@@ -113,9 +122,7 @@ impl LodWatch {
     /// the two travels, the second's times its scale. Its window opened or
     /// closed, its framing changed or its picture reshaped (a wider view
     /// takes in objects at once) makes every object due. An object that
-    /// enters its view as its eye moves waits for the travel its slack
-    /// asks for, as one the main camera turns to does, or for the slice of
-    /// every object in turn.
+    /// enters its view as it moves or turns is found by `enter`.
     pub fn advance(&mut self, eye: Vec3, second: Option<(Vec3, f32, [f32; 2])>, lod_factor: f32, fov_y: f32, tree_factor: f32) -> bool {
         let mut moved = false;
         if eye.is_finite() {
@@ -165,6 +172,39 @@ impl LodWatch {
         if self.due.len() > 2 * self.watched + 4096 {
             let stamp = &self.stamp;
             self.due.retain(|Reverse((_, idx, s))| stamp.get(*idx as usize) == Some(s));
+        }
+    }
+
+    /// The level of object `idx` was just chosen: `outside`, the sphere it
+    /// was looked for with when the second camera did not see it.
+    pub fn note_outside(&mut self, idx: usize, outside: Option<(Vec3, f32)>) {
+        if self.outside.len() <= idx {
+            if outside.is_none() {
+                return;
+            }
+            self.outside.resize(idx + 1, SEEN);
+        }
+        self.outside[idx] = outside.map_or(SEEN, |(c, r)| c.extend(r.max(0.0)));
+    }
+
+    /// Makes due the watched objects that came into the second camera's
+    /// view (`planes`) since their level was chosen. A part of them each
+    /// frame, all within `LOD_PERIOD` frames: the pace of the other checks.
+    pub fn enter(&mut self, planes: &[Vec4; 6]) {
+        let n = self.outside.len();
+        for _ in 0..n.div_ceil(super::sync_sets::LOD_PERIOD as usize) {
+            if self.enter_next >= n {
+                self.enter_next = 0;
+            }
+            let idx = self.enter_next;
+            self.enter_next += 1;
+            let s = self.outside[idx];
+            if s.w >= 0.0 && self.is_watched(idx) && super::sphere_inside(planes, s.truncate(), s.w) {
+                self.outside[idx] = SEEN;
+                // (before any travel; its former entry is skipped once this
+                // one is taken)
+                self.due.push(Reverse((0, idx as u32, self.stamp[idx])));
+            }
         }
     }
 
@@ -436,6 +476,41 @@ mod tests {
         w.watch(3, 1.0);
         assert!(w.advance(Vec3::X * 0.3, None, 2.0, 1.0, 0.5));
         assert_eq!(w.pop_due(), Some(3));
+    }
+
+    #[test]
+    fn an_object_entering_the_second_view_is_due_without_travel() {
+        use super::super::{CullView, sync_sets::LOD_PERIOD};
+        use glam::camera::rh::{proj::directx::perspective_infinite_reverse, view::look_to_mat4};
+        // the second camera at the origin, turning on the spot
+        let planes = |forward: Vec3| {
+            CullView::frustum_planes(perspective_infinite_reverse(0.5, 1.0, 0.05) * look_to_mat4(Vec3::ZERO, forward, Vec3::Z))
+        };
+        let mut w = LodWatch::default();
+        w.advance(Vec3::X * 300.0, Some((Vec3::ZERO, 0.5, [0.27, 1.0])), 2.0, 1.0, 0.5);
+        let ahead = (Vec3::X * 5.0, 0.5);
+        for idx in 0..100 {
+            w.watch(idx, 50.0);
+        }
+        w.note_outside(70, Some(ahead));
+        // seen when its level was chosen, and one that is not watched
+        w.note_outside(71, Some(ahead));
+        w.note_outside(71, None);
+        w.note_outside(99, Some(ahead));
+        w.forget(99);
+        let round = |w: &mut LodWatch, forward| {
+            for _ in 0..LOD_PERIOD {
+                w.enter(&planes(forward));
+            }
+            std::iter::from_fn(|| w.pop_due()).collect::<Vec<_>>()
+        };
+        assert!(round(&mut w, Vec3::Y).is_empty());
+        assert_eq!(round(&mut w, Vec3::X), [70]);
+        // once: checked again, now in view, it waits for its slack
+        w.watch(70, 50.0);
+        w.note_outside(70, None);
+        assert!(round(&mut w, Vec3::X).is_empty());
+        assert!(w.is_watched(70));
     }
 
     #[test]
