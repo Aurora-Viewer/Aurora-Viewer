@@ -6761,12 +6761,6 @@ appearance-xml-export-failed = Nie udało się zapisać pliku wyglądu.
 appearance-xml-export-refused = Eksport wymaga prawa modyfikacji tego przedmiotu.
 appearance-xml-export-mine = Eksportuj mój wygląd do XML…
 appearance-xml-saved = Wygląd zapisano w { $file }.
-appearance-xml-left-out = { $count ->
-    [one] Pominięto 1 założony przedmiot: eksport wymaga prawa jego modyfikacji.
-    [few] Pominięto { $count } założone przedmioty: eksport wymaga prawa ich modyfikacji.
-    [many] Pominięto { $count } założonych przedmiotów: eksport wymaga prawa ich modyfikacji.
-   *[other] Pominięto { $count } założonego przedmiotu: eksport wymaga prawa jego modyfikacji.
-    }
 common-unmute = Wyłącz wyciszenie
 ui-options-restore-default-shortcuts = Przywróć domyślne skróty
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Przywracaj lokalne otoczenie (wybrane niebo, woda i cykl dnia) przy następnym logowaniu
