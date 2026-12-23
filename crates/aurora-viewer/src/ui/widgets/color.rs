@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llcolorswatch.cpp, newview/llfloatercolorpicker.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llcolorswatch.cpp, newview/llfloatercolorpicker.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -210,8 +210,9 @@ pub mod pipette {
 /// the application lends at the start of each pass and takes back at its
 /// end, as it does for the eyedropper. Firestorm's swatches
 /// (LLColorSwatchCtrl, llcolorswatch.cpp) all open LLFloaterColorPicker,
-/// whose ColorPaletteEntry01..32 slots every swatch shares
-/// (llfloatercolorpicker.cpp). Only that behaviour is followed, no code is
+/// whose palette every swatch shares (llfloatercolorpicker.cpp; its current
+/// source has 4 rows of 16, ColorPaletteEntry01..64). Aurora keeps the 32 its
+/// build picker already stores. Only that behaviour is followed, no code is
 /// ported. A picker drawn where nothing lends the slots shows none.
 pub mod saved {
     use crate::ui::color_picker::Rgb;
@@ -1004,7 +1005,7 @@ mod tests {
     fn the_body_alone_shows_the_saved_colors_too() {
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
-        let id = egui::Id::new("panel");
+        let id = egui::Id::unique("panel");
         let mut state = ColorPickState::new(id, [10, 20, 30, 255]);
         let mut color: Rgba = [10, 20, 30, 255];
         let mut palette = crate::ui::color_picker::Preferences::default();

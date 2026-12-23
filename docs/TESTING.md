@@ -10731,7 +10731,8 @@ Viewer's upload window.
   drawn. To be combined with `AURORA_DEMO_OPTIONS=5` (Appearance ›
   Colours): the panel opens under "My messages", with the saturation / value field, the
   hue bar, the new colour above the old one, the
-  R G B and hexadecimal fields, and the eyedropper.
+  R G B and hexadecimal fields, the eyedropper, and the saved colours
+  (2 rows of 16 slots) under them.
 - **`AURORA_DEMO_GLYPHS=1|2`**: eight residents in two rows in front of
   the avatar (the second row flying), a cube with floating text on the right
   and the Conversations window on local chat. The group title, display name

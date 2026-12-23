@@ -4721,8 +4721,9 @@ The first Tab therefore reaches Cancel, then the ignore checkbox when offered,
 and returns to Delete; disabled actions stay neutral.
 `ui/widgets/keycap.rs` draws the keys of a shortcut (list of
 shortcuts, microphone panel). `ui/widgets/color.rs` is the compact colour picker (`color_button`,
-`color_panel`, RGB / HSV / hexadecimal conversions) and the eyedropper it shares
-with the application (`app/color_picker.rs`).
+`color_panel`, RGB / HSV / hexadecimal conversions), the eyedropper it shares
+with the application (`app/color_picker.rs`), and the saved colours (`saved`):
+the 32 slots of the build tools' picker, lent to every picker body each pass.
 `ui/widgets/workspace.rs` shares the navigation, the detail panels, the
 dialogs and the rows of the user inventory and of object contents
 (density, hover, selection and name style). `build/ui/compact.rs` arranges
