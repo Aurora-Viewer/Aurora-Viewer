@@ -1237,6 +1237,54 @@ fn a_received_inventory_offer_and_its_service_row_show_once() {
     assert_eq!(again[2], (given, Origin::Log, ChatKind::System));
 }
 
+#[test]
+fn complete_archive_deduplicates_offline_offers_on_the_next_login() {
+    let root = temp();
+    let body = format!("Live music now\r\n{SLURL}");
+    let rows = [
+        row(1, "from the service"),
+        row_at(BASE + 60, "Club Notecard", d::INVENTORY_OFFERED),
+        row_at(BASE + 120, &body, d::LURE_USER),
+    ];
+    {
+        let mut w = world(&root);
+        for (dialog, text, sent) in [
+            (d::INVENTORY_OFFERED, "Club Notecard", BASE + 60),
+            (d::LURE_USER, body.as_str(), BASE + 120),
+        ] {
+            let mut offer = offer_im(dialog, text);
+            offer.offline = true;
+            offer.timestamp = sent as u32;
+            w.on_im(offer);
+        }
+        w.chat_service_settle();
+        assert!(w.chat_log.settle(Duration::from_secs(10)));
+        assert!(w.chat_log.flush(Duration::from_secs(10)));
+        let path = w.chat_log.file_of("Jane Doe").unwrap();
+        let transcript = std::fs::read_to_string(path).unwrap();
+        assert!(transcript.contains("Club Notecard"), "inventory notice was logged");
+        assert!(transcript.contains("Live music now"), "teleport notice was logged");
+        w.chat_service_logout();
+    }
+    archive(&root, &rows);
+    let again = restarted(&root);
+    assert_eq!(again.len(), 3, "one archived message and two offers: {again:?}");
+    assert_eq!(again[0].0, "from the service");
+    let given = aurora_i18n::tr!(
+        "world-mod-gives-you",
+        from = agent_link(JANE),
+        what = crate::world::inventory_offers::item_label("Club Notecard")
+    );
+    let offer = aurora_i18n::tr!(
+        "world-teleport-invites-offer-received",
+        name = agent_link(JANE),
+        message = "Live music now"
+    );
+    let place = aurora_i18n::tr!("world-teleport-invites-place", place = SLURL);
+    assert_eq!(again[1], (given, Origin::Log, ChatKind::System));
+    assert_eq!(again[2], (format!("{offer}\n{place}"), Origin::Log, ChatKind::System));
+}
+
 /// A friendship offer shows only in the notification centre (logging it
 /// to the conversation is #4891's part C): its row is the conversation's
 /// only trace of it, worded as an offer, live and after a restart.

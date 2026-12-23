@@ -826,6 +826,63 @@ fn reconcile_saved(legacy: &mut Messages, added: &mut BTreeMap<i64, Vec<&History
     });
 }
 
+/// An offline offer's system notice has no saved send-time prefix. Only
+/// after the timed matches, pair a remaining received offer with the first
+/// unmatched exact notice logged later. The archive lacks an offline flag,
+/// so identical notices from separate offers remain inherently ambiguous.
+/// Index by rendered text; each row and each notice can be used only once.
+fn reconcile_offline_offers(legacy: &mut Messages, added: &BTreeMap<i64, Vec<&HistoryMessage>>) {
+    if !added.values().flatten().any(|row| row.received_offer) {
+        return;
+    }
+    let mut lines: HashMap<&str, VecDeque<(usize, i64)>> = HashMap::new();
+    for (index, line) in legacy.iter().enumerate() {
+        if line.from_id != Some(Uuid::nil()) {
+            continue;
+        }
+        let Some(wall) = line.legacy_wall_time else { continue };
+        // In the repeated autumn hour either logging minute is possible.
+        let Some(minute) = archive_offsets(wall).map(|offset| (wall as i64 + offset) / 60).max() else {
+            continue;
+        };
+        lines.entry(line.message.as_str()).or_default().push_back((index, minute));
+    }
+    let mut removed = vec![false; legacy.len()];
+    // The minute map and its service keys are in chronological order.
+    for (minute, candidates) in added {
+        for row in candidates
+            .iter()
+            .filter(|row| row.received_offer && row.timestamp.is_some_and(|t| t > 0))
+        {
+            let first = row
+                .legacy_copies
+                .iter()
+                .filter(|(sender, _)| sender.is_nil())
+                .filter_map(|(_, text)| {
+                    let queue = lines.get_mut(text.as_str())?;
+                    // Older notices cannot be logged copies of this or a
+                    // later archive row. They remain in the transcript.
+                    while queue.front().is_some_and(|&(_, logged)| logged <= *minute) {
+                        queue.pop_front();
+                    }
+                    queue.front().map(|&(index, _)| (index, text.as_str()))
+                })
+                .min_by_key(|&(index, _)| index);
+            if let Some((index, text)) = first {
+                lines.get_mut(text).unwrap().pop_front();
+                removed[index] = true;
+            }
+        }
+    }
+    drop(lines);
+    let mut index = 0;
+    legacy.retain(|_| {
+        let keep = !removed[index];
+        index += 1;
+        keep
+    });
+}
+
 /// Drop the plaintext lines of one side that the other side's new service
 /// rows cover, one line per row, or a long sent line per the rows of its
 /// parts ([`consume_parts`]); the rows are indexed by minute so that a
@@ -888,6 +945,7 @@ fn reconcile(legacy: &mut Messages, own: &BTreeMap<TimeUuidKey, HistoryMessage>,
         true
     });
     reconcile_saved(legacy, &mut added);
+    reconcile_offline_offers(legacy, &added);
 }
 
 /// Union two oldest-first seams, each already reconciled with its own

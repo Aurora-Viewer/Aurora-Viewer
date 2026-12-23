@@ -141,6 +141,7 @@ impl Scan<'_> {
 /// time with the date, its id kept for the dedup, and its dialog for how
 /// it reads (`super::offers`, an Aurora addition: #4891).
 pub fn service_message(row: &HistoryRow, agent: Uuid, resident: Uuid) -> HistoryMessage {
+    use crate::world::notifications::im;
     // static_cast<U32> of the seconds: whole seconds, never negative
     let secs = created_at_seconds(&row.created_at).unwrap_or(0.0).max(0.0) as u32;
     let when = UNIX_EPOCH + Duration::from_secs(u64::from(secs));
@@ -155,6 +156,13 @@ pub fn service_message(row: &HistoryRow, agent: Uuid, resident: Uuid) -> History
         msg_id: Some(row.msg_id.clone()),
         dialog: Some(row.dialog),
         legacy_copies: super::offers::transcript_copies(row, agent, resident),
+        received_offer: row.from_id == resident
+            && row.from_id != agent
+            && !resident.is_nil()
+            && matches!(
+                u8::try_from(row.dialog),
+                Ok(im::INVENTORY_OFFERED | im::LURE_USER | im::TELEPORT_REQUEST)
+            ),
         ..HistoryMessage::default()
     }
 }
@@ -791,6 +799,60 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0], missing);
         assert!(all[1].is_service());
+    }
+
+    #[test]
+    fn offline_offer_matching_preserves_exact_matches_and_unmatched_repeats() {
+        use crate::world::notifications::im;
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let mut first = row_from(peer, "2026-11-24T19:11:01Z", "Club Notecard", 0);
+        first.dialog = im::INVENTORY_OFFERED.into();
+        let mut second = row_from(peer, "2026-11-24T19:12:01Z", "Club Notecard", 0);
+        second.dialog = first.dialog;
+        let notice = aurora_i18n::tr!(
+            "world-inventory-offers-received",
+            name = crate::world::teleport_invites::agent_link(peer),
+            kind = crate::world::inventory_offers::kind_label(7).to_lowercase(),
+            item = "Club Notecard"
+        );
+        let local = |stamp, from| legacy_message(&entry(stamp, from, &notice), agent);
+        let earlier = local("2026/11/24 10:00", SYSTEM_FROM);
+        let exact = local("2026/11/24 11:11", SYSTEM_FROM);
+        let logged = local("2026/11/26 11:00", SYSTEM_FROM);
+        let later = local("2026/11/26 11:01", SYSTEM_FROM);
+        let typed = local("2026/11/26 11:02", "Some One");
+        let undated = local("", SYSTEM_FROM);
+        let all = stitch(
+            vec![earlier.clone(), exact, logged, later.clone(), typed.clone(), undated.clone()],
+            &[first, second],
+            &[],
+            0,
+            agent,
+            peer,
+        );
+        assert_eq!(all.len(), 6);
+        assert_eq!(all.iter().filter(|m| m.is_service()).count(), 2);
+        for retained in [earlier, later, typed, undated] {
+            assert!(all.contains(&retained), "retained: {retained:?}");
+        }
+    }
+
+    #[test]
+    fn a_late_outgoing_offer_notice_is_not_an_offline_received_copy() {
+        use crate::world::notifications::im;
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let mut row = row_from(agent, "2026-11-24T19:11:01Z", "Club Notecard", 0);
+        row.dialog = im::INVENTORY_OFFERED.into();
+        let notice = aurora_i18n::tr!(
+            "world-inventory-offers-item-sent",
+            item = crate::world::inventory_offers::item_label("Club Notecard")
+        );
+        let late = legacy_message(&entry("2026/11/26 11:00", SYSTEM_FROM, &notice), agent);
+        let all = stitch(vec![late.clone()], &[row], &[], 0, agent, peer);
+        assert_eq!(all.len(), 2);
+        assert!(all.contains(&late));
     }
 
     #[test]

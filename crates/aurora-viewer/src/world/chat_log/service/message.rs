@@ -103,6 +103,8 @@ pub struct HistoryMessage {
     /// logged notice or automatic response differs from the wire body. Each
     /// pair names the transcript sender (nil for a system line) and text.
     pub legacy_copies: Vec<(Uuid, String)>,
+    /// A received offer can be logged at login, long after the service time.
+    pub received_offer: bool,
     /// Every other key of the session model (notification ids, offer data),
     /// compared like the rest.
     pub extra: Map,
