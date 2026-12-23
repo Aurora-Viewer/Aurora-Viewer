@@ -2343,12 +2343,55 @@ impl KeyBindings {
             .map(|(a, _)| *a)
             .collect()
     }
+
+    /// The auto-repeat of a key held before a modifier (W walking, then Ctrl
+    /// for Ctrl+R) is no shortcut press: it keeps its hold, as
+    /// LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) keeps a
+    /// binding's level on repeats. Wayland repeats W with Ctrl down; Windows
+    /// repeats Ctrl instead. The window event handlers (the viewer's own
+    /// window, and the windows outside: `App::outside_window_event`) give
+    /// such a repeat to nothing else, egui included (its Undo, gestures,
+    /// Close Window): Aurora's
+    /// own, since the Second Life viewer and Firestorm do not shield a held key
+    /// from accelerators on repeat (`mKeyHandledByUI`) and never get that repeat
+    /// on Windows. A first press, or the repeat of a key the viewer does not
+    /// hold (the R of a held Ctrl+R), still reaches the shortcuts. Only a key
+    /// held for a world control counts, not one held only for the HUD drag.
+    /// A text field, web page or media page that has the keyboard
+    /// (`field_keys`, in the window the key came from) owns the key, as
+    /// LLViewerWindow::handleKey gives it to the focused element first: there
+    /// the repeat types, also when the viewer
+    /// holds the key for a HUD drag (bound to Shift+W, a W typed in a field
+    /// is held too, and W walks).
+    pub fn held_repeat(&self, repeat: bool, input: &Input, down: &HashSet<Input>, field_keys: bool) -> bool {
+        repeat && !field_keys && down.contains(input) && self.held_actions_of(input).iter().any(|a| *a != Action::HudDrag)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::build::ui::Shortcut;
+
+    /// Walking on W, then Ctrl for Ctrl+R: W's auto-repeat under Ctrl keeps
+    /// its hold instead of reaching Close Window or a command key. A HUD
+    /// drag key held in a text field keeps repeating there.
+    #[test]
+    fn a_held_key_repeat_is_no_shortcut_press() {
+        // a fixed layout: the PC's own (Dvorak) may walk on another key
+        let mut kb = KeyBindings::for_layout(&layout::KeyboardLayout::wasd());
+        let (w, r, b) = (Input::key(KeyCode::KeyW), Input::key(KeyCode::KeyR), Input::key(KeyCode::KeyB));
+        kb.set(Action::HudDrag, 0, Some(Binding::plain(b.clone())));
+        let mut down = HashSet::from([w.clone(), b.clone()]);
+        assert!(kb.held_repeat(true, &w, &down, false), "W repeating while walking");
+        assert!(!kb.held_repeat(false, &w, &down, false), "a press is no repeat");
+        assert!(!kb.held_repeat(true, &r, &down, false), "the R of a held Ctrl+R is not held");
+        assert!(!kb.held_repeat(true, &b, &down, false), "B held only for the HUD drag");
+        // a HUD drag on Shift+W holds a W typed in a field: the field owns it
+        assert!(!kb.held_repeat(true, &w, &down, true), "W held in a text field types");
+        down.clear();
+        assert!(!kb.held_repeat(true, &w, &down, false), "a key the viewer does not hold");
+    }
 
     #[test]
     fn standalone_alt_keys_use_platform_labels() {
