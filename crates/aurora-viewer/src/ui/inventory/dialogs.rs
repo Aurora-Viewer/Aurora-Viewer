@@ -424,7 +424,8 @@ pub(super) fn show(
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(&window_id)));
         }
         // its Close button; the other dialogs end with an answer
-        if properties && done {
+        // (of a tab group, the last tab's only)
+        if properties && done && st.tab_host.as_ref().is_none_or(|host| host.last_tab()) {
             widgets::closed_by_user(ctx, &window_id);
         }
     }

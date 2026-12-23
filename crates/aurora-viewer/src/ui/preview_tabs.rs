@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/llmultifloater.cpp, newview/llfloatermarketplacelistings.cpp,
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llmultifloater.cpp, newview/llfloatermarketplacelistings.cpp,
 //   newview/llinventoryfunctions.cpp, newview/llpreview.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -17,8 +17,8 @@
 //! (indra/newview/llpreview.cpp) and LLMultiItemProperties
 //! (indra/newview/llfloatermarketplacelistings.cpp), originally LGPL 2.1.
 //!
-//! Difference with the Legacy Viewer: it puts every preview of a bulk Open
-//! into one LLMultiPreview, and opens no host at all (each preview in its own
+//! Difference with Firestorm and the Second Life viewer: they put every preview of a bulk Open
+//! into one LLMultiPreview, and open no host at all (each preview in its own
 //! window) when one selected item refuses `isMultiPreviewAllowed`, which
 //! environment settings do. Aurora makes one host per family instead
 //! (textures and materials, then notecards, sounds and animations, then
@@ -281,6 +281,10 @@ impl View {
     }
     pub fn window_id(&self) -> String {
         self.window.clone()
+    }
+    /// Whether this is the group's last tab: its close closes the window.
+    pub fn last_tab(&self) -> bool {
+        self.labels.len() <= 1
     }
     pub fn cancel_close(&mut self) {
         self.selected = self.member;

@@ -541,18 +541,24 @@ impl LibraryUi {
                     && item.asset_type != 57
                 {
                     let asset = catalogue::asset(&item);
-                    self.wanted_images.insert(asset);
                     if rules::held(&world.inventory, &item) & (rules::COPY | rules::MODIFY | rules::TRANSFER)
                         != rules::COPY | rules::MODIFY | rules::TRANSFER
                     {
                         window.texture.export = None;
                         window.texture.export_path = None;
                     }
-                    window.texture.prepare(ctx, asset, scene);
-                    if window.texture.display.actual_size || window.texture.export.is_some() || window.pano.is_some() {
+                    // (a hidden tab asks for its image only while an export
+                    // or its enlarged panorama needs it: a bulk open must
+                    // not hold every texture at its full size)
+                    let needed = window.texture.export.is_some() || window.pano_view.as_ref().is_some_and(|view| view.full);
+                    if needed {
+                        self.wanted_images.insert(asset);
                         scene.textures.note_usage_fixed(&asset, 16384.0);
+                        scene.textures.note_usage_boosted(&asset, 16384.0);
                     }
-                    scene.textures.note_usage_boosted(&asset, 16384.0);
+                    if needed || window.texture.exporting() {
+                        window.texture.prepare(ctx, asset, scene);
+                    }
                 }
                 self.preview_extras(ctx, p, world, images, window);
             }
@@ -919,7 +925,9 @@ impl LibraryUi {
         {
             prefs.record_preview_size(material, size);
         }
-        if !open {
+        // (a tab that leaves its group is not its window closing: only the
+        // last one is)
+        if !open && group.as_ref().is_none_or(|group| group.items.len() <= 1) {
             widgets::closed_by_user(ctx, &id);
         }
         open

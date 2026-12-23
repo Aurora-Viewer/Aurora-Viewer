@@ -518,6 +518,11 @@ fn inactive_tabs_keep_texture_exports_moving() {
     let ids = [110, 111].map(Uuid::from_u128);
     f.resources.open_group(&f.ctx, &f.world, ids.to_vec());
     f.settle();
+    // idle, the hidden tab asks for nothing
+    let hidden = catalogue::asset(&f.world.inventory.items[&ids[1]]);
+    f.resources.wanted_images.clear();
+    f.frame(Vec::new());
+    assert!(!f.resources.wanted_images.contains(&hidden), "an idle hidden tab holds no image");
     let path = std::env::temp_dir().join(format!("aurora-inactive-export-{}.png", Uuid::new_v4()));
     {
         let window = f.resources.windows.iter_mut().find(|window| window.id == ids[1]).unwrap();
