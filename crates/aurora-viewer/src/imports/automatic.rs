@@ -13,6 +13,17 @@ pub(super) struct Confirmed {
     only: Option<Vec<Uuid>>,
 }
 
+impl Confirmed {
+    /// Whether the upload takes `entry`, once its folders are made: the rows
+    /// ticked meanwhile for another upload are not its own.
+    pub(super) fn takes(&self, entry: &Entry) -> bool {
+        self.choice.accepts(entry)
+            && entry.selected
+            && matches!(entry.status, Status::Ready)
+            && self.only.as_ref().is_none_or(|ids| ids.contains(&entry.id))
+    }
+}
+
 impl Imports {
     pub fn start_confirmed(
         &mut self,
