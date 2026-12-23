@@ -13026,7 +13026,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     `restore:senders` (#6539) gives the reopened group chat a history of
     Wren, a member whose name is not cached, of ours, and of a resident
     whose name never comes (Ash Meadow); its transcript is removed and
-    written again at each run, under the same conditions as `restore:echo`.
+    written again at each run, under the same conditions as `restore:echo`
+    (one that is not removed is never written over: the log says so).
     Wren speaks at frame 900, and their name is then looked up. Capture at
     frames 760 and 1300 with `AURORA_FPS_LIMIT=60`: Wren's two history lines
     have no picture in the first image; in the second they have it and

@@ -367,7 +367,15 @@ pub fn seed_restore_senders(dir: &Path, agent: Uuid, own_name: &str) -> std::io:
         text.push_str(&format::format_line(Some(&stamp), from, line).replace('\n', store::EOL));
         text.push_str(store::EOL);
     }
-    std::fs::write(path, text)
+    write_new(&path, &text)
+}
+
+/// Write a transcript that is not there yet: one `clear_restore_group` could
+/// not remove is kept as it is, and this fails.
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(text.as_bytes())
 }
 
 /// Whether `restore:senders`' member has spoken.
@@ -1069,6 +1077,20 @@ mod tests {
         assert!(own_files[..3].iter().all(|f| !f.exists()), "{own_files:?}");
         assert!(own_files[3].is_file());
         assert!(shared_files.iter().all(|f| f.is_file()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `restore:senders` writes its transcript only where there is none: one
+    /// that could not be removed is kept as it is.
+    #[test]
+    fn restore_senders_never_writes_over_a_transcript() {
+        let root = std::env::temp_dir().join(format!("aurora-senders-new-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("test folder");
+        let path = root.join("group.txt");
+        write_new(&path, "first").expect("a new transcript");
+        let again = write_new(&path, "second").expect_err("a transcript is there");
+        assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).expect("kept"), "first");
         let _ = std::fs::remove_dir_all(&root);
     }
 
