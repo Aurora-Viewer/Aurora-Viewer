@@ -67,10 +67,14 @@ impl App {
         let requested =
             pressed && !event.repeat && !self.altgr_text_input(event) && self.settings.keybinds.command_search_key(input.clone(), mods);
         // a key given to the toolbar's Command Search button closes the
-        // palette it opened, as the palette's own key does
+        // palette it opened, as the palette's own key does; a key that types
+        // (a plain letter) stays the query's
+        let types = !mods.ctrl && !mods.alt && event.text.as_ref().is_some_and(|t| t.chars().any(|c| !c.is_control()));
         let button_key = open
             && pressed
             && !event.repeat
+            && !types
+            && !self.altgr_text_input(event)
             && self
                 .toolbar_shortcut(&input, mods)
                 .is_some_and(|keys| keys.contains(&crate::ui::toolbar::shortcuts::block_key("command_search")));
