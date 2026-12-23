@@ -615,6 +615,11 @@ impl BlockNotes {
         }
     }
 
+    /// For a settings backup about to be restored: see [`ForRestore`].
+    pub fn for_restore(&self) -> ForRestore {
+        ForRestore { owed: self.owed.clone() }
+    }
+
     fn changed(&mut self) {
         self.dirty = true;
         self.version += 1;
@@ -637,6 +642,53 @@ pub struct Settled {
     pub texts: BTreeMap<Uuid, String>,
     /// Some notes are in neither these texts nor the files.
     pub missing: bool,
+}
+
+impl Settled {
+    /// The backup lacks notes, given what it could not read (`unread`,
+    /// `settings::backup::Backup::read_files`): a notes' file whose text is
+    /// not given here, or the folder of the `accounts`.
+    pub fn lacks(&self, accounts: &Path, unread: &[PathBuf]) -> bool {
+        self.missing
+            || unread.iter().any(|path| {
+                path == accounts || path.ends_with(FILE) && !self.texts.keys().any(|id| BlockNotes::file(accounts, id) == *path)
+            })
+    }
+}
+
+/// How long a restore waits for its turn among the writes of an account's
+/// notes, off the frame thread: past it, it says that it did not write them
+/// all, and they are still written when their turn comes.
+const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The notes a settings backup being restored puts back: they take the
+/// place of what the viewer still had to write to the same file.
+pub struct ForRestore {
+    owed: Owed,
+}
+
+impl ForRestore {
+    /// Write the backup's notes (`text`) at `path`, `agent`'s file, from the
+    /// restore's save thread. In the file's own queue: after the writes of a
+    /// session that ended just before, which would replace them. What such a
+    /// write could not put on the disk is of before the restore too: it is no
+    /// longer owed, once the backup's notes are there. (A note made since the
+    /// restore was asked waits for its end: `after_restore`.)
+    pub fn write(&self, path: PathBuf, agent: Uuid, text: &str) -> std::io::Result<()> {
+        let (done, answer) = std::sync::mpsc::channel();
+        let (owed, file, text) = (self.owed.clone(), path.clone(), text.to_owned());
+        crate::saves::in_turn(path.clone(), move || {
+            let written = crate::atomic_file::write(&file, text.as_bytes());
+            if written.is_ok() {
+                lock(&owed).remove(&agent);
+            }
+            let _ = done.send(written);
+        });
+        crate::saves::wait_for(&path, RESTORE_WAIT);
+        answer
+            .try_recv()
+            .unwrap_or_else(|_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut)))
+    }
 }
 
 impl ForBackup {
@@ -1366,6 +1418,98 @@ mod tests {
                 )
             ])
         );
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// A restore from the login screen has the last word on the session that
+    /// just ended: its write still under way comes before the backup's notes.
+    #[test]
+    fn a_restore_comes_after_the_write_under_way() {
+        restore_over(&["under way"]);
+    }
+
+    /// A write that failed before the restore is not tried again over the
+    /// backup's notes. A restore that could not write leaves what is owed.
+    #[test]
+    fn a_restore_takes_the_place_of_the_notes_owed() {
+        restore_over(&["failed", "not restored"]);
+    }
+
+    fn restore_over(cases: &[&str]) {
+        let me = Uuid::from_u128(99);
+        let (old, new) = (Key::Id(Uuid::from_u128(1)), Key::Id(Uuid::from_u128(2)));
+        let restored = to_text(&BTreeMap::from([(new.clone(), Note::dated(50, false))]));
+        for &case in cases {
+            let dir = cache_dir("restore-owed").join("accounts");
+            let path = BlockNotes::file(&dir, &me);
+            let wait = || assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
+            let mut n = on();
+            assert!(n.load(Some(&dir), me));
+            n.set_note(old.clone(), None, "before the restore", 100);
+            let (go, hold) = std::sync::mpsc::channel::<()>();
+            if case == "under way" {
+                std::fs::create_dir_all(path.parent().expect("account folder")).expect("folder");
+                crate::saves::in_turn(path.clone(), move || {
+                    let _ = hold.recv();
+                });
+            } else {
+                std::fs::create_dir_all(path.join("in the way")).expect("folder");
+            }
+            n.finish(me, Some(&dir));
+            let mut n = n.next_session();
+            let notes = n.for_restore();
+            if case == "under way" {
+                let (file, text) = (path.clone(), restored.clone());
+                let restore = std::thread::spawn(move || notes.write(file, me, &text));
+                // (the logout's write would land after a restore that did not wait)
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                assert!(!path.exists(), "after the logout's write");
+                go.send(()).expect("the save waits");
+                restore.join().expect("restore").expect("restored");
+            } else {
+                wait();
+                assert!(n.owes(me));
+                if case == "failed" {
+                    std::fs::remove_dir_all(&path).expect("out of the way");
+                }
+                assert_eq!(notes.write(path.clone(), me, &restored).is_ok(), case == "failed");
+                assert_eq!(n.owes(me), case == "not restored");
+                let _ = std::fs::remove_dir_all(&path);
+            }
+            n.save_before_exit(Some(&dir));
+            wait();
+            let kept = read(&path).expect("written");
+            let expected = if case == "not restored" { &old } else { &new };
+            assert_eq!(kept.keys().collect::<Vec<_>>(), [expected], "{case}");
+            let _ = std::fs::remove_dir_all(dir.parent().expect("the test's folder"));
+        }
+    }
+
+    /// A notes' file that is there and does not read is missing from a
+    /// settings backup, which says so; one that is not there is not.
+    #[test]
+    fn a_settings_backup_says_which_notes_did_not_read() {
+        let config = cache_dir("backup-unread");
+        let dir = config.join("accounts");
+        let (me, other) = (Uuid::from_u128(99), Uuid::from_u128(98));
+        std::fs::create_dir_all(dir.join(other.to_string())).expect("an account without notes");
+        let read_files = || crate::settings::backup::Backup::new(&crate::settings::Settings::default(), None).read_files(&config);
+        let settled = Settled::default();
+        assert!(read_files().is_empty() && !settled.lacks(&dir, &[]));
+        let path = BlockNotes::file(&dir, &me);
+        std::fs::create_dir_all(path.join("in the way")).expect("folder");
+        let unread = read_files();
+        assert_eq!(unread, std::slice::from_ref(&path));
+        assert!(settled.lacks(&dir, &unread), "said, not hidden");
+        // (the memory has them)
+        let held = Settled {
+            texts: BTreeMap::from([(me, String::new())]),
+            missing: false,
+        };
+        assert!(!held.lacks(&dir, &unread));
+        // another file, and the whole folder
+        assert!(!settled.lacks(&dir, &[dir.join(me.to_string()).join("hud_scales.json")]));
+        assert!(settled.lacks(&dir, std::slice::from_ref(&dir)));
         let _ = std::fs::remove_dir_all(&config);
     }
 

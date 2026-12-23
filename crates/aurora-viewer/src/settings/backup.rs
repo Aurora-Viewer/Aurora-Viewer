@@ -33,7 +33,8 @@ use super::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 /// What the file says it is: any other JSON file is refused.
@@ -168,29 +169,46 @@ impl Backup {
     }
 
     /// Adds the skin's and the accounts' files of the profile folder
-    /// `config` (`settings::config_dir`).
-    pub fn read_files(&mut self, config: &Path) {
+    /// `config` (`settings::config_dir`). Returns what is there and could
+    /// not be read, left out of the backup: an account's file, or the folder
+    /// of the accounts.
+    pub fn read_files(&mut self, config: &Path) -> Vec<PathBuf> {
         let skin = config.join("skins").join(SKIN);
         for name in SKIN_FILES {
-            if let Some(text) = read_text(&skin.join(name)) {
+            if let Ok(Some(text)) = read_text(&skin.join(name)) {
                 self.skin.insert((*name).to_owned(), text);
             }
         }
-        let Ok(accounts) = std::fs::read_dir(config.join("accounts")) else {
-            return;
+        let folder = config.join("accounts");
+        let accounts = match std::fs::read_dir(&folder) {
+            Ok(accounts) => accounts,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Vec::new(),
+            Err(e) => {
+                log::warn!("settings backup: {} could not be read, left out ({e})", folder.display());
+                return vec![folder];
+            }
         };
+        let mut unread = Vec::new();
         for entry in accounts.flatten() {
             let Some(id) = entry.file_name().to_str().and_then(|name| Uuid::parse_str(name).ok()) else {
                 continue;
             };
-            let files: BTreeMap<String, String> = ACCOUNT_FILES
-                .iter()
-                .filter_map(|name| Some(((*name).to_owned(), read_text(&entry.path().join(name))?)))
-                .collect();
+            let mut files = BTreeMap::new();
+            for name in ACCOUNT_FILES {
+                let path = entry.path().join(name);
+                match read_text(&path) {
+                    Ok(Some(text)) => {
+                        files.insert((*name).to_owned(), text);
+                    }
+                    Ok(None) => {}
+                    Err(_) => unread.push(path),
+                }
+            }
             if !files.is_empty() {
                 self.accounts.insert(id, files);
             }
         }
+        unread
     }
 
     /// The text of the account `id`'s file `name` (`ACCOUNT_FILES`), over what
@@ -295,14 +313,26 @@ impl Backup {
 
     /// Writes the accounts' files into the profile folder `config`, but for
     /// the account logged in (`skip`), whose files the session holds and
-    /// saves over; how many accounts were written.
-    pub fn write_accounts(&self, config: &Path, skip: Option<Uuid>) -> std::io::Result<usize> {
+    /// saves over; how many accounts were written. The block notes go
+    /// through `notes` (the account, the file, its text): the viewer may
+    /// still have some of its own to write there (`block_notes::ForRestore`).
+    pub fn write_accounts(
+        &self,
+        config: &Path,
+        skip: Option<Uuid>,
+        notes: &dyn Fn(Uuid, PathBuf, &str) -> std::io::Result<()>,
+    ) -> std::io::Result<usize> {
         let mut written = 0;
         for (id, files) in self.accounts.iter().filter(|(id, _)| Some(**id) != skip) {
             let dir = config.join("accounts").join(id.to_string());
             std::fs::create_dir_all(&dir)?;
             for (name, text) in known(files, ACCOUNT_FILES) {
-                crate::atomic_file::write(&dir.join(name), text.as_bytes())?;
+                let path = dir.join(name);
+                if name == crate::world::block_notes::FILE {
+                    notes(*id, path, text)?;
+                } else {
+                    crate::atomic_file::write(&path, text.as_bytes())?;
+                }
             }
             written += 1;
         }
@@ -315,12 +345,16 @@ fn known<'a>(files: &'a BTreeMap<String, String>, names: &'a [&str]) -> impl Ite
     names.iter().filter_map(|name| Some((*name, files.get(*name)?)))
 }
 
-/// A text file; nothing when it is missing or not text.
-fn read_text(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    String::from_utf8(bytes)
-        .inspect_err(|_| log::warn!("settings backup: {} is not text, left out", path.display()))
-        .ok()
+/// A text file; nothing when there is none, an error (logged) when it is
+/// there and does not read as text.
+fn read_text(path: &Path) -> std::io::Result<Option<String>> {
+    let text = match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => Err(e),
+    };
+    text.map(Some)
+        .inspect_err(|e| log::warn!("settings backup: {} could not be read, left out ({e})", path.display()))
 }
 
 impl Settings {
@@ -674,7 +708,8 @@ mod tests {
         }
         backup.write_skin(&to).unwrap();
         // the account logged in keeps its own files
-        assert_eq!(backup.write_accounts(&to, Some(second)).unwrap(), 1);
+        let notes = |_, path: PathBuf, text: &str| crate::atomic_file::write(&path, text.as_bytes());
+        assert_eq!(backup.write_accounts(&to, Some(second), &notes).unwrap(), 1);
         assert_eq!(
             std::fs::read_to_string(to.join("skins/aurora/theme.json")).unwrap(),
             "{\"violet\":\"#123456\"}"

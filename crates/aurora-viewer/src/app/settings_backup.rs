@@ -11,7 +11,7 @@ use std::sync::mpsc::Receiver;
 /// What a dialog's thread found, or what a restore wrote.
 enum Outcome {
     /// The backup is written; `notes_missing` when it lacks block notes that
-    /// did not reach the disk.
+    /// did not reach the disk, or whose file could not be read.
     Saved {
         path: PathBuf,
         notes_missing: bool,
@@ -49,8 +49,10 @@ impl App {
                 return Outcome::Cancelled;
             };
             let config = crate::settings::config_dir();
-            let notes = notes.settle(&config.join("accounts"), crate::saves::BEFORE_READ);
-            backup.read_files(&config);
+            let accounts = config.join("accounts");
+            let notes = notes.settle(&accounts, crate::saves::BEFORE_READ);
+            let unread = backup.read_files(&config);
+            let notes_missing = notes.lacks(&accounts, &unread);
             for (id, text) in notes.texts {
                 backup.put_account_file(id, crate::world::block_notes::FILE, text);
             }
@@ -61,10 +63,7 @@ impl App {
             {
                 Ok(()) => {
                     log::info!("settings backed up to {}", path.display());
-                    Outcome::Saved {
-                        path,
-                        notes_missing: notes.missing,
-                    }
+                    Outcome::Saved { path, notes_missing }
                 }
                 Err(e) => {
                     log::warn!("settings backup: cannot write {} ({e})", path.display());
@@ -157,6 +156,7 @@ impl App {
         self.settings.save();
         // the account logged in saves its own files over them
         let skip = self.world.login.as_ref().map(|l| l.agent_id);
+        let notes = self.world.block_notes.for_restore();
         let (tx, rx) = std::sync::mpsc::channel();
         self.settings_backup.0 = Some(rx);
         crate::saves::change(config.join(crate::settings::backup::RESTORE), move || {
@@ -167,7 +167,7 @@ impl App {
                 failed = true;
             }
             if parts.accounts {
-                match backup.write_accounts(&config, skip) {
+                match backup.write_accounts(&config, skip, &|agent, path, text| notes.write(path, agent, text)) {
                     Ok(count) => log::info!("settings backup: files of {count} accounts restored"),
                     Err(e) => {
                         log::warn!("settings backup: account files not all restored ({e})");
