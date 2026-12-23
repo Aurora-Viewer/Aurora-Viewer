@@ -259,8 +259,15 @@ fn joint_nodes(skeleton: &Skeleton, skins: &[&SkinInfo], nodes: &mut Vec<Value>)
 }
 
 /// The `.glb` bytes. `images` holds the textures fetched for the file;
-/// those missing (not allowed, or not arrived) leave the colour alone.
-pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, Embedded>, settings: &Settings, tool: &str) -> Vec<u8> {
+/// those missing (not allowed, or not arrived) leave the colour alone. An
+/// error when the file is too long for the format (4 GiB).
+pub fn write_glb(
+    model: &Model,
+    textures: &TextureFiles,
+    images: &HashMap<Uuid, Embedded>,
+    settings: &Settings,
+    tool: &str,
+) -> std::io::Result<Vec<u8>> {
     let mut buffer = Buffer::default();
     let mut accessors: Vec<Value> = Vec::new();
     let mut accessor = |buffer: &mut Buffer, data: &[u8], target: Option<u32>, value: Value| {
@@ -547,7 +554,7 @@ pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, 
 
 /// The binary container: header, JSON chunk (space padded), BIN chunk (zero
 /// padded).
-fn glb(doc: &Value, mut bin: Vec<u8>) -> Vec<u8> {
+fn glb(doc: &Value, mut bin: Vec<u8>) -> std::io::Result<Vec<u8>> {
     let mut json = doc.to_string().into_bytes();
     while !json.len().is_multiple_of(4) {
         json.push(b' ');
@@ -555,20 +562,35 @@ fn glb(doc: &Value, mut bin: Vec<u8>) -> Vec<u8> {
     while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
-    let total = 12 + 8 + json.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
-    let mut out = Vec::with_capacity(total);
+    let (total, json_len, bin_len) = glb_lengths(json.len(), bin.len())?;
+    let mut out = Vec::with_capacity(total as usize);
     out.extend_from_slice(&MAGIC.to_le_bytes());
     out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&(total as u32).to_le_bytes());
-    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&total.to_le_bytes());
+    out.extend_from_slice(&json_len.to_le_bytes());
     out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
     out.extend_from_slice(&json);
     if !bin.is_empty() {
-        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&bin_len.to_le_bytes());
         out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
         out.extend_from_slice(&bin);
     }
-    out
+    Ok(out)
+}
+
+/// The container's length fields: the whole file's, the JSON chunk's and the
+/// BIN chunk's (left out when empty).
+fn glb_lengths(json: usize, bin: usize) -> std::io::Result<(u32, u32, u32)> {
+    let chunks = if bin == 0 {
+        Some(json)
+    } else {
+        json.checked_add(bin).and_then(|n| n.checked_add(8))
+    };
+    let total = chunks.and_then(|n| n.checked_add(12 + 8)).and_then(|n| u32::try_from(n).ok());
+    match (total, u32::try_from(json), u32::try_from(bin)) {
+        (Some(total), Ok(json), Ok(bin)) => Ok((total, json, bin)),
+        _ => Err(std::io::Error::other("the model is too large for a .glb file (4 GiB)")),
+    }
 }
 
 #[cfg(test)]
@@ -608,6 +630,19 @@ mod tests {
             ],
             &Settings::default(),
         )
+    }
+
+    /// The container's length fields are 32 bits: a longer file is refused,
+    /// never written with its lengths cut.
+    #[test]
+    fn a_file_too_long_for_the_container_is_refused() {
+        let max = u32::MAX as usize;
+        assert_eq!(glb_lengths(100, 0).unwrap(), (120, 100, 0));
+        assert_eq!(glb_lengths(100, 40).unwrap(), (168, 100, 40));
+        assert_eq!(glb_lengths(100, max - 128).unwrap().0, u32::MAX);
+        assert!(glb_lengths(100, max - 127).is_err(), "each chunk fits, not the total");
+        assert!(glb_lengths(100, max + 1).is_err());
+        assert!(glb_lengths(usize::MAX, 4).is_err());
     }
 
     /// Reads a `.glb` back: the JSON and the binary chunk.
@@ -650,7 +685,8 @@ mod tests {
             &HashMap::new(),
             &Settings::default(),
             "Aurora Viewer",
-        );
+        )
+        .expect("glb");
         let (doc, bin) = read(&glb);
         assert_eq!(doc["asset"]["version"], "2.0");
         assert_eq!(doc["asset"]["generator"], "Aurora Viewer");
@@ -688,7 +724,7 @@ mod tests {
 
     #[test]
     fn colours_are_linear_and_transparency_blends() {
-        let glb = write_glb(&model(), &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora");
+        let glb = write_glb(&model(), &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb");
         let (doc, _) = read(&glb);
         let white = &doc["materials"][0];
         assert_eq!(white["alphaMode"], "OPAQUE");
@@ -723,7 +759,7 @@ mod tests {
         )]);
         let mut files = TextureFiles::default();
         files.names.insert(Uuid::from_u128(1), "Brick".into());
-        let (doc, bin) = read(&write_glb(&model, &files, &images, &Settings::default(), "Aurora"));
+        let (doc, bin) = read(&write_glb(&model, &files, &images, &Settings::default(), "Aurora").expect("glb"));
         let material = &doc["materials"][0];
         assert_eq!(material["pbrMetallicRoughness"]["baseColorFactor"], json!([1.0, 1.0, 1.0, 1.0]));
         let texture = material["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64().unwrap() as usize;
@@ -759,7 +795,7 @@ mod tests {
             consolidate: false,
             ..Settings::default()
         };
-        let (doc, _) = read(&write_glb(&model, &files, &images, &settings, "Aurora"));
+        let (doc, _) = read(&write_glb(&model, &files, &images, &settings, "Aurora").expect("glb"));
         assert_eq!(doc["images"].as_array().unwrap().len(), 2);
         assert_eq!(doc["textures"].as_array().unwrap().len(), 2);
         for material in doc["materials"].as_array().unwrap() {
@@ -792,7 +828,7 @@ mod tests {
                 },
             ),
         ]);
-        let glb = write_glb(&model(), &files, &images, &Settings::default(), "Aurora");
+        let glb = write_glb(&model(), &files, &images, &Settings::default(), "Aurora").expect("glb");
         let (doc, bin) = read(&glb);
         assert_eq!(doc["images"].as_array().expect("images").len(), 1);
         assert_eq!(doc["images"][0]["name"], "Brick");
@@ -810,7 +846,7 @@ mod tests {
             textures: false,
             ..Settings::default()
         };
-        let (doc, _) = read(&write_glb(&model(), &files, &images, &off, "Aurora"));
+        let (doc, _) = read(&write_glb(&model(), &files, &images, &off, "Aurora").expect("glb"));
         assert!(doc.get("images").is_none());
         assert_eq!(doc["materials"][0]["alphaMode"], "OPAQUE");
     }
@@ -906,13 +942,7 @@ mod tests {
     #[test]
     fn a_rigged_mesh_is_written_with_its_skin_joints_and_weights() {
         let (model, skin) = rigged_model();
-        let (doc, bin) = read(&write_glb(
-            &model,
-            &TextureFiles::default(),
-            &HashMap::new(),
-            &Settings::default(),
-            "Aurora",
-        ));
+        let (doc, bin) = read(&write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb"));
         // the rigged prim's node: its skin, no transform; the plain one keeps its matrix
         let (_, rigged) = node_named(&doc, "prim0");
         assert_eq!(rigged["skin"], 0);
@@ -997,7 +1027,7 @@ mod tests {
     #[test]
     fn a_rigged_glb_reads_back_in_the_importer_with_the_same_joints_and_weights() {
         let (model, _) = rigged_model();
-        let glb = write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora");
+        let glb = write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb");
         let doc = aurora_assets::import_gltf::Document::parse(&glb, |_| Err(aurora_assets::AssetError::invalid("no external file")))
             .expect("the importer reads the file");
         let scene = aurora_assets::import_mesh::gltf::parse(&doc, skeleton().expect("skeleton")).expect("the importer reads the scene");
@@ -1029,13 +1059,16 @@ mod tests {
 
     #[test]
     fn an_empty_model_is_still_a_valid_file() {
-        let (doc, bin) = read(&write_glb(
-            &Model::default(),
-            &TextureFiles::default(),
-            &HashMap::new(),
-            &Settings::default(),
-            "Aurora",
-        ));
+        let (doc, bin) = read(
+            &write_glb(
+                &Model::default(),
+                &TextureFiles::default(),
+                &HashMap::new(),
+                &Settings::default(),
+                "Aurora",
+            )
+            .expect("glb"),
+        );
         assert!(bin.is_empty());
         assert_eq!(doc["nodes"].as_array().expect("nodes").len(), 1);
         assert!(doc["nodes"][0].get("children").is_none());

@@ -340,10 +340,8 @@ impl ModelWriter {
         }
         self.missing.writing(&files, self.settings.textures);
         let result = match material {
-            None if glb => {
-                let bytes = gltf::write_glb(&model, &files, &embedded, &self.settings, &self.header.tool);
-                crate::atomic_file::write(target, &bytes)
-            }
+            None if glb => gltf::write_glb(&model, &files, &embedded, &self.settings, &self.header.tool)
+                .and_then(|bytes| crate::atomic_file::write(target, &bytes)),
             None => {
                 let text = collada::write(&model, &files, &self.settings, &self.header);
                 crate::atomic_file::write(target, text.as_bytes())
@@ -1038,11 +1036,12 @@ impl App {
                 }
             }
             Stage::Gathering { path, since, mut inputs } => {
+                let rigging = self.settings.build.export.format == Format::Gltf;
                 for selected in &self.object_export_job.allowed {
                     if inputs.contains_key(&selected.key) {
                         continue;
                     }
-                    if let Ok(input) = gather::input(&self.world, &mut self.scene, selected, now) {
+                    if let Ok(input) = gather::input(&self.world, &mut self.scene, selected, rigging, now) {
                         inputs.insert(selected.key, input);
                     }
                 }
