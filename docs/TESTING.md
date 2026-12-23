@@ -10530,15 +10530,25 @@ Viewer's upload window.
     entries that cannot be used, with a Remove all button) only when the
     setting holds at least one anchor or one unusable entry: a value of
     comment lines alone, or an empty one, shows nothing. The demo's settings
-    have none, so it does not show there. The anchors serve the simulator's
+    have none, so it does not show there. When the anchors this viewer
+    installed at startup are no longer the setting's (removed with Remove
+    all, or a settings file that could not be read after the install), the
+    row stays and lists them as installed and trusted until the viewer
+    closes, and says whether they come back at the next start: removed and
+    saved, a removal the settings file has not taken yet, or a session that
+    saves no settings. The anchors serve the simulator's
     capability traffic only (capabilities, voice provisioning and
     signalling, event queue, assets, the LSL bridge, release notes), for the
     exact host name; the map tiles, the OpenID cookie and the media type
-    probes never take them. A companion program writes `settings.json` while
+    probes never take them. Whoever holds one answers those requests in the
+    simulator's place, the voice provisioning answer (the address voice
+    connects to) and the redirects of a capability or an asset included.
+    A companion program writes `settings.json` while
     the viewer is closed (the viewer rewrites the whole file when it saves),
     and its certificates must be valid CA certificates: a basicConstraints
-    extension must say CA:TRUE and a keyUsage one allow keyCertSign (or
-    neither extension at all), an authority is trusted only while its dates
+    extension, when there is one, must say CA:TRUE, and a keyUsage one, when
+    there is one, must allow keyCertSign (each is checked alone, and a
+    certificate with neither is taken), an authority is trusted only while its dates
     contain the time of the connection, and a chain longer than the
     authority's pathLenConstraint allows is refused.
   - `alerts` on `confirmations`: reveals its last two groups, the one list

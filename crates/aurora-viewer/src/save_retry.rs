@@ -339,6 +339,11 @@ impl OwedFiles {
         self.files.lock().iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
     }
 
+    /// Whether a refused write of `path` is still owed.
+    pub fn is_owed(&self, path: &std::path::Path) -> bool {
+        self.files.lock().iter().any(|(p, _)| p == path)
+    }
+
     /// The viewer closing: what is still owed is tried once more.
     pub fn finish(&self) {
         self.retry.finish();

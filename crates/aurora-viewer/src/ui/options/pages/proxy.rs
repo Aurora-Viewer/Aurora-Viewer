@@ -53,6 +53,9 @@ pub struct ProxyPage {
     /// parsing and hashing the certificates is not free, so it is redone
     /// only when the value differs or a date has passed (`described`).
     extra_ca: Option<(String, ExtraAnchors)>,
+    /// The same for the anchors this viewer installed at startup, while
+    /// they are not the setting's (`still_in_use`).
+    extra_ca_in_use: Option<(String, ExtraAnchors)>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -259,11 +262,19 @@ pub fn group(cx: &mut Cx) {
 /// neither an anchor nor an ignored entry (only comment lines, such as the
 /// fences a program left) has none. The setting stays declared when the row
 /// is off, so the search, the reset and the coverage test still see it.
+///
+/// The anchors this viewer installed at startup stay listed while it trusts
+/// them, whatever the setting holds since (`still_in_use`): removed here,
+/// they serve until the viewer closes, and a settings file that could not
+/// be read after the install leaves the setting empty while they serve. The
+/// row then says whether the next start installs them again (`NextStart`).
 fn extra_anchors(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
-    let nothing = cx.s.proxy.extra_ca_pem.trim().is_empty() || !worth_a_row(described(&mut cx.st.proxy.extra_ca, &cx.s.proxy.extra_ca_pem));
-    if nothing {
+    let listed = !cx.s.proxy.extra_ca_pem.trim().is_empty() && worth_a_row(described(&mut cx.st.proxy.extra_ca, &cx.s.proxy.extra_ca_pem));
+    let in_use = still_in_use(aurora_net::installed_extra_anchors(), &cx.s.proxy.extra_ca_pem)
+        .filter(|installed| !described(&mut cx.st.proxy.extra_ca_in_use, installed).anchors.is_empty());
+    if !listed && in_use.is_none() {
         cx.track(&field!(proxy.extra_ca_pem));
         return;
     }
@@ -272,42 +283,41 @@ fn extra_anchors(cx: &mut Cx) {
         tr!("ui-options-proxy-extra-ca-help"),
         &field!(proxy.extra_ca_pem),
         |ui, s, st, _| {
-            let found = described(&mut st.proxy.extra_ca, &s.proxy.extra_ca_pem);
             let mut remove = false;
             ui.vertical(|ui| {
-                for anchor in &found.anchors {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(subject_label(&anchor.subject)).size(12.5).color(p.ink));
-                        // the full SHA-256 is what a user compares with the
-                        // companion program's own display
+                if listed {
+                    let found = described(&mut st.proxy.extra_ca, &s.proxy.extra_ca_pem);
+                    anchor_lines(ui, &p, found);
+                    // the entries themselves, not the log's summary lines
+                    let refused = found.refused_entries();
+                    if refused > 0 {
                         ui.label(
-                            RichText::new(short_fingerprint(&anchor.sha256))
-                                .monospace()
+                            RichText::new(tr!("ui-options-proxy-extra-ca-refused", count = refused))
                                 .size(11.5)
-                                .color(p.muted),
-                        )
-                        .on_hover_text(tr!("ui-options-proxy-extra-ca-fingerprint", fingerprint = anchor.sha256.as_str()));
-                    });
+                                .color(p.warn),
+                        );
+                    }
+                    ui.add_space(2.0);
+                    remove = action_button(
+                        ui,
+                        &p,
+                        "trash-filled",
+                        tr!("ui-options-proxy-extra-ca-remove"),
+                        ActionKind::FlatDanger,
+                        Vec2::new(0.0, 26.0),
+                    )
+                    .clicked();
                 }
-                // the entries themselves, not the log's summary lines
-                let refused = found.refused_entries();
-                if refused > 0 {
-                    ui.label(
-                        RichText::new(tr!("ui-options-proxy-extra-ca-refused", count = refused))
-                            .size(11.5)
-                            .color(p.warn),
-                    );
+                if let Some(installed) = in_use {
+                    if listed {
+                        ui.add_space(4.0);
+                    }
+                    ui.label(RichText::new(tr!("ui-options-proxy-extra-ca-in-use")).size(11.5).color(p.warn));
+                    anchor_lines(ui, &p, described(&mut st.proxy.extra_ca_in_use, installed));
+                    let next = NextStart::of(s.save_blocked, crate::settings::save_owed());
+                    let color = if next == NextStart::Gone { p.muted } else { p.warn };
+                    ui.add(egui::Label::new(RichText::new(next.text()).size(11.5).color(color)).wrap());
                 }
-                ui.add_space(2.0);
-                remove = action_button(
-                    ui,
-                    &p,
-                    "trash-filled",
-                    tr!("ui-options-proxy-extra-ca-remove"),
-                    ActionKind::FlatDanger,
-                    Vec2::new(0.0, 26.0),
-                )
-                .clicked();
             });
             // applies at the next start, like the rest of the page: the
             // note at the top says so once the value differs from the one in use
@@ -317,6 +327,70 @@ fn extra_anchors(cx: &mut Cx) {
             remove
         },
     );
+}
+
+/// One line per anchor: its subject, and its fingerprint in short.
+fn anchor_lines(ui: &mut egui::Ui, p: &Palette, found: &ExtraAnchors) {
+    use aurora_i18n::tr;
+    for anchor in &found.anchors {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(subject_label(&anchor.subject)).size(12.5).color(p.ink));
+            // the full SHA-256 is what a user compares with the
+            // companion program's own display
+            ui.label(
+                RichText::new(short_fingerprint(&anchor.sha256))
+                    .monospace()
+                    .size(11.5)
+                    .color(p.muted),
+            )
+            .on_hover_text(tr!("ui-options-proxy-extra-ca-fingerprint", fingerprint = anchor.sha256.as_str()));
+        });
+    }
+}
+
+/// The value this viewer installed its anchors from (`installed`,
+/// aurora-net's `installed_extra_anchors`) while it is not the setting's
+/// `value`: the verifier trusts them until the viewer closes, so the row
+/// lists them from the verifier's side, not from a setting that no longer
+/// holds them. None when nothing was installed, or the setting still is the
+/// value installed (the row then lists it once).
+fn still_in_use<'a>(installed: &'a str, value: &str) -> Option<&'a str> {
+    (!installed.is_empty() && installed != value).then_some(installed)
+}
+
+/// Whether the next start installs again the anchors still in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextStart {
+    /// The setting no longer holds them, and no write of the settings is
+    /// owed.
+    Gone,
+    /// The last write of the settings was refused and is tried again
+    /// (`settings::save_owed`): the file still holds them.
+    Unsaved,
+    /// This session writes no settings (settings.json could not be read at
+    /// the start, `Settings::save_blocked`): the file is as it was.
+    NotSaving,
+}
+
+impl NextStart {
+    fn of(save_blocked: bool, save_owed: bool) -> NextStart {
+        if save_blocked {
+            NextStart::NotSaving
+        } else if save_owed {
+            NextStart::Unsaved
+        } else {
+            NextStart::Gone
+        }
+    }
+
+    fn text(self) -> &'static str {
+        use aurora_i18n::tr;
+        match self {
+            NextStart::Gone => tr!("ui-options-proxy-extra-ca-gone"),
+            NextStart::Unsaved => tr!("ui-options-proxy-extra-ca-unsaved"),
+            NextStart::NotSaving => tr!("ui-options-proxy-extra-ca-not-saving"),
+        }
+    }
 }
 
 /// The anchors of `pem`, described again only when it is not the value they
@@ -582,6 +656,37 @@ AAAA
         // the count shown is the entries, not the log's summary lines
         assert_eq!(found.refused_entries(), 100);
         assert!(found.refused.len() < 100);
+    }
+
+    #[test]
+    fn extra_ca_installed_anchors_stay_listed_while_they_are_not_the_settings() {
+        let installed = "-----BEGIN CERTIFICATE-----\nMIIBinstalled\n-----END CERTIFICATE-----\n";
+        // the usual case: the setting is the value installed, listed once
+        assert_eq!(still_in_use(installed, installed), None);
+        // nothing installed: nothing in use, whatever the setting holds
+        assert_eq!(still_in_use("", ""), None);
+        assert_eq!(still_in_use("", installed), None);
+        // removed here (Remove all), or a settings file that could not be
+        // read after the install (the defaults, an empty value): still in use
+        assert_eq!(still_in_use(installed, ""), Some(installed));
+        // another value in the setting: both are shown
+        assert_eq!(still_in_use(installed, "# another value\n"), Some(installed));
+        // this process installed nothing: the row of an empty setting is off
+        assert_eq!(aurora_net::installed_extra_anchors(), "");
+    }
+
+    #[test]
+    fn extra_ca_row_says_whether_the_next_start_installs_them_again() {
+        // saved: gone at the next start
+        assert_eq!(NextStart::of(false, false), NextStart::Gone);
+        // the write was refused and is owed: the file still holds them
+        assert_eq!(NextStart::of(false, true), NextStart::Unsaved);
+        // a session that writes no settings, whatever is owed
+        assert_eq!(NextStart::of(true, false), NextStart::NotSaving);
+        assert_eq!(NextStart::of(true, true), NextStart::NotSaving);
+        let texts = [NextStart::Gone, NextStart::Unsaved, NextStart::NotSaving].map(NextStart::text);
+        assert!(texts.iter().all(|text| !text.is_empty() && !text.starts_with("ui-options")));
+        assert!(texts[0] != texts[1] && texts[1] != texts[2] && texts[0] != texts[2]);
     }
 
     #[test]

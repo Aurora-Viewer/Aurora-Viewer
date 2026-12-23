@@ -86,4 +86,7 @@ rm ca.key leaf.key        # discarded: nothing is ever signed with them again
 
 Do not reuse this authority outside the tests. To renew the fixtures, repeat
 the commands with new keys, then update the dates above, the fingerprint here
-and in `sim_tls.rs`, and the fixed time of the tests.
+and in `sim_tls.rs`, and the fixed time of the tests (`fixture_now`). The two
+times of `extra_anchor_chain_failures_keep_their_own_error` do not follow
+`fixture_now`: keep one after the new leaf's end and the other before its
+start.

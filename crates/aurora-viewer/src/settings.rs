@@ -3678,6 +3678,12 @@ pub fn save_before_exit() {
     finish_owed(&OWED, EXIT_RETRY_WAIT);
 }
 
+/// Whether the last save of the settings was refused and is still owed:
+/// settings.json holds an older state until a later try goes through.
+pub fn save_owed() -> bool {
+    OWED.is_owed(&Settings::path())
+}
+
 /// [`save_before_exit`] for the writes kept in `owed`, waiting `timeout` at
 /// most: true when its last try ended within it, or none was needed.
 fn finish_owed(owed: &crate::save_retry::OwedFiles, timeout: std::time::Duration) -> bool {
@@ -8535,9 +8541,11 @@ mod tests {
         assert!(!path.exists(), "nothing written while refused");
         let owed = OWED.owed(&path).expect("kept owed");
         assert_eq!(Some(owed), newer.to_saved().saved_bytes(), "the latest state only");
+        assert!(OWED.is_owed(&path), "what the Preferences ask before saying a change is saved");
         std::fs::remove_file(&folder).expect("blocker removed");
         OWED.retry_now();
         assert_eq!(OWED.owed(&path), None, "nothing owed once written");
+        assert!(!OWED.is_owed(&path));
         let read = Settings::load_from(&path);
         assert!(read.glow);
         assert_eq!(read.draw_distance, 96.0);

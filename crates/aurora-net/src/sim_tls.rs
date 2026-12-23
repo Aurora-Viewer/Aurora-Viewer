@@ -53,6 +53,15 @@
 //!   authority can sign any name;
 //! - they only ever add trust: a chain that also reaches a public root keeps
 //!   the public rules;
+//! - whoever holds one answers these requests in the simulator's place, so
+//!   what a capability's answer decides is theirs to decide: the address
+//!   voice then connects to (the voice provisioning answer carries it),
+//!   and the address a redirect of a capability or an asset names, which
+//!   these clients follow under the same rules, the extra anchors and the
+//!   exact host name included.
+//!   That is what the setting grants, and why the log and the Preferences
+//!   say so; the Second Life viewer and Firestorm grant as much to an
+//!   authority added to their bundle, and for every host;
 //! - a certificate is checked as an authority when the value is read, in the
 //!   way of the store of the Second Life viewer and Firestorm
 //!   (`LLBasicCertificateStore::validate`
@@ -72,9 +81,10 @@
 //!   Second Life viewer and Firestorm check it only for an anchor the server
 //!   sends in its chain,
 //!   and it enforces the anchor's own pathLenConstraint, which webpki ignores
-//!   for an anchor. It reads it as RFC 5280 does: N intermediates at most, so
-//!   0 means the anchor must sign the server's certificate itself (the Second
-//!   Life viewer and Firestorm read 0 as unlimited).
+//!   for an anchor. It reads it as RFC 5280 does: N intermediates at most,
+//!   the self-issued ones (a key rollover) not counted, so 0 means no other
+//!   intermediate between the anchor and the server's certificate (the
+//!   Second Life viewer and Firestorm read 0 as unlimited).
 //!
 //! The log says once per host which rule accepted it, and once per host and
 //! reason why a certificate was refused (host and certificate names only,
@@ -179,6 +189,10 @@ static WEB_VERIFIER: OnceLock<Arc<SimulatorVerifier>> = OnceLock::new();
 /// The extra trust anchors, set once by `install_extra_anchors`; the first
 /// verifier fixes it to empty when nothing was installed before it.
 static EXTRA: OnceLock<ExtraStore> = OnceLock::new();
+
+/// The value the anchors of `EXTRA` were read from, when it gave any
+/// (`installed_extra_anchors`).
+static EXTRA_VALUE: OnceLock<String> = OnceLock::new();
 
 fn verifier() -> Arc<SimulatorVerifier> {
     VERIFIER
@@ -821,7 +835,26 @@ fn extra_store(described: &ExtraAnchors) -> ExtraStore {
 /// it only logs a warning (a change applies at the next start). A value that
 /// cannot be used is logged and ignored; it never stops the viewer.
 pub fn install_extra_anchors(pem: &str) {
-    install_into(&EXTRA, pem, UnixTime::now());
+    install_with_value(&EXTRA, &EXTRA_VALUE, pem, UnixTime::now());
+}
+
+/// `install_into`, keeping in `value` the text an install that gave the
+/// verifier an anchor was read from. Not for a value that gave none, nor for
+/// an install that came too late: the verifier trusts nothing of those.
+fn install_with_value(slot: &OnceLock<ExtraStore>, value: &OnceLock<String>, pem: &str, now: UnixTime) {
+    if install_into(slot, pem, now) && slot.get().is_some_and(|installed| !installed.is_empty()) {
+        let _ = value.set(pem.to_owned());
+    }
+}
+
+/// The value whose anchors this process trusts (`describe_extra_anchors`
+/// lists them), empty when it installed none: what `install_extra_anchors`
+/// was given at startup, whatever the settings hold since. The Preferences
+/// show it when the two differ (anchors removed in this session, or a
+/// settings file that could not be read after the install), so that an
+/// authority in use is never out of sight.
+pub fn installed_extra_anchors() -> &'static str {
+    EXTRA_VALUE.get().map_or("", String::as_str)
 }
 
 /// `install_extra_anchors` on a given slot; whether it was installed.
@@ -875,7 +908,7 @@ fn install_report(kept: &ExtraAnchors, now: UnixTime) -> Vec<(log::Level, String
         lines.push((
             log::Level::Warn,
             format!(
-                "simulator TLS: {} extra trust anchor(s) installed ({active} within their dates now) (proxy.extra_ca_pem); whoever holds them can read simulator traffic",
+                "simulator TLS: {} extra trust anchor(s) installed ({active} within their dates now) (proxy.extra_ca_pem); whoever holds them can read simulator traffic and answer in the simulator's place",
                 kept.anchors.len()
             ),
         ));
@@ -2740,6 +2773,36 @@ mod tests {
         });
         let described = describe(&whole);
         assert_eq!((described.anchors.len(), described.refused_entries()), (1, 0), "{described:?}");
+    }
+
+    #[test]
+    fn the_value_in_use_is_the_one_the_verifier_took_its_anchors_from() {
+        let now = fixture_now();
+        // installed with an authority: kept, comment lines and all
+        let pem = format!("# added by a companion\n{EXTRA_CA}");
+        let (slot, value) = (OnceLock::new(), OnceLock::new());
+        install_with_value(&slot, &value, &pem, now);
+        assert_eq!(value.get().map(String::as_str), Some(pem.as_str()));
+        assert_eq!(slot.get().map(ExtraStore::len), Some(1));
+        // a later call installs nothing and changes nothing
+        install_with_value(&slot, &value, "", now);
+        assert_eq!(value.get().map(String::as_str), Some(pem.as_str()));
+        // a value that gives the verifier no anchor is not one in use
+        for nothing in ["", "# only a comment\n", "not a certificate"] {
+            let (slot, value) = (OnceLock::new(), OnceLock::new());
+            install_with_value(&slot, &value, nothing, now);
+            assert!(slot.get().is_some_and(ExtraStore::is_empty), "{nothing:?}");
+            assert_eq!(value.get(), None, "{nothing:?}");
+        }
+        // nor is one that comes after a verifier fixed the store to empty
+        let (slot, value) = (OnceLock::new(), OnceLock::new());
+        assert!(extra_for_verifier(&slot).is_empty());
+        install_with_value(&slot, &value, EXTRA_CA, now);
+        assert_eq!(value.get(), None);
+        // nothing installed in this process: the Preferences show nothing
+        if EXTRA_VALUE.get().is_none() {
+            assert_eq!(installed_extra_anchors(), "");
+        }
     }
 
     /// A clock the test sets, for both ends of a connection.

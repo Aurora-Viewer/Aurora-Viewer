@@ -95,7 +95,9 @@ pub mod xmlrpc;
 pub use fetch::{FetchRequest, FetchResult, Fetcher, Lane};
 pub use login::{LoginRequest, LoginResponse, StartLocation};
 pub use profile::{AvatarProfile, ClassifiedInfo, ParcelSummary, PickInfo, ProfileGroup};
-pub use sim_tls::{AnchorSubject, ExtraAnchor, ExtraAnchors, Refusal, describe_extra_anchors, install_extra_anchors};
+pub use sim_tls::{
+    AnchorSubject, ExtraAnchor, ExtraAnchors, Refusal, describe_extra_anchors, install_extra_anchors, installed_extra_anchors,
+};
 pub use social::{CallMethod, GroupMembership, HistoryLine, MuteListSource, SessionAgent, SessionInvite, SessionMethod, VoiceInvite};
 pub use stats::{NetStats, NetStatsSnapshot};
 pub use types::*;
@@ -357,9 +359,10 @@ impl NetClient {
         .map_err(|e| NetError::Http(e.to_string()))?;
         // Web hosts (map tiles, the OpenID cookie of the login, the media
         // type probes of parcel media): the same, but an extra authority
-        // never vouches for them. The pool is the capabilities client's
-        // (`caps_pool`), the one these requests had before they got a client
-        // of their own.
+        // never vouches for them. Its pool has the settings of the
+        // capabilities client's (`caps_pool`: the two clients share the
+        // limits, not the connections), the ones these requests had before
+        // they got a client of their own.
         let web_tls = web_tls()?;
         let web_http = aurora_proxy::http_client(|b| {
             caps_pool(b, CAPS_IDLE_TIMEOUT)
@@ -571,9 +574,11 @@ impl NetClient {
     }
 
     /// HTTP client for the simulator's capabilities (the voice provisioning
-    /// and signalling ones, the postcard and legacy materials ones too): the
-    /// only one of the viewer that trusts the extra authorities of
-    /// `proxy.extra_ca_pem`. Never for a web address: that is `web_http`.
+    /// and signalling ones, the postcard and legacy materials ones too). It
+    /// trusts the extra authorities of `proxy.extra_ca_pem`, as the asset,
+    /// bridge and release notes clients do (`simulator_tls`), and follows
+    /// the redirects of a capability under the same rules. Never for a web
+    /// address: that is `web_http`.
     /// Its requests run on [`NetClient::runtime`]: a connection opened from a
     /// runtime that ends fails under the request that reuses it, an event
     /// queue poll included.
