@@ -1822,7 +1822,7 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
 /// keyboard selection: the rows that can be selected so far, the selected
 /// one, the one the pointer moved onto, and whether Enter clicks it or the
 /// arrows moved it this frame. The selected row is found by what it is (its
-/// path and label, `keys`) rather than by its place, so that a list that
+/// path, label and `row_identity`, `keys`) rather than by its place, so that a list that
 /// changes under an unchanged query (a landmark or a preset arriving) never
 /// lets Enter run another row than the one lit.
 struct Filter {

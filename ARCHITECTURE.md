@@ -2675,8 +2675,9 @@ palette keystrokes out of movement and chat. The toolbar's `command_search`
 button opens it without a keyboard. `ui/command_search.rs` hosts the shared main
 menus in a keyboard-focused popup and prefers exact labels when selecting
 the initial result. The shared menu search (`ui/menu.rs`) keeps the selected
-row by its path and label, so a list that changes under the same query never
-lets Enter run another row, and an Enter typed with the query's last key runs
+row by its path, label and, for saved places and presets, asset
+(`row_identity`), so a list that changes under the same query never lets
+Enter run another row, not even a namesake, and an Enter typed with the query's last key runs
 the row that query selects. Actions follow the existing bar dispatch.
 The popup also enumerates Preferences pages and tabs, toolbar-only actions,
 and saved destinations. `world/landmarks.rs` caches those destinations by
