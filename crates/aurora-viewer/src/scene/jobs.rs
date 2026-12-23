@@ -510,6 +510,11 @@ pub struct Jobs {
     /// Free slots for queued and running picking hierarchies. Shared by
     /// support and hover rays, including every clone of this pool.
     pub(super) pick_slots: Arc<AtomicUsize>,
+    /// Admission pause for picking hierarchies (the select-traces
+    /// benchmark's saturated round, picking.rs `hold_pick_slots`): while
+    /// set, no pick asks for a build, however many slots completed jobs
+    /// hand back. Slot accounting itself is untouched.
+    pub(super) pick_paused: Arc<AtomicBool>,
     /// With just one worker a batch of disk writes would still stop every
     /// decode. In that case alone give kept batches their own thread.
     save_pool: Arc<rayon::ThreadPool>,
@@ -816,6 +821,7 @@ impl Jobs {
                 // Leave at least half the workers available for assets on
                 // a burst of new faces. Even a one-worker pool can progress.
                 pick_slots: Arc::new(AtomicUsize::new((pool.current_num_threads() / 2).max(1))),
+                pick_paused: Arc::new(AtomicBool::new(false)),
                 pool,
                 texture_worker: Arc::default(),
                 large_mesh_worker: Arc::default(),

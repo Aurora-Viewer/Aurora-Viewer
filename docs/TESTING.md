@@ -6499,6 +6499,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SKIRT=1[,plain\|solid\|worn\|pale\|onesided\|sway\|clearance=<m>\|strand=<m>]` | Two long skirts with fringed hems on a pale floor, for the traced indirect light on the ground under a hem |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_FOOT_TRACES=1` | A platform of spheres under the start position (`AURORA_DEMO_POS="x,y"`), for the foot placement traces |
+| `AURORA_DEMO_SELECT_TRACES=1` | A deep stack of torus prims ahead of the start position, each with its own geometry, for the press/search traces (`AURORA_DEMO_BUILD=select-traces`) |
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
@@ -7616,6 +7617,29 @@ both open states and the selection count. Capture at frame 620.
   vehicle with many triangles did the same at 50 ms a frame on the
   grid; the traces now go through the faces' hierarchies
   (scene/pick_accel.rs).
+- **`AURORA_DEMO_SELECT_TRACES=1`**: 160 large (6 m) torus prims stacked
+  from the start position (`AURORA_DEMO_POS="132,126"`) toward the plaza
+  centre, along the start view's ray, ids 98500..98659; the front torus
+  is 98500. Each torus has its own geometry (a slightly different
+  profile hollow per layer), so none shares a hierarchy with another:
+  a press ray down the stack traces every torus on its own. With
+  `AURORA_DEMO_BUILD=select-traces` the script makes real Edit presses
+  over the front torus, each with a drag start and a release, in
+  rounds: a saturated cold press (pick build admission paused, so
+  nothing is submitted and all faces stay linear), a cold press with
+  admission open (it submits the builds), and four warm presses
+  seconds later. The log's `demo select-traces press` lines carry each press
+  run's elapsed time with its linear triangle tests and hierarchy
+  walks, and `demo select-traces:` lines the selection and drag
+  state at each release, so a press that missed the stack shows
+  instead of passing for a measurement. The saturated round is the
+  remaining cold stall: until a face's hierarchy is built, its press
+  still tests every triangle. Press traces over many-triangle builds
+  go through the hierarchies too once they are built
+  (scene/pick_accel.rs); the first press on each face still tests
+  every triangle. The older Ctrl+wheel
+  cycle over the stack (`AURORA_DEMO_BUILD=cycle,object:98500`) still
+  works and logs its notches the same way.
 - **`AURORA_DEMO_OCCLUSION=edge`**: a tall wall 1.5 m ahead of the start
   view covers its left half, and nine cubes stand in the open right half,
   farther than the wall (with `AURORA_DEMO_POS="80,100"`, the default, on
