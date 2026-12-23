@@ -1029,6 +1029,9 @@ pub struct Imports {
     pub demo_upload_started: bool,
     /// `bulk-failed` has answered its one failure.
     pub demo_upload_failed: bool,
+    /// `bulk-slow`: the upload its server has not answered yet, and when it
+    /// was sent.
+    pub demo_slow_upload: Option<(std::time::Instant, Uuid, Request)>,
     /// `bulk-mesh-refused` has answered its one refused price.
     pub demo_price_refused: bool,
     pub demo_animation_positioned: bool,
@@ -1142,6 +1145,7 @@ impl Default for Imports {
             demo_live_added: false,
             demo_upload_started: false,
             demo_upload_failed: false,
+            demo_slow_upload: None,
             demo_price_refused: false,
             demo_animation_positioned: false,
             own_avatar_preview: None,
