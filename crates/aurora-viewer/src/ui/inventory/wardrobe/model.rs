@@ -358,11 +358,11 @@ impl Model {
         self.own.get(item).or_else(|| self.tile_of(item))
     }
 
-    /// The card shown for `item`: its own while its stack is `open` (the
-    /// copy that stack acts on), else its stack's.
+    /// The card shown for `item`: its own while its stack is `open`, else
+    /// its stack's.
     pub fn shown(&self, item: &Uuid, open: Option<Uuid>) -> Option<&Tile> {
         let tile = self.tile_of(item)?;
-        if open == Some(tile.item) { self.own(item) } else { Some(tile) }
+        if tile.is_open(open) { self.own(item) } else { Some(tile) }
     }
 
     /// [`groups`], kept until the tiles, the way of browsing or the known
@@ -529,6 +529,12 @@ pub enum Hit {
 }
 
 impl Tile {
+    /// Whether this stack is the one opened in place, named by any of its
+    /// copies.
+    pub fn is_open(&self, open: Option<Uuid>) -> bool {
+        self.copies.len() > 1 && open.is_some_and(|id| self.copies.contains(&id))
+    }
+
     /// Where every word of the search is found in this tile, by `scope`;
     /// `None` when one word is found nowhere.
     pub fn hit(&self, words: &[String], scope: Scope, names: &HashMap<Uuid, String>) -> Option<Hit> {
@@ -808,6 +814,9 @@ mod tests {
         assert!(tile.rights[0], "no modify, as the newest is");
         // the stack shows the picture one of its copies has
         assert_eq!(tile.picture, Some(Picture::File("old.png".into())));
+        // open whichever copy it was opened by: wearing one makes it the
+        // copy the stack acts on
+        assert!(tile.is_open(Some(old)) && tile.is_open(Some(new)) && !tile.is_open(None));
         // closed, a copy is the stack; open, it is itself
         assert_eq!(model.shown(&old, None).map(|t| t.item), Some(new));
         let copy = model.shown(&old, Some(new)).expect("the copy");

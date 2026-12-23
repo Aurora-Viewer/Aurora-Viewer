@@ -197,61 +197,39 @@ impl Catalogue {
         Ok(bytes)
     }
 
-    /// Takes what the file has now: the records another viewer or account
-    /// of the PC added or changed since this one read it. `edits` names
-    /// what this session changed, which stays as it is, and what it
-    /// deleted, which must not come back.
-    pub fn merge(&mut self, disk: Catalogue, edits: &Edits) {
-        let Edits { removed, changed } = edits;
-        for (key, store) in disk.stores {
-            if !removed.stores.contains(&key) && !changed.stores.contains(&key) {
-                self.stores.insert(key, store);
+    /// What to write over `disk`, the file as it is now: the file with what
+    /// changed here since `known`, the catalogue this session last read or
+    /// wrote. What another viewer added, changed or deleted meanwhile
+    /// stays so, unless this session changed the same record.
+    pub fn over(&self, known: &Catalogue, mut disk: Catalogue) -> Catalogue {
+        put_changes(&self.stores, &known.stores, &mut disk.stores);
+        put_changes(&self.packs, &known.packs, &mut disk.packs);
+        put_changes(&self.products, &known.products, &mut disk.products);
+        put_changes(&self.creator_stores, &known.creator_stores, &mut disk.creator_stores);
+        let same = |a: &KnownKit, b: &KnownKit| a.name.eq_ignore_ascii_case(&b.name) && a.part == b.part && a.creator == b.creator;
+        let in_list = |list: &[KnownKit], kit: &KnownKit| list.iter().any(|k| same(k, kit));
+        disk.kits_known
+            .retain(|kit| in_list(&self.kits_known, kit) || !in_list(&known.kits_known, kit));
+        for kit in self.kits_known.iter().filter(|kit| !known.kits_known.contains(kit)) {
+            match disk.kits_known.iter_mut().find(|k| same(k, kit)) {
+                Some(theirs) => theirs.clone_from(kit),
+                None => disk.kits_known.push(kit.clone()),
             }
         }
-        for (key, pack) in disk.packs {
-            if !removed.packs.contains(&key) && !changed.packs.contains(&key) {
-                self.packs.insert(key, pack);
-            }
-        }
-        for (key, product) in disk.products {
-            if !removed.products.contains(&key) && !changed.products.contains(&key) {
-                self.products.insert(key, product);
-            }
-        }
-        for kit in disk.kits_known {
-            if !self
-                .kits_known
-                .iter()
-                .any(|k| k.name.eq_ignore_ascii_case(&kit.name) && k.part == kit.part)
-            {
-                self.kits_known.push(kit);
-            }
-        }
-        for (creator, store) in disk.creator_stores {
-            if !removed.links.contains(&creator) && !changed.links.contains(&creator) {
-                self.creator_stores.insert(creator, store);
-            }
-        }
+        disk
     }
 }
 
-/// What this session did to the catalogue, record by record.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Edits {
-    /// Deleted (an undo, a removed store link).
-    pub removed: Records,
-    /// Made or edited.
-    pub changed: Records,
-}
-
-/// Catalogue records, by key.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Records {
-    pub stores: BTreeSet<Uuid>,
-    /// Creators, for their link to a store.
-    pub links: BTreeSet<Uuid>,
-    pub packs: BTreeSet<String>,
-    pub products: BTreeSet<String>,
+/// The records `ours` made, changed or deleted since `known`, put on `disk`.
+fn put_changes<K: Ord + Clone, V: PartialEq + Clone>(ours: &BTreeMap<K, V>, known: &BTreeMap<K, V>, disk: &mut BTreeMap<K, V>) {
+    for (key, value) in ours {
+        if known.get(key) != Some(value) {
+            disk.insert(key.clone(), value.clone());
+        }
+    }
+    for key in known.keys().filter(|key| !ours.contains_key(key)) {
+        disk.remove(key);
+    }
 }
 
 /// One inventory item of the account in the Wardrobe.
@@ -531,7 +509,7 @@ fn write(path: &std::path::Path, bytes: Result<Vec<u8>, String>) -> std::io::Res
 pub struct Storage {
     loaded_catalogue: Receiver<Catalogue>,
     loaded_account: Receiver<Account>,
-    catalogue: Option<Sender<(Catalogue, Edits)>>,
+    catalogue: Option<Sender<Catalogue>>,
     account: Option<Sender<Account>>,
     /// The storage is going: a file still waited for is given up.
     closing: Arc<AtomicBool>,
@@ -555,7 +533,8 @@ const LOCK_WAITS: u32 = 8;
 /// One viewer of the PC at a time reads the catalogue, merges it and writes
 /// it: a store another one adds between the read and the write would be
 /// lost. Held until the file is dropped (or its viewer gone). An error: the
-/// save is tried again later. A system without file locks goes without.
+/// save is tried again later. A folder without file locks (some network
+/// drives) goes without: the save matters more.
 fn lock_catalogue(path: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -566,8 +545,7 @@ fn lock_catalogue(path: &std::path::Path) -> std::io::Result<Option<std::fs::Fil
             Ok(()) => break,
             Err(std::fs::TryLockError::WouldBlock) if waited < LOCK_WAITS => std::thread::sleep(HELD_WAIT),
             Err(std::fs::TryLockError::WouldBlock) => return Err(std::io::ErrorKind::WouldBlock.into()),
-            Err(std::fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
-            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            Err(std::fs::TryLockError::Error(_)) => return Ok(None),
         }
     }
     Ok(Some(lock))
@@ -580,7 +558,7 @@ impl Storage {
     pub fn open(catalogue_path: PathBuf, account_path: PathBuf, after: Option<Receiver<()>>) -> Option<Self> {
         let (catalogue_tx, loaded_catalogue) = mpsc::unbounded();
         let (account_tx, loaded_account) = mpsc::unbounded();
-        let (catalogue, catalogue_writes) = mpsc::unbounded::<(Catalogue, Edits)>();
+        let (catalogue, catalogue_writes) = mpsc::unbounded::<Catalogue>();
         let (account, account_writes) = mpsc::unbounded::<Account>();
         let closing = Arc::new(AtomicBool::new(false));
         let wait = move |after: &Option<Receiver<()>>| {
@@ -591,23 +569,24 @@ impl Storage {
         let (gone, before) = (closing.clone(), after.clone());
         let first = std::thread::Builder::new().name("aurora-wardrobe-catalogue".into()).spawn(move || {
             wait(&before);
-            let Some(read_first) = read_at_login(&catalogue_path, "catalogue", &gone, Catalogue::parse) else {
+            let Some(mut known) = read_at_login(&catalogue_path, "catalogue", &gone, Catalogue::parse) else {
                 return;
             };
-            let _ = catalogue_tx.send(read_first);
-            crate::save_retry::write_latest("Wardrobe catalogue", &catalogue_writes, |(catalogue, edits)| {
+            let _ = catalogue_tx.send(known.clone());
+            crate::save_retry::write_latest("Wardrobe catalogue", &catalogue_writes, |catalogue| {
                 let _lock = lock_catalogue(&catalogue_path)?;
-                // another account of the PC may have written since: keep
-                // what it added or changed
-                let mut merged = catalogue.clone();
-                match read(&catalogue_path, "catalogue", Catalogue::parse) {
-                    Read::Found(on_disk) => merged.merge(on_disk, edits),
-                    Read::Empty => {}
+                // another viewer of the PC may have written since: what it
+                // did is kept
+                let whole = match read(&catalogue_path, "catalogue", Catalogue::parse) {
+                    Read::Found(disk) => catalogue.over(&known, disk),
+                    Read::Empty => catalogue.clone(),
                     // written now, it would drop what the others added: the
                     // save stays owed and is tried again
                     Read::Held(error) => return Err(error),
-                }
-                write(&catalogue_path, merged.bytes())
+                };
+                write(&catalogue_path, whole.bytes())?;
+                known.clone_from(catalogue);
+                Ok(())
             });
         });
         let gone = closing.clone();
@@ -647,9 +626,9 @@ impl Storage {
         self.loaded_account.try_recv().ok()
     }
 
-    pub fn save_catalogue(&self, catalogue: &Catalogue, edits: &Edits) {
+    pub fn save_catalogue(&self, catalogue: &Catalogue) {
         if let Some(writer) = &self.catalogue {
-            let _ = writer.send((catalogue.clone(), edits.clone()));
+            let _ = writer.send(catalogue.clone());
         }
     }
 
@@ -747,44 +726,46 @@ mod tests {
         assert!(Account::parse(b"{\"format\":\"aurora-wardrobe-catalogue\",\"version\":1}").is_err());
     }
 
+    /// Each viewer writes over the file what it changed since it last read
+    /// or wrote it, and nothing else.
     #[test]
-    fn another_accounts_records_are_kept_and_deleted_ones_stay_deleted() {
-        let mut ours = catalogue();
-        let mut theirs = catalogue();
-        theirs.products.get_mut("p/tee").expect("tee").name = "Theirs".into();
-        theirs.products.insert(
-            "p/new".into(),
-            Product {
-                key: "p/new".into(),
-                ..Product::default()
-            },
-        );
-        theirs.products.insert(
-            "p/gone".into(),
-            Product {
-                key: "p/gone".into(),
-                ..Product::default()
-            },
-        );
-        let creator = Uuid::from_u128(1);
-        theirs.stores.get_mut(&creator).expect("the store").name = "Renamed".into();
-        let edits = Edits {
-            removed: Records {
-                products: ["p/gone".to_owned()].into(),
-                ..Records::default()
-            },
-            changed: Records {
-                products: ["p/tee".to_owned()].into(),
-                ..Records::default()
-            },
+    fn a_save_puts_its_own_changes_over_what_the_others_did() {
+        let product = |key: &str| Product {
+            key: key.into(),
+            ..Product::default()
         };
-        ours.merge(theirs, &edits);
-        // what this session edited stays, what it left alone follows the
-        // other viewer's edit
-        assert_eq!(ours.products["p/tee"].name, "Oversized band tee");
-        assert_eq!(ours.stores[&creator].name, "Renamed");
-        assert!(ours.products.contains_key("p/new"));
-        assert!(!ours.products.contains_key("p/gone"));
-        assert_eq!(ours.kits_known.len(), 1);
+        let creator = Uuid::from_u128(1);
+        let mut known = catalogue();
+        known.products.insert("p/gone".into(), product("p/gone"));
+        known.products.insert("p/theirs".into(), product("p/theirs"));
+        known.creator_stores.insert(creator, creator);
+        // this session edits the tee, deletes a product and a link
+        let mut ours = known.clone();
+        ours.products.get_mut("p/tee").expect("tee").name = "Ours".into();
+        ours.products.remove("p/gone");
+        ours.creator_stores.remove(&creator);
+        // the other viewer edits the tee too, renames the store, adds a
+        // product and deletes one
+        let mut disk = known.clone();
+        disk.products.get_mut("p/tee").expect("tee").name = "Theirs".into();
+        disk.stores.get_mut(&creator).expect("the store").name = "Renamed".into();
+        disk.products.insert("p/new".into(), product("p/new"));
+        disk.products.remove("p/theirs");
+        let written = ours.over(&known, disk);
+        assert_eq!(written.products["p/tee"].name, "Ours");
+        assert_eq!(written.stores[&creator].name, "Renamed");
+        let keys: Vec<&str> = written.products.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["p/new", "p/tee"], "both deletions stay");
+        assert!(written.creator_stores.is_empty());
+        assert_eq!(written.kits_known.len(), 1);
+        // once written, what the other viewer does next to the same record
+        // stays when this one saves something else
+        let mut later = written;
+        later.products.get_mut("p/tee").expect("tee").name = "Theirs again".into();
+        let mut next = ours.clone();
+        next.products.insert("p/more".into(), product("p/more"));
+        let written = next.over(&ours, later);
+        assert_eq!(written.products["p/tee"].name, "Theirs again");
+        assert!(written.products.contains_key("p/more") && !written.products.contains_key("p/theirs"));
     }
 }

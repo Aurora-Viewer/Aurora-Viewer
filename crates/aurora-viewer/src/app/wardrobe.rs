@@ -42,9 +42,12 @@ pub(crate) struct Cards {
 /// The look is captured again at most this often while worn cards show.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
-/// A tint or a texture's place that has not moved for this long is taken
-/// up by the look.
-const TINT_STILL: Duration = Duration::from_secs(2);
+/// A tint or a texture's place that has not moved for this long is taken up
+/// by the look: longer than a look takes to settle (`look::SETTLE`), so that
+/// a script that changes one now and then never keeps it from settling. And
+/// at most this often, for a script that changes one every few seconds.
+const TINT_STILL: Duration = Duration::from_secs(6);
+const TINT_EVERY: Duration = Duration::from_secs(30);
 
 /// A look built off the frame thread: its key, its tints, the shape it was
 /// built with, the snapshot (kept to reuse its decoded meshes and textures)
@@ -68,6 +71,8 @@ struct Look {
     built: Option<(u64, u64, Vec<u8>)>,
     /// The tints seen last, and since when they are the same.
     tint: Option<(u64, Instant)>,
+    /// When the look was last built for a tint alone.
+    tinted: Option<Instant>,
     pending: bool,
     checked: Option<Instant>,
     tx: std::sync::mpsc::Sender<Built>,
@@ -81,6 +86,7 @@ impl Default for Look {
             snapshot: None,
             built: None,
             tint: None,
+            tinted: None,
             pending: false,
             checked: None,
             tx,
@@ -378,14 +384,17 @@ impl App {
         if look.tint.is_none_or(|(seen, _)| seen != tint) {
             look.tint = Some((tint, Instant::now()));
         }
-        let still = look.tint.is_some_and(|(_, since)| since.elapsed() >= TINT_STILL);
-        if look
-            .built
-            .as_ref()
-            .is_some_and(|(key, drawn, built)| *key == input.key && *built == values && (*drawn == tint || !still))
+        let still =
+            look.tint.is_some_and(|(_, since)| since.elapsed() >= TINT_STILL) && look.tinted.is_none_or(|at| at.elapsed() >= TINT_EVERY);
+        if let Some((key, drawn, built)) = &look.built
+            && *key == input.key
+            && *built == values
         {
-            self.inventory_ui.wardrobe.live.confirm();
-            return;
+            if *drawn == tint || !still {
+                self.inventory_ui.wardrobe.live.confirm();
+                return;
+            }
+            look.tinted = Some(Instant::now());
         }
         look.pending = true;
         let key = input.key;

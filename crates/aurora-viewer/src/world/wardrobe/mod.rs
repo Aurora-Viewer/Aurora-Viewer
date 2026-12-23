@@ -26,7 +26,7 @@ pub mod store;
 use categories::{Part, Tag};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use store::{Account, Binding, CardState, Catalogue, Edits, KnownKit, Pack, Product, Storage, Store};
+use store::{Account, Binding, CardState, Catalogue, KnownKit, Pack, Product, Storage, Store};
 use uuid::Uuid;
 
 /// Changes that can be undone, the newest last.
@@ -68,7 +68,6 @@ impl Undo {
 pub struct Wardrobe {
     pub catalogue: Catalogue,
     pub account: Account,
-    edits: Edits,
     storage: Option<Storage>,
     /// Both files are read (always true in the demo and the tests).
     catalogue_read: bool,
@@ -83,6 +82,8 @@ pub struct Wardrobe {
     undo_serial: u64,
     /// A change came before the account file was read: saved once it is.
     account_owed: bool,
+    /// The same, for the catalogue.
+    catalogue_owed: bool,
 }
 
 /// One change of the Wardrobe: what it touches is remembered so that the
@@ -90,7 +91,6 @@ pub struct Wardrobe {
 pub struct Txn<'a> {
     catalogue: &'a mut Catalogue,
     account: &'a mut Account,
-    edits: &'a mut Edits,
     undo: Undo,
     /// The keys `undo` already holds: a change of thousands of items
     /// (Auto-sort) checks them in constant time.
@@ -118,8 +118,6 @@ impl Txn<'_> {
             return;
         }
         let before = self.catalogue.stores.insert(store.key, store.clone());
-        self.edits.removed.stores.remove(&store.key);
-        self.edits.changed.stores.insert(store.key);
         if self.seen.insert((SEEN_STORE, store.key)) {
             self.undo.stores.push((store.key, before));
         }
@@ -128,7 +126,6 @@ impl Txn<'_> {
 
     pub fn remove_store(&mut self, key: Uuid) {
         if let Some(before) = self.catalogue.stores.remove(&key) {
-            self.edits.removed.stores.insert(key);
             // nothing stays linked to a store that is gone
             let linked: Vec<Uuid> = self
                 .catalogue
@@ -139,7 +136,6 @@ impl Txn<'_> {
                 .collect();
             for creator in linked {
                 self.catalogue.creator_stores.remove(&creator);
-                self.edits.removed.links.insert(creator);
                 self.undo.links.push((creator, Some(key)));
             }
             let items: Vec<Uuid> = self
@@ -168,12 +164,9 @@ impl Txn<'_> {
         match store.filter(|key| !key.is_nil()) {
             Some(key) => {
                 self.catalogue.creator_stores.insert(creator, key);
-                self.edits.removed.links.remove(&creator);
-                self.edits.changed.links.insert(creator);
             }
             None => {
                 self.catalogue.creator_stores.remove(&creator);
-                self.edits.removed.links.insert(creator);
             }
         }
         self.catalogue_changed = true;
@@ -181,8 +174,6 @@ impl Txn<'_> {
 
     pub fn set_pack(&mut self, pack: Pack) {
         let before = self.catalogue.packs.insert(pack.key.clone(), pack.clone());
-        self.edits.removed.packs.remove(&pack.key);
-        self.edits.changed.packs.insert(pack.key.clone());
         if !self.undo.packs.iter().any(|(k, _)| *k == pack.key) {
             self.undo.packs.push((pack.key, before));
         }
@@ -191,8 +182,6 @@ impl Txn<'_> {
 
     pub fn set_product(&mut self, product: Product) {
         let before = self.catalogue.products.insert(product.key.clone(), product.clone());
-        self.edits.removed.products.remove(&product.key);
-        self.edits.changed.products.insert(product.key.clone());
         if !self.undo.products.iter().any(|(k, _)| *k == product.key) {
             self.undo.products.push((product.key, before));
         }
@@ -394,10 +383,14 @@ impl Wardrobe {
         if !self.catalogue_read
             && let Some(read) = storage.take_catalogue()
         {
-            self.catalogue.merge(read, &self.edits);
+            // (nothing was known of the file before: every change is new)
+            self.catalogue = self.catalogue.over(&Catalogue::default(), read);
             self.catalogue_read = true;
             self.revision += 1;
             self.catalogue_revision += 1;
+            if std::mem::take(&mut self.catalogue_owed) {
+                storage.save_catalogue(&self.catalogue);
+            }
         }
         if !self.account_read
             && let Some(read) = storage.take_account()
@@ -441,7 +434,6 @@ impl Wardrobe {
         Txn {
             catalogue: &mut self.catalogue,
             account: &mut self.account,
-            edits: &mut self.edits,
             undo: Undo::default(),
             seen: HashSet::new(),
             catalogue_changed: false,
@@ -469,11 +461,13 @@ impl Wardrobe {
             self.catalogue_revision += 1;
         }
         if let Some(storage) = &self.storage {
-            if catalogue {
-                storage.save_catalogue(&self.catalogue, &self.edits);
+            // neither is written before it is read: what it holds would be
+            // missing from what is written
+            if catalogue && self.catalogue_read {
+                storage.save_catalogue(&self.catalogue);
+            } else if catalogue {
+                self.catalogue_owed = true;
             }
-            // the account file is written whole: not before it is read,
-            // or the early change would replace everything in it
             if account && self.account_read {
                 storage.save_account(&self.account);
             } else if account {
@@ -518,39 +512,30 @@ impl Wardrobe {
         for (key, before) in undo.stores {
             match before {
                 Some(store) => {
-                    self.edits.removed.stores.remove(&key);
-                    self.edits.changed.stores.insert(key);
                     self.catalogue.stores.insert(key, store);
                 }
                 None => {
                     self.catalogue.stores.remove(&key);
-                    self.edits.removed.stores.insert(key);
                 }
             }
         }
         for (key, before) in undo.packs {
             match before {
                 Some(pack) => {
-                    self.edits.removed.packs.remove(&key);
-                    self.edits.changed.packs.insert(key.clone());
                     self.catalogue.packs.insert(key, pack);
                 }
                 None => {
                     self.catalogue.packs.remove(&key);
-                    self.edits.removed.packs.insert(key);
                 }
             }
         }
         for (key, before) in undo.products {
             match before {
                 Some(product) => {
-                    self.edits.removed.products.remove(&key);
-                    self.edits.changed.products.insert(key.clone());
                     self.catalogue.products.insert(key, product);
                 }
                 None => {
                     self.catalogue.products.remove(&key);
-                    self.edits.removed.products.insert(key);
                 }
             }
         }
@@ -560,13 +545,10 @@ impl Wardrobe {
         for (creator, before) in undo.links {
             match before {
                 Some(store) => {
-                    self.edits.removed.links.remove(&creator);
-                    self.edits.changed.links.insert(creator);
                     self.catalogue.creator_stores.insert(creator, store);
                 }
                 None => {
                     self.catalogue.creator_stores.remove(&creator);
-                    self.edits.removed.links.insert(creator);
                 }
             }
         }

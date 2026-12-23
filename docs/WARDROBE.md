@@ -125,9 +125,9 @@ the PC sees it. The undo stack is kept in memory: an undo never outlives
 the session.
 
 Two viewers open on the same PC write the same catalogue, one at a time
-(`wardrobe/catalogue.lock`): before each write, the records another one
-added or changed since are read back and kept, but for those this session
-changed itself, and what this session deleted stays deleted.
+(`wardrobe/catalogue.lock`): each save reads the file again and puts on it
+only what this session changed or deleted since its last save, so that what
+the other viewer added, renamed or deleted meanwhile stays so.
 
 A file that cannot be read (one written by a newer version, a damaged
 one) is copied aside as `<name>.unreadable.json` before the Wardrobe starts

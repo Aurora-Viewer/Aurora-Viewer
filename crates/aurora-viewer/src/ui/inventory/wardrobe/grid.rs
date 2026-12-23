@@ -141,13 +141,18 @@ pub(in super::super) fn store_mark(
         .fold(0usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(usize::from(byte)));
     ui.painter()
         .rect_filled(rect, widgets::inner_radius(ui.visuals()), faces[pick % faces.len()]);
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        widgets::initials(store),
-        egui::FontId::proportional((rect.height() * 0.5).max(7.0)),
-        p.on_accent,
-    );
+    // the initials keep inside their square, whatever the text size
+    let write = |size: f32| {
+        ui.painter()
+            .layout_no_wrap(widgets::initials(store), egui::FontId::proportional(size), p.on_accent)
+    };
+    let size = (rect.height() * 0.5).max(7.0);
+    let mut galley = write(size);
+    let room = rect.width() - 2.0;
+    if galley.size().x > room {
+        galley = write(size * room / galley.size().x);
+    }
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, p.on_accent);
 }
 
 /// A small pill over a picture: NEW, "×3", "+HUD".
@@ -353,11 +358,7 @@ pub(super) fn show(
                             if response.clicked() && on_stack {
                                 toggle_stack = Some(tile.item);
                             } else if response.clicked() || response.double_clicked() {
-                                clicked = Some((
-                                    cell,
-                                    response.double_clicked(),
-                                    tile.copies.len() > 1 && st.wardrobe.open_stack != Some(tile.item),
-                                ));
+                                clicked = Some((cell, response.double_clicked(), tile.copies.len() > 1 && !tile.is_open(open_stack)));
                             }
                             if response.secondary_clicked() {
                                 menu_for = Some((cell.item, response.interact_pointer_pos().unwrap_or(rect.center())));
@@ -389,7 +390,8 @@ pub(super) fn show(
         }
     }
     if let Some(stack) = toggle_stack {
-        st.wardrobe.open_stack = if st.wardrobe.open_stack == Some(stack) { None } else { Some(stack) };
+        let open = st.wardrobe.model.tile_of(&stack).is_some_and(|tile| tile.is_open(open_stack));
+        st.wardrobe.open_stack = (!open).then_some(stack);
     }
     if let Some((cell, double, closed_stack)) = clicked {
         st.wardrobe.selected = Some(cell.item);
@@ -458,7 +460,7 @@ fn paint_cell(
         Vec2::splat(side * scale),
     );
     let worn = facts.worn.contains(&cell.item);
-    let opened = tile.copies.len() > 1 && view.open_stack == Some(tile.item);
+    let opened = tile.is_open(view.open_stack);
     // a copy of an open stack shows its own picture and state
     let own = view.own;
     let dim = if own.fit.fits() { 1.0 } else { 0.55 };

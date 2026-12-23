@@ -80,10 +80,10 @@ fn objects<'a>(items: &'a [&'a InvItem]) -> impl Iterator<Item = &'a InvItem> {
 pub fn huds_of(item: &InvItem, around: &Around, declared: &[String], account: &Account) -> (Vec<Uuid>, Rule) {
     let excluded = account.hud_excluded.get(&item.id).map(Vec::as_slice).unwrap_or_default();
     let linked = account.hud_links.get(&item.id).map(Vec::as_slice).unwrap_or_default();
-    // a HUD has no HUD of its own
+    // a HUD has no HUD of its own, one known by where it was worn neither
     let mut found: Vec<Uuid> = Vec::new();
     let mut rule = Rule::None;
-    if !names_hud(&item.name) {
+    if !names_hud(&item.name) && !account.worn_huds.contains(&item.id) {
         let others = |ids: &[Uuid]| -> Vec<Uuid> { ids.iter().copied().filter(|id| *id != item.id).collect() };
         for step in [Rule::Card, Rule::SameName, Rule::InFolder, Rule::Remembered] {
             found = match step {
@@ -170,6 +170,19 @@ mod tests {
         huds_of(item, &Around::new(siblings, hud_folder, one_product, account), declared, account)
     }
 
+    /// Two HUDs worn before, without the word in their names, are not each
+    /// other's: both would leave the grid.
+    #[test]
+    fn worn_huds_are_not_each_others() {
+        let (controller, panel) = (object(1, "Controller"), object(2, "Eye panel"));
+        let mut account = Account::default();
+        account.worn_huds.extend([controller.id, panel.id]);
+        let all = [&controller, &panel];
+        for item in all {
+            assert_eq!(around(&all, &[], true, &[], item, &account), (vec![], Rule::None));
+        }
+    }
+
     /// Each item of a folder of many finds its own HUD and no other's.
     #[test]
     fn a_big_folder_gives_each_item_its_own_hud() {
@@ -178,8 +191,8 @@ mod tests {
         let items: Vec<InvItem> = (0..3000u128)
             .flat_map(|n| {
                 [
-                    object(2 * n + 1, &format!("Dress {}", named(n))),
-                    object(2 * n + 2, &format!("Dress {} HUD", named(n))),
+                    object(2 * n + 1, &format!("Dress x{}", named(n))),
+                    object(2 * n + 2, &format!("Dress x{} HUD", named(n))),
                 ]
             })
             .collect();

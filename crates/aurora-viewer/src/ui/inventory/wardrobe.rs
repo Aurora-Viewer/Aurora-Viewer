@@ -126,6 +126,8 @@ struct Trying {
     /// itself.
     seen_worn: bool,
     started: std::time::Instant,
+    /// What the Current Outfit folder linked while the item was worn.
+    outfit: HashSet<Uuid>,
 }
 
 /// A try whose item never shows as worn is given up after this long.
@@ -322,7 +324,7 @@ impl State {
         let mut order = Vec::with_capacity(self.visible.len());
         for (n, hit) in &self.visible {
             let tile = &self.model.tiles[*n];
-            if tile.copies.len() > 1 && self.open_stack == Some(tile.item) {
+            if tile.is_open(self.open_stack) {
                 order.extend(tile.copies.iter().map(|copy| (*n, *copy, *hit)));
             } else {
                 order.push((*n, tile.item, *hit));
@@ -577,6 +579,14 @@ pub(super) fn contents(
             None => st.wardrobe.say(aurora_i18n::tr!("wardrobe-show-missing").to_owned(), false),
         }
     }
+    // in a closed stack, the selection is the copy the stack acts on: its
+    // card, its menu and its dialogs are then about one item
+    let w = &mut st.wardrobe;
+    if let Some(tile) = w.selected.and_then(|id| w.model.tile_of(&id))
+        && !tile.is_open(w.open_stack)
+    {
+        w.selected = Some(tile.item);
+    }
     if st.wardrobe.selected.is_some_and(|id| st.wardrobe.model.tile_of(&id).is_none()) {
         st.wardrobe.selected = None;
     }
@@ -732,11 +742,22 @@ fn try_on_step(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &m
         let worn = facts.worn.contains(&trying.item);
         trying.seen_worn |= worn;
         if worn || facts.appearance_busy || (trying.seen_worn && linked.contains(&trying.item)) {
+            if !facts.appearance_busy {
+                trying.outfit = linked;
+            }
             return;
         }
         if trying.seen_worn {
-            // taken off by hand (the bar, a menu, a double click): the same
-            // as Revert, what the item replaced goes back on
+            // Taken off by hand (the bar, a menu, a double click), it alone
+            // left the outfit: the same as Revert, what it replaced goes
+            // back on. Anything else changed with it (another outfit,
+            // another dress in its place) and the user has moved on:
+            // nothing is put back over what they chose
+            let alone = linked.is_subset(&trying.outfit) && trying.outfit.iter().all(|id| *id == trying.item || linked.contains(id));
+            if !alone {
+                st.wardrobe.trying = None;
+                return;
+            }
             trying.reverting = true;
         } else if trying.started.elapsed() > TRY_WAIT {
             // never worn at all (a refusal): nothing to put back
@@ -786,6 +807,7 @@ fn try_on(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, item: Uuid, acti
         reverting: false,
         seen_worn: false,
         started: std::time::Instant::now(),
+        outfit: HashSet::new(),
     });
     wear(st, inv, facts, item, true, actions);
 }
@@ -1795,7 +1817,8 @@ pub(super) fn tile_menu(
     }
     // a closed stack is one card: what its heart and Remove do, they do to
     // every copy; an open stack's card is its copy alone
-    let copies: Vec<Uuid> = if st.wardrobe.open_stack == Some(tile.item) || !tile.copies.contains(&item) {
+    // (a copy of an open stack comes with its own card, alone in it)
+    let copies: Vec<Uuid> = if !tile.copies.contains(&item) {
         vec![item]
     } else {
         tile.copies.clone()
@@ -2108,6 +2131,7 @@ mod tests {
             reverting: false,
             seen_worn: true,
             started: std::time::Instant::now(),
+            outfit: HashSet::new(),
         });
         let mut actions = Vec::new();
         // just arrived: no attachment is known yet
@@ -2145,5 +2169,43 @@ mod tests {
             &actions[..],
             [InvAction::Appearance(Wear::WearItems { items, replace: false, .. })] if *items == [replaced]
         ));
+
+        // another outfit worn over a try nobody ended: nothing is put back
+        // over it
+        let mut inv = Inventory::default();
+        outfit::seed_demo(&mut inv, Uuid::from_u128(2));
+        actions.clear();
+        st.message.clear();
+        st.wardrobe.trying = Some(Trying {
+            item: tried,
+            before: HashSet::from([replaced]),
+            reverting: false,
+            seen_worn: true,
+            started: std::time::Instant::now(),
+            outfit: HashSet::new(),
+        });
+        try_on_step(&mut st, &inv, &worn, &mut actions);
+        let links: Vec<Uuid> = inv
+            .items
+            .values()
+            .filter(|it| it.parent == cof && it.asset_id == tried)
+            .map(|it| it.id)
+            .collect();
+        inv.remove(&links);
+        let other = inv
+            .items
+            .values()
+            .find(|it| it.parent == cof)
+            .cloned()
+            .expect("another link of the outfit");
+        inv.items.insert(
+            other.id,
+            aurora_net::inventory::InvItem {
+                asset_id: Uuid::from_u128(0xD5E55),
+                ..other
+            },
+        );
+        try_on_step(&mut st, &inv, &arrived, &mut actions);
+        assert!(actions.is_empty() && st.wardrobe.trying.is_none());
     }
 }
