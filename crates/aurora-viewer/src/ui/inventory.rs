@@ -886,6 +886,17 @@ fn floater_id(id: Uuid) -> String {
     format!("inventory_{id}")
 }
 
+/// Closes the windows whose last tab the user dragged to another one
+/// (`aurora::tabs::settle`): the additional one opens inside the next time.
+fn close_emptied(ctx: &egui::Context, windows: &mut [InventoryWindow]) {
+    for w in windows {
+        if std::mem::take(&mut w.state.tabs_emptied) {
+            w.open = false;
+            super::widgets::closed_by_user(ctx, &floater_id(w.id));
+        }
+    }
+}
+
 /// A key the focused inventory list handles itself (its bindings,
 /// `shortcuts::list_keeps`), before the viewer's own shortcuts take it.
 pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctrl: bool, shift: bool, alt: bool) -> bool {
@@ -1171,6 +1182,9 @@ pub struct InventoryUi {
     pub new_folders: HashSet<Uuid>,
     /// The pending change's folder is one of `new_folders`.
     pub created_rename: bool,
+    /// The pending change moves entries into the folder it creates (Create
+    /// folder from selection): the tree opens it (`finish_created`).
+    created_open: bool,
     /// Client folder IDs a drop creates (`drag::drop_cargo`): a folder
     /// copied or linked by a drop is not selected once it exists, where a
     /// paste's is (`expect_created`). Selecting it took the explorer into
@@ -1979,6 +1993,7 @@ impl InventoryUi {
         self.created_selection = created_folder(change).filter(|id| !self.dropped_folders.remove(id));
         self.created_in_all = in_all.is_some() && in_all == self.created_selection;
         self.created_rename = rename && self.created_selection.is_some();
+        self.created_open = self.created_selection.is_some_and(|folder| moves_into(change, folder));
     }
 
     /// The change `expect_created` saw was accepted (`created`: the
@@ -1999,6 +2014,13 @@ impl InventoryUi {
             return;
         }
         self.show_created(inv, id);
+        // the moved entries stay in sight while the folder is named (#6829):
+        // Firestorm opens it too (move_items_to_folder,
+        // indra/newview/llinventoryfunctions.cpp). The tree's folders only,
+        // the explorer's list never opens one in place
+        if self.created_open {
+            self.plain.set_open(id, true);
+        }
         if self.created_rename {
             self.begin_rename(inv, id);
         }
@@ -3023,6 +3045,14 @@ fn created_folder(change: &Mutation) -> Option<Uuid> {
     change.operations.iter().find_map(|op| match op {
         aurora_net::inventory::operations::Operation::Folder { id, .. } => Some(*id),
         _ => None,
+    })
+}
+
+/// Whether `change` moves an entry into `folder`.
+fn moves_into(change: &Mutation, folder: Uuid) -> bool {
+    change.operations.iter().any(|op| {
+        matches!(op, aurora_net::inventory::operations::Operation::Patch { body, .. }
+            if body.has("parent_id") && body["parent_id"].as_uuid() == folder)
     })
 }
 
@@ -4545,7 +4575,7 @@ pub fn show(
     } else if narrow {
         aurora::narrow(ctx, "inventory");
     }
-    st.hover.show(p, inv, prefs, hover_images, &mut st.wanted_hover_images);
+    st.hover.show(p, inv, prefs, images, hover_images, &mut st.wanted_hover_images);
     st.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
     controls::dialogs(ctx, p, st, prefs);
     folder_colors::show(ctx, p, inv, st, prefs);
@@ -4584,7 +4614,7 @@ pub fn show(
     }
     if let Some(dual) = dual.as_deref_mut() {
         dual.hover
-            .show(p, &world.inventory, prefs, hover_images, &mut dual.wanted_hover_images);
+            .show(p, &world.inventory, prefs, images, hover_images, &mut dual.wanted_hover_images);
         dual.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
         controls::dialogs(ctx, p, dual, prefs);
         folder_colors::show(ctx, p, &world.inventory, dual, prefs);
@@ -4794,7 +4824,7 @@ pub fn show(
         }
         w.state
             .hover
-            .show(p, &world.inventory, prefs, hover_images, &mut w.state.wanted_hover_images);
+            .show(p, &world.inventory, prefs, images, hover_images, &mut w.state.wanted_hover_images);
         w.state.was_open = w.open && !super::widgets::floater_minimized(ctx, &window_id);
         bulk_permissions::show(ctx, p, &mut world.inventory, &mut w.state, world.agent_id, &mut actions);
         if !w.hosted() {
@@ -4865,11 +4895,7 @@ pub fn show(
             .chain(windows.iter_mut().filter(|w| w.open).map(|w| &mut *w.state))
             .collect();
         aurora::tabs::settle(ctx, &mut panes, prefs, &mut spawned);
-        for w in &mut windows {
-            if std::mem::take(&mut w.state.tabs_emptied) {
-                w.open = false;
-            }
-        }
+        close_emptied(ctx, &mut windows);
     }
     // Documents and confirmations outlive the inventory window which opened
     // them, just like the main inventory's auxiliary floaters.
@@ -7790,6 +7816,9 @@ mod tests {
             assert_eq!(st.selected, Some(id));
             assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "group: {group}");
             assert!(st.new_folders.is_empty(), "used once");
+            // the folder made from the selection opens, so that what moved
+            // into it stays listed; an empty New Folder stays closed (#6829)
+            assert_eq!(st.plain.is_open(id), group, "group: {group}");
         }
     }
 
@@ -11318,5 +11347,31 @@ mod dual_size_tests {
             };
             assert!((size - want).length() < 1.0, "dual {dual}: {size:?}, want {want:?}");
         }
+    }
+
+    /// A window closed as its last tab is dragged to another one is closed by
+    /// the user: the additional one opens inside the next time.
+    #[test]
+    fn a_window_left_without_tabs_opens_inside_the_next_time() {
+        let ctx = egui::Context::default();
+        let window = |id, tabs_emptied| InventoryWindow {
+            id,
+            root: Uuid::nil(),
+            additional: id == ADDITIONAL_WINDOW,
+            state: Box::new(InventoryUi {
+                tabs_emptied,
+                ..Default::default()
+            }),
+            open: true,
+        };
+        let other = Uuid::from_u128(7);
+        let mut windows = [window(ADDITIONAL_WINDOW, true), window(other, false)];
+        let ids = [ADDITIONAL_WINDOW, other].map(|id| egui::Id::unique(floater_id(id).as_str()));
+        for id in ids {
+            crate::outside::want(&ctx, id, true);
+        }
+        close_emptied(&ctx, &mut windows);
+        assert_eq!(windows.each_ref().map(|w| w.open), [false, true]);
+        assert_eq!(ids.map(|id| crate::outside::wanted(&ctx, id)), [false, true]);
     }
 }
