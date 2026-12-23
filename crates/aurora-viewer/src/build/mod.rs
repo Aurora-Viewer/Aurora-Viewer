@@ -3714,7 +3714,7 @@ impl BuildTool {
         highlights: &mut ObjectHighlights,
         s: &BuildSettings,
         marked: impl IntoIterator<Item = (usize, bool)>,
-        window: Vec<(usize, bool)>,
+        window: impl FnOnce() -> Vec<(usize, bool)>,
     ) {
         for (idx, current) in marked {
             if !highlights.contours.contains_key(&idx) {
@@ -3732,12 +3732,13 @@ impl BuildTool {
     /// colours of that right-click outline, where Firestorm gives a transient
     /// selection the single ContextSilhouetteColor. There is one selection in
     /// Firestorm: a real one takes its place, and here the outline comes back
-    /// once it is gone if the window is still up.
-    fn add_window_outline(&self, highlights: &mut ObjectHighlights, s: &BuildSettings, outline: Vec<(usize, bool)>) {
+    /// once it is gone if the window is still up. `outline` gathers the
+    /// object's prims: it runs only when they are drawn.
+    fn add_window_outline(&self, highlights: &mut ObjectHighlights, s: &BuildSettings, outline: impl FnOnce() -> Vec<(usize, bool)>) {
         if !s.show_highlight || !self.selection.is_empty() {
             return;
         }
-        for (idx, root) in outline {
+        for (idx, root) in outline() {
             if self.wireframe_supported && s.show_detailed_selection {
                 highlights.wire.entry(idx).or_insert(root);
             } else if !highlights.wire.contains_key(&idx) {

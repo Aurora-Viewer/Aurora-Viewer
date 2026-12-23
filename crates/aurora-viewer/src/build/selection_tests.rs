@@ -3693,7 +3693,7 @@ fn a_window_outline_leaves_the_prims_inspect_marks_as_they_are() {
         settings.show_detailed_selection = detailed;
         let mut highlights = tool.prepare_highlights(&world, &settings, false);
         let window = vec![(root, true), (child, false), (other, false)];
-        tool.add_outlines(&mut highlights, &settings, [(root, false), (child, true)], window);
+        tool.add_outlines(&mut highlights, &settings, [(root, false), (child, true)], || window);
         assert_eq!(highlights.wire.get(&root), Some(&false));
         assert_eq!(highlights.wire.get(&child), Some(&true));
         assert!(!highlights.contours.contains_key(&root) && !highlights.contours.contains_key(&child));
@@ -3707,14 +3707,20 @@ fn a_window_outline_leaves_the_prims_inspect_marks_as_they_are() {
 }
 
 /// A Pay, Buy or Open window outlines its object in the selection's style,
-/// with "Show highlight" on, unless something is selected.
+/// with "Show highlight" on, unless something is selected: its prims are not
+/// even gathered then.
 #[test]
 fn a_window_outline_follows_the_selection_options_and_yields_to_a_selection() {
     let (mut world, mut tool, mut settings) = fixture();
     let (paid, other) = (object(&world, 99612), object(&world, 99614));
     let drawn = |tool: &BuildTool, world: &World, settings: &BuildSettings| {
         let mut highlights = tool.prepare_highlights(world, settings, false);
-        tool.add_window_outline(&mut highlights, settings, vec![(paid, true)]);
+        let mut gathered = false;
+        tool.add_window_outline(&mut highlights, settings, || {
+            gathered = true;
+            vec![(paid, true)]
+        });
+        assert_eq!(gathered, settings.show_highlight && tool.selection.is_empty());
         highlights
     };
     settings.show_highlight = true;
