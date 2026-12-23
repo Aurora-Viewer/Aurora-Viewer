@@ -5,6 +5,7 @@
 //   newview/llvotree.cpp, newview/llvotree.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, Catznip texture toggle)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -153,19 +154,6 @@ pub(super) struct GrassBuilt {
 }
 
 impl Scene {
-    /// The box a selected plant is outlined with (build/silhouette.rs):
-    /// around what is drawn, not its object scale (a tree's is no size of
-    /// it). Centre, rotation and half size; None until its geometry is in.
-    pub(crate) fn plant_box(&self, world: &World, idx: usize, pos: Vec3, rot: Quat) -> Option<(Vec3, Quat, Vec3)> {
-        let o = world.objects.get(idx)?;
-        let key = self.gpu.get(idx)?.geom?;
-        let model = plant_model(key, o, pos, rot)?;
-        let geom = self.geom_ready(&key)?;
-        let (scale, rotation, _) = model.to_scale_rotation_translation();
-        let center = model.transform_point3((geom.min + geom.max) * 0.5);
-        Some((center, rotation, (geom.max - geom.min) * 0.5 * scale))
-    }
-
     /// Build grass geometry `key` for object `idx` at render position
     /// `pos`, unless it is already there.
     pub(super) fn request_grass(&mut self, renderer: &mut Renderer, world: &World, idx: usize, key: GeomKey, pos: Vec3) {

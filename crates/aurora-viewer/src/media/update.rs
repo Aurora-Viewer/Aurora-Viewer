@@ -881,7 +881,9 @@ impl MediaManager {
                     if !resp.status().is_success() {
                         return Err(format!("HTTP {}", resp.status()));
                     }
-                    let body = resp.bytes().await.map_err(|e| e.without_url().to_string())?;
+                    let body = aurora_net::http_body::read(resp, aurora_net::http_body::SMALL_REPLY)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     match aurora_llsd::from_xml(&body) {
                         Ok(v) if v.has("error") => Err(format!("error {}", v.get("error").get("code").as_i32())),
                         _ => Ok(()),

@@ -7,6 +7,7 @@
 //   newview/featuretable.txt, newview/featuretable_mac.txt
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (the preset controls list)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -50,6 +51,9 @@
 //! Potato, 0.75 in Low, 1 above); the physics switch itself is not a level's.
 //! So does the maximum texture resolution (RenderMaxTextureResolution: 512
 //! in Potato, 1024 in Low, 2048 above).
+//! Aurora simplifies PBR materials on objects and terrain in Potato to save
+//! video memory. The Second Life viewer, Firestorm and Alchemy have a separate
+//! HDR and emissive option, which remains independent here.
 //!
 //! What a level does not touch: the texture memory (sized from the video
 //! memory), the frame rate limits and vertical sync (comfort, not quality),
@@ -139,6 +143,7 @@ impl Preset {
                 glow: true,
                 avatar_physics_detail: 0.0,
                 hdr_emissive: false,
+                pbr_enabled: false,
                 max_texture_resolution: 512,
                 // RenderLocalLightCount 8
                 local_light_count: 8,
@@ -171,6 +176,7 @@ impl Preset {
                 glow: true,
                 avatar_physics_detail: 0.75,
                 hdr_emissive: false,
+                pbr_enabled: true,
                 max_texture_resolution: 1024,
                 local_light_count: ALL_LIGHTS,
                 effects: Effects::OFF,
@@ -203,6 +209,7 @@ impl Preset {
                 glow: true,
                 avatar_physics_detail: 1.0,
                 hdr_emissive: true,
+                pbr_enabled: true,
                 max_texture_resolution: MAX_TEXTURE_RESOLUTION,
                 local_light_count: ALL_LIGHTS,
                 effects: Effects::OFF,
@@ -237,6 +244,7 @@ impl Preset {
                 glow: true,
                 avatar_physics_detail: 1.0,
                 hdr_emissive: true,
+                pbr_enabled: true,
                 max_texture_resolution: MAX_TEXTURE_RESOLUTION,
                 local_light_count: ALL_LIGHTS,
                 effects: Effects::HIGH,
@@ -439,6 +447,7 @@ pub(crate) fn deluxe_v45() -> Values {
         glow: true,
         avatar_physics_detail: 1.0,
         hdr_emissive: true,
+        pbr_enabled: true,
         max_texture_resolution: MAX_TEXTURE_RESOLUTION,
         local_light_count: ALL_LIGHTS,
         effects: Effects::DELUXE_V45,
@@ -615,6 +624,7 @@ pub(crate) fn upgrade_physics_detail(s: &mut Settings) {
         let current = Values {
             avatar_physics_detail: level.avatar_physics_detail,
             hdr_emissive: level.hdr_emissive,
+            pbr_enabled: level.pbr_enabled,
             max_texture_resolution: level.max_texture_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
@@ -637,6 +647,7 @@ pub(crate) fn upgrade_hdr_emissive(s: &mut Settings) {
         // (files of then have no maximum texture resolution either)
         let current = Values {
             hdr_emissive: level.hdr_emissive,
+            pbr_enabled: level.pbr_enabled,
             max_texture_resolution: level.max_texture_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
@@ -658,6 +669,7 @@ pub(crate) fn upgrade_max_texture_resolution(s: &mut Settings) {
         let level = preset.values();
         let current = Values {
             max_texture_resolution: level.max_texture_resolution,
+            pbr_enabled: level.pbr_enabled,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
             ..Values::read(s)
@@ -678,6 +690,7 @@ pub(crate) fn upgrade_tree_detail(s: &mut Settings) {
     for level in [Preset::Potato.values(), deluxe_v45()] {
         let current = Values {
             tree_lod_factor: level.tree_lod_factor,
+            pbr_enabled: level.pbr_enabled,
             local_light_count: level.local_light_count,
             ..Values::read(s)
         };
@@ -696,6 +709,7 @@ pub(crate) fn upgrade_local_light_count(s: &mut Settings) {
     let level = Preset::Potato.values();
     let current = Values {
         local_light_count: level.local_light_count,
+        pbr_enabled: level.pbr_enabled,
         ..Values::read(s)
     };
     if current.as_shown() == level.as_shown() {
@@ -712,6 +726,7 @@ pub(crate) fn upgrade_blend_order(s: &mut Settings) {
         let level = level.values();
         let current = Values {
             blend_order: level.blend_order,
+            pbr_enabled: level.pbr_enabled,
             ..Values::read(s)
         };
         current.as_shown() == level.as_shown()
@@ -721,6 +736,20 @@ pub(crate) fn upgrade_blend_order(s: &mut Settings) {
     } else {
         BLEND_ORDER_FULL
     };
+}
+
+/// Before settings version 56 all profiles had full PBR. Only an exact
+/// match for the old Potato level takes the new default. Earlier upgrades
+/// also ignore the missing switch when recognizing this level.
+pub(crate) fn upgrade_pbr(s: &mut Settings) {
+    let level = Preset::Potato.values();
+    let current = Values {
+        pbr_enabled: level.pbr_enabled,
+        ..Values::read(s)
+    };
+    if current.as_shown() == level.as_shown() {
+        s.pbr_enabled = level.pbr_enabled;
+    }
 }
 
 /// Aurora's effects beyond the Legacy Viewer's levels, which High and
@@ -828,8 +857,11 @@ pub struct Values {
     pub avatar_physics_detail: f32,
     /// RenderDisableVintageMode: off in Low and LowMid, on above (a backup
     /// written before it holds none: on, the default then).
-    #[serde(default = "hdr_on")]
+    #[serde(default = "enabled")]
     pub hdr_emissive: bool,
+    /// Older named presets and safe graphics backups used full PBR.
+    #[serde(default = "enabled")]
+    pub pbr_enabled: bool,
     /// RenderMaxTextureResolution: 512 in Low, 1024 in LowMid, 2048 above
     /// (a backup or a saved preset written before it holds none: 2048, the
     /// default then).
@@ -900,7 +932,7 @@ fn tree_lod_factor() -> f32 {
     0.5
 }
 
-fn hdr_on() -> bool {
+fn enabled() -> bool {
     true
 }
 
@@ -1008,6 +1040,7 @@ impl Values {
             glow: s.glow,
             avatar_physics_detail: s.avatar_physics_detail,
             hdr_emissive: s.hdr_emissive,
+            pbr_enabled: s.pbr_enabled,
             max_texture_resolution: s.max_texture_resolution,
             local_light_count: s.local_light_count,
             effects: Effects {
@@ -1051,6 +1084,7 @@ impl Values {
         s.glow = self.glow;
         s.avatar_physics_detail = self.avatar_physics_detail;
         s.hdr_emissive = self.hdr_emissive;
+        s.pbr_enabled = self.pbr_enabled;
         // (a saved profile edited by hand: the nearest choice of the combo)
         s.max_texture_resolution = crate::settings::max_texture_resolution_choice(self.max_texture_resolution);
         // (a saved profile edited by hand: no more than the renderer holds)
@@ -1068,6 +1102,20 @@ impl Values {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_profiles_and_safe_graphics_restore_their_pbr_choice() {
+        let mut s = Settings::default();
+        Preset::Potato.apply(&mut s);
+        let saved = saved::Saved::capture(&s);
+        Preset::High.apply(&mut s);
+        saved.apply(&mut s);
+        assert!(!s.pbr_enabled);
+        let mut old = serde_json::to_value(Values::read(&s)).expect("backup");
+        old.as_object_mut().expect("fields").remove("pbr_enabled");
+        serde_json::from_value::<Values>(old).expect("older backup").write(&mut s);
+        assert!(s.pbr_enabled);
+    }
+
     #[test]
     fn the_soft_shadows_are_off_in_every_level_at_the_default_size() {
         for preset in Preset::ALL {

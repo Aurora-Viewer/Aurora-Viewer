@@ -12,22 +12,24 @@ publish = false
 # The single local profile: check.ps1 (clippy, tests) and the demo runs share
 # it, so a worktree compiles everything once. It behaves like the shipped
 # build (no debug assertions or overflow checks, no console window) and only
-# skips the slow LTO of --release, kept for releases and performance work.
+# skips the slow full optimisation of Aurora's own crates (opt-level 3 in
+# --release), kept for releases and performance work.
 # Debug info: line tables only (function names and line numbers in crash
 # stacks, without the gigabytes of full debug info in target/).
+# No LTO, not even the ThinLTO between the codegen units of each crate that
+# `lto = false` keeps in --release: a one-line edit of the viewer crate
+# rebuilds in 25 s instead of 70 s on an Apple M2 and in 42 s instead of
+# 139 to 152 s on a 6-core Ryzen (6.6 GB of memory at the peak instead of
+# 9.0), 30 s instead of 35 s on 32 threads. The viewer runs 5 to 7 % slower
+# in the demo: measure performance with --release only (PR #6879).
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
 debug-assertions = false
 overflow-checks = false
+lto = "off"
 
 [profile.dev.package."*"]
-opt-level = 3
-
-# The texture decoder is the hot loop of a region's loading, and replaces a
-# dependency (OpenJPEG, built with full optimisation like every dependency):
-# it is built as one. A small crate without dependents but aurora-assets.
-[profile.dev.package.aurora-j2k]
 opt-level = 3
 
 # The one exception to the single profile: the viewer crate's own test
@@ -50,20 +52,22 @@ debug = false
 debug-assertions = true
 overflow-checks = true
 incremental = false
+# Cargo's default, not the "off" of `dev`: the CI keeps the ThinLTO inside
+# each crate that it had before.
+lto = false
 
 # The dependencies are optimised a little. They come from the Rust cache and
 # are rebuilt only when Cargo.lock or the Rust version changes, and the
 # viewer's interface tests spend most of their time in them: on the same
 # hosted runner those tests take 158 s instead of 566 s. 1 and not 3: the
-# tests run as fast, and a cache built from nothing costs less (TASKS.md,
+# tests run as fast, and a cache built from nothing costs less (the AV plan,
 # task `ci-optimised-deps`, has the measures). Without this section `ci`
 # would inherit the 3 of `dev`.
 [profile.ci.package."*"]
 opt-level = 1
 
-# The texture decoder's tests decode thousands of codestreams with it and
-# with OpenJPEG: optimised like the dependencies, they take seconds.
-[profile.ci.package.aurora-j2k]
+# Exhaustive comparisons of SIMD kernels against their scalar rules.
+[profile.ci.package.aurora-mesh]
 opt-level = 1
 
 # "Debug viewer" of aurora-tools.cmd (target\debugging): a console window,
@@ -79,9 +83,18 @@ overflow-checks = true
 opt-level = 3
 debug = "line-tables-only"
 
+# Releases (the Release and Nightly workflows, build-release.ps1, the DLSS
+# updater) and performance work. No LTO across crates: `lto = false` is
+# Cargo's default, which still runs ThinLTO between the codegen units of each
+# crate. With `lto = "thin"` the whole-program stage redid the optimisation
+# of every crate at each build, on one to three cores with the memory full:
+# the viewer crate took 33 min instead of 9 min 44 s on a 32-thread PC with
+# 32 GB, and the viewer ran no faster, in demo or on the grid (the AV plan,
+# task `release-build-time`, 2026-12-18). 256 codegen units for the viewer
+# crate gained nothing.
 [profile.release]
 debug = "line-tables-only"
-lto = "thin"
+lto = false
 codegen-units = 16
 
 # Shared lints: every crate opts in with `[lints] workspace = true`.
@@ -94,10 +107,10 @@ unsafe_op_in_unsafe_fn = "warn"
 too_many_arguments = "allow"
 type_complexity = "allow"
 
-# wgpu 30.0.2 with three commits on top, from the organisation's fork
-# `Aurora-Viewer/wgpu`, branch `aurora/v30.0.2-acquire-fence`, pinned by
-# `rev` (never delete or rewrite it, nor the older `aurora/v30.0.1-*`
-# branches that earlier builds pin):
+# wgpu 30.0.2 with nine commits on top, from the organisation's fork
+# `Aurora-Viewer/wgpu`, branch `aurora/v30.0.2-blas-update`, pinned by
+# `rev` (never delete or rewrite it, nor `aurora/v30.0.2-acquire-fence` and
+# the older `aurora/v30.0.1-*` branches that earlier builds pin):
 # - gfx-rs/wgpu#10124, merged upstream, in no release yet: a Vulkan
 #   descriptor pool with `poolSizeCount = 0` that the Intel driver of 6th to
 #   9th generation integrated GPUs (`igvk64`) reads past and crashes on at
@@ -110,19 +123,35 @@ type_complexity = "allow"
 #   swapchain acquire fence is waited on in `Fifo` and `FifoRelaxed` only.
 #   In `Mailbox` and `Immediate` (vsync off) it only added latency to
 #   `get_current_texture` (about 4.8 ms on average, 20 ms spikes, measured
-#   upstream on AMD).
+#   upstream on AMD);
+# - a bottom level created with `ALLOW_UPDATE` and `PreferUpdate` is updated
+#   in place when it is built again from the geometry of its last build
+#   (wgpu-core only built from scratch; wgpu-hal had the update on Vulkan,
+#   DX12 and Metal), in four commits by circuskid: the avatars' traced
+#   levels, built again at each pose, cost four to six times less
+#   (rt_shadows.rs `posed_update`); not upstream, to be offered there;
+# - a Vulkan surface that makes its swapchains through another instance's
+#   functions (`vulkan::Surface::set_swapchain_instance`): on Windows a
+#   window outside the viewer's makes them through the system's loader,
+#   past Streamline's interposer, whose frame generation supports one
+#   swapchain (dlss.rs `swapchains_past_streamline`, #5344); not upstream.
+# - naga's MSL writer writes a function whose name ends in `_noinline` with
+#   `__attribute__((noinline))` (Aurora-Viewer/wgpu#4): inlined into the
+#   scene's fragments, the wind's waves (common.wgsl
+#   `water_fx_under_waves_noinline`) made Apple's shader compiler crash on
+#   them (#6308); not upstream.
 # The whole family comes from it, so the crates keep sharing one
 # `wgpu-types` and one `naga`. Drop each commit with the release that
 # carries it, and this section once none is left.
 [patch.crates-io]
-naga = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-naga-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core-deps-apple = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core-deps-emscripten = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core-deps-wasm = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-core-deps-windows-linux-android = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-hal = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-naga-bridge = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
-wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ffe640b8179acff9cb363aa4285afb454ac6b60e" }
+naga = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+naga-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-apple = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-emscripten = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-wasm = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-windows-linux-android = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-hal = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-naga-bridge = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }

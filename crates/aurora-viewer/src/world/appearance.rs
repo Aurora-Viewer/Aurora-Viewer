@@ -3,6 +3,7 @@
 //   newview/fslslbridge.cpp, newview/fslslbridge.h
 //     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tonya Souther (FS:TS, bridge AO switch)
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
 //   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
@@ -1737,9 +1738,12 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
         .insert(my, folder(my, inv.root, aurora_i18n::tr!("common-my-outfits"), FT_MY_OUTFITS));
     inv.folders
         .insert(cof, folder(cof, inv.root, aurora_i18n::tr!("common-current-outfit"), 46));
-    let trash = system_folder(inv, 14).unwrap_or_else(|| Uuid::from_u128(706));
-    inv.folders
-        .insert(trash, folder(trash, inv.root, aurora_i18n::tr!("common-trash"), 14));
+    // AURORA_DEMO_INVENTORY=new-account: no Trash, the viewer makes it (#5057)
+    if !crate::demo::new_account() {
+        let trash = system_folder(inv, 14).unwrap_or_else(|| Uuid::from_u128(706));
+        inv.folders
+            .insert(trash, folder(trash, inv.root, aurora_i18n::tr!("common-trash"), 14));
+    }
     for (id, name) in outfits.iter().zip([
         aurora_i18n::tr!("world-appearance-empty"),
         aurora_i18n::tr!("world-appearance-cop"),
@@ -1790,6 +1794,7 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             owner_mask: 0x7fffffff,
             last_owner: uuid::Uuid::nil(),
@@ -2185,6 +2190,7 @@ pub(super) fn demo_replace(inv: &mut Inventory, agent: Uuid, id: Uuid, links: &[
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             owner_mask: 0x7fffffff,
             last_owner: uuid::Uuid::nil(),

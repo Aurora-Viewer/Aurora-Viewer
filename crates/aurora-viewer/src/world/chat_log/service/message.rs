@@ -94,6 +94,11 @@ pub struct HistoryMessage {
     /// (`chat_service_after_msg_id`), possibly empty: its service copy is
     /// newer than that.
     pub after_msg_id: Option<String>,
+    /// A service row's IM dialog (`HistoryRow::dialog`), by which an offer
+    /// or an automatic response reads as one (`chat_service::offers`).
+    /// Aurora keeps it where the LL viewer's serviceMessage drops it
+    /// (#4891); the stitcher never reads it.
+    pub dialog: Option<i32>,
     /// Every other key of the session model (notification ids, offer data),
     /// compared like the rest.
     pub extra: Map,

@@ -109,6 +109,12 @@ pub(super) fn grid_switch(settings: &Settings, authority: Option<&str>) -> GridS
 }
 
 impl ExternalLinks {
+    /// A `--login` the login screen has not taken yet: it chooses the
+    /// account, so the screen asks the store for none before.
+    pub(super) fn login_pending(&self) -> bool {
+        self.login.is_some()
+    }
+
     pub(super) fn start() -> Self {
         crate::url_scheme::repair_at_start();
         ExternalLinks {
@@ -265,11 +271,27 @@ impl App {
         }
     }
 
-    /// `--login <first> <last> <password>`: logs in as soon as the login
-    /// screen allows it, on the `--grid` (AutoLogin with the command line's
-    /// credential; the password follows the usual remember choice).
+    /// `--login <first> <last>`: selects the account and logs in as soon as
+    /// the login screen allows it, on the `--grid` (AutoLogin). The Legacy
+    /// Viewer takes the password from the command line too, where the process
+    /// list, the shell history and launcher logs show it: Aurora uses only
+    /// the password remembered for this account on this grid, once the
+    /// store has given it (its read is off the frame: a locked store waits
+    /// on its unlock dialog). Without one, the screen stays on the account,
+    /// waiting for the password to be typed.
     pub(super) fn command_line_login(&mut self) {
-        if self.login_form.busy || self.external.login.is_none() {
+        if self.login_form.busy {
+            // logged in by hand meanwhile
+            self.login_form.auto_login = None;
+            return;
+        }
+        let shown = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+        match self.login_form.auto_login_step(&shown) {
+            Some(step) => return self.command_line_login_step(step),
+            None if self.login_form.auto_login.is_some() => return,
+            None => {}
+        }
+        if self.external.login.is_none() {
             return;
         }
         let Some(login) = self.external.login.take() else {
@@ -288,8 +310,50 @@ impl App {
         };
         apply_grid(&mut self.settings);
         self.login_form.editing = false;
-        self.login_form.password = login.password;
+        self.login_form.password.clear();
+        let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+        // an account without a card waits in the Add form, which logs in
+        // the identity it shows: the cards would select a saved one in its
+        // place, and the editor of a card finds none to connect
+        if !self.login_form.accounts.iter().any(|account| account.key() == key) {
+            self.login_form.editing = true;
+            self.login_form.adding = true;
+        }
+        // set before the store is asked, so that the cards' first selection
+        // (`ui::login::first_selection`) keeps this account
+        self.login_form.auto_login = Some(key.clone());
+        self.login_form.auto_login_refused = false;
         self.sync_remembered_password();
+        match self.login_form.auto_login_step(&key) {
+            Some(step) => self.command_line_login_step(step),
+            None => log::info!("command line login: waiting for the credential store"),
+        }
+    }
+
+    /// The store answered the reads of the account `--login` or a card
+    /// asked to log in: the login starts with the password found, or the
+    /// form opens on the account.
+    fn command_line_login_step(&mut self, step: ui::login::AutoLoginStep) {
+        match step {
+            ui::login::AutoLoginStep::Start => self.start_command_line_login(),
+            ui::login::AutoLoginStep::TypePassword => {
+                log::info!("login asked for: no remembered password, waiting for it to be typed");
+                self.login_form.editing = true;
+            }
+            ui::login::AutoLoginStep::Refused => {
+                log::info!("login asked for: the credential store refused the password, waiting for Try again or a typed password");
+                self.login_form.editing = true;
+            }
+        }
+    }
+
+    /// The `--login` account's password was found: the login starts,
+    /// unless something blocks it since (an update, a test build).
+    fn start_command_line_login(&mut self) {
+        if let Some(reason) = self.login_form.block_reason {
+            log::warn!("command line login: not possible ({reason})");
+            return;
+        }
         self.start_login();
     }
 }

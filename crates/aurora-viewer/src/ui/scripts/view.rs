@@ -59,6 +59,11 @@ pub(super) struct Tools {
     pub incoming: Option<String>,
     incoming_external: bool,
     pub diagnostics_processed: bool,
+    /// Where each line of the last preprocessed upload came from.
+    pub origins: Vec<Option<super::preprocessor::Origin>>,
+    /// The errors (by index) moved to a line of the script itself: their
+    /// click opens the source, not the preprocessed text.
+    pub error_in_source: Vec<bool>,
     pub reset_history: bool,
     footer_height: f32,
     can_undo: bool,
@@ -79,6 +84,7 @@ impl Tools {
 enum Command {
     #[default]
     Save,
+    Recompile,
     Reload,
     Revert,
     Open,
@@ -119,6 +125,7 @@ fn enabled(command: Command, e: &Editor, ctx: &egui::Context, id: Id) -> bool {
     let selection = !editing::cursor(ctx, visible_id(id, e.tools.processed)).is_empty();
     match command {
         Command::Save => e.can_save(),
+        Command::Recompile => e.can_compile(),
         Command::Reload => e.can_read && !e.dirty() && e.saving.is_none() && e.loading.is_none(),
         Command::Revert => editable && e.dirty(),
         Command::Open | Command::External => editable && e.tools.file_job.is_none(),
@@ -158,6 +165,7 @@ fn run(
                 actions.push(action);
             }
         }
+        Command::Recompile => actions.extend(e.recompile()),
         Command::Reload => {
             let request = uuid::Uuid::new_v4();
             e.loading = Some(request);
@@ -200,7 +208,9 @@ fn run(
                 editing::replace(ctx, id, &mut e.source, a.index.0..b.index.0, "");
             }
         }
-        Command::Paste => actions.push(Action::Paste(e.target)),
+        // LLTextEditor::paste (indra/llui/lltexteditor.cpp): the same paste
+        // as Ctrl+V, played into the source by the shared text menu
+        Command::Paste => actions.push(Action::Paste(id)),
         Command::SelectAll => editing::select(ctx, id, 0..text(e).chars().count(), true),
         Command::Deselect => {
             let at = editing::cursor(ctx, id).primary.index.0;
@@ -328,6 +338,7 @@ fn header(
             super::focus::claim(&ctx, ui.layer_id(), id);
             for (command, icon, label) in [
                 (Command::Save, "device-floppy-filled", aurora_i18n::tr!("common-save")),
+                (Command::Recompile, "hammer", aurora_i18n::tr!("script-recompile")),
                 (Command::Revert, "restore", aurora_i18n::tr!("script-menu-revert")),
                 (Command::Reload, "refresh", aurora_i18n::tr!("build-ui-contents-refresh")),
                 (Command::Open, "folder-open-filled", aurora_i18n::tr!("script-menu-open")),
@@ -457,6 +468,14 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
             {
                 actions.extend(e.save());
             }
+            if ui
+                .add_enabled_ui(e.can_compile(), |ui| flat_button(ui, p, aurora_i18n::tr!("script-recompile")))
+                .inner
+                .on_hover_text(aurora_i18n::tr!("script-recompile-hint"))
+                .clicked()
+            {
+                actions.extend(e.recompile());
+            }
         });
     });
     ui.horizontal(|ui| {
@@ -500,18 +519,19 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
         ui.label(RichText::new(aurora_i18n::tr!("script-source-too-large")).color(p.danger));
     }
     ui.label(RichText::new(&e.status).color(if e.compile_failed { p.danger } else { p.muted }));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt((id, "errors"))
         .max_height(65.0)
         .show(ui, |ui| {
-            for error in &e.errors {
+            for (index, error) in e.errors.iter().enumerate() {
                 let location = editing::error_location(error);
                 if ui
                     .selectable_label(false, RichText::new(error).monospace().color(p.danger))
                     .clicked()
                     && let Some((line, column)) = location
                 {
-                    e.tools.processed = e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+                    let in_source = e.tools.error_in_source.get(index).copied().unwrap_or(false);
+                    e.tools.processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
                     let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
                     // LLScriptEdCore::onErrorList: a Lua error's line counts from 1
                     let at = editing::line_cursor(text, line.saturating_sub(e.first_line()), column);
@@ -587,7 +607,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                 let whole_words = search.whole_words;
                 let color_editable = e.loaded && e.can_edit && e.saving.is_none() && e.loading.is_none() && !e.tools.processed;
                 let editable = color_editable && !e.colors.active();
-                let mut scroll = egui::ScrollArea::new([!settings.word_wrap, true]);
+                let mut scroll = crate::ui::scroll_area::ScrollArea::new([!settings.word_wrap, true]);
                 if settings.word_wrap {
                     scroll = scroll.horizontal_scroll_offset(0.0);
                 }
@@ -698,7 +718,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                             let left = gutter.left() + viewport.min.x;
                             let visible = ui.clip_rect().intersect(egui::Rect::everything_right_of(left + 56.0));
                             let content = egui::Rect::from_min_size(output.galley_pos, output.galley.size());
-                            editing::drag_autoscroll(ui, &output.response, visible, content, !settings.word_wrap);
+                            crate::ui::widgets::drag_autoscroll(ui, &output.response, visible, content, !settings.word_wrap);
                             let clip = egui::Rect::from_min_max(
                                 egui::pos2(left, ui.clip_rect().top()),
                                 egui::pos2(left + 56.0, ui.clip_rect().bottom()),
@@ -743,7 +763,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                 if let Some(entry) = reference::get(editing::word(text, at, lua), lua) {
                                     (*output.response)
                                         .clone()
-                                        .on_hover_text(format!("{}\n{}", entry.signature, entry.tooltip));
+                                        .on_hover_text_at_pointer(format!("{}\n{}", entry.signature, entry.tooltip));
                                 }
                             }
                         });
@@ -775,7 +795,9 @@ fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id) {
                     }
                     crate::ui::widgets::divider(ui, p);
                     // Only the results scroll, keeping the search field visible.
-                    let mut results = egui::ScrollArea::vertical().id_salt((id, "insert_results")).max_height(220.0);
+                    let mut results = crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt((id, "insert_results"))
+                        .max_height(220.0);
                     if field.changed() {
                         results = results.vertical_scroll_offset(0.0);
                     }
@@ -883,7 +905,7 @@ pub(super) fn dialogs(
             crate::ui::widgets::search_text_edit(ui, p, &mut e.tools.insert_filter, |edit| edit);
             let filter = e.tools.insert_filter.to_lowercase();
             let mut keyword = None;
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
                 for entry in reference::all(lua).iter().filter(|e| e.name.to_lowercase().contains(&filter)) {
                     if ui
                         .selectable_label(false, RichText::new(&entry.signature).monospace())
@@ -1163,6 +1185,87 @@ mod tests {
     }
 
     #[test]
+    fn hover_docs_tooltip_follows_the_pointer() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(10),
+        };
+        let mut editors = super::super::Editors::default();
+        let request = editors.open(target, "Script".into(), true, true, 0).expect("load");
+        editors.loaded(
+            request,
+            target,
+            Ok("default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n".into()),
+        );
+        let e = &mut editors.documents[0];
+        e.tools.focus_start = false;
+        let settings = ScriptSettings::default();
+        let mut prefs = Panels::default();
+        let id = Id::unique("hover_docs_tooltip");
+        let mut frame = |events: Vec<egui::Event>, time: f64| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    predicted_dt: 0.1,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| body(ui, &p, e, id, &settings, &mut prefs, &mut actions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let mut output = frame(Vec::new(), 0.0);
+        for step in 1..3 {
+            output = frame(Vec::new(), step as f64 * 0.1);
+        }
+        // Rest the pointer mid-"llSay", as a reader would.
+        let pointer = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text.contains("llSay") => {
+                    let at = t.galley.job.text.find("llSay").expect("word painted") + 2;
+                    Some(
+                        t.galley
+                            .pos_from_cursor(egui::text::CCursor::new(at))
+                            .translate(t.pos.to_vec2())
+                            .center(),
+                    )
+                }
+                _ => None,
+            })
+            .expect("llSay painted");
+        let mut output = frame(vec![egui::Event::PointerMoved(pointer)], 0.3);
+        for step in 4..=20 {
+            output = frame(Vec::new(), step as f64 * 0.1);
+        }
+        let tooltip = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.job.text.starts_with("void llSay") => Some(t.pos),
+            _ => None,
+        });
+        let tooltip = tooltip.expect("hover shows the llSay docs");
+        assert!(
+            (tooltip.y - pointer.y).abs() < 80.0,
+            "tooltip at {tooltip:?} should follow the pointer at {pointer:?}, not the editor's bottom"
+        );
+        assert!(
+            (tooltip.x - pointer.x).abs() < 60.0,
+            "tooltip at {tooltip:?} should start at the pointer {pointer:?}"
+        );
+    }
+
+    #[test]
     fn word_wrap_reflows_without_changing_source_selection_or_line_numbers() {
         use crate::theme::Theme;
         use aurora_net::scripts::ScriptTarget;
@@ -1363,6 +1466,11 @@ mod tests {
         assert!(actions.is_empty());
         e.can_edit = true;
         assert!(enabled(Command::Export, e, &ctx, id), "an editable script saves to a file");
+        // #5040: Paste is played into the editable source by the shared text
+        // menu, as Ctrl+V, never read from the clipboard during the click
+        run(Command::Paste, e, &ctx, id, &settings, &mut prefs, &mut actions);
+        assert!(matches!(actions.as_slice(), [Action::Paste(field)] if *field == id));
+        actions.clear();
         e.tools.processed = true;
         e.tools.processed_source = "generated source with different length".into();
         run(Command::SelectAll, e, &ctx, id, &settings, &mut prefs, &mut actions);
