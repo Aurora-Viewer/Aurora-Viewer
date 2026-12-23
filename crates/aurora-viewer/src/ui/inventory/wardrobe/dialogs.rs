@@ -467,10 +467,17 @@ pub(super) fn show(
                     .into_iter()
                     .flat_map(|f| f.items.iter())
                     .filter_map(|id| inv.items.get(id))
-                    .filter(|it| it.asset_type == 0 && !it.asset_id.is_nil())
+                    .filter(|it| it.asset_type == 0 && !it.asset_id.is_nil() && inv.can_preview(0))
                     .collect();
                 let mut chosen: Option<Option<Uuid>> = None;
-                if textures.is_empty() {
+                if !inv.can_preview(0) {
+                    // @viewtexture: none is shown, whatever the folder holds
+                    ui.label(
+                        egui::RichText::new(aurora_i18n::tr!("rlva-blocked-view-texture"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                } else if textures.is_empty() {
                     ui.label(
                         egui::RichText::new(aurora_i18n::tr!("wardrobe-picture-none"))
                             .size(12.0)

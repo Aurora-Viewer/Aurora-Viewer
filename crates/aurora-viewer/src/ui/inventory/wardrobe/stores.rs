@@ -383,7 +383,7 @@ pub(super) fn sheet(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, fact
         if edit.item.is_some() {
             ui.add_space(8.0);
             let count = st.wardrobe.model.tiles.iter().filter(|t| t.creator == edit.creator).count();
-            let who = facts.names.get(&edit.creator).map_or("…", String::as_str);
+            let who = facts.wardrobe_names.get(&edit.creator).map_or("…", String::as_str);
             if edit.creator.is_nil() {
                 edit.all = false;
                 ui.label(

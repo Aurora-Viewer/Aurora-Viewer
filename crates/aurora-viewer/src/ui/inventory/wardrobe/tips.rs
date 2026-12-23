@@ -57,7 +57,7 @@ pub(in super::super) fn lines(ui: &mut egui::Ui, p: &Palette, tile: &Tile, item:
             line(ui, "building-store", p.muted, &text, p.ink);
         }
         None => {
-            let creator = facts.names.get(&tile.creator).map_or("…", String::as_str);
+            let creator = facts.wardrobe_names.get(&tile.creator).map_or("…", String::as_str);
             line(
                 ui,
                 "user-filled",
@@ -127,7 +127,7 @@ pub(in super::super) fn lines(ui: &mut egui::Ui, p: &Palette, tile: &Tile, item:
         return;
     }
     widgets::divider(ui, p);
-    let creator = facts.names.get(&tile.creator).map_or("…", String::as_str);
+    let creator = facts.wardrobe_names.get(&tile.creator).map_or("…", String::as_str);
     let pair = |ui: &mut egui::Ui, key: &str, value: &str| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;

@@ -14,6 +14,8 @@ use crossbeam_channel::{self as mpsc, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use uuid::Uuid;
 
@@ -408,20 +410,35 @@ impl Account {
     }
 }
 
+/// What a read of one of the files found.
+enum Read<T> {
+    Found(T),
+    /// No file, or one of no use, kept aside: the Wardrobe starts from an
+    /// empty one, which may be saved.
+    Empty,
+    /// A file is there and was neither read nor kept aside: a save would
+    /// lose what it holds.
+    Held(std::io::Error),
+}
+
+/// Between two tries of a file another program holds.
+const HELD_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Reads one of the files. `first`: the read at the login, which keeps an
 /// unreadable file aside (`<name>.unreadable.json`) before the Wardrobe
 /// starts again from an empty one, so that a file of a newer version, or a
 /// damaged one, is never lost to the next save.
-fn read<T>(path: &std::path::Path, what: &str, first: bool, parse: impl Fn(&[u8]) -> Result<T, String>) -> Option<T> {
+fn read<T>(path: &std::path::Path, what: &str, first: bool, parse: impl Fn(&[u8]) -> Result<T, String>) -> Read<T> {
+    let unusable = || match if first { keep_aside(path, what) } else { Ok(()) } {
+        Ok(()) => Read::Empty,
+        Err(error) => Read::Held(error),
+    };
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() > MAX_BYTES => {
             log::warn!("Cannot read the Wardrobe {what}: the file is too large");
-            if first {
-                keep_aside(path, what);
-            }
-            return None;
+            return unusable();
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Empty,
         _ => {}
     }
     // a file another program holds for a moment (an antivirus) is read
@@ -430,31 +447,61 @@ fn read<T>(path: &std::path::Path, what: &str, first: bool, parse: impl Fn(&[u8]
     for _ in 0..4 {
         match &bytes {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                std::thread::sleep(std::time::Duration::from_millis(250));
+                std::thread::sleep(HELD_WAIT);
                 bytes = std::fs::read(path);
             }
             _ => break,
         }
     }
-    let bytes = bytes.map_err(|error| log::warn!("Cannot read the Wardrobe {what}: {error}")).ok()?;
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Empty,
+        Err(error) => return Read::Held(error),
+    };
     match parse(&bytes) {
-        Ok(read) => Some(read),
+        Ok(read) => Read::Found(read),
         Err(error) => {
             log::warn!("Cannot read the Wardrobe {what}: {error}");
-            if first {
-                keep_aside(path, what);
-            }
-            None
+            unusable()
         }
     }
 }
 
-fn keep_aside(path: &std::path::Path, what: &str) {
-    let aside = path.with_extension("unreadable.json");
-    match std::fs::copy(path, &aside) {
-        Ok(_) => log::warn!("The unreadable Wardrobe {what} is kept as {}", aside.display()),
-        Err(error) => log::warn!("Cannot keep the unreadable Wardrobe {what} aside: {error}"),
+/// The read at the login: a file that is held is waited for as long as it
+/// is, the Wardrobe showing as loading meanwhile. `None` when the storage
+/// goes first (`closing`): nothing was read, and nothing is to be written.
+fn read_at_login<T: Default>(
+    path: &std::path::Path,
+    what: &str,
+    closing: &AtomicBool,
+    parse: impl Fn(&[u8]) -> Result<T, String>,
+) -> Option<T> {
+    let mut told = false;
+    loop {
+        match read(path, what, true, &parse) {
+            Read::Found(found) => return Some(found),
+            Read::Empty => return Some(T::default()),
+            Read::Held(error) => {
+                if !std::mem::replace(&mut told, true) {
+                    log::warn!("The Wardrobe waits for its {what}, which cannot be read: {error}");
+                }
+            }
+        }
+        for _ in 0..4 {
+            if closing.load(Ordering::Acquire) {
+                log::warn!("The Wardrobe {what} was never read: what changed since the login is not saved");
+                return None;
+            }
+            std::thread::sleep(HELD_WAIT);
+        }
     }
+}
+
+fn keep_aside(path: &std::path::Path, what: &str) -> std::io::Result<()> {
+    let aside = path.with_extension("unreadable.json");
+    std::fs::copy(path, &aside)?;
+    log::warn!("The unreadable Wardrobe {what} is kept as {}", aside.display());
+    Ok(())
 }
 
 fn write(path: &std::path::Path, bytes: Result<Vec<u8>, String>) -> std::io::Result<()> {
@@ -471,11 +518,14 @@ pub struct Storage {
     loaded_account: Receiver<Account>,
     catalogue: Option<Sender<(Catalogue, Removed)>>,
     account: Option<Sender<Account>>,
+    /// The storage is going: a file still waited for is given up.
+    closing: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
 }
 
 impl Drop for Storage {
     fn drop(&mut self) {
+        self.closing.store(true, Ordering::Release);
         self.catalogue.take();
         self.account.take();
         for worker in self.workers.drain(..) {
@@ -490,20 +540,33 @@ impl Storage {
         let (account_tx, loaded_account) = mpsc::unbounded();
         let (catalogue, catalogue_writes) = mpsc::unbounded::<(Catalogue, Removed)>();
         let (account, account_writes) = mpsc::unbounded::<Account>();
+        let closing = Arc::new(AtomicBool::new(false));
+        let gone = closing.clone();
         let first = std::thread::Builder::new().name("aurora-wardrobe-catalogue".into()).spawn(move || {
-            let _ = catalogue_tx.send(read(&catalogue_path, "catalogue", true, Catalogue::parse).unwrap_or_default());
+            let Some(read_first) = read_at_login(&catalogue_path, "catalogue", &gone, Catalogue::parse) else {
+                return;
+            };
+            let _ = catalogue_tx.send(read_first);
             crate::save_retry::write_latest("Wardrobe catalogue", &catalogue_writes, |(catalogue, removed)| {
                 // another account of the PC may have written since: keep
                 // what it added
                 let mut merged = catalogue.clone();
-                if let Some(on_disk) = read(&catalogue_path, "catalogue", false, Catalogue::parse) {
-                    merged.merge_missing(on_disk, removed);
+                match read(&catalogue_path, "catalogue", false, Catalogue::parse) {
+                    Read::Found(on_disk) => merged.merge_missing(on_disk, removed),
+                    Read::Empty => {}
+                    // written now, it would drop what the others added: the
+                    // save stays owed and is tried again
+                    Read::Held(error) => return Err(error),
                 }
                 write(&catalogue_path, merged.bytes())
             });
         });
+        let gone = closing.clone();
         let second = std::thread::Builder::new().name("aurora-wardrobe-account".into()).spawn(move || {
-            let _ = account_tx.send(read(&account_path, "account file", true, Account::parse).unwrap_or_default());
+            let Some(account) = read_at_login(&account_path, "account file", &gone, Account::parse) else {
+                return;
+            };
+            let _ = account_tx.send(account);
             crate::save_retry::write_latest("Wardrobe account file", &account_writes, |account| {
                 write(&account_path, account.bytes())
             });
@@ -514,6 +577,7 @@ impl Storage {
                 loaded_account,
                 catalogue: Some(catalogue),
                 account: Some(account),
+                closing,
                 workers: vec![first, second],
             }),
             (first, second) => {

@@ -130,9 +130,10 @@ what this session deleted stays deleted.
 
 A file that cannot be read (one written by a newer version, a damaged
 one) is copied aside as `<name>.unreadable.json` before the Wardrobe starts
-again from an empty one, so that the next save never loses it; a read that
-another program blocks for a moment is tried again first. The account file
-is written whole, so a change made before it is read waits for the read.
+again from an empty one, so that the next save never loses it. One that
+another program holds is waited for, however long it does: the Wardrobe
+shows as loading, and nothing is written over it. The account file is
+written whole, so a change made before it is read waits for the read.
 
 The demo keeps both in memory, like the saved searches.
 

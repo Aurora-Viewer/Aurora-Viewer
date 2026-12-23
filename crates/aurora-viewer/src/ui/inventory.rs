@@ -367,6 +367,9 @@ pub enum InvAction {
     },
     /// The window's dual-panel button: two panes side by side, or one.
     DualPanel,
+    /// "Add to Wardrobe…", from any inventory window: the dialog is drawn
+    /// with the main one's (`wardrobe::overlays`).
+    WardrobeAdd(Uuid),
     /// The creator tool saves a Wardrobe card as a notecard of the
     /// product's folder (`wardrobe/creator.rs`).
     WardrobeCard {
@@ -394,6 +397,10 @@ pub struct Facts {
     /// Worn objects that handle touches (enable_attachment_touch).
     pub touchable: HashSet<Uuid>,
     pub names: std::collections::HashMap<Uuid, String>,
+    /// The creators the Wardrobe names, RLVa's `@shownames` stand-ins
+    /// included (`wardrobe::creator_name`): `names` also holds real names,
+    /// for the fields and the searches that apply the rule themselves.
+    pub wardrobe_names: std::collections::HashMap<Uuid, String>,
     pub pane_texts: std::sync::Arc<std::collections::HashMap<PaneKey, PaneText>>,
     /// The creator column's names by creator and owner (`None`: not known
     /// yet), RLVa's `@shownames` stand-ins included.
@@ -433,6 +440,7 @@ impl Facts {
             appearance_busy,
             touchable: world.touchable_attachment_items(),
             names: Default::default(),
+            wardrobe_names: Default::default(),
             pane_texts: Default::default(),
             creator_names: no_creator_names(),
             hidden_names: Default::default(),
@@ -4299,10 +4307,11 @@ pub fn show(
     st.wanted_pics.extend(wanted);
     // the creators the Wardrobe names (stores, Browse by, the review sheet)
     if *open || st.wardrobe.creator.open || st.wardrobe.shows_names() {
+        st.wardrobe.follow_privacy(world.social.avatar_names.privacy_key());
         for resident in st.wardrobe.wanted_names.iter().filter(|id| !id.is_nil()) {
             world.social.want_name(*resident);
-            if let Some(name) = world.social.avatar_names.complete(resident) {
-                facts.names.insert(*resident, name);
+            if let Some(name) = wardrobe::creator_name(world, *resident) {
+                facts.wardrobe_names.insert(*resident, name);
             }
         }
     }
@@ -4498,6 +4507,8 @@ pub fn show(
         super::widgets::Floater::new("inventory", aurora_i18n::tr!("common-inventory"), default_position, default_size).compact_header();
     let (mut widen, mut narrow) = (false, false);
     let dual_layout = dual.is_some();
+    // the menus offer "Show in Wardrobe" only where there is one
+    crate::world::wardrobe::with(|shared| shared.no_mode = classic || dual_layout);
     // "Show in inventory" from elsewhere (a notification, an upload, a
     // copied folder): before the first draw, so that its row is there
     if std::mem::take(&mut st.wardrobe.leave) && !classic && !dual_layout && prefs.wardrobe.open {
@@ -4566,8 +4577,9 @@ pub fn show(
     }
     // Ctrl+W closes the focused pane's tab while it has others, the window
     // with its last (Explorer's; `close_key` gives the key to the frontmost
-    // window before the lists read their keys)
-    if !classic && !super::close_key::closes_every_window(ctx) {
+    // window before the lists read their keys). The Wardrobe shows no tab:
+    // the window closes.
+    if !classic && !wardrobe_open && !super::close_key::closes_every_window(ctx) {
         let right = dual
             .as_deref()
             .is_some_and(|dual| ctx.memory(|m| m.has_focus(clipboard::focus_id(dual))));

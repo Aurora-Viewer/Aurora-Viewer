@@ -30,7 +30,7 @@ mod grid;
 pub mod look;
 pub mod model;
 mod pictures;
-mod quick_look;
+pub mod quick_look;
 pub mod review;
 mod stores;
 pub mod tips;
@@ -176,13 +176,40 @@ pub struct State {
     copy_names: std::collections::HashMap<Uuid, String>,
     /// "Show original in the inventory": the window goes back to its list.
     pub leave: bool,
+    /// The frame from which the grid takes the keyboard back, once Quick
+    /// Look is gone (`grid::keyboard`).
+    refocus: Option<u64>,
+    /// The names' privacy (RLVa's `@shownames`) the views were built with.
+    privacy: u64,
     /// A creator's profile was asked: opened by the app.
     pub profile: Option<Uuid>,
     /// The pictures of worn items drawn from the avatar.
     pub live: look::Live,
 }
 
+/// The name the Wardrobe shows for the creator of an item of ours: the
+/// stand-in where RLVa's `@shownames` hides them, by the rule of the
+/// inventory's creator column (`creator_label`), or `None` while it is not
+/// known.
+pub(super) fn creator_name(world: &crate::world::World, creator: Uuid) -> Option<String> {
+    use crate::world::names::NameScope;
+    let scope = NameScope::Creator { owner: world.agent_id };
+    if world.rlva_shows_name(scope, creator) {
+        world.social.avatar_names.complete_in(NameScope::Roster, &creator)
+    } else {
+        Some(world.social.name_in(scope, &creator))
+    }
+}
+
 impl State {
+    /// The views keep names a while (the groups of Browse by, a search):
+    /// built again when `@shownames` changes what is shown.
+    pub(super) fn follow_privacy(&mut self, privacy: u64) {
+        if std::mem::replace(&mut self.privacy, privacy) != privacy {
+            self.model.generation += 1;
+        }
+    }
+
     /// Opens the review sheet of a card at the next frame.
     pub fn review_card(&mut self, card: Uuid) {
         self.pending_review = Some(card);
@@ -586,12 +613,20 @@ fn pictures_step(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi) {
 /// model changed.
 fn refresh_visible(st: &mut InventoryUi, facts: &Facts) {
     let w = &mut st.wardrobe;
-    let key = (w.model.generation, w.filter.clone(), w.sort, w.reversed, facts.names.len());
+    let key = (w.model.generation, w.filter.clone(), w.sort, w.reversed, facts.wardrobe_names.len());
     if w.visible_key.as_ref() == Some(&key) {
         return;
     }
     let same = |a: &str, b: &str| wardrobe::with(|shared| shared.index.kits.same(a, b));
-    w.visible = model::visible(&w.model, &w.filter, w.sort, w.reversed, &facts.names, same, wardrobe::now());
+    w.visible = model::visible(
+        &w.model,
+        &w.filter,
+        w.sort,
+        w.reversed,
+        &facts.wardrobe_names,
+        same,
+        wardrobe::now(),
+    );
     w.visible_key = Some(key);
 }
 
@@ -599,10 +634,18 @@ fn refresh_visible(st: &mut InventoryUi, facts: &Facts) {
 /// what it had replaced goes back on once the outfit settled.
 fn try_on_step(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &mut Vec<InvAction>) {
     let Some(trying) = &mut st.wardrobe.trying else { return };
+    // An attachment is worn while the simulator shows it, and for a moment
+    // after a teleport it shows none: what the Current Outfit folder still
+    // links was not taken off.
+    let linked: HashSet<Uuid> = crate::world::appearance::cof(inv)
+        .into_iter()
+        .flat_map(|cof| crate::world::appearance::folder_links(inv, cof))
+        .map(|link| link.target)
+        .collect();
     if !trying.reverting {
         let worn = facts.worn.contains(&trying.item);
         trying.seen_worn |= worn;
-        if worn || facts.appearance_busy {
+        if worn || facts.appearance_busy || (trying.seen_worn && linked.contains(&trying.item)) {
             return;
         }
         if trying.seen_worn {
@@ -629,7 +672,7 @@ fn try_on_step(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &m
         .before
         .iter()
         .copied()
-        .filter(|id| !facts.worn.contains(id) && inv.items.contains_key(id))
+        .filter(|id| !facts.worn.contains(id) && !linked.contains(id) && inv.items.contains_key(id))
         .collect();
     if !back.is_empty() {
         actions.push(InvAction::Appearance(Wear::WearItems {
@@ -751,7 +794,7 @@ fn rail_column(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, facts: &Fac
                 }
             }
         } else {
-            let groups = w.model.groups(w.filter.browse, &facts.names);
+            let groups = w.model.groups(w.filter.browse, &facts.wardrobe_names);
             if groups.is_empty() {
                 ui.add_space(8.0);
                 ui.label(
@@ -1081,7 +1124,7 @@ fn chips_row(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, facts: &Facts
             w.filter.has_hud = !w.filter.has_hud;
         }
         created_for(ui, p, w, width);
-        more_filters(ui, p, w, &facts.names);
+        more_filters(ui, p, w, &facts.wardrobe_names);
     });
 }
 
@@ -1302,7 +1345,7 @@ fn category_strip(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, facts: &
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         created_for(ui, p, w, Width::Thin);
-        more_filters(ui, p, w, &facts.names);
+        more_filters(ui, p, w, &facts.wardrobe_names);
     });
 }
 
@@ -1343,6 +1386,27 @@ fn subtype_row(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
 fn note_line(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &mut Vec<InvAction>) {
     if st.wardrobe.note.as_ref().is_some_and(|n| n.at.elapsed().as_secs() > NOTE_SECONDS) {
         st.wardrobe.note = None;
+    }
+    // why the last wear or take off was refused, as the list's status line
+    // says it (`InventoryUi::status_message`); a try that is worn keeps its
+    // Revert and Keep
+    if !st.message.is_empty() && st.wardrobe.trying.as_ref().is_none_or(|trying| !trying.seen_worn) {
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.set_height(26.0);
+            widgets::glyph(ui, "alert-triangle-filled", p.warn, 14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = widgets::icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(st.message.as_str()).size(12.0).color(p.warn)).truncate())
+                        .on_hover_text(st.message.as_str());
+                });
+            });
+        });
+        if close {
+            st.message.clear();
+        }
+        return;
     }
     if let Some(trying) = &st.wardrobe.trying {
         let name = inv.items.get(&trying.item).map_or("", |it| it.name.as_str());
@@ -1461,7 +1525,7 @@ fn selection_bar(
             let mut line = tile
                 .store
                 .clone()
-                .or_else(|| facts.names.get(&tile.creator).cloned())
+                .or_else(|| facts.wardrobe_names.get(&tile.creator).cloned())
                 .unwrap_or_default();
             if width != Width::Thin {
                 if !line.is_empty() {
@@ -1860,5 +1924,100 @@ fn wearing_now(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     }
     if let Some(item) = select {
         w.selected = Some(item);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::appearance as outfit;
+
+    /// RLVa's @shownames: the creator of an item of ours is hidden while
+    /// they stand around, as in the inventory's creator column, and named
+    /// again with the restriction gone; the views built with the names are
+    /// built again.
+    #[test]
+    fn shownames_hides_the_creators_the_wardrobe_names() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let me = world.agent_id;
+        let near = (world.objects.avatars())
+            .map(|(_, avatar)| avatar.full_id)
+            .find(|id| *id != me && creator_name(&world, *id).is_some())
+            .expect("a resident of the demo");
+        let real = creator_name(&world, near).expect("a name");
+        let mut state = State::default();
+        state.follow_privacy(world.social.avatar_names.privacy_key());
+        let built = state.model.generation;
+        world.rlva.configure(true);
+        world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+            from_name: "Names fixture".into(),
+            source_id: Uuid::from_u128(1),
+            owner_id: me,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "@shownames=n".into(),
+        }));
+        world.refresh_rlva_privacy();
+        let hidden = creator_name(&world, near).expect("a stand-in");
+        assert_ne!(hidden, real);
+        state.follow_privacy(world.social.avatar_names.privacy_key());
+        assert_eq!(state.model.generation, built + 1);
+        state.follow_privacy(world.social.avatar_names.privacy_key());
+        assert_eq!(state.model.generation, built + 1, "once per change");
+    }
+
+    /// After a teleport our attachments are missing for a moment, while the
+    /// Current Outfit folder still links them: a try goes on. Taken off for
+    /// real, its link is gone too, and what it replaced is worn again.
+    #[test]
+    fn a_try_on_outlives_a_teleport() {
+        let mut inv = Inventory::default();
+        outfit::seed_demo(&mut inv, Uuid::from_u128(2));
+        let cof = outfit::cof(&inv).expect("the current outfit");
+        let linked: HashSet<Uuid> = outfit::folder_links(&inv, cof).into_iter().map(|link| link.target).collect();
+        let object = |worn: bool| {
+            inv.items
+                .values()
+                .find(|it| it.asset_type == 6 && linked.contains(&it.id) == worn)
+                .map(|it| it.id)
+                .expect("a demo object")
+        };
+        let (tried, replaced) = (object(true), object(false));
+        let mut st = InventoryUi::default();
+        st.wardrobe.trying = Some(Trying {
+            item: tried,
+            before: HashSet::from([replaced]),
+            reverting: false,
+            seen_worn: true,
+            started: std::time::Instant::now(),
+        });
+        let mut actions = Vec::new();
+        // just arrived: no attachment is known yet
+        let arrived = Facts::default();
+        try_on_step(&mut st, &inv, &arrived, &mut actions);
+        assert!(actions.is_empty(), "nothing is worn again");
+        assert!(
+            st.wardrobe.trying.as_ref().is_some_and(|trying| !trying.reverting),
+            "the try goes on"
+        );
+
+        let links: Vec<Uuid> = inv
+            .items
+            .values()
+            .filter(|it| it.parent == cof && it.asset_id == tried)
+            .map(|it| it.id)
+            .collect();
+        inv.remove(&links);
+        try_on_step(&mut st, &inv, &arrived, &mut actions);
+        assert!(st.wardrobe.trying.is_none());
+        assert!(matches!(
+            &actions[..],
+            [InvAction::Appearance(Wear::WearItems { items, replace: false, .. })] if *items == [replaced]
+        ));
     }
 }

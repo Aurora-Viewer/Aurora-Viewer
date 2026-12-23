@@ -60,7 +60,7 @@ pub(super) fn show(
         }
     }
     let Some(review) = &mut st.wardrobe.review else { return };
-    let name = |id: &Uuid| facts.names.get(id).map_or("…", String::as_str).to_owned();
+    let name = |id: &Uuid| facts.wardrobe_names.get(id).map_or("…", String::as_str).to_owned();
     let mut apply = false;
     let mut close = false;
     let mut wanted_logo = None;

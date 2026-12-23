@@ -30,6 +30,7 @@ pub(super) fn show(
     // consumed, as the grid does: the arrows must not walk the avatar, Enter
     // must not open the chat bar nor Space jump
     let none = egui::Modifiers::NONE;
+    note_shown(ctx);
     ctx.input_mut(|i| {
         if i.consume_key(none, egui::Key::ArrowLeft) {
             go = step(-1);
@@ -137,5 +138,56 @@ pub(super) fn show(
         st.wardrobe.selected = Some(next);
     } else if close {
         st.wardrobe.quick_look = None;
+        // egui keeps the closed window on top for one more pass, where the
+        // grid's request would be dropped (`clipboard::return_focus`)
+        st.wardrobe.refocus = Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 2);
+        ctx.request_repaint();
+    }
+}
+
+fn shown_id(window: egui::ViewportId) -> egui::Id {
+    egui::Id::unique("wardrobe_quick_look_frame").with(window)
+}
+
+/// Quick Look is drawn in the current window at this frame (`shown`).
+fn note_shown(ctx: &egui::Context) {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let id = shown_id(ctx.viewport_id());
+    ctx.data_mut(|d| d.insert_temp(id, now));
+}
+
+/// Quick Look was drawn in `window` in the last frame: it reads its keys
+/// through egui (the arrows, Space, Enter, Escape), and none of them moves
+/// the avatar (`App`'s key handling asks before the frame that reads them).
+pub fn shown(ctx: &egui::Context, window: egui::ViewportId) -> bool {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(shown_id(window))).is_some_and(|at| at + 1 >= now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The keys are Quick Look's while it is drawn, and the avatar's again
+    /// once it is not, even when its window was closed over it.
+    #[test]
+    fn quick_look_holds_the_keys_only_while_it_is_drawn() {
+        let ctx = egui::Context::default();
+        let root = egui::ViewportId::ROOT;
+        let frame = |draw: bool| {
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                if draw {
+                    note_shown(ui.ctx());
+                }
+            }));
+        };
+        frame(false);
+        assert!(!shown(&ctx, root));
+        frame(true);
+        assert!(shown(&ctx, root));
+        assert!(!shown(&ctx, egui::ViewportId::from_hash_of("another window")));
+        frame(false);
+        frame(false);
+        assert!(!shown(&ctx, root));
     }
 }

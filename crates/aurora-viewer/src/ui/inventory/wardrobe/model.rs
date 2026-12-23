@@ -116,7 +116,8 @@ fn picture_of(inv: &Inventory, binding: &crate::world::wardrobe::store::Binding,
         .picture
         .and_then(|texture| inv.items.get(&texture))
         .map(|texture| texture.asset_id)
-        .filter(|asset| !asset.is_nil());
+        // RLVa's @viewtexture: what a texture item holds is not shown
+        .filter(|asset| !asset.is_nil() && inv.can_preview(0));
     if let Some(asset) = chosen {
         return Some(Picture::Texture(asset));
     }
@@ -141,7 +142,9 @@ pub struct KitRow {
 
 #[derive(Default)]
 pub struct Model {
-    key: Option<(u64, u64, bool, usize)>,
+    /// The index, the Wardrobe's revision, stacks, how many items are worn,
+    /// and whether textures may be viewed (RLVa).
+    key: Option<(u64, u64, bool, usize, bool)>,
     pub tiles: Vec<Tile>,
     /// Any copy → its tile.
     pub by_item: HashMap<Uuid, usize>,
@@ -167,7 +170,13 @@ impl Model {
     /// favourite changes a tile, not the index). `worn`: the items worn
     /// now; `stacks`: the copies of a product show as one tile.
     pub fn update(&mut self, shared: &Shared, inv: &Inventory, worn: &HashSet<Uuid>, stacks: bool) -> bool {
-        let key = (shared.index.generation, shared.wardrobe.revision, stacks, worn.len());
+        let key = (
+            shared.index.generation,
+            shared.wardrobe.revision,
+            stacks,
+            worn.len(),
+            inv.can_preview(0),
+        );
         if self.key == Some(key) {
             return false;
         }
@@ -727,6 +736,30 @@ mod tests {
         assert_eq!(picture_of(&inv, &binding, item), Some(Picture::Kept("kept.png".into())));
         binding.picture_file = Some("mine.png".into());
         assert_eq!(picture_of(&inv, &binding, item), Some(Picture::File("mine.png".into())));
+    }
+
+    /// RLVa's @viewtexture takes the texture the user chose as a picture,
+    /// as it takes any texture item's contents: the next picture shows.
+    #[test]
+    fn viewtexture_takes_the_chosen_texture_of_a_card() {
+        let mut inv = Inventory::default();
+        let (texture, item) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        inv.items.insert(
+            texture,
+            aurora_net::inventory::InvItem {
+                id: texture,
+                asset_id: Uuid::from_u128(3),
+                ..Default::default()
+            },
+        );
+        let binding = crate::world::wardrobe::store::Binding {
+            picture: Some(texture),
+            auto_picture: Some("kept.png".into()),
+            ..Default::default()
+        };
+        assert_eq!(picture_of(&inv, &binding, item), Some(Picture::Texture(Uuid::from_u128(3))));
+        inv.rlva_preview_mask = 1;
+        assert_eq!(picture_of(&inv, &binding, item), Some(Picture::Kept("kept.png".into())));
     }
 
     fn names_of(list: &[(usize, Hit)], m: &Model) -> Vec<String> {

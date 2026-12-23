@@ -480,3 +480,45 @@ fn a_demo_is_the_users_word_then_the_cards_then_the_name() {
     });
     assert_eq!(wardrobe.entry(id(1)).expect("item").part(), Part::Ears);
 }
+
+/// The account file held by another program for longer than one read tries
+/// (here a folder in its place, which no system reads as a file): the
+/// Wardrobe waits for it instead of starting from an empty one, whose next
+/// save would replace every category, note and favourite.
+#[test]
+fn a_file_held_at_login_is_waited_for_and_never_replaced() {
+    let dir = std::env::temp_dir().join(format!("aurora-wardrobe-{}", Uuid::new_v4()));
+    let path = dir.join("account.json");
+    std::fs::create_dir_all(&path).expect("the folder in the file's place");
+    let (kept, early) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let mut wardrobe = Wardrobe::load(dir.join("catalogue.json"), path.clone());
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    wardrobe.poll();
+    assert!(!wardrobe.ready(), "a file that cannot be read is not an empty one");
+    // changed meanwhile: it waits for the read
+    wardrobe.change(false, |txn| txn.binding(early).favorite = true);
+
+    let mut saved = store::Account::default();
+    saved.bindings.insert(
+        kept,
+        store::Binding {
+            note: Some("Mine".into()),
+            ..store::Binding::default()
+        },
+    );
+    std::fs::remove_dir(&path).expect("the file is free");
+    std::fs::write(&path, saved.bytes().expect("bytes")).expect("the account file");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !wardrobe.ready() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        wardrobe.poll();
+    }
+    assert!(wardrobe.ready(), "read once it is free");
+    assert_eq!(wardrobe.account.bindings[&kept].note.as_deref(), Some("Mine"));
+    // the last save is made when the storage goes
+    drop(wardrobe);
+    let read = store::Account::parse(&std::fs::read(&path).expect("read back")).expect("an account file");
+    assert_eq!(read.bindings[&kept].note.as_deref(), Some("Mine"));
+    assert!(read.bindings[&early].favorite);
+    let _ = std::fs::remove_dir_all(&dir);
+}

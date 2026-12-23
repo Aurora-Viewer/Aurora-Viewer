@@ -672,6 +672,9 @@ pub struct Shared {
     /// Where the stores' logos given by the user are kept, shared by the
     /// accounts of the PC like the catalogue.
     pub logos: Option<PathBuf>,
+    /// The inventory window has no Wardrobe mode now (the Legacy style, the
+    /// dual panels): "Show in Wardrobe" is not offered.
+    pub no_mode: bool,
 }
 
 /// The folder of the stores' logos, in the catalogue's folder.

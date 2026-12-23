@@ -194,9 +194,10 @@ pub(super) fn wardrobe(c: &mut Catalog, zone: &str, inv: &Inventory, id: Uuid, s
     let item = rules::original(inv, id).and_then(|id| inv.items.get(&id));
     let wearable = item.is_some_and(|it| wardrobe_asset(it.asset_type) && !rules::library(inv, it.id) && !rules::in_type(inv, it.id, 14));
     let target = item.map_or(id, |it| it.id);
-    let (inside, is_card) = wardrobe::with(|shared| {
+    let (inside, no_mode, is_card) = wardrobe::with(|shared| {
         (
             shared.wardrobe.contains(&target),
+            shared.no_mode,
             item.is_some_and(|it| it.asset_type == 7 && (shared.cards.contains_key(&it.id) || card::named_card(&it.name))),
         )
     });
@@ -210,7 +211,7 @@ pub(super) fn wardrobe(c: &mut Catalog, zone: &str, inv: &Inventory, id: Uuid, s
             super::Command::Extra(Command::WardrobeAdd(target)),
         );
     }
-    if (wearable && inside) || all {
+    if (wearable && inside && !no_mode) || all {
         c.add(
             "wardrobe-show",
             zone,
@@ -875,8 +876,9 @@ pub(super) fn execute(
 ) {
     match command {
         Command::FindSimilar(query) => st.find_similar(query),
-        Command::WardrobeAdd(item) => st.wardrobe.add_by_hand(inv, item),
-        Command::WardrobeShow(item) => st.wardrobe.show(item),
+        // the Wardrobe is the main window's, whichever window asks
+        Command::WardrobeAdd(item) => actions.push(InvAction::WardrobeAdd(item)),
+        Command::WardrobeShow(item) => crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::WardrobeShow(item)),
         Command::WardrobeRemove(item) => {
             crate::world::wardrobe::with(|shared| shared.wardrobe.change(true, |txn| txn.remove_binding(item)));
         }

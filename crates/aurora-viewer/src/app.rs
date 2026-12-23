@@ -29584,6 +29584,12 @@ impl ApplicationHandler for App {
                         self.down.remove(&Input::key(code));
                         return;
                     }
+                    // so does the Wardrobe's Quick Look, in its own window
+                    let window = self.outside.viewport_of(id).unwrap_or(egui::ViewportId::ROOT);
+                    if ui::inventory::wardrobe::quick_look::shown(&self.egui_ctx, window) {
+                        self.down.remove(&Input::key(code));
+                        return;
+                    }
                     // a dialog over the photo mode reads its keys through
                     // egui: Enter is its own, the other keys go on to their
                     // usual handling without the viewfinder's

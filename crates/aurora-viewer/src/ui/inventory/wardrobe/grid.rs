@@ -568,7 +568,7 @@ fn paint_cell(
                 left = at.right() + 4.0;
                 store.as_str()
             }
-            None => facts.names.get(&tile.creator).map_or("", String::as_str),
+            None => facts.wardrobe_names.get(&tile.creator).map_or("", String::as_str),
         };
         match (who.is_empty(), kind.is_empty()) {
             (false, false) => format!("{who} · {kind}"),
@@ -619,6 +619,26 @@ fn keyboard(
             st.wardrobe.copy_names.insert(cell.item, item.name.clone());
         }
     }
+    st.wardrobe.moved_by_key = false;
+    if st
+        .wardrobe
+        .refocus
+        .is_some_and(|at| ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) >= at)
+    {
+        st.wardrobe.refocus = None;
+        if !ui.ctx().text_edit_focused() {
+            request_focus(ui, st);
+        }
+    }
+    // The arrows are the grid's, not egui's moves from one widget to the
+    // next. egui takes the filter only from a widget that already had the
+    // focus in the last frame, so it is given at each one.
+    let focus = focus_id(st);
+    ui.memory_mut(|m| {
+        if m.has_focus(focus) {
+            m.set_focus_lock_filter(focus, ARROWS);
+        }
+    });
     // the grid holds the keyboard as the inventory's list does
     // (`clipboard::list_focus`): its keys are taken from the frame's input,
     // so that the arrows do not walk the avatar nor Enter open the chat
@@ -672,18 +692,16 @@ fn focus_id(st: &InventoryUi) -> egui::Id {
     egui::Id::unique(("wardrobe_grid_focus", st.ui_id))
 }
 
+/// The keys the grid keeps from egui's moves of the focus.
+const ARROWS: egui::EventFilter = egui::EventFilter {
+    tab: false,
+    horizontal_arrows: true,
+    vertical_arrows: true,
+    escape: false,
+};
+
 fn request_focus(ui: &egui::Ui, st: &InventoryUi) {
-    ui.memory_mut(|m| {
-        m.request_focus(focus_id(st));
-        m.set_focus_lock_filter(
-            focus_id(st),
-            egui::EventFilter {
-                vertical_arrows: true,
-                horizontal_arrows: true,
-                ..Default::default()
-            },
-        );
-    });
+    ui.memory_mut(|m| m.request_focus(focus_id(st)));
 }
 
 /// Nothing to show: an empty Wardrobe says how to fill it, a filter that
@@ -727,4 +745,129 @@ fn empty(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The grid's keys over `count` cards in one column, with two buttons
+    /// under it as in the selection bar: where egui would move the focus.
+    struct Keys {
+        ctx: egui::Context,
+        st: InventoryUi,
+        cells: Vec<Cell>,
+        focused: bool,
+    }
+
+    impl Keys {
+        fn new(count: usize) -> Self {
+            let tiles: Vec<Tile> = (0..count)
+                .map(|n| Tile {
+                    item: Uuid::from_u128(n as u128 + 1),
+                    copies: vec![Uuid::from_u128(n as u128 + 1)],
+                    ..Tile::default()
+                })
+                .collect();
+            let cells: Vec<Cell> = tiles
+                .iter()
+                .enumerate()
+                .map(|(tile, t)| Cell {
+                    tile,
+                    item: t.item,
+                    hit: Hit::Item,
+                })
+                .collect();
+            let mut st = InventoryUi::default();
+            st.wardrobe.model.tiles = tiles;
+            st.wardrobe.selected = Some(cells[0].item);
+            Keys {
+                ctx: egui::Context::default(),
+                st,
+                cells,
+                focused: false,
+            }
+        }
+
+        fn frame(&mut self, key: Option<egui::Key>, take_focus: bool) {
+            let events = key
+                .map(|key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .into_iter()
+                .collect();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(400.0))),
+                events,
+                ..Default::default()
+            };
+            let ctx = self.ctx.clone();
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let area = Rect::from_min_size(ui.max_rect().min, Vec2::new(300.0, 250.0));
+                let _ = ui.interact(area, focus_id(&self.st), Sense::click());
+                if take_focus {
+                    request_focus(ui, &self.st);
+                }
+                keyboard(
+                    ui,
+                    &mut self.st,
+                    &Inventory::default(),
+                    &Facts::default(),
+                    &self.cells,
+                    1,
+                    &mut Vec::new(),
+                );
+                for (n, label) in ["Take off", "Quick Look"].into_iter().enumerate() {
+                    let place = Rect::from_min_size(area.left_bottom() + Vec2::new(90.0 * n as f32 + 60.0, 20.0), Vec2::new(80.0, 24.0));
+                    let _ = ui.put(place, egui::Button::new(label));
+                }
+                self.focused = ui.memory(|m| m.has_focus(focus_id(&self.st)));
+            }));
+        }
+    }
+
+    #[test]
+    fn the_arrows_move_the_card_selection_again_and_again() {
+        let mut keys = Keys::new(5);
+        keys.frame(None, true);
+        keys.frame(None, false);
+        for n in 1..=3 {
+            keys.frame(Some(egui::Key::ArrowDown), false);
+            keys.frame(None, false);
+            assert!(keys.focused, "the grid keeps the keyboard, press {n}");
+            assert_eq!(keys.st.wardrobe.selected, Some(keys.cells[n].item), "press {n}");
+        }
+    }
+
+    /// Once Quick Look is gone, the grid takes the keyboard back by itself.
+    #[test]
+    fn the_grid_takes_the_keyboard_back_after_quick_look() {
+        let mut keys = Keys::new(5);
+        keys.frame(None, false);
+        assert!(!keys.focused);
+        let now = keys.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        keys.st.wardrobe.refocus = Some(now + 2);
+        for _ in 0..4 {
+            keys.frame(None, false);
+        }
+        assert!(keys.focused && keys.st.wardrobe.refocus.is_none());
+        keys.frame(Some(egui::Key::ArrowDown), false);
+        assert_eq!(keys.st.wardrobe.selected, Some(keys.cells[1].item));
+    }
+
+    #[test]
+    fn a_grid_without_the_keyboard_lets_the_wheel_scroll() {
+        let mut keys = Keys::new(5);
+        keys.frame(None, true);
+        keys.frame(Some(egui::Key::ArrowDown), false);
+        assert!(keys.st.wardrobe.moved_by_key);
+        let id = focus_id(&keys.st);
+        keys.ctx.memory_mut(|m| m.surrender_focus(id));
+        keys.frame(None, false);
+        assert!(!keys.st.wardrobe.moved_by_key, "nothing brings the grid back to the selection");
+    }
 }

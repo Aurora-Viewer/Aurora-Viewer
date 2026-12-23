@@ -570,7 +570,8 @@ fn attachment_self_menu(ui: &mut Builder, f: &Facts, key: ObjKey) {
         ui.item_if(
             "hanger-2-filled",
             aurora_i18n::tr!("wardrobe-menu-show"),
-            true,
+            // the inventory window, which @showinv keeps closed
+            !f.show_original_blocked,
             CtxAction::WardrobeShow(f.object.attachment_item.unwrap_or_default()),
         );
     }
@@ -2692,5 +2693,24 @@ mod rlva_showinv_tests {
         assert!(row(menu(&f)));
         f.show_original_blocked = true;
         assert!(!row(menu(&f)));
+    }
+
+    /// "Show in Wardrobe" opens the same window: greyed with it.
+    #[test]
+    fn show_in_wardrobe_is_greyed_under_showinv() {
+        let key = ObjKey { region: 1, local_id: 42 };
+        let mut f = Facts::default();
+        f.object.attachment_item = Some(Uuid::from_u128(5));
+        f.object.in_wardrobe = true;
+        fn find(entries: Vec<Entry>) -> Option<bool> {
+            entries.into_iter().find_map(|e| match e.kind {
+                Kind::Submenu(inner) => find(inner),
+                Kind::Action(CtxAction::WardrobeShow(_)) => Some(e.enabled),
+                _ => None,
+            })
+        }
+        assert_eq!(find(world_menu(&Target::Attachment { key }, &f, Vec3::ZERO)), Some(true));
+        f.show_original_blocked = true;
+        assert_eq!(find(world_menu(&Target::Attachment { key }, &f, Vec3::ZERO)), Some(false));
     }
 }

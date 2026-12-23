@@ -1035,6 +1035,7 @@ impl App {
                 self.thumbnail_copied(item, asset, clipboard);
             }
             InvAction::Thumbnail { request, item, input } => self.inventory_image_action(request, item, input),
+            InvAction::WardrobeAdd(item) => self.inventory_ui.wardrobe.add_by_hand(&self.world.inventory, item),
             InvAction::WardrobeCard { parent, name, data } => {
                 if rules::destination(&self.world.inventory, parent) {
                     self.send(NetCommand::CreateNotecardItem {
