@@ -354,7 +354,24 @@ impl Updater {
         self.notice.take()
     }
 
+    /// The user closes the window. Closed while the check still runs, its
+    /// answer is told as a launch check's: over the world, a notice
+    /// (#4168).
+    pub fn close(&mut self) {
+        self.open = false;
+        if matches!(self.state, State::Checking) {
+            self.manual = false;
+        }
+    }
+
     pub fn check(&mut self, runtime: &tokio::runtime::Handle, manual: bool) {
+        if self.enabled && manual && matches!(self.state, State::Checking) {
+            // the check at launch still runs, for up to CHECK_TIMEOUT: the
+            // window shows it, and its answer
+            self.manual = true;
+            self.open = true;
+            return;
+        }
         if !self.enabled || self.busy() {
             return;
         }
@@ -1039,6 +1056,49 @@ mod tests {
         checked(&updater, Err(Failure::Network));
         updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
         assert!(!updater.open && !updater.policy_pending);
+    }
+
+    /// #4168: the window of a check the user started, closed while it runs,
+    /// does not open again over the world when the late answer comes.
+    #[test]
+    fn a_check_closed_before_the_login_answers_with_a_notice() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for result in [Err(Failure::Network), Ok(None), Ok(Some(release("v0.3.0", false)))] {
+            let found = matches!(&result, Ok(Some(_)));
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Idle;
+            updater.check(rt.handle(), true);
+            assert!(updater.open && matches!(updater.state, State::Checking));
+            updater.close();
+            updater.on_login_screen = false;
+            checked(&updater, result);
+            updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert!(!updater.open, "nothing opens over the world");
+            assert_eq!(updater.take_notice().is_some(), found);
+        }
+    }
+
+    /// #4168: "Check for updates" while the check at launch still runs shows
+    /// that check, then its answer, without starting another.
+    #[test]
+    fn a_manual_check_shows_the_launch_check_under_way() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        updater.state = State::Idle;
+        updater.check(rt.handle(), false);
+        assert!(!updater.open);
+        let generation = updater.generation;
+        updater.check(rt.handle(), true);
+        assert!(updater.open && matches!(updater.state, State::Checking));
+        assert_eq!(updater.generation, generation, "one check at a time");
+        checked(&updater, Ok(None));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(
+            updater.open && matches!(updater.state, State::Current),
+            "the user asked: the answer shows"
+        );
     }
 
     /// #4168: the window of an update taken back, closed before the login,

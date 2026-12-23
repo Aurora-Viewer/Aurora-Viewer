@@ -810,7 +810,7 @@ pub fn show_real(
                     }
                     State::Checking | State::Current | State::Idle => {
                         if flat_button_sized(ui, p, aurora_i18n::tr!("common-close"), full).clicked() {
-                            updater.open = false;
+                            updater.close();
                         }
                     }
                     State::Handoff => {}
