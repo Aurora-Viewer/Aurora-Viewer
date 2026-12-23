@@ -359,7 +359,7 @@ fn play_once(url: &str, stop: &Arc<AtomicBool>, status: &StatusHandle, cmd_tx: &
         Some(mi) => Box::new(IcyReader::new(resp.body, mi, title.clone())),
         None => resp.body,
     };
-    let mut decoder = DecodeStream::open(Box::new(ReadOnlySource::new(reader)), hint).map_err(|e| {
+    let mut decoder = DecodeStream::open_stream(Box::new(ReadOnlySource::new(reader)), hint).map_err(|e| {
         log::warn!("music decoder failure: {e}");
         StreamError::AudioFormat
     })?;
@@ -646,7 +646,7 @@ mod tests {
             Some(mi) => Box::new(IcyReader::new(resp.body, mi, title.clone())),
             None => resp.body,
         };
-        let mut decoder = DecodeStream::open(Box::new(ReadOnlySource::new(reader)), Some("mp3")).unwrap();
+        let mut decoder = DecodeStream::open_stream(Box::new(ReadOnlySource::new(reader)), Some("mp3")).unwrap();
         let mut frames = 0;
         let mut peak = 0.0_f32;
         while frames < 44_100 {
