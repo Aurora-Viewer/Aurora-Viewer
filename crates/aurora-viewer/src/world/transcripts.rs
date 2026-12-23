@@ -1920,13 +1920,13 @@ mod tests {
             ..Default::default()
         };
         let replies = [
-            NetEvent::Names(vec![(bob, "Bob".into(), "Smith".into())]),
-            NetEvent::DisplayNames {
+            aurora_net::NetEvent::Names(vec![(bob, "Bob".into(), "Smith".into())]),
+            aurora_net::NetEvent::DisplayNames {
                 names: vec![data()],
                 bad_ids: Vec::new(),
                 max_age: None,
             },
-            NetEvent::DisplayNameUpdate {
+            aurora_net::NetEvent::DisplayNameUpdate {
                 name: data(),
                 old_display_name: "Bob".into(),
             },
