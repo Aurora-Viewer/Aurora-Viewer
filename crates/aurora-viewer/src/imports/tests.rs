@@ -2221,11 +2221,9 @@ fn shared_image_limit_uses_area_pricing_and_failed_selected_rows_block_payment()
     imports.entries.push(failed);
     assert_eq!(imports.total(&prices()), None);
 }
-#[test]
-fn cancelling_future_uploads_retains_the_in_flight_receipt() {
-    let mut imports = Imports::default();
-    let entry = Entry::new("texture.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
-    let step = Step {
+/// The upload of a texture's row.
+pub(super) fn step_of(entry: &Entry) -> Step {
+    Step {
         key: entry.id,
         entry: Some(entry.id),
         kind: Kind::Texture,
@@ -2237,7 +2235,14 @@ fn cancelling_future_uploads_retains_the_in_flight_receipt() {
         sound_options: Default::default(),
         cost: 10,
         permissions: Permissions::default(),
-    };
+    }
+}
+
+#[test]
+fn cancelling_future_uploads_retains_the_in_flight_receipt() {
+    let mut imports = Imports::default();
+    let entry = Entry::new("texture.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    let step = step_of(&entry);
     let request = Uuid::new_v4();
     imports.current = Some((request, step));
     imports.entries.push(entry);
