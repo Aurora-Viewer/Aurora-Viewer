@@ -460,3 +460,82 @@ fn a_batch_open_on_a_texture_calculates_the_fees_of_every_checked_mesh() {
     frame(&mut imports, vec![]);
     assert_eq!(imports.spent, 0, "an emptied queue drops the last payment");
 }
+
+#[test]
+fn an_open_mesh_that_cannot_be_priced_still_prices_the_rest_of_the_batch() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mesh = |name: &str| {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        draft.prepared = Some(Arc::new(mesh::prepare(&draft).expect("prepared mesh")));
+        Entry::new(name.into(), Ok(Source::Mesh(Box::new(draft))), Default::default())
+    };
+    // the open mesh is unchecked and its own fee is already being calculated
+    let (mut open, other) = (mesh("open.dae"), mesh("other.dae"));
+    open.selected = false;
+    if let Some(Source::Mesh(draft)) = &mut open.source {
+        draft.pending = Some((Uuid::new_v4(), 0));
+    }
+    let other_id = other.id;
+    let mut imports = Imports {
+        choice: Choice::Bulk,
+        active: Some(open.id),
+        entries: vec![open, other],
+        ..Default::default()
+    };
+    let frame = |imports: &mut Imports, events| {
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(820.0, 400.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show(
+                    ui,
+                    &theme.palette(),
+                    imports,
+                    &mut Preferences::default(),
+                    &world,
+                    &Prices::default(),
+                    &mut actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        actions
+    };
+    for _ in 0..3 {
+        frame(&mut imports, vec![]);
+    }
+    let (rect, _, enabled) = ctx
+        .data(|data| data.get_temp::<(egui::Rect, egui::Rect, bool)>(egui::Id::unique("import_mesh_quote_action")))
+        .expect("the open mesh's Calculate fees");
+    assert!(enabled, "another checked mesh can be priced");
+    let mut actions = Vec::new();
+    for pressed in [true, false] {
+        actions.extend(frame(
+            &mut imports,
+            vec![
+                egui::Event::PointerMoved(rect.center()),
+                egui::Event::PointerButton {
+                    pos: rect.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ));
+    }
+    let quoted: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Quote(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(quoted, [other_id], "the other mesh only: the open one is already being priced");
+}

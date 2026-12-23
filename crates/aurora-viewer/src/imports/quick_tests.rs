@@ -594,3 +594,38 @@ fn an_unreadable_file_leaves_the_queue_with_the_batch_it_came_in() {
     // the unchecked draft stays for a later upload; the unreadable file can never upload
     assert_eq!(f.imports.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(), [kept_id]);
 }
+
+#[test]
+fn an_unreadable_file_being_reloaded_stays_when_a_batch_is_retired() {
+    let mut f = fixture(0);
+    let uploaded = Entry::new("a.png".into(), Ok(Source::Texture(image(16, 16))), Default::default());
+    let mut reloading = Entry::new("fixed.png".into(), Err("unreadable".into()), Default::default());
+    // fixed on disk and reloaded: its result needs the entry
+    reloading.reloading = true;
+    let reloading_id = reloading.id;
+    f.imports.entries = vec![uploaded, reloading];
+    f.imports.entries[0].status = Status::Done(Uuid::new_v4());
+    f.frame();
+    assert_eq!(f.imports.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(), [reloading_id]);
+}
+
+#[test]
+fn the_last_payment_stays_until_new_files_for_upload_arrive() {
+    let mut f = fixture(0);
+    let load = |f: &mut Fixture, choice: Choice, entries: Vec<Entry>| {
+        let request = Uuid::new_v4();
+        f.imports.pending_files = Some(request);
+        f.imports.pending_file_choice = Some(choice);
+        f.imports.tx.send(Worker::Loaded(request, entries)).expect("loaded");
+        f.frame();
+    };
+    f.imports.spent = 22;
+    // local previews may load during an upload: they are not its next files
+    load(&mut f, Choice::Local, vec![texture("local.png", 16)]);
+    assert_eq!(f.imports.spent, 22);
+    // a picker closed with nothing chosen
+    load(&mut f, Choice::Bulk, Vec::new());
+    assert_eq!(f.imports.spent, 22);
+    load(&mut f, Choice::Bulk, vec![texture("next.png", 16)]);
+    assert_eq!(f.imports.spent, 0);
+}

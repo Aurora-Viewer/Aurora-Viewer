@@ -1326,7 +1326,9 @@ impl Imports {
         // others) can never upload: it goes with the batch it came in
         if retired {
             for index in (0..self.entries.len()).rev() {
-                if self.entries[index].source.is_none() && !self.entries[index].local {
+                let entry = &self.entries[index];
+                // a reload under way may still read it (its result needs the entry)
+                if entry.source.is_none() && !entry.local && !entry.reloading {
                     jobs.discard(self.entries.remove(index));
                 }
             }
@@ -1340,6 +1342,12 @@ impl Imports {
                     self.pending_files = None;
                     self.pending_picker = None;
                     let loaded_choice = self.pending_file_choice.take();
+                    // the last upload's payment is not the price of the files
+                    // coming; local previews, which may load during an upload,
+                    // and a picker closed with nothing chosen keep it
+                    if loaded_choice != Some(Choice::Local) && !entries.is_empty() {
+                        self.spent = 0;
+                    }
                     let batch_folder = Self::batch_folder(world, self.load_preferences.batch_folder);
                     for entry in &mut entries {
                         if entry.source.is_none() {

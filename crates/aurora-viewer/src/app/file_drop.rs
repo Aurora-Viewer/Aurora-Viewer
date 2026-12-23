@@ -1,23 +1,27 @@
 //! Files dragged from the system's file manager onto a viewer window (the
 //! main one or a window of the interface outside it) go to the importer
-//! (`imports::files::Dropped`); while they are over a window, a hint covers
-//! it. At the login screen there is no inventory to upload into: a drop does
-//! nothing there. winit hands these events over on Windows, macOS and X11;
-//! Wayland sends none yet, so there the import window's buttons stay the way.
+//! (`imports::files::Dropped`). While they are over a window, a hint covers
+//! the main window; a detached window draws none, its drop still imports.
+//! At the login screen there is no inventory to upload into, and the
+//! world-only views (UI off, the Director's playback, the full-frame photo)
+//! draw no window to open: a drop does nothing there, rather than wait
+//! unseen until the interface comes back. winit hands these events over on
+//! Windows, macOS and X11; Wayland sends none yet, so there the import
+//! window's buttons stay the way.
 use super::*;
 
 impl App {
     /// The system's drag of files, before any window reads the event. True
     /// when the event was one.
     pub(super) fn file_drop_event(&mut self, event: &WindowEvent) -> bool {
-        let in_world = self.in_world();
+        let open = self.in_world() && self.windows_drawn();
         match event {
-            WindowEvent::HoveredFile(_) if in_world => self.imports.drop_hovered(),
+            WindowEvent::HoveredFile(_) if open => self.imports.drop_hovered(),
             WindowEvent::HoveredFile(_) => {}
             WindowEvent::HoveredFileCancelled => self.imports.drop_cancelled(),
-            WindowEvent::DroppedFile(path) if in_world => self.imports.drop_file(path.clone()),
+            WindowEvent::DroppedFile(path) if open => self.imports.drop_file(path.clone()),
             WindowEvent::DroppedFile(_) => {
-                log::info!("dropped files ignored outside the world");
+                log::info!("dropped files ignored: no interface to import them in");
                 self.imports.drop_cancelled();
             }
             _ => return false,

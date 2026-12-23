@@ -134,10 +134,19 @@ pub(super) fn show(
                 && let Some(entry) = imports.active.and_then(|id| imports.entries.iter().find(|e| e.id == id))
                 && let Some(Source::Mesh(draft)) = &entry.source
             {
-                let can_quote = !busy
+                let own = !busy
                     && draft.pending.is_none()
                     && draft.prepared.as_ref().is_some_and(|prepared| prepared.degenerate_triangles == 0)
                     && imports.folder_plan_valid(world);
+                // in a batch, one click prices every checked mesh, not only this
+                // one: an open mesh that cannot be priced (unchecked, needing a
+                // repair) still lets the others be
+                let others: Vec<Uuid> = if imports.choice == Choice::Bulk {
+                    unquoted_meshes(imports).into_iter().filter(|id| *id != entry.id).collect()
+                } else {
+                    Vec::new()
+                };
+                let can_quote = own || (!busy && !others.is_empty() && imports.folder_plan_valid(world));
                 let mut quote = action_button_if(
                     ui,
                     p,
@@ -158,11 +167,10 @@ pub(super) fn show(
                     )
                 });
                 if quote.clicked() {
-                    actions.push(Action::Quote(entry.id));
-                    // in a batch, one click prices every checked mesh, not only this one
-                    if imports.choice == Choice::Bulk {
-                        actions.extend(unquoted_meshes(imports).into_iter().filter(|id| *id != entry.id).map(Action::Quote));
+                    if own {
+                        actions.push(Action::Quote(entry.id));
                     }
+                    actions.extend(others.into_iter().map(Action::Quote));
                 }
             } else if imports.choice == Choice::Bulk {
                 // a batch whose open file is not a mesh: the checked meshes still
