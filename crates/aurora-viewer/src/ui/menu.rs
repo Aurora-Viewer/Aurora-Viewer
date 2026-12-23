@@ -208,6 +208,31 @@ fn beside(asked: egui::RectAlign, anchor: egui::Rect, width: f32, gap: f32, scre
     }
 }
 
+/// [`beside`] for a menu a search filtered: on the side it was on a frame ago
+/// (`kept`) as long as it has room there, rather than cross its button when
+/// the width of the results lets it back to the side asked for; then on that
+/// one, then on the other.
+fn searched_beside(
+    asked: egui::RectAlign,
+    kept: Option<egui::RectAlign>,
+    anchor: egui::Rect,
+    width: f32,
+    gap: f32,
+    screen: egui::Rect,
+) -> Option<&'static [egui::RectAlign; 3]> {
+    if above_or_below(asked) {
+        return None;
+    }
+    let kept = kept.filter(|align| !above_or_below(*align)).map(|align| match align.parent().x() {
+        egui::Align::Max => egui::RectAlign::RIGHT,
+        _ => egui::RectAlign::LEFT,
+    });
+    [kept, Some(asked), Some(asked.flipped_x())]
+        .into_iter()
+        .flatten()
+        .find_map(|at| beside(at, anchor, width, gap, screen))
+}
+
 /// The height a menu has on the screen at `align` of its widget `anchor`,
 /// for a list that scrolls in it. Read from the widget, which stands still,
 /// never from the menu's own place: egui places a menu from its size of the
@@ -662,7 +687,7 @@ fn placed(
             side.align = popup.get_best_align();
             side.room = side_room(anchor, side.align, gap, screen) / ratio;
         } else if searched.is_some()
-            && let Some([first, others @ ..]) = beside(asked, anchor, width, gap, screen)
+            && let Some([first, others @ ..]) = searched_beside(asked, searched, anchor, width, gap, screen)
         {
             // beside its button it takes the window's whole height, the same
             // at each of these places, and egui moves it back on the screen

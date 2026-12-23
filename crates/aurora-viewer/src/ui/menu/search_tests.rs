@@ -392,6 +392,57 @@ fn a_narrow_search_keeps_the_side_of_its_menu() {
     }
 }
 
+/// A floating block at the window's edge asks for the side with no room: the
+/// results take the other one, and the window's whole height there too.
+#[test]
+fn a_search_with_no_room_on_its_side_is_as_tall_on_the_other() {
+    for (at, asked, other) in [
+        (At::Right(0.5), RectAlign::RIGHT, RectAlign::LEFT),
+        (At::Left(0.5), RectAlign::LEFT, RectAlign::RIGHT),
+    ] {
+        for ratio in [1.0, 1.5, 0.75] {
+            let last = |align| {
+                let case = Case {
+                    ratio,
+                    ..Case::new(at, align)
+                };
+                assert_eq!(wrong(case, "e", None), None, "{at:?} {align:?} at {ratio}");
+                shots(case, "e", None)[99].menu
+            };
+            assert_eq!(last(asked), last(other), "{at:?} at {ratio}");
+        }
+    }
+}
+
+/// Results that grow too wide for the side asked for, then narrow again, as
+/// letters are typed: the menu crosses its button once, and stays there.
+#[test]
+fn a_search_whose_width_comes_and_goes_stays_on_its_side() {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    // 536 points free at its right, 690 at its left
+    let anchor = Rect::from_min_max(Pos2::new(700.0, 300.0), Pos2::new(734.0, 334.0));
+    for (asked, other) in [(RectAlign::RIGHT, RectAlign::LEFT), (RectAlign::LEFT, RectAlign::RIGHT)] {
+        let anchor = if asked == RectAlign::RIGHT {
+            anchor
+        } else {
+            Rect::from_min_max(Pos2::new(1280.0 - 734.0, 300.0), Pos2::new(1280.0 - 700.0, 334.0))
+        };
+        let mut kept = Some(asked);
+        let mut sides = Vec::new();
+        for width in [530.0, 550.0, 530.0, 550.0, 200.0] {
+            let places = searched_beside(asked, kept, anchor, width, 10.0, screen).expect("room on a side");
+            // (egui may take any of the three: all are on the same side)
+            kept = Some(places[2]);
+            sides.push(places[0]);
+        }
+        assert_eq!(sides, [asked, other, other, other, other]);
+        assert!(
+            searched_beside(asked, kept, anchor, 700.0, 10.0, screen).is_none(),
+            "no side is wide enough"
+        );
+    }
+}
+
 /// Without a search, a menu opens where egui places it: a menu asked for at
 /// the right of a floating block in the top right corner goes below it.
 #[test]
