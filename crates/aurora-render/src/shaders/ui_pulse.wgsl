@@ -1,6 +1,6 @@
 // The pulses of the gifts (ui_pulse.rs): for each, a band of light goes
 // down the resident's body, then spreads a few metres around their feet,
-// uncovering the grid things rez in (object.wgsl) as it passes.
+// its edge ragged like mist, uncovering the grid things rez in (object.wgsl).
 // Drawn over the finished view from the scene's depth, under the interface.
 
 struct Wave {
@@ -61,35 +61,101 @@ fn scan(s: Spot, step: f32) -> f32 {
     return (1.0 - smoothstep(fw * 0.5, fw * 1.5, q)) * (1.0 - smoothstep(0.12, 0.35, fw));
 }
 
-// The light of a pulse on a surface, in the look things rez in
-// (`rez_hologram` in object.wgsl): the surface darkened, an even grid on it,
-// down the body, then out around the feet. Alpha: how much of the surface is
-// covered.
+// Whole numbers, so that every pixel rounds a corner of the noise alike.
+fn lattice(p: vec3<i32>) -> f32 {
+    let q = bitcast<vec3<u32>>(p) * vec3<u32>(1597334677u, 3812015801u, 2798796415u);
+    let h = (q.x ^ q.y ^ q.z) * 1597334677u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777215.0;
+}
+
+fn noise(p: vec3<f32>) -> f32 {
+    let i = vec3<i32>(floor(p));
+    var f = fract(p);
+    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let low = mix(
+        mix(lattice(i), lattice(i + vec3<i32>(1, 0, 0)), f.x),
+        mix(lattice(i + vec3<i32>(0, 1, 0)), lattice(i + vec3<i32>(1, 1, 0)), f.x),
+        f.y,
+    );
+    let high = mix(
+        mix(lattice(i + vec3<i32>(0, 0, 1)), lattice(i + vec3<i32>(1, 0, 1)), f.x),
+        mix(lattice(i + vec3<i32>(0, 1, 1)), lattice(i + vec3<i32>(1, 1, 1)), f.x),
+        f.y,
+    );
+    return mix(low, high, f.z);
+}
+
+// What makes a pulse uneven at a place of the world, drifting as it goes:
+// how far its edge strays (about -0.5 to 0.5: wide bays, then small
+// tongues), its wisps, and where the grid shows through.
+struct Mist {
+    wide: f32,
+    fine: f32,
+    wisps: f32,
+    bare: f32,
+}
+
+fn mist(p: vec3<f32>, time: f32) -> Mist {
+    let rise = vec3<f32>(0.11, -0.07, -0.22) * time;
+    var m: Mist;
+    let a = noise(p * 0.85 + rise);
+    let b = noise(p * 2.1 - rise * 1.7 + 19.0);
+    m.wide = a * 0.65 + b * 0.35 - 0.5;
+    m.fine = noise(p * 5.3 + rise * 3.0 + 7.0) - 0.5;
+    // thin veins where two bent noises cross their middle
+    let bent = p + vec3<f32>(a, b, a + b - 1.0) * 0.9;
+    let v = 1.0 - abs(noise(bent * 2.3 - rise * 2.0) * 2.0 - 1.0);
+    let w = 1.0 - abs(noise(bent * 4.9 + rise * 2.5 + 31.0) * 2.0 - 1.0);
+    m.wisps = pow(v, 9.0) + 0.5 * pow(w, 9.0) * smoothstep(0.3, 0.8, v);
+    m.bare = smoothstep(0.32, 0.66, b + m.fine * 0.35);
+    return m;
+}
+
+// The light of a pulse on a surface: a ragged edge of light that wisps
+// trail from, uncovering in places the grid things rez in (`rez_hologram` in
+// object.wgsl) on the darkened surface; down the body, then out around the
+// feet. Alpha: how much of the surface is covered.
 fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
     var light = vec4<f32>(0.0);
-    if time < DOWN + 0.7 {
+    let far = length(s.apart);
+    let t = (time - DOWN * 0.88) / OUT;
+    let reach = l.screen.w * (1.0 - pow(1.0 - clamp(t, 0.0, 1.0), 1.5));
+    let on_body = time < DOWN + 0.7 && length(s.apart.xy) < 1.15;
+    let on_ground = t > 0.0 && t < 1.0 && abs(reach - far) < 4.0;
+    if !on_body && !on_ground {
+        return light;
+    }
+    let m = mist(s.p, time);
+    if on_body {
         let t = clamp(time / DOWN, 0.0, 1.0);
-        let up = s.apart.z - mix(l.feet.w + 0.25, -0.15, t * t * (3.0 - 2.0 * t));
+        let line = mix(l.feet.w + 0.3, -0.2, t * t * (3.0 - 2.0 * t));
+        let up = s.apart.z - line + m.wide * 0.35 + m.fine * 0.14;
         let above = max(up, 0.0);
         let beside = 1.0 - smoothstep(0.65, 1.15, length(s.apart.xy));
-        let there = smoothstep(0.0, 0.15, time) * (1.0 - smoothstep(DOWN, DOWN + 0.7, time)) * beside * smoothstep(-0.03, 0.02, up);
-        let held = exp(-pow(above / 0.7, 2.0));
-        let grid = max(lines(s, 0.125), 0.4 * scan(s, 0.0625));
-        let front = exp(-above / 0.03);
-        light += vec4<f32>(first * (grid * held + 0.06 * held) + mix(first, vec3<f32>(1.0), 0.6) * front * 0.9, max(0.62 * held, max(grid * held, front) * 0.9)) * there;
+        let there = smoothstep(0.0, 0.15, time) * (1.0 - smoothstep(DOWN, DOWN + 0.7, time)) * beside;
+        let held = smoothstep(-0.05, 0.08, up) * exp(-pow(above / 0.65, 2.0));
+        let grid = max(lines(s, 0.2), 0.3 * scan(s, 0.1)) * mix(0.2, 0.8, m.bare);
+        let front = smoothstep(-0.06, 0.0, up) * exp(-above / mix(0.03, 0.12, m.fine + 0.5)) * mix(0.25, 0.7, m.bare);
+        let wisps = m.wisps * smoothstep(-0.02, 0.1, up) * exp(-above / 0.45) * 0.45;
+        light += vec4<f32>(first * (grid * held + 0.04 * held + wisps) + mix(first, vec3<f32>(1.0), 0.35) * front * 0.6, max(0.45 * held, max(grid * held, front) * 0.8)) * there;
     }
-    let t = (time - DOWN * 0.88) / OUT;
-    if t > 0.0 && t < 1.0 {
-        let reach = l.screen.w * (1.0 - pow(1.0 - t, 1.5));
-        let behind = reach - length(s.apart);
-        let tone = mix(first, second, smoothstep(0.0, 0.8, t));
-        let faint = 1.0 - smoothstep(0.45, 1.0, t);
-        let held = smoothstep(-0.02, 0.03, behind) * exp(-pow(max(behind, 0.0) / 1.3, 2.0)) * faint;
-        let grid = max(lines(s, 0.25), 0.4 * lines(s, 0.0625));
-        let climb = exp(-pow((behind - 0.45) * 3.0, 2.0));
-        let front = exp(-abs(behind) / 0.03) * faint;
-        light += vec4<f32>(tone * (grid * (0.55 + 0.7 * climb) + 0.05) * held, max(0.6, grid * 0.85) * held);
-        light += vec4<f32>(mix(tone, vec3<f32>(1.0), 0.5) * front * 0.8, front * 0.5);
+    if on_ground {
+        // (still whole at the feet, more and more ragged on its way)
+        let behind = reach - far + m.wide * min(reach * 0.8, 1.9) + m.fine * min(reach * 0.3, 0.45);
+        let inside = max(behind, 0.0);
+        let tone = mix(first, second, clamp(smoothstep(0.0, 0.8, t) + m.wide * 0.8, 0.0, 1.0));
+        // (not back up the body it came down)
+        let ours = 1.0 - (1.0 - smoothstep(0.55, 0.85, length(s.apart.xy))) * smoothstep(0.08, 0.3, s.apart.z);
+        // it goes out in places before others
+        let faint = 1.0 - smoothstep(0.4, 1.0, t + m.wide * 0.35 * smoothstep(0.2, 0.6, t));
+        let held = smoothstep(-0.05, 0.4, behind) * exp(-pow(inside / 1.35, 2.0)) * faint;
+        let grid = max(lines(s, 0.5), 0.1 * lines(s, 0.125)) * mix(0.12, 1.0, m.bare);
+        let climb = exp(-pow((behind - 0.5) * 2.0, 2.0));
+        let edge = select(exp(behind / 0.05), exp(-inside / mix(0.05, 0.3, m.fine + 0.5)), behind > 0.0);
+        let front = edge * mix(0.12, 0.75, m.bare) * faint;
+        let wisps = m.wisps * smoothstep(-0.05, 0.12, behind) * exp(-inside / 0.8) * faint;
+        light += vec4<f32>(tone * (grid * (0.45 + 0.6 * climb) + 0.07) * held, max(0.38 * mix(0.5, 1.0, m.bare), grid * 0.8) * held) * ours;
+        light += vec4<f32>(mix(tone, vec3<f32>(1.0), 0.3) * (front * 0.7 + wisps), max(front, wisps) * 0.45) * ours;
     }
     return light;
 }

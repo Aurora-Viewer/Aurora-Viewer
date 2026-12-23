@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 /// How far its light reaches (m), and how strong it is at its middle.
 const LIGHT_RADIUS: f32 = 11.0;
-const LIGHT: f32 = 4.0;
+const LIGHT: f32 = 1.8;
 
 impl App {
     /// The gifts waiting for an answer, drawn in the middle of the view

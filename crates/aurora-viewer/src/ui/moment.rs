@@ -374,17 +374,17 @@ pub(crate) fn lit_icon(painter: &egui::Painter, p: &Palette, icons: &Icons, icon
     // it sheds, then the rim
     let ink = p.on_accent;
     let near = glint.near;
-    for (reach, copies, rest, lit) in [
-        (11.0, 16, 0.0, 0.05 + 0.04 * near),
-        (7.0, 16, 0.0, 0.08 + 0.06 * near),
-        (4.2, 16, 0.0, 0.14 + 0.1 * near),
-        (2.4, 20, 0.16, 0.75),
+    for (reach, copies, lit) in [
+        (11.0, 16, 0.05 + 0.04 * near),
+        (7.0, 16, 0.08 + 0.06 * near),
+        (4.2, 16, 0.14 + 0.1 * near),
+        (1.6, 20, 0.85),
     ] {
         for k in 0..copies {
             let off = Vec2::angled(k as f32 / copies as f32 * std::f32::consts::TAU) * reach;
             painter.add(icon_mesh(icon.id(), rect.translate(off), |at| {
                 let (tone, share) = glint_tone(at.angle() - glint.angle, ink, tones);
-                tone.gamma_multiply(rest + (lit - rest) * share)
+                tone.gamma_multiply(lit * share)
             }));
         }
     }

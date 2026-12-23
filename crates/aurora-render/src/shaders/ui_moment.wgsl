@@ -198,9 +198,10 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
         let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - l.picture.w;
         let away = (px - l.picture.xy) / half;
         let around = fract((atan2(away.y, away.x) - l.look.x) / 6.2831853 + 0.25);
-        // a rim a little outside it, and what it sheds
-        let rim = smoothstep(1.7, 2.6, d) * (1.0 - smoothstep(3.5, 4.4, d));
-        light += edge_light(around, vec3<f32>(0.36, 0.37, 0.41)) * rim * l.shade.w;
+        // a thin rim a little outside it, only where the light falls, and
+        // what it sheds
+        let rim = smoothstep(1.2, 1.9, d) * (1.0 - smoothstep(2.4, 3.1, d));
+        light += edge_light(around, vec3<f32>(0.0)) * rim * l.shade.w;
         light += edge_light(around, vec3<f32>(0.0)) * exp(-max(d - 3.0, 0.0) / 9.0) * smoothstep(0.0, 2.0, d)
             * (0.2 + 0.32 * l.look.y) * l.shade.w;
     }
