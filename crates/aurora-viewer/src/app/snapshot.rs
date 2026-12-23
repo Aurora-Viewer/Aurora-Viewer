@@ -908,6 +908,14 @@ impl Snapshots {
         self.lut_import_for = asker;
         Ok(())
     }
+
+    /// The tables' list and its import are followed: something shows them
+    /// (`shown`), or an import is under way. Its window can be closed while
+    /// the tables chosen are read: they are kept and picked at once, not
+    /// when one of those windows opens again.
+    fn luts_followed(&self, shown: bool) -> bool {
+        shown || self.lut_import.is_some()
+    }
 }
 
 impl Default for Snapshots {
@@ -2941,7 +2949,8 @@ impl App {
     /// the table chosen and said.
     fn photo_luts_update(&mut self) {
         // (the world's filters read a table of the library too)
-        if !(self.panels.snapshot || self.panels.director || self.panels.world_look || self.settings.world_look.on) {
+        let shown = self.panels.snapshot || self.panels.director || self.panels.world_look || self.settings.world_look.on;
+        if !self.snapshots.luts_followed(shown) {
             return;
         }
         self.photo_luts().poll();
@@ -4785,7 +4794,10 @@ mod tests {
         s.lut_import = Some(rx);
         assert_eq!(s.lut_import_ask(Asker::World, None), Err(None));
         assert_eq!(s.lut_import_for, Asker::Director);
+        // (and are read to the end with every window that shows them closed)
+        assert!(s.luts_followed(false));
         s.lut_import = None;
+        assert!(!s.luts_followed(false) && s.luts_followed(true));
 
         assert_eq!(s.lut_import_ask(Asker::World, None), Ok(()));
         assert_eq!(s.lut_import_for, Asker::World);
