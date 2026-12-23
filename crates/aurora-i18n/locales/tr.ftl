@@ -6649,11 +6649,6 @@ appearance-xml-export-failed = Görünüm dosyası kaydedilemedi.
 appearance-xml-export-refused = Dışa aktarmak için bu öğe üzerinde değiştirme hakkı gerekir.
 appearance-xml-export-mine = Görünüm XML'imi dışa aktar…
 appearance-xml-saved = Görünüm kaydedildi: { $file }.
-appearance-xml-left-out =
-    { $count ->
-        [one] Giyilen 1 öğe dışarıda bırakıldı: dışa aktarmak için üzerinde değiştirme hakkı gerekir.
-       *[other] Giyilen { $count } öğe dışarıda bırakıldı: dışa aktarmak için üzerlerinde değiştirme hakkı gerekir.
-    }
 common-unmute = Sesi Aç
 ui-options-restore-default-shortcuts = Varsayılan kısayolları geri yükle
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Bir sonraki oturum açışta yerel ortamı (seçilen gökyüzü, su ve gün döngüsü) geri yükle
