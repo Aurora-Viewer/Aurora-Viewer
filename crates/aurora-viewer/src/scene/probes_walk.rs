@@ -40,6 +40,7 @@ fn face() -> crate::scene::FaceDraw {
         bump_height_source: uuid::Uuid::nil(),
         te_alpha: 1.0,
         pbr_alpha: None,
+        waiting_pbr: false,
         legacy_alpha: None,
         legacy_glare: false,
         two_sided: false,
