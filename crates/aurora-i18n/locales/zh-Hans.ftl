@@ -1299,6 +1299,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = 请检查文件名、文件夹与设置。
 import-service-unavailable = 此区域不提供所需的上传服务。
 import-rejected = 服务器拒绝了此导入。您的草稿已保留。
+import-price-failed = 无法获取“{ $name }”的价格。未上传任何内容，你的草稿已保留。
 import-error-http = HTTP 响应 { $status }
 import-error-code = 代码：{ $code }
 import-error-no-details = 服务器未提供进一步原因。
@@ -1669,6 +1670,7 @@ inventory-details-in = { $kind } · 位于{ $folder }
 inventory-details-creator = 创造者
 inventory-details-owner = 所有者
 inventory-details-acquired = 获取时间
+inventory-details-newest-item = 最新项目
 inventory-details-your-rights = 您的权限
 inventory-details-next-owner = 下一任所有者
 inventory-move-folder-count = { $count ->
@@ -5492,6 +5494,7 @@ media-plugins-page-waiting = 正在下载媒体插件：{ $percent } %
 media-plugins-page-failed = 媒体插件尚未下载完成（偏好设置 › 声音与语音 › 媒体）
 media-plugins-page-offer = 网页与媒体需要 Aurora 的网页与媒体支持（约 { $size } MB）。
 media-plugins-consent-title = 下载网页与媒体支持？
+media-plugins-consent-updates = 网页（个人档案、搜索、网页浏览器）和物件上的媒体需要 Aurora 的网页与媒体支持：约 { $size } MB，从 GitHub 下载，保存在此计算机上并随查看器一同更新。
 media-plugins-consent-later = 以后再说
 media-plugins-consent-later-hint = 您可以稍后在“偏好设置 › 声音与语音 › 媒体”中下载，或在网页/媒体要显示的位置下载。
 common-inventory = 库存
@@ -5576,6 +5579,7 @@ ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = 相机可
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = 在区域内瞬间传送后，相机将重新回到化身身后。关闭此选项时，相机保持在原位。
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = 相机跟随化身时带有微小延迟：数值越高，跟随移动越平滑缓慢（默认为 1，0 = 无延迟）
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = 物件移动时，相机跟随其对焦的物件
+app-inventory-thumbnail-snapshot-unavailable = 无法截取当前画面：请改为选择文件或粘贴纹理 UUID。
 app-inventory-thumbnail-invalid-capture = 捕获无效。
 ui-land-dialogs-deeding-this-parcel-requires-the-group-to-permanently-have = 转让此地块要求该群组永久拥有足够的土地使用额度。{ $contribution }{ " 购买价款不会退还给所有者。若转让后的土地被出售，收益由群组成员平分。\u000A\u000A将此 " }{ $value0 }{ " 平方米土地转让给群组“" }{ $group }”？
 session-connection-to-the-region-was-lost = 与区域的连接已断开。
@@ -12661,15 +12665,20 @@ ui-land-p-of-max = 共 { $max }
 ui-land-p-for = 用于
 ui-land-p-nearby = 附近
 ui-land-p-nearby-tip = 按上方所选时长立即封锁他们。
+ui-land-p-choose-tip = 可从你的好友、附近的人、按名称搜索或 UUID 中选择。
 ui-land-p-permanent = 永久
 ui-land-p-sent = 封锁与清单更改会立即发送。每项都可撤销。
 ui-land-people-tab = 人员
 ui-land-p-undo-full = 撤销后清单将超过 { $max } 位居民，因此未做更改。
 ui-land-p-did-ban = { $name } 已被封锁。
+ui-land-p-did-ban-several = { $count ->
+    [one] 已封锁 { $count } 名居民。
+   *[other] 已封锁 { $count } 名居民。
+    }
 ui-land-p-did-allow = { $name } 始终允许。
 ui-land-p-did-remove = { $count ->
-    [one] 已将 { $count } 位居民移出清单。
-   *[other] 已将 { $count } 位居民移出清单。
+    [one] 已将 { $count } 位居民移出允许清单。
+   *[other] 已将 { $count } 位居民移出允许清单。
     }
 ui-land-p-ban-hint = 输入要封锁的名字，然后按回车
 ui-land-p-allow-hint = 输入要允许的名字，然后按回车
