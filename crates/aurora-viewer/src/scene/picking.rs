@@ -1871,7 +1871,9 @@ impl Scene {
             if let Some(t) = t
                 && t > 0.0
                 && t < nearest
-                && (t <= far || drawn_reach(g, eye, far).is_some())
+                // Avatars keep stopping the search past the draw distance, as
+                // the GPU pick does; other objects need to be drawn there.
+                && (g.is_avatar || t <= far || drawn_reach(g, eye, far).is_some())
             {
                 nearest = t;
                 found = true;
@@ -1966,7 +1968,9 @@ impl Scene {
             if let Some(t) = t
                 && t >= from
                 && t < nearest
-                && (t <= far || drawn_reach(g, eye, far).is_some())
+                // Avatars keep stopping the search past the draw distance, as
+                // the GPU pick does; other objects need to be drawn there.
+                && (g.is_avatar || t <= far || drawn_reach(g, eye, far).is_some())
             {
                 nearest = t;
                 found = true;
@@ -2019,6 +2023,7 @@ impl Scene {
         let mut nearest = depth.map_or(far, |p| (p - ray.0).dot(ray.1));
         let mut found = false;
         let props = HashMap::new();
+        let eye = self.last_cull.map_or(ray.0, |view| view.eye);
         for (idx, g) in self.pick_objects(among) {
             let Some(o) = world.objects.get(idx) else { continue };
             if g.hud
@@ -2045,8 +2050,11 @@ impl Scene {
             } else {
                 self.hit_distance(world, idx, ray, Instant::now(), include_hidden, among)
             };
+            // Past the draw distance only a drawn Blend face may win; an
+            // undrawn one must not replace the depth of a drawn target.
             if let Some(t) = t
                 && t < nearest
+                && (t <= far || drawn_reach(g, eye, far).is_some())
             {
                 nearest = t;
                 found = true;
@@ -3305,6 +3313,74 @@ pub(crate) mod tests {
             scene.hover_pick(&world, Some(ray), Some(front_point), 2.0),
             (Some(front_point), None)
         );
+    }
+
+    /// An avatar past the draw distance still stops the search behind an
+    /// Ignore prim, matching the GPU pick's avatar exception. A plain
+    /// undrawn prim at the same place would not.
+    #[test]
+    fn an_avatar_past_the_draw_distance_stops_the_search_behind_an_ignore_prim() {
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let on_ignore = Vec3::new(2.5, 0.0, 50.0);
+        let (mut world, mut scene, front, back) = two_cubes_on_the_ray();
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::IGNORE;
+        // Avatar past the 2 m draw distance, bounds too small to count as drawn.
+        world.objects.get_mut(back).unwrap().position = Vec3::new(7.0, 0.0, 50.0);
+        scene.gpu[back].center = Vec3::new(7.0, 0.0, 50.0);
+        scene.gpu[back].radius = 0.4;
+        scene.gpu[back].is_avatar = true;
+        scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
+        assert!(drawn_reach(&scene.gpu[back], ray.0, 2.0).is_none());
+        let point = scene
+            .point_behind_ignored(&world, ray, 2.0, Instant::now(), None, Some(on_ignore))
+            .expect("avatar stops the search");
+        assert!((point.x - 7.0).abs() < 1.0, "settled on the avatar box, got {point:?}");
+
+        // The same spot as a plain undrawn prim: left out, search keeps going.
+        scene.gpu[back].is_avatar = false;
+        scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
+        let plain = scene.point_behind_ignored(&world, ray, 2.0, Instant::now(), None, Some(on_ignore));
+        assert!(
+            plain.is_none_or(|p| (p.x - 7.0).abs() >= 1.0),
+            "undrawn prim must not stop the search: {plain:?}"
+        );
+    }
+
+    /// An undrawn Blend face past the draw distance must not replace the
+    /// depth of a drawn target in the transparent search.
+    #[test]
+    fn an_undrawn_blend_face_does_not_replace_a_drawn_target_past_draw_distance() {
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let drawn_depth = Vec3::new(6.5, 0.0, 50.0);
+        let (mut world, mut scene, front, back) = two_cubes_on_the_ray();
+        // Front: actionable Blend past the draw distance, not drawn.
+        scene.textures.alpha_by_slot = vec![AlphaKind::Blend];
+        scene.gpu[front].faces[0].base_slot = 0;
+        scene.gpu[front].faces[0].pass = super::Pass::Blend;
+        scene.gpu[front].faces[0].pbr_alpha = Some(1);
+        scene.gpu[front].faces[0].te_alpha = 0.5;
+        scene.gpu[front].radius = 0.4;
+        scene.pick.set(front, super::super::hover::PickEntry::of(&scene.gpu[front]));
+        world.objects.get_mut(front).unwrap().update_flags = crate::ui::context::flags::HANDLE_TOUCH;
+        assert!(crate::interaction::target(&world, front, &HashMap::new()).is_some());
+        assert!(scene.see_through_face(&scene.gpu[front], false));
+        assert!(drawn_reach(&scene.gpu[front], ray.0, 2.0).is_none());
+        // Back: the drawn depth target past the draw distance.
+        scene.gpu[back].radius = 5.5;
+        scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
+        assert!(drawn_reach(&scene.gpu[back], ray.0, 2.0).is_some());
+        assert_eq!(
+            scene.transparent_action_point(&world, ray, Some(drawn_depth), false, 2.0, None),
+            Some(drawn_depth),
+            "undrawn Blend must leave the drawn depth alone"
+        );
+        // Once the Blend is drawn, it may win in front of that depth.
+        scene.gpu[front].radius = 5.5;
+        scene.pick.set(front, super::super::hover::PickEntry::of(&scene.gpu[front]));
+        let won = scene
+            .transparent_action_point(&world, ray, Some(drawn_depth), false, 2.0, None)
+            .expect("drawn Blend");
+        assert!(won.x < drawn_depth.x, "drawn Blend in front: {won:?}");
     }
 
     #[test]
