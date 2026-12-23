@@ -115,8 +115,9 @@ pub(super) fn tab(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
                 ok,
             );
             if (block.clicked() || enter) && ok {
-                c.actions.push(PeopleAction::BlockByName(st.block_name.trim().to_owned()));
-                st.block_name.clear();
+                // as typed (LLPanelBlockedList::callbackBlockByName): the
+                // whole name has to match
+                c.actions.push(PeopleAction::BlockByName(std::mem::take(&mut st.block_name)));
                 ui.close();
             }
         });
@@ -177,7 +178,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
     let selected = st.sel.contains(&id);
     let hot = ui.rect_contains_pointer(rect) || st.row_menu == Some(id) || st.demo_hover == Some(id);
     rows::face(ui, p, rect, selected, hot);
-    let name = if m.name.is_empty() {
+    let name = if m.name.trim().is_empty() {
         aurora_i18n::tr!("common-unnamed")
     } else {
         m.name.as_str()
@@ -370,6 +371,69 @@ mod tests {
         let idle = beta_y(&mut frames, None);
         let hovered = beta_y(&mut frames, Some(first));
         assert_eq!(hovered, idle, "hovering the first entry must not move the rows below");
+    }
+
+    /// Both styles hand on the name typed as it is, spaces and "Resident"
+    /// included (LLPanelBlockedList::callbackBlockByName).
+    #[test]
+    fn block_by_name_hands_on_the_name_as_typed() {
+        const TYPED: &str = " Greeter Resident ";
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.mutes.state = crate::world::mutes::LoadState::Loaded;
+        let bounds = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(500.0, 500.0));
+        let pics: std::collections::HashMap<Uuid, egui::TextureHandle> = std::collections::HashMap::new();
+        for legacy in [false, true] {
+            let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+            theme.apply(&frames.ctx, 1.0);
+            let mut contacts = crate::ui::contacts::ContactsUi::default();
+            let mut friends = super::super::FriendsSettings::default();
+            let mut actions = Vec::new();
+            let mut st = PeopleUi {
+                block_name: TYPED.into(),
+                ..Default::default()
+            };
+            let mut draw = |ui: &mut egui::Ui| {
+                let mut child = super::super::nearby::list_ui(ui, bounds, "block-by-name-test", true);
+                if legacy {
+                    super::super::blocked_tab(&mut child, &p, &world, &mut st, "", &mut actions);
+                    return;
+                }
+                let mut c = Ctx {
+                    p: &p,
+                    world: &world,
+                    contacts: &mut contacts,
+                    friends: &mut friends,
+                    images: &pics,
+                    actions: &mut actions,
+                    embedded_contacts: false,
+                    contact_sheet_on_click: false,
+                    contact_sheet_room: false,
+                };
+                tab(&mut child, &mut c, &mut st);
+            };
+            // Aurora's look asks for the name under its button
+            let open = aurora_i18n::tr!("ui-people-block-by-name");
+            let confirm = aurora_i18n::tr!("people-blocked-block");
+            for label in if legacy { vec![open] } else { vec![open, confirm] } {
+                let mut at = None;
+                for _ in 0..3 {
+                    let texts = frames.run(Vec::new(), &mut draw);
+                    at = texts.iter().find(|t| t.source == label).map(|t| t.rect.center());
+                }
+                frames.click(at.expect("the button is painted"), &mut draw);
+            }
+            let typed: Vec<&str> = actions
+                .iter()
+                .filter_map(|a| match a {
+                    PeopleAction::BlockByName(name) => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(typed, [TYPED], "legacy style: {legacy}");
+            assert!(st.block_name.is_empty(), "the box is ready for another name");
+        }
     }
 
     #[test]

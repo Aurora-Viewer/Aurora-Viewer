@@ -73,7 +73,8 @@ pub mod flag {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mute {
     pub id: Uuid,
-    /// Avatar or object name ("Resident" last name left out).
+    /// Avatar name ("Resident" last name left out), or the object's or
+    /// group's whole name.
     pub name: String,
     pub kind: MuteType,
     pub flags: u32,
@@ -480,7 +481,11 @@ fn parse_line(line: &str) -> Option<Mute> {
     let rest = rest.trim_start();
     let (id, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let id = Uuid::parse_str(id).unwrap_or(Uuid::nil());
-    let rest = rest.trim_start();
+    // One space comes before the name (saveToFile, and the server's file: it
+    // matches our copy by its CRC); any other belongs to the name. The Second
+    // Life viewer's scanf skips them all, and so loses the start of a block by
+    // name that begins with a space, which then matches nothing and cannot be
+    // removed from the server's list.
     let (name, flags) = match rest.split_once('|') {
         Some((n, f)) => (n, f.trim().parse::<u32>().unwrap_or(0)),
         None => (rest.trim_end(), 0),
@@ -563,6 +568,20 @@ mod tests {
         // object 2 has text + voice allowed
         assert!(!m.text_muted(&Uuid::from_u128(2), ""));
         assert!(m.is_muted(&Uuid::from_u128(2), "", flag::PARTICLES));
+        let mut again = list();
+        again.load_text(&m.to_text());
+        assert_eq!(again.entries(), m.entries());
+    }
+
+    /// The spaces at the ends of an object's name are part of it: a block by
+    /// name matches the whole name.
+    #[test]
+    fn the_file_keeps_the_spaces_of_a_name() {
+        let mut m = list();
+        m.load_text(&format!("0 {} Greeter Resident|0\n0 {}  Bell  |0\n", Uuid::nil(), Uuid::nil()));
+        assert!(m.is_muted(&Uuid::nil(), "Greeter Resident", 0));
+        assert!(m.is_muted(&Uuid::nil(), " Bell  ", 0));
+        assert!(!m.is_muted(&Uuid::nil(), "Bell", 0));
         let mut again = list();
         again.load_text(&m.to_text());
         assert_eq!(again.entries(), m.entries());

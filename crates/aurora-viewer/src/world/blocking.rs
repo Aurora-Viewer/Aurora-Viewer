@@ -268,7 +268,14 @@ impl World {
 
     /// Block some properties only (`flags`: flag::TEXT_CHAT, VOICE_CHAT...).
     pub fn block_flags(&mut self, id: Uuid, name: &str, kind: MuteType, flags: u32) -> Result<(), String> {
-        let name = clean_name(name);
+        // LLMuteList::add keeps every other name as it is given: a block by
+        // name only matches the whole name, a final " Resident" and spaces
+        // at its ends included
+        let name = if kind == MuteType::Agent {
+            clean_name(name)
+        } else {
+            name.to_owned()
+        };
         let cmd = self
             .mutes
             .add(
@@ -487,7 +494,7 @@ impl World {
     }
 }
 
-/// Mute names leave out the "Resident" last name (LLMute::mName).
+/// A resident's mute name leaves out the "Resident" last name (LLMute::mName).
 fn clean_name(name: &str) -> String {
     let n = name.trim();
     n.strip_suffix(" Resident").unwrap_or(n).to_owned()
@@ -898,6 +905,44 @@ mod tests {
         assert!(!w.nearby_typing_hidden(&bob));
         w.social.names.insert(bob, "Bob Smith".into());
         assert!(w.nearby_typing_hidden(&bob));
+    }
+
+    /// LLMuteList::add: a block by name keeps the name as typed, since it
+    /// only matches the whole name. The "Resident" last name is left out of
+    /// a resident's entry alone.
+    #[test]
+    fn a_block_by_name_keeps_the_exact_name() {
+        let mut w = World::new(Arc::new(AvatarLibrary::load()));
+        w.agent_id = Uuid::from_u128(99);
+        w.mutes.reset(w.agent_id);
+        let says = |name: &str| ChatMessage {
+            from_name: name.into(),
+            ..said_by(Uuid::from_u128(7), Uuid::from_u128(8))
+        };
+        for (exact, other) in [("Greeter Resident", "Greeter"), (" Bell ", "Bell")] {
+            w.block(Uuid::nil(), exact, MuteType::ByName).expect("blocked");
+            let sent = w.take_social_commands();
+            assert!(
+                matches!(&sent[..], [NetCommand::UpdateMute { name, .. }] if name == exact),
+                "{exact:?} is sent as typed"
+            );
+            assert_eq!(w.mutes.entries().iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), [exact]);
+            assert!(w.chat_blocked(&says(exact)), "{exact:?} is blocked");
+            assert!(!w.chat_blocked(&says(other)), "{other:?} is another name");
+            w.unblock(Uuid::nil(), exact, 0);
+            let sent = w.take_social_commands();
+            assert!(
+                matches!(&sent[..], [NetCommand::RemoveMute { name, .. }] if name == exact),
+                "{exact:?} is removed under the same name"
+            );
+            assert!(!w.chat_blocked(&says(exact)));
+        }
+        // an object's entry keeps its whole name too
+        w.block(SPAM_BOX, "Greeter Resident", MuteType::Object).expect("blocked");
+        assert_eq!(w.mutes.get(&SPAM_BOX).expect("entry").name, "Greeter Resident");
+        // a resident's leaves out the last name
+        w.block(JANE, "jane Resident", MuteType::Agent).expect("blocked");
+        assert_eq!(w.mutes.get(&JANE).expect("entry").name, "jane");
     }
 
     /// A world with Jane blocked, her spam box blocked, and Bob free.
