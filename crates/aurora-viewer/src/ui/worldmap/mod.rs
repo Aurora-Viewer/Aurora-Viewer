@@ -28,7 +28,8 @@
 //! Ported from Firestorm's llworldmapview.cpp / llfloaterworldmap.cpp
 //! (originally LGPL 2.1, Linden Research, Inc.).
 
-mod globe;
+// its projection also lays the grid on Destinations' globe (place_search)
+pub(crate) mod globe;
 mod overlay;
 mod projection;
 mod sectors;

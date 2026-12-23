@@ -6,18 +6,22 @@
 
 //! The planet: the grid drawn as a globe, the Destination Guide's places
 //! glowing on it by their people. The grid is flat; the planet is a way of
-//! looking at it (MCD Next's MCDPlanet):
-//! - the grid squares 0..2048 go around the equator (360°) and from 76.5°
-//!   south to 76.5° north, seen in an orthographic view (MCD Next);
-//! - Aurora spreads the part of the grid that has land and places over the
-//!   globe instead (`Spread`): the grid's regions sit in a small corner of
-//!   its 2048 squares, which left every place on one spot of the planet
-//!   (the user's request, 2026-12-03);
+//! looking at it (MCD Next's MCDPlanet), seen in an orthographic view:
+//! - the grid lies on the ball with the projection of the world map's globe
+//!   (`ui/worldmap/globe.rs`: an azimuthal cap around `GRID_CENTER`), so the
+//!   two globes share their geometry and their north;
+//! - the part of the grid that has land and places is magnified first
+//!   (`Spread`): the grid's regions sit in a small corner of its 2048
+//!   squares, which would leave every place on one spot of the planet (the
+//!   user's request, 2026-12-03);
 //! - land is a dot per cell of 8 × 8 regions, read from the world map's
 //!   level-8 tiles (each 128 × 128 regions: a cell is land when its pixels
 //!   are not the map's sea blue) and from the regions the map knows;
 //! - a drag turns it, the wheel zooms, a place picked turns it to the place,
 //!   and left alone it drifts slowly.
+
+use crate::ui::worldmap::globe::{GRID_CENTER, from_local, to_local};
+use glam::{DVec2, DVec3};
 
 /// Grid squares per side drawn on the globe.
 pub const GRID: u32 = 2048;
@@ -40,10 +44,13 @@ pub struct Spread {
 
 /// The smallest part spread (a lone region does not fill the planet).
 const MIN_SPAN: f64 = 96.0;
-/// The degrees the spread part takes around the equator and from south to
-/// north: a seam of sea at the back, ice-free poles.
-const SPREAD_LON: f64 = 330.0;
-const SPREAD_LAT: f64 = 140.0;
+/// How far (degrees of arc from the middle) the spread part reaches east and
+/// north on the world map globe's cap; its corners stay short of the cap's
+/// far point, with sea behind.
+const SPREAD_EAST: f64 = 120.0;
+const SPREAD_NORTH: f64 = 60.0;
+/// Regions of the cap per degree of arc (its rim, 90°, is 1024 regions out).
+const REGIONS_PER_DEGREE: f64 = 1024.0 / 90.0;
 
 impl Default for Spread {
     /// The whole grid.
@@ -79,24 +86,36 @@ impl Spread {
         Spread { x0, x1, y0, y1 }
     }
 
-    /// A grid position as latitude and longitude, in degrees.
+    /// The middle of the spread part, and the cap's regions one grid square
+    /// takes across and up.
+    fn chart(&self) -> (DVec2, DVec2) {
+        let middle = DVec2::new(self.x0 + self.x1, self.y0 + self.y1) * 0.5;
+        let half = DVec2::new(self.x1 - self.x0, self.y1 - self.y0) * 0.5;
+        (middle, DVec2::new(SPREAD_EAST, SPREAD_NORTH) * REGIONS_PER_DEGREE / half)
+    }
+
+    /// A grid position on the ball, as latitude and longitude in degrees:
+    /// magnified into the world map globe's cap, then laid on the ball by
+    /// that globe's own projection.
     pub fn lat_lon(&self, gx: f64, gy: f64) -> (f64, f64) {
-        let lon = ((gx - self.x0) / (self.x1 - self.x0) - 0.5) * SPREAD_LON;
-        let lat = ((gy - self.y0) / (self.y1 - self.y0) - 0.5) * SPREAD_LAT;
-        (lat.clamp(-80.0, 80.0), lon.clamp(-180.0, 180.0))
+        let (middle, scale) = self.chart();
+        let p = to_local(GRID_CENTER, GRID_CENTER + (DVec2::new(gx, gy) - middle) * scale);
+        (p.y.clamp(-1.0, 1.0).asin().to_degrees(), p.x.atan2(p.z).to_degrees())
     }
 
     /// The grid position under a latitude and longitude (the inverse of
-    /// `lat_lon`, inside the spread part).
+    /// `lat_lon`).
     pub fn grid_of(&self, lat: f64, lon: f64) -> (f64, f64) {
-        let gx = self.x0 + (lon / SPREAD_LON + 0.5) * (self.x1 - self.x0);
-        let gy = self.y0 + (lat / SPREAD_LAT + 0.5) * (self.y1 - self.y0);
-        (gx, gy)
+        let (middle, scale) = self.chart();
+        let (lat, lon) = (lat.to_radians(), lon.to_radians());
+        let p = DVec3::new(lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos());
+        let g = middle + (from_local(GRID_CENTER, p) - GRID_CENTER) / scale;
+        (g.x, g.y)
     }
 
-    /// The degrees of longitude one grid square takes.
+    /// The degrees of arc one grid square takes across, at the middle.
     pub fn degrees_per_square(&self) -> f64 {
-        SPREAD_LON / (self.x1 - self.x0)
+        self.chart().1.x / REGIONS_PER_DEGREE
     }
 }
 
@@ -580,9 +599,15 @@ mod tests {
         let (lat, lon) = s.lat_lon(1000.0, 1000.0);
         assert!(lat.abs() < 1e-9 && lon.abs() < 1e-9);
         let (lat, lon) = s.lat_lon(1100.0, 1050.0);
-        assert!(lon > 140.0 && lat > 50.0, "{lat} {lon}");
+        // north-east of the middle, past the rim: the far side holds land too
+        assert!(lon > 100.0 && lat > 15.0, "{lat} {lon}");
         let (_, west) = s.lat_lon(900.0, 1000.0);
-        assert!(west < -140.0);
+        assert!(west < -100.0);
+        // the arrangement is the world map globe's: due north stays north
+        let (north, straight) = s.lat_lon(1000.0, 1030.0);
+        assert!(north > 0.0 && straight.abs() < 1e-9);
+        let (gx, gy) = s.grid_of(lat, lon);
+        assert!((gx - 1100.0).abs() < 1e-6 && (gy - 1050.0).abs() < 1e-6, "{gx} {gy}");
         // a lone region is not blown up to the whole planet
         let one = Spread::around([(500.0, 500.0)]);
         assert!(one.x1 - one.x0 >= MIN_SPAN);

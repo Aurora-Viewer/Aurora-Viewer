@@ -13763,7 +13763,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the map), then the guide's cards. `place`: "lantrn isle", the place
   previewed. `planet`: the planet page (drag to turn, wheel to zoom, a click
   on a glowing place picks it and turns to it; Destinations, Events and Live
-  crowds pills; Busiest right now). `quick`: the quick place search
+  crowds pills; Busiest right now; Show on map opens the world map on the
+  picked place). The grid lies on the ball with the world map globe's
+  projection (`AURORA_DEMO_MAP=globe` shows that one). `quick`: the quick place search
   (World › Quick place search, Ctrl+J) with "amberhld" typed. `all`: Search on "All" with "lantern": the places first. `theme`: Search on
   Destinations with "ruhiger japanischer Garten" (Saiko Gardens). Check in each:
   ↑ / ↓ choose a row, Enter or a click goes (a teleport, a landmark, the
