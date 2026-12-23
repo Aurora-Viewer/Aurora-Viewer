@@ -125,9 +125,13 @@ pub struct Runtime {
 /// while it plays an override (`LLVOAvatar::startMotion`,
 /// indra/newview/llvoavatar.cpp), except once at `AOEngine::enable`
 /// (aoengine.cpp). Aurora keeps that for ordinary movement, which also avoids
-/// OpenSimulator resetting a stopped movement default to STAND. Its own
-/// choices on top: a replaced stand or turn is stopped (the stock sit is not,
-/// see `steady` in `update`), and so is the movement a special hold owns:
+/// OpenSimulator resetting a stopped movement default to STAND, and for the
+/// turns: once their stock turn was stopped, Second Life could end the turn
+/// without sending STAND, and the AO kept playing its turn until the avatar
+/// moved. A turn that ends without STAND goes back to the stand the AO
+/// stopped (see `update`). Its own choices on top: a replaced stand is
+/// stopped (the stock sit is not, see `steady` in `update`), and so is the
+/// movement a special hold owns:
 /// - swimming, water walking, a water recovery and the anchored ground sit
 ///   own the whole pose, so their stock flight / walk is stopped;
 /// - the run hold bridges a brief loss of ground contact: only the stock fall
@@ -146,6 +150,8 @@ pub(super) fn stop_region_signal(state: State, frame: &Frame<'_>) -> bool {
             | State::Flying
             | State::FlyingSlow
             | State::Hovering
+            | State::TurningLeft
+            | State::TurningRight
     );
     !movement
         || frame.swim_hold.is_some()
@@ -535,6 +541,14 @@ impl Runtime {
         }
     }
 
+    /// The stock stand the AO stopped on the region, if any.
+    fn stopped_stand(&self) -> Option<PlayingAnimation> {
+        self.suppressed
+            .values()
+            .find(|signal| State::from_motion(signal.id) == Some(State::Standing))
+            .copied()
+    }
+
     #[cfg(test)]
     pub fn update(
         &mut self,
@@ -612,6 +626,26 @@ impl Runtime {
                     self.restoring
                         .filter(|(_, _, sent)| now.saturating_duration_since(*sent) < Duration::from_secs(2))
                         .map(|(state, signal, _)| (state, signal))
+                })
+                // A turn stays on the region (`stop_region_signal`), so its end
+                // can empty the list while the avatar still slides: the turn
+                // stays the state while its hold lasts, for `hold_walk` to keep
+                // the walk under it. The update where the hold runs out goes
+                // on to the stand below, never back to the turn.
+                .or_else(|| {
+                    let held =
+                        (self.gait.as_ref().and_then(|g| g.turn)).is_some_and(|since| now.saturating_duration_since(since) < TURN_HOLD);
+                    self.raw_hold.filter(|(state, _)| {
+                        matches!(state, State::TurningLeft | State::TurningRight) && held && frame.moving && !frame.on_object
+                    })
+                })
+                // Second Life can end a turn without listing again the stand
+                // the AO stopped: go back to that stand.
+                .or_else(|| {
+                    self.raw_hold
+                        .filter(|(state, _)| matches!(state, State::TurningLeft | State::TurningRight) && !frame.on_object)
+                        .and_then(|_| self.stopped_stand())
+                        .map(|signal| (State::Standing, signal))
                 });
         }
         self.raw_hold = primary;
@@ -921,10 +955,10 @@ impl Runtime {
             })
             .collect();
         pose.extend(loaded);
-        // Stop a replaced stand or turn on the region for observers too (an
-        // Aurora choice: the Legacy Viewer leaves them running), rather than
-        // depending on upload priorities; ordinary movement defaults stay on
-        // the region unless a special hold owns them (`stop_region_signal`).
+        // Stop a replaced stand on the region for observers too (an Aurora
+        // choice: Firestorm leaves it running), rather than depending
+        // on upload priorities; ordinary movement defaults and the turns stay
+        // on the region unless a special hold owns them (`stop_region_signal`).
         // Keep jump/landing control motions intact (requestStopMotion finish
         // flags).
         // The stock sit stays to the simulator too, as with the Legacy AO:
@@ -1000,6 +1034,19 @@ impl Runtime {
                 }
                 suppressed.insert(signal.id, *signal);
             }
+        }
+        // Remember the stand the AO stopped through the ground movement the
+        // region keeps playing (a walk can come before the turn), for the
+        // turn's end above. Also while the region still lists that stand
+        // before our stop's echo: the turn leaves it out of the loop above.
+        if self.raw_hold.is_some_and(|(state, _)| {
+            matches!(
+                state,
+                State::Walking | State::Running | State::Crouching | State::CrouchWalk | State::TurningLeft | State::TurningRight
+            )
+        }) && let Some(stand) = self.stopped_stand()
+        {
+            suppressed.entry(stand.id).or_insert(stand);
         }
         self.suppressed = suppressed;
         if let Some((_, signal, _)) = self.restoring

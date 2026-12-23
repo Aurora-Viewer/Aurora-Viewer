@@ -24,8 +24,9 @@
 //! 499–599 statuses and transport errors, 1 s doubling backoff capped at
 //! 20 s, `Retry-After` honoured below 30 s).
 
-use crate::fetch_hosts::{Bounded, HostLimits, bounded_host};
-use crate::fetch_pace::{self, Answer, Pace};
+use crate::AssetConnections;
+use crate::fetch_hosts::{AssetClients, Bounded, HostLimits, bounded_host};
+use crate::fetch_pace::{Answer, Pace};
 use crate::http_body::{self, BodyError};
 use crate::probe::{self, HttpKind};
 use crate::stats::NetStats;
@@ -68,7 +69,27 @@ struct Paced {
     logged: parking_lot::Mutex<(Instant, usize)>,
 }
 
+/// How long after the last change of the mode the log names it: a slider
+/// being dragged goes through many numbers.
+const MODE_LOG_DELAY: Duration = Duration::from_secs(1);
+
 impl Paced {
+    fn new(mode: AssetConnections) -> Paced {
+        let pace = Pace::new(mode.fixed(), Instant::now());
+        let limit = pace.limit();
+        Paced {
+            pace: parking_lot::Mutex::new(pace),
+            logged: parking_lot::Mutex::new((Instant::now(), limit)),
+        }
+    }
+
+    /// The pace of another mode, from its start.
+    fn restart(&self, mode: AssetConnections) {
+        let Paced { pace, logged } = Paced::new(mode);
+        *self.pace.lock() = pace.into_inner();
+        *self.logged.lock() = logged.into_inner();
+    }
+
     fn answer(&self, a: Answer) {
         let now = Instant::now();
         let mut pace = self.pace.lock();
@@ -147,8 +168,11 @@ pub struct FetchResult {
     pub key: u64,
     /// Final HTTP status (0 when no response was received).
     pub status: u16,
-    /// Whole resource was returned (no further ranges available).
+    /// Whole resource was returned (no further ranges available). A guess
+    /// after a 206 that does not state the total size (`body_extent`).
     pub complete: bool,
+    /// Size of the resource, when the server stated it (`stated_size`).
+    pub total: Option<u64>,
     /// Position of the first returned byte in the resource: the
     /// `Content-Range` start of a 206 (the requested start when the header
     /// is missing, as LLTextureFetchWorker::callbackHttpGet assumes), 0 for
@@ -170,6 +194,7 @@ impl FetchResult {
             key,
             status: 0,
             complete: false,
+            total: None,
             offset: 0,
             data: Err("request cancelled".to_owned()),
             cancelled: true,
@@ -291,6 +316,17 @@ pub fn body_extent(status: u16, range: Option<ByteRange>, content_range: Option<
     (offset, complete)
 }
 
+/// Size of the whole resource a successful answer states: the total of a
+/// 206's `Content-Range`, the `Content-Length` of a 200 that came whole. A
+/// 200 without one may have been cut where its connection closed.
+fn stated_size(status: u16, content_range: Option<ContentRange>, content_length: Option<u64>, body_len: u64) -> Option<u64> {
+    if status == 206 {
+        content_range.and_then(|c| c.total)
+    } else {
+        content_length.filter(|&len| len == body_len)
+    }
+}
+
 /// Replace every `scheme://host/path?query` in `text` by `scheme://host`,
 /// so that error messages never carry a capability.
 pub fn redact_urls(text: &str) -> String {
@@ -375,6 +411,7 @@ enum Msg {
     Request(FetchRequest),
     Priority(u64, f32),
     Cancel(u64),
+    Connections(AssetConnections),
 }
 
 /// A place in the heap: stale once its request was cancelled, sent, or
@@ -420,6 +457,8 @@ struct FetchQueue {
     /// for each that is: a full host's requests never hold back another's.
     heaps: HashMap<Bounded, BinaryHeap<Node>>,
     hosts: HostLimits,
+    /// The mode last asked for, which `hosts` follows.
+    mode: AssetConnections,
     // JoinSet IDs distinguish concurrent attempts for the same key. Retain
     // only live owners, never a generation history of downloaded assets.
     // The rank can change in flight. Only a retry needs the new value.
@@ -476,6 +515,7 @@ impl FetchQueue {
             key,
             status: 0,
             complete: false,
+            total: None,
             offset: 0,
             data: Err("asset worker stopped unexpectedly".to_owned()),
             cancelled: false,
@@ -640,6 +680,10 @@ impl FetchQueue {
             Msg::Priority(k, p) => {
                 self.reprioritise(k, p);
             }
+            Msg::Connections(mode) => {
+                self.mode = mode;
+                self.hosts.set(mode);
+            }
             Msg::Cancel(k) => {
                 if self.cancel(k) {
                     return Some(FetchResult::cancelled(k));
@@ -672,16 +716,21 @@ impl Fetcher {
         Self::with_policy(rt, http, Some(max_concurrent), stats, RetryPolicy::FIRESTORM)
     }
 
-    /// Requests under way at once follow the link (`fetch_pace.rs`), or
-    /// stay at `fixed` when given; `hosts` bounds those of the other grids.
+    /// The requests under way at once follow `mode`, until
+    /// [`Fetcher::set_connections`] gives another.
     pub(crate) fn paced(
         rt: &tokio::runtime::Handle,
-        http: reqwest::Client,
-        fixed: Option<usize>,
-        hosts: HostLimits,
+        clients: AssetClients,
+        mode: AssetConnections,
         stats: Arc<NetStats>,
     ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
-        Self::start(rt, http, fixed, hosts, stats, RetryPolicy::FIRESTORM)
+        Self::start(rt, clients, mode, stats, RetryPolicy::FIRESTORM)
+    }
+
+    /// Another mode, from now on. The requests under way finish: when they
+    /// are more than it allows, no new one starts until there is room.
+    pub(crate) fn set_connections(&self, mode: AssetConnections) {
+        let _ = self.tx.send(Msg::Connections(mode));
     }
 
     pub fn with_policy(
@@ -691,20 +740,20 @@ impl Fetcher {
         stats: Arc<NetStats>,
         policy: RetryPolicy,
     ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
-        Self::start(rt, http, fixed, HostLimits::default(), stats, policy)
+        let mode = fixed.map_or(AssetConnections::Adaptive, AssetConnections::Custom);
+        Self::start(rt, AssetClients::one(http), mode, stats, policy)
     }
 
     fn start(
         rt: &tokio::runtime::Handle,
-        http: reqwest::Client,
-        fixed: Option<usize>,
-        hosts: HostLimits,
+        clients: AssetClients,
+        mode: AssetConnections,
         stats: Arc<NetStats>,
         policy: RetryPolicy,
     ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (res_tx, res_rx) = crossbeam_channel::unbounded();
-        rt.spawn(dispatcher(rx, res_tx, http, fixed, hosts, stats, policy));
+        rt.spawn(dispatcher(rx, res_tx, clients, mode, stats, policy));
         (Fetcher { tx }, res_rx)
     }
 
@@ -731,21 +780,19 @@ impl Fetcher {
 async fn dispatcher(
     mut rx: mpsc::UnboundedReceiver<Msg>,
     res_tx: crossbeam_channel::Sender<FetchResult>,
-    http: reqwest::Client,
-    fixed: Option<usize>,
-    hosts: HostLimits,
+    clients: AssetClients,
+    mut mode: AssetConnections,
     stats: Arc<NetStats>,
     policy: RetryPolicy,
 ) {
     let bakes = Arc::new(Semaphore::new(BAKE_SLOTS));
-    let paced = Arc::new(Paced {
-        pace: parking_lot::Mutex::new(Pace::new(fixed, Instant::now())),
-        logged: parking_lot::Mutex::new((Instant::now(), fixed.unwrap_or(fetch_pace::MIN))),
-    });
+    let paced = Arc::new(Paced::new(mode));
+    let mut log_mode_at = None;
     let mut link = stats.connectivity.subscribe();
     let mut jobs = tokio::task::JoinSet::new();
     let mut queue = FetchQueue {
-        hosts,
+        mode,
+        hosts: HostLimits::new(mode),
         ..FetchQueue::default()
     };
     let mut recovery = None;
@@ -764,7 +811,19 @@ async fn dispatcher(
             }
         }
         let now = Deadline::now();
+        if queue.mode != mode {
+            mode = queue.mode;
+            paced.restart(mode);
+            log_mode_at = Some(now + MODE_LOG_DELAY);
+        }
+        if log_mode_at.is_some_and(|at| at <= now) {
+            log_mode_at = None;
+            log::info!("asset fetch: {}", mode.describe());
+        }
         let mut wake = queue.due(now);
+        if let Some(at) = log_mode_at {
+            wake = Some(wake.map_or(at, |due| due.min(at)));
+        }
         stats.http_queued.store(queue.len() as u32, Ordering::Relaxed);
         probe::http_queue(queue.len());
         let interrupted = *link.borrow();
@@ -819,8 +878,7 @@ async fn dispatcher(
         } else {
             None
         };
-        let own_client = queue.hosts.http.as_ref().filter(|_| host.is_some());
-        let http = own_client.unwrap_or(&http).clone();
+        let http = clients.pick(mode, &host).clone();
         let place = queue.hosts.take(host);
         if recovery.is_some_and(|until| now < until) {
             next = now + Duration::from_millis(20);
@@ -847,6 +905,7 @@ async fn dispatcher(
                     key: req.key,
                     status,
                     complete: true,
+                    total: None,
                     offset: 0,
                     data: Err(format!("{why}, {} attempt(s)", retry + 1)),
                     cancelled: false,
@@ -964,6 +1023,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
         key: req.key,
         status,
         complete: true,
+        total: None,
         offset: 0,
         data: Err(why),
         cancelled: false,
@@ -1015,6 +1075,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
                     key: req.key,
                     status,
                     complete: true,
+                    total: None,
                     offset: req.range.map_or(0, |r| r.start),
                     data: Ok(Vec::new()),
                     cancelled: false,
@@ -1060,6 +1121,11 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
         .and_then(parse_content_range);
+    let content_length = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     // Keep the bounded reader out of ordinary streaming, including the
     // space for its future. Only direct exports can retain a set of whole
     // downloads through verification. A size refusal is final, a broken
@@ -1085,6 +1151,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
                 key: req.key,
                 status,
                 complete,
+                total: stated_size(status, content_range, content_length, body.len() as u64),
                 offset,
                 data: Ok(body),
                 cancelled: false,
@@ -1306,6 +1373,7 @@ mod tests {
             key,
             status: 200,
             complete: true,
+            total: None,
             offset: 0,
             data: Ok(vec![15]),
             cancelled: false,
@@ -1450,11 +1518,33 @@ mod tests {
         assert_eq!(drain(&mut q), [4, 1]);
     }
 
-    /// A fetcher with 64 requests allowed at once, given 200 to `host`
-    /// (this machine under that name), answered after `hold`; the
-    /// connections its server counts.
+    /// A fetcher in `mode`, given 200 requests to `hosts` in turn: names of
+    /// the server at `addr`.
+    fn ask_at(addr: std::net::SocketAddr, hosts: &[&str], mode: AssetConnections) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
+        let clients = AssetClients::build(192, |pool| {
+            let builder = reqwest::Client::builder().no_proxy();
+            pool(hosts.iter().fold(builder, |b, host| b.resolve(host, addr))).build()
+        });
+        let (fetcher, rx) = Fetcher::paced(
+            &tokio::runtime::Handle::current(),
+            clients.expect("HTTP clients"),
+            mode,
+            Arc::default(),
+        );
+        for (key, host) in (0..200).zip(hosts.iter().cycle()) {
+            fetcher.request(FetchRequest {
+                url: format!("http://{host}:{}/?texture_id={key}", addr.port()),
+                ..request(key, 1.0, Lane::Bulk)
+            });
+        }
+        (fetcher, rx)
+    }
+
+    /// [`ask_at`] for one host, answered after `hold`; the connections its
+    /// server counts.
     async fn ask(
         host: &str,
+        mode: AssetConnections,
         hold: Duration,
     ) -> (
         Fetcher,
@@ -1462,27 +1552,34 @@ mod tests {
         Arc<crate::test_http::ConnectionCounts>,
     ) {
         let (addr, counts) = crate::test_http::keep_alive_server(hold).await;
-        let builder = || reqwest::Client::builder().no_proxy().resolve(host, addr);
-        let (fetcher, rx) = Fetcher::paced(
-            &tokio::runtime::Handle::current(),
-            builder().build().expect("HTTP client"),
-            Some(64),
-            HostLimits::with_client(crate::fetch_hosts::pool(builder()).build().expect("HTTP client")),
-            Arc::default(),
-        );
-        for key in 0..200 {
-            fetcher.request(FetchRequest {
-                url: format!("http://{host}:{}/?texture_id={key}", addr.port()),
-                ..request(key, 1.0, Lane::Bulk)
-            });
-        }
+        let (fetcher, rx) = ask_at(addr, &[host], mode);
         (fetcher, rx, counts)
+    }
+
+    /// How many of the 200 requests came back with their file.
+    async fn arrived(rx: crossbeam_channel::Receiver<FetchResult>) -> usize {
+        let answers = tokio::task::spawn_blocking(move || {
+            (0..200)
+                .map(|_| rx.recv_timeout(Duration::from_secs(20)).expect("an answer"))
+                .filter(|r| r.data.as_deref() == Ok(&b"ok"[..]))
+                .count()
+        });
+        answers.await.expect("answers")
+    }
+
+    /// The server comes to have `n` requests under way, and no more.
+    async fn settles_at(counts: &crate::test_http::ConnectionCounts, n: usize) -> bool {
+        let busy = || counts.busy.load(Ordering::SeqCst);
+        let reached = crate::test_http::eventually(Duration::from_secs(20), || busy() == n).await;
+        // (time for one too many)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        reached && busy() == n
     }
 
     /// The connections open once `host`, which never answers, has as many
     /// requests as the fetcher sends it.
-    async fn connections_to(host: &str, expected: usize) -> usize {
-        let (_fetcher, _rx, counts) = ask(host, Duration::from_secs(600)).await;
+    async fn connections_to(host: &str, mode: AssetConnections, expected: usize) -> usize {
+        let (_fetcher, _rx, counts) = ask(host, mode, Duration::from_secs(600)).await;
         let busy = || counts.busy.load(Ordering::SeqCst);
         crate::test_http::eventually(Duration::from_secs(20), || busy() >= expected).await;
         // (time for one too many)
@@ -1494,28 +1591,73 @@ mod tests {
     /// #4975: the connections really opened to a simulator of another grid.
     #[tokio::test]
     async fn another_grids_host_gets_the_second_life_viewers_connections() {
-        assert_eq!(connections_to("sim.example.org", 18).await, 18);
+        assert_eq!(connections_to("sim.example.org", AssetConnections::Limited, 18).await, 18);
     }
 
     /// The same downloads from Second Life's CDN, in HTTP/1.1 like the
     /// others, are not bounded by the host.
     #[tokio::test]
     async fn second_lifes_hosts_keep_every_request_of_the_pace() {
-        assert_eq!(connections_to("asset-cdn.glb.agni.lindenlab.com", 64).await, 64);
+        assert_eq!(connections_to(CDN, AssetConnections::Limited, 24).await, 24);
+    }
+
+    const CDN: &str = "asset-cdn.glb.agni.lindenlab.com";
+
+    /// The user's number is the limit on every grid, below and above the
+    /// limits it replaces.
+    #[tokio::test]
+    async fn a_custom_number_holds_on_every_grid() {
+        for n in [5, 64] {
+            for host in ["sim.example.org", CDN] {
+                assert_eq!(connections_to(host, AssetConnections::Custom(n), n).await, n, "{host}");
+            }
+        }
+    }
+
+    /// One number for all the hosts together, those of Second Life and the
+    /// others: neither kind adds its own on top, and none is left waiting.
+    #[tokio::test]
+    async fn a_custom_number_is_shared_by_every_host() {
+        let gate = Arc::new(Semaphore::new(0));
+        let (addr, counts) = crate::test_http::gated_server(gate.clone()).await;
+        let hosts = ["sim.example.org", CDN, "other.example.org"];
+        let (_fetcher, rx) = ask_at(addr, &hosts, AssetConnections::Custom(6));
+        assert!(settles_at(&counts, 6).await);
+        gate.add_permits(1000);
+        assert_eq!(arrived(rx).await, 200);
+        assert_eq!(counts.busy_peak.load(Ordering::SeqCst), 6);
+    }
+
+    /// Raised, new requests start at once; lowered, those under way finish
+    /// and none starts before there is room; all without a new fetcher.
+    #[tokio::test]
+    async fn a_custom_number_changes_while_downloads_run() {
+        for host in ["sim.example.org", CDN] {
+            let gate = Arc::new(Semaphore::new(0));
+            let (addr, counts) = crate::test_http::gated_server(gate.clone()).await;
+            let (fetcher, rx) = ask_at(addr, &[host], AssetConnections::Custom(4));
+            assert!(settles_at(&counts, 4).await, "{host}");
+            fetcher.set_connections(AssetConnections::Custom(40));
+            assert!(settles_at(&counts, 40).await, "{host}: raised");
+
+            fetcher.set_connections(AssetConnections::Custom(3));
+            assert!(settles_at(&counts, 40).await, "{host}: those under way go on");
+            gate.add_permits(38);
+            assert!(settles_at(&counts, 3).await, "{host}: 2 left, then room for 1");
+
+            // the rest, in the mode the viewer starts with
+            fetcher.set_connections(AssetConnections::Adaptive);
+            gate.add_permits(1000);
+            assert_eq!(arrived(rx).await, 200, "{host}: none lost");
+        }
     }
 
     /// Every download arrives, and the connections do not outlive them long:
     /// the next region's come on top of what is left of these.
     #[tokio::test]
     async fn another_grids_connections_close_soon_after_the_downloads() {
-        let (_fetcher, rx, counts) = ask("sim.example.org", Duration::from_millis(5)).await;
-        let answers = tokio::task::spawn_blocking(move || {
-            (0..200)
-                .map(|_| rx.recv_timeout(Duration::from_secs(20)).expect("an answer"))
-                .filter(|r| r.data.as_deref() == Ok(&b"ok"[..]))
-                .count()
-        });
-        assert_eq!(answers.await.expect("answers"), 200);
+        let (_fetcher, rx, counts) = ask("sim.example.org", AssetConnections::Adaptive, Duration::from_millis(5)).await;
+        assert_eq!(arrived(rx).await, 200);
         assert!(counts.busy_peak.load(Ordering::SeqCst) <= 18);
         let open = || counts.open.load(Ordering::SeqCst);
         assert!(
@@ -1610,6 +1752,18 @@ mod tests {
         assert_eq!(body_extent(206, open, None, 10), (99, true));
         let cr = parse_content_range("bytes 99-199/500");
         assert_eq!(body_extent(206, open, cr, 101), (99, false));
+    }
+
+    #[test]
+    fn the_size_of_a_resource_is_the_one_stated() {
+        assert_eq!(stated_size(200, None, Some(3000), 3000), Some(3000));
+        // (cut, or of a length nobody told)
+        assert_eq!(stated_size(200, None, Some(3000), 2000), None);
+        assert_eq!(stated_size(200, None, None, 3000), None);
+        assert_eq!(stated_size(206, parse_content_range("bytes 0-99/500"), Some(100), 100), Some(500));
+        for unknown in [None, parse_content_range("bytes 0-99/*")] {
+            assert_eq!(stated_size(206, unknown, Some(100), 100), None);
+        }
     }
 
     #[test]

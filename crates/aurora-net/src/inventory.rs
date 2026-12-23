@@ -64,6 +64,9 @@ pub struct InvItem {
     /// UDP and older fetch responses may omit this metadata entirely.
     pub favorite_known: bool,
     pub thumbnail: Uuid,
+    /// A complete AIS record, or explicit metadata, can clear the thumbnail.
+    /// A UDP update (BulkUpdateInventory after a move) says nothing of it.
+    pub thumbnail_known: bool,
     pub base_mask: u32,
     pub owner_mask: u32,
     pub last_owner: Uuid,
@@ -174,8 +177,13 @@ pub fn folder_from_llsd(v: &Llsd) -> Option<InvFolder> {
     if id.is_nil() {
         return None;
     }
+    // LLInventoryCategory::fromLLSD (llinventory.cpp): `type_default`, else a
+    // numeric `type`. Older OpenSim (FetchInvDescHandler.cs) lists a folder
+    // with its type in `type` and a `preferred_type` of -1.
     let type_default = if v.has("type_default") {
         v["type_default"].as_i32()
+    } else if let Llsd::Integer(kind) = &v["type"] {
+        *kind
     } else if v.has("preferred_type") {
         int_or_name(&v["preferred_type"], asset_type_from_name)
     } else {
@@ -227,15 +235,11 @@ pub fn item_from_llsd(v: &Llsd) -> Option<InvItem> {
         default_inventory_type(asset_type)
     };
     // LLInventoryItem::fromLLSD: a server record outside AIS can wrap the
-    // thumbnail and the favorite in "metadata".
+    // thumbnail and the favorite in "metadata". A wrapped thumbnail without
+    // an asset id leaves the item's nil there, as at the top level: it
+    // states the picture, and clears it.
     let metadata = &v["metadata"];
-    let thumbnail = thumbnail_of(v)
-        .or_else(|| {
-            metadata["thumbnail"]
-                .has("asset_id")
-                .then(|| metadata["thumbnail"]["asset_id"].as_uuid())
-        })
-        .unwrap_or_default();
+    let thumbnail = thumbnail_of(v).or_else(|| metadata.has("thumbnail").then(|| metadata["thumbnail"]["asset_id"].as_uuid()));
     let favorite = if v.has("favorite") { &v["favorite"] } else { &metadata["favorite"] };
     Some(InvItem {
         id,
@@ -248,7 +252,8 @@ pub fn item_from_llsd(v: &Llsd) -> Option<InvItem> {
         flags: v["flags"].as_u32(),
         favorite: favorite["toggled"].as_bool(),
         favorite_known: v.has("favorite") || metadata.has("favorite"),
-        thumbnail,
+        thumbnail: thumbnail.unwrap_or_default(),
+        thumbnail_known: thumbnail.is_some(),
         base_mask: v["permissions"]["base_mask"].as_u32(),
         owner_mask: v["permissions"]["owner_mask"].as_u32(),
         last_owner: v["permissions"]["last_owner_id"].as_uuid(),
@@ -393,6 +398,26 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_type_is_read_from_every_form_a_grid_lists_it_in() {
+        let id = Uuid::from_u128(1);
+        let kind = |doc: Llsd| folder_from_llsd(&doc).expect("folder").type_default;
+        // Second Life and current OpenSim
+        assert_eq!(kind(llsd_map! { "category_id" => id, "type_default" => 46 }), 46);
+        assert_eq!(kind(llsd_map! { "category_id" => id, "type_default" => -1, "type" => 14 }), -1);
+        // older OpenSim
+        assert_eq!(kind(llsd_map! { "folder_id" => id, "type" => 46, "preferred_type" => -1 }), 46);
+        assert_eq!(kind(llsd_map! { "folder_id" => id, "type" => -1, "preferred_type" => -1 }), -1);
+        // a numeric `type` goes before `preferred_type`, as in Firestorm
+        assert_eq!(kind(llsd_map! { "folder_id" => id, "type" => 14, "preferred_type" => 46 }), 14);
+        // a `type` by name is the asset type every folder has
+        assert_eq!(
+            kind(llsd_map! { "folder_id" => id, "type" => "category", "preferred_type" => 14 }),
+            14
+        );
+        assert_eq!(kind(llsd_map! { "folder_id" => id }), -1);
+    }
+
+    #[test]
     fn a_folder_thumbnail_reads_as_a_map_or_a_flat_id() {
         let picture = Uuid::from_u128(77);
         let id = Uuid::from_u128(1);
@@ -425,6 +450,16 @@ mod tests {
         assert!(item.favorite && item.favorite_known);
         let bare = item_from_llsd(&llsd_map! { "item_id" => id }).expect("item");
         assert!(bare.thumbnail.is_nil() && !bare.favorite && !bare.favorite_known);
+        assert!(!bare.thumbnail_known, "a record without a thumbnail says nothing of it");
+        // a wrapped thumbnail without an asset id clears the picture, like
+        // a top-level one
+        for doc in [
+            llsd_map! { "item_id" => id, "thumbnail" => llsd_map! {} },
+            llsd_map! { "item_id" => id, "metadata" => llsd_map! { "thumbnail" => llsd_map! {} } },
+        ] {
+            let cleared = item_from_llsd(&doc).expect("item");
+            assert!(cleared.thumbnail.is_nil() && cleared.thumbnail_known);
+        }
     }
 
     #[test]
