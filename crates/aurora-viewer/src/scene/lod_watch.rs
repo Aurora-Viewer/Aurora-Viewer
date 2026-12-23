@@ -176,15 +176,17 @@ impl LodWatch {
     }
 
     /// The level of object `idx` was just chosen: `outside`, the sphere it
-    /// was looked for with when the second camera did not see it.
-    pub fn note_outside(&mut self, idx: usize, outside: Option<(Vec3, f32)>) {
+    /// was looked for with when the second camera did not see it. Tells
+    /// whether that changed since its level was chosen last.
+    pub fn note_outside(&mut self, idx: usize, outside: Option<(Vec3, f32)>) -> bool {
         if self.outside.len() <= idx {
             if outside.is_none() {
-                return;
+                return false;
             }
             self.outside.resize(idx + 1, SEEN);
         }
-        self.outside[idx] = outside.map_or(SEEN, |(c, r)| c.extend(r.max(0.0)));
+        let last = std::mem::replace(&mut self.outside[idx], outside.map_or(SEEN, |(c, r)| c.extend(r.max(0.0))));
+        (last.w >= 0.0) != outside.is_some()
     }
 
     /// Makes due the watched objects that came into the second camera's
@@ -492,10 +494,12 @@ mod tests {
         for idx in 0..100 {
             w.watch(idx, 50.0);
         }
-        w.note_outside(70, Some(ahead));
+        assert!(w.note_outside(70, Some(ahead)));
+        assert!(!w.note_outside(70, Some(ahead)), "still outside: its wait holds");
         // seen when its level was chosen, and one that is not watched
-        w.note_outside(71, Some(ahead));
-        w.note_outside(71, None);
+        assert!(w.note_outside(71, Some(ahead)));
+        assert!(w.note_outside(71, None), "came into view: its wait was for another distance");
+        assert!(!w.note_outside(71, None));
         w.note_outside(99, Some(ahead));
         w.forget(99);
         let round = |w: &mut LodWatch, forward| {

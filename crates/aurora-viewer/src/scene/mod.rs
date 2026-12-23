@@ -1672,6 +1672,11 @@ impl CullView {
         self.second.as_ref().filter(|s| sphere_inside(&s.planes, c, r))
     }
 
+    /// `pixel_size` in the main camera's view alone; None out of it.
+    pub fn main_pixel_size(&self, c: Vec3, r: f32) -> Option<f32> {
+        sphere_inside(&self.planes, c, r).then(|| projected_size(c.distance(self.eye), r, self.tan_half_fov, self.screen_height))
+    }
+
     /// Approximate projected diameter in pixels: the larger of the two
     /// views when the second camera sees the sphere (in its picture's
     /// pixels).
@@ -5000,14 +5005,15 @@ impl Scene {
     /// is checked at each frame, what the GPU places from an avatar in
     /// turn (sync_sets.rs); the others when the camera has travelled far
     /// enough to change their level (lod_watch.rs). An object whose turn
-    /// came before that keeps the wait it has.
+    /// came before that keeps the wait it has, unless it came into the second
+    /// camera's view or left it: that wait was for another distance.
     fn watch_lod(&mut self, world: &World, idx: usize, anchored: bool, metrics: sync_plan::LodFrame) {
         let (radius, distance) = (metrics.radius, metrics.level_distance);
         // (also for one that keeps its wait: its level was chosen again)
-        self.sets.lod.note_outside(idx, metrics.outside);
+        let crossed = self.sets.lod.note_outside(idx, metrics.outside);
         if anchored || self.sets.follows_motion(idx) {
             self.sets.lod.forget(idx);
-        } else if !(self.sets.only_checked(idx) && self.sets.lod.is_watched(idx)) {
+        } else if crossed || !(self.sets.only_checked(idx) && self.sets.lod.is_watched(idx)) {
             let plant = world
                 .objects
                 .get(idx)
