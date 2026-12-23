@@ -310,6 +310,13 @@ pub struct Draft {
     pub preview_bend: f32,
     pub show_joints: bool,
     pub show_overrides: bool,
+    /// The body the Weights view draws the mesh on: the preferences' choice
+    /// as it can be shown (`MeshBody::Own` while our own avatar's stage
+    /// shows it; the model then has no body of its own).
+    pub preview_body: super::MeshBody,
+    /// The animations the Weights view's body plays (`MeshPose::animations`,
+    /// set by the preview each frame).
+    pub preview_motion: Vec<uuid::Uuid>,
 }
 #[derive(Clone)]
 pub struct Prepared {
@@ -432,8 +439,11 @@ impl Draft {
             show_textures: true,
             explode: 0.0,
             preview_weights: skin,
-            show_joints: false,
+            // Rig preview: on until the creator turns it off
+            show_joints: true,
             show_overrides: false,
+            preview_body: super::MeshBody::Own,
+            preview_motion: vec![crate::own_motion::ANIM_STAND],
         };
         draft.clamp_scale();
         draft
@@ -958,7 +968,10 @@ pub fn request(
                 && let Some(image) = draft.images.get(&index)
                 && !texture_index.contains_key(&image.key)
             {
-                let pixels = import_texture::prepare(&image.pixels, texture_options)?;
+                let pixels = import_texture::prepare(
+                    &*image.loaded().map_err(|error| AssetError::invalid(error.to_string()))?,
+                    texture_options,
+                )?;
                 texture_index.insert(image.key, texture_list.len() as i32);
                 texture_info.push(llsd_map! { "width" => pixels.width as i32, "height" => pixels.height as i32 });
                 texture_list.push(Llsd::Binary(import_texture::encode(&pixels, texture_options)?));

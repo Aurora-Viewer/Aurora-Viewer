@@ -21,7 +21,7 @@
 //! so every block goes back to the allocator that gave it.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 
 use mimalloc::MiMalloc;
 
@@ -60,6 +60,83 @@ pub fn collect() {
     // and never changes); mi_collect takes no pointer and may be called
     // from any thread at any time.
     unsafe { mi_collect(true) }
+}
+
+/// What mimalloc has committed, in bytes, for the crash report: the viewer's
+/// own part of the memory the process has committed, whether it is in use or
+/// kept free for the next allocation. The rest comes from outside this
+/// allocator: the graphics driver, the libraries, the threads' stacks,
+/// mapped files; how much each has is not measured. How much of the
+/// allocator's part is in use is not known: mimalloc counts that only in a
+/// build that slows every allocation down.
+///
+/// Windows only, and None with the system's allocator. On Linux and macOS
+/// mimalloc gives memory back without having to commit it again: it takes
+/// off what it gives back and never adds what it takes again, so its count
+/// falls to nothing while the viewer holds gigabytes.
+pub fn committed() -> Option<u64> {
+    if !cfg!(windows) || use_system() {
+        return None;
+    }
+    u64::try_from(stats().1.current).ok().filter(|bytes| *bytes > 0)
+}
+
+/// A number that mimalloc follows (`mi_stat_count_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct Count {
+    total: i64,
+    peak: i64,
+    current: i64,
+}
+
+impl Count {
+    /// # Safety
+    /// `at` is an aligned count that lives as long as the process and only
+    /// changes with atomic operations.
+    unsafe fn read(at: *const Count) -> Count {
+        // SAFETY: as above; nothing is written through these pointers.
+        let load = |n: *const i64| unsafe { AtomicI64::from_ptr(n.cast_mut()) }.load(Ordering::Relaxed);
+        // SAFETY: the fields of a valid count.
+        unsafe {
+            Count {
+                total: load(&raw const (*at).total),
+                peak: load(&raw const (*at).peak),
+                current: load(&raw const (*at).current),
+            }
+        }
+    }
+}
+
+/// `mi_stats_t`, version 4 (mimalloc-stats.h): only its start is read.
+#[allow(dead_code)]
+#[repr(C)]
+struct Stats {
+    size: usize,
+    version: usize,
+    pages: Count,
+    reserved: Count,
+    committed: Count,
+    rest: [i64; 510],
+}
+
+/// mimalloc's counts of the memory it reserved and committed, for the whole
+/// process. Read where mimalloc keeps them, as its own `mi_process_info`
+/// does: `mi_stats_get` copies them all while other threads change them.
+/// Its layout is that of the library compiled in (`Cargo.lock`), checked by
+/// `mimalloc_gives_its_counts`: mimalloc zeroes the whole block when it
+/// starts, its size and version too, so they can't be checked here.
+fn stats() -> (Count, Count) {
+    // as `collect`: compiled in, not exposed by the crate
+    // (`mut`: mimalloc changes it all the time)
+    unsafe extern "C" {
+        static mut _mi_stats_main: Stats;
+    }
+    let main = &raw const _mi_stats_main;
+    // SAFETY: two aligned counts inside a static of the library, which only
+    // ever changes them with atomic operations, as `Count::read` reads them;
+    // no reference to it is made.
+    unsafe { (Count::read(&raw const (*main).reserved), Count::read(&raw const (*main).committed)) }
 }
 
 #[inline]
@@ -195,5 +272,51 @@ mod tests {
         assert_eq!(v.iter().sum::<u64>(), 49_995_000);
         assert_eq!(name(), first);
         assert_ne!(CHOICE.load(Ordering::Relaxed), UNSET);
+    }
+
+    /// The counts read are those of the library compiled in, on every
+    /// system: another layout would read other numbers.
+    #[test]
+    fn mimalloc_gives_its_counts() {
+        const BLOCK: usize = 200 << 20;
+        let layout = Layout::from_size_align(BLOCK, 16).unwrap();
+        // SAFETY: freed below with the same layout.
+        let block = unsafe { MiMalloc.alloc_zeroed(layout) };
+        assert!(!block.is_null());
+        let (reserved, before) = stats();
+        // (each count on its own: the other tests' threads change them
+        // meanwhile, one after the other)
+        assert!(reserved.current >= BLOCK as i64 && reserved.current < 1 << 40, "{reserved:?}");
+        assert!(reserved.peak >= BLOCK as i64 && reserved.total >= BLOCK as i64, "{reserved:?}");
+        assert!(before.peak >= BLOCK as i64 && before.peak < 1 << 40, "{before:?}");
+        if cfg!(windows) && !use_system() {
+            assert!(committed().is_some_and(|bytes| bytes >= BLOCK as u64));
+        } else {
+            assert_eq!(committed(), None);
+        }
+        // the same number as mimalloc's own reading (on Windows that one
+        // gives the system's count instead), which only grows meanwhile
+        if !cfg!(windows) {
+            unsafe extern "C" {
+                fn mi_process_info(
+                    elapsed: *mut usize,
+                    user: *mut usize,
+                    system: *mut usize,
+                    rss: *mut usize,
+                    peak_rss: *mut usize,
+                    commit: *mut usize,
+                    peak_commit: *mut usize,
+                    faults: *mut usize,
+                );
+            }
+            let mut peak = 0;
+            let none = std::ptr::null_mut();
+            // SAFETY: every pointer is null, which it skips, or writable.
+            unsafe { mi_process_info(none, none, none, none, none, none, &mut peak, none) };
+            let after = stats().1;
+            assert!((before.peak..=after.peak).contains(&(peak as i64)), "{before:?} {peak} {after:?}");
+        }
+        // SAFETY: allocated above, with this layout.
+        unsafe { MiMalloc.dealloc(block, layout) };
     }
 }

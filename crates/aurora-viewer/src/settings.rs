@@ -509,6 +509,8 @@ pub enum DownloadConnections {
     Adaptive,
     /// Always the Legacy Viewer's bounded connections.
     Limited,
+    /// The user's own number, `Settings::downloads_at_once`, on every grid.
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1038,6 +1040,16 @@ pub struct Settings {
     /// (the Legacy Viewer's RenderMaxTextureResolution: 512, 1024 or 2048,
     /// 2048 by default): `TextureStreamer::max_resolution`.
     pub max_texture_resolution: u32,
+    /// Start new world textures at lower detail during busy arrivals or
+    /// fast movement. Aurora's own, independent of the graphics level:
+    /// 0 automatic, 1 always, 2 off.
+    pub adaptive_texture_loading: u8,
+    /// Give scenery textures priority over other avatars and their outfits.
+    /// Independent of adaptive texture loading, off by default.
+    pub prioritize_world_textures: bool,
+    /// Full PBR materials on objects and terrain. Potato keeps base color and alpha
+    /// and skips the secondary texture maps to save video memory.
+    pub pbr_enabled: bool,
     /// The windows' scale (Preferences › Interface › Windows): egui's zoom,
     /// so everything that is not a bar follows it (windows, dialogs,
     /// notifications, the overlays over the world). Firestorm has a single
@@ -1828,6 +1840,12 @@ pub struct Settings {
     /// a hovered name plate), and egui's transitions end at once
     /// (`theme::apply_motion`).
     pub reduce_motion: bool,
+    /// Preferences › Accessibility › Previews: the camera's buttons (turn,
+    /// higher, lower, nearer, further) under the 3D previews (Inspect,
+    /// Area Search, the AO window, the import window), for those who cannot
+    /// drag; off, the pointer and the keys turn them (human request,
+    /// 2026-12-21). `ui::object_stage::set_camera_buttons`.
+    pub preview_camera_buttons: bool,
     /// Preferences › Accessibility › Colour blindness: the interface's
     /// colours adapted to a colour vision deficiency (`crate::colorblind`),
     /// off by default.
@@ -2277,6 +2295,9 @@ pub struct Settings {
     /// Avatars still loading: 0 particle cloud + progress bar under the name
     /// (Firestorm), 1 progress bar only (drawn as they load), 2 nothing.
     pub loading_avatars: u8,
+    /// How other avatars appear while loading: 0 usual progressive display
+    /// with `loading_avatars`, 1 camera-facing Aurora logo, 2 hidden until ready.
+    pub avatar_loading_mode: u8,
     /// Aurora's own: while an avatar's worn objects are on their way, draw
     /// copies of the ones kept from the last time (world/avatar_cache), then
     /// the region's own.
@@ -2380,8 +2401,12 @@ pub struct Settings {
     /// How many asset downloads may be under way at once (Preferences ›
     /// Network and cache): automatic follows the link, or stays limited
     /// when a network adapter known to drop under it is present
-    /// (`net_adapters.rs`). Read when the network starts.
+    /// (`net_adapters.rs`). A change applies at once.
     pub download_connections: DownloadConnections,
+    /// The number of `DownloadConnections::Custom`
+    /// (`aurora_net::CUSTOM_FETCH_SLOTS`). Kept as chosen with an adapter
+    /// that allows fewer: `net_adapters::resolve` applies its ceiling.
+    pub downloads_at_once: u32,
     /// Connect only to the region we are in (the Legacy Viewer's
     /// FSDisableNeighbourRegionConnections, off): the neighbours are not
     /// shown nor their nearby voice heard (`voice.rs`), and crossings on
@@ -2562,7 +2587,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 55;
+const SETTINGS_VERSION: u32 = 56;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3056,6 +3081,9 @@ impl Default for Settings {
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
+            adaptive_texture_loading: 0,
+            prioritize_world_textures: false,
+            pbr_enabled: true,
             ui_scale: 1.0,
             bar_scale: 1.0,
             use_pie_menu: false,
@@ -3327,6 +3355,7 @@ impl Default for Settings {
             region_restart: Default::default(),
             collisions: Default::default(),
             reduce_motion: false,
+            preview_camera_buttons: false,
             color_blindness: crate::colorblind::Deficiency::Off,
             color_blindness_strength: 1.0,
             high_contrast: false,
@@ -3467,6 +3496,7 @@ impl Default for Settings {
             max_attachment_area: 1000.0,
             complexity_notice_seconds: 0,
             loading_avatars: 0,
+            avatar_loading_mode: 0,
             avatar_cache: true,
             complexity_mode: 0,
             avatar_physics: true,
@@ -3505,6 +3535,7 @@ impl Default for Settings {
             chat_log_account: None,
             bandwidth_kbps: aurora_net::throttle::DEFAULT_KBPS as u32,
             download_connections: DownloadConnections::Automatic,
+            downloads_at_once: aurora_net::LIMITED_FETCH_SLOTS as u32,
             no_neighbour_regions: false,
             proxy: Default::default(),
             parcel_visibility: Default::default(),
@@ -4408,6 +4439,9 @@ impl Settings {
             // and turning it off since stays
             self.maps.world_globe = true;
         }
+        if self.settings_version < 56 {
+            crate::graphics_presets::upgrade_pbr(&mut self);
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4435,6 +4469,9 @@ impl Settings {
             1.0
         };
         self.loading_avatars = self.loading_avatars.min(2);
+        if self.avatar_loading_mode > 2 {
+            self.avatar_loading_mode = 0;
+        }
         self.complexity_notice_seconds = self.complexity_notice_seconds.min(60);
         self.max_attachment_area = if self.max_attachment_area.is_finite() {
             self.max_attachment_area.clamp(0.0, 100_000.0)
@@ -4459,8 +4496,13 @@ impl Settings {
             _ => 16,
         };
         self.max_texture_resolution = max_texture_resolution_choice(self.max_texture_resolution);
+        if self.adaptive_texture_loading > 2 {
+            self.adaptive_texture_loading = 0;
+        }
         self.cache_size_mb = self.cache_size_mb.clamp(512, 65536);
         self.bandwidth_kbps = self.bandwidth_kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as u32);
+        let at_once = aurora_net::CUSTOM_FETCH_SLOTS;
+        self.downloads_at_once = self.downloads_at_once.clamp(*at_once.start() as u32, *at_once.end() as u32);
         if !self.chat_bar_width.is_finite() || self.chat_bar_width < 0.0 {
             self.chat_bar_width = 0.0;
         }
@@ -5169,6 +5211,8 @@ impl Settings {
             occlusion: self.occlusion_culling,
             // the stochastic choice of the order of the blended faces
             oit: self.blend_order == crate::graphics_presets::BLEND_ORDER_STOCHASTIC,
+            // the photo window's (`snapshot::light::render_settings`)
+            photo_paths: false,
         }
     }
 
@@ -8095,6 +8139,7 @@ mod tests {
         };
         Preset::Potato.apply(&mut old);
         old.local_light_count = all;
+        old.pbr_enabled = true; // before version 56
         let read = old.sanitized();
         assert_eq!(read.local_light_count, 8);
         assert_eq!(Preset::matching(&read), Some(Preset::Potato));
@@ -8201,6 +8246,85 @@ mod tests {
     }
 
     #[test]
+    fn only_a_profile_still_on_potato_moves_to_simplified_pbr_once() {
+        use crate::graphics_presets::Preset;
+        let mut s = Settings::default();
+        assert!(s.pbr_enabled);
+        for level in Preset::ALL {
+            level.apply(&mut s);
+            assert_eq!(s.pbr_enabled, level != Preset::Potato, "{level:?}");
+            s.pbr_enabled = !s.pbr_enabled;
+            assert_eq!(Preset::matching(&s), None);
+        }
+        Preset::Potato.apply(&mut s);
+        let mut former = serde_json::to_value(&s).expect("settings");
+        former["settings_version"] = serde_json::json!(55);
+        former.as_object_mut().expect("settings fields").remove("pbr_enabled");
+        let read = |file| serde_json::from_value::<Settings>(file).expect("profile").sanitized();
+        for version in [53, 54, 55] {
+            let mut older = former.clone();
+            older["settings_version"] = serde_json::json!(version);
+            older["maps"]["world_globe"] = serde_json::json!(false);
+            let upgraded = read(older);
+            assert!(!upgraded.pbr_enabled);
+            assert_eq!(upgraded.maps.world_globe, version < 55);
+        }
+        let mut migrated = read(former.clone());
+        assert!(!migrated.pbr_enabled);
+        assert_eq!(Preset::matching(&migrated), Some(Preset::Potato));
+        former["draw_distance"] = serde_json::json!(96);
+        assert!(read(former).pbr_enabled, "a custom profile keeps full PBR");
+        migrated.pbr_enabled = true;
+        assert!(read(serde_json::to_value(migrated).expect("saved choice")).pbr_enabled);
+    }
+
+    #[test]
+    fn adaptive_texture_loading_defaults_to_automatic_and_keeps_explicit_choices() {
+        let mut value = serde_json::to_value(Settings::default()).expect("settings JSON");
+        value.as_object_mut().expect("object").remove("adaptive_texture_loading");
+        let old: Settings = serde_json::from_value(value).expect("settings JSON");
+        assert_eq!(old.sanitized().adaptive_texture_loading, 0);
+        for (choice, expected) in [(0, 0), (1, 1), (2, 2), (3, 0)] {
+            let settings = Settings {
+                adaptive_texture_loading: choice,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&settings).expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
+            assert_eq!(loaded.sanitized().adaptive_texture_loading, expected);
+        }
+    }
+
+    #[test]
+    fn scenery_priority_and_avatar_loading_keep_old_defaults_and_save_independently() {
+        let mut value = serde_json::to_value(Settings::default()).expect("settings JSON");
+        let fields = value.as_object_mut().expect("object");
+        fields.remove("prioritize_world_textures");
+        fields.remove("avatar_loading_mode");
+        let old: Settings = serde_json::from_value(value).expect("settings JSON");
+        let old = old.sanitized();
+        assert!(!old.prioritize_world_textures);
+        assert_eq!(old.avatar_loading_mode, 0);
+
+        for (mode, expected) in [(0, 0), (1, 1), (2, 2), (3, 0)] {
+            let settings = Settings {
+                prioritize_world_textures: true,
+                adaptive_texture_loading: 2,
+                avatar_loading_mode: mode,
+                loading_avatars: 1,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&settings).expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
+            let loaded = loaded.sanitized();
+            assert!(loaded.prioritize_world_textures);
+            assert_eq!(loaded.adaptive_texture_loading, 2);
+            assert_eq!(loaded.avatar_loading_mode, expected);
+            assert_eq!(loaded.loading_avatars, 1);
+        }
+    }
+
+    #[test]
     fn download_connections_stay_automatic_for_earlier_files() {
         assert_eq!(Settings::default().download_connections, DownloadConnections::Automatic);
         // a file written before the setting existed: automatic, the fast
@@ -8217,6 +8341,55 @@ mod tests {
         let saved = serde_json::to_string(&limited).expect("settings JSON");
         let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
         assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+    }
+
+    #[test]
+    fn a_custom_number_of_downloads_is_kept_within_its_range() {
+        // a file written before the choice existed
+        let mut value = serde_json::to_value(Settings {
+            download_connections: DownloadConnections::Limited,
+            ..Settings::default()
+        })
+        .expect("settings JSON");
+        value.as_object_mut().expect("object").remove("downloads_at_once");
+        let loaded: Settings = serde_json::from_value(value).expect("settings JSON");
+        let loaded = loaded.sanitized();
+        assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+        assert_eq!(loaded.downloads_at_once, 24);
+
+        for (saved, kept) in [(0, 2), (2, 2), (60, 60), (192, 192), (5000, 192)] {
+            let json = serde_json::to_string(&Settings {
+                download_connections: DownloadConnections::Custom,
+                downloads_at_once: saved,
+                ..Settings::default()
+            })
+            .expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&json).expect("settings JSON");
+            let loaded = loaded.sanitized();
+            assert_eq!(loaded.download_connections, DownloadConnections::Custom);
+            assert_eq!(loaded.downloads_at_once, kept, "{saved}");
+        }
+    }
+
+    /// What an Aurora without the Custom choice does with it: a choice this
+    /// build does not know stands for it. Only that choice is lost.
+    #[test]
+    fn an_unknown_download_choice_costs_only_itself() {
+        let path = scratch_settings_file();
+        let mut file = serde_json::to_value(Settings {
+            draw_distance: 180.0,
+            bandwidth_kbps: 1500,
+            ..Settings::default()
+        })
+        .expect("synthetic settings");
+        file["download_connections"] = serde_json::json!("SomethingLater");
+        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let s = s.finished(newer);
+        assert_eq!(s.download_connections, DownloadConnections::Automatic);
+        assert_eq!((s.draw_distance, s.bandwidth_kbps), (180.0, 1500));
+        assert!(crate::tolerant::backup_path(&path).exists(), "the file is kept aside");
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
     #[test]

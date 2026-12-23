@@ -62,9 +62,20 @@ struct StreamHealth {
     worst_mix_us: AtomicU32,
     /// Shortest callback buffer, the device period (µs).
     period_us: AtomicU32,
+    /// When the last callback finished. `record` runs after the mixer lock
+    /// is released, so this is the completion time, not the entry `start`:
+    /// a callback held up on that lock must not look dead. Set to the
+    /// stream's creation in `new`, so a fresh stream gets the full stale
+    /// window for its first callback.
+    last_callback: Mutex<Instant>,
 }
 
 impl StreamHealth {
+    /// No callback for this long means the device stopped calling without
+    /// reporting the stream lost (a Windows audio-service restart leaves
+    /// the stream looking alive); the output thread reopens it.
+    const STALE_AFTER: Duration = Duration::from_secs(2);
+
     fn new(queued: Duration) -> Self {
         Self {
             failed: AtomicBool::new(false),
@@ -73,7 +84,13 @@ impl StreamHealth {
             worst_gap_us: AtomicU32::new(0),
             worst_mix_us: AtomicU32::new(0),
             period_us: AtomicU32::new(u32::MAX),
+            last_callback: Mutex::new(Instant::now()),
         }
+    }
+
+    /// Whether no callback has finished since `STALE_AFTER` before `now`.
+    fn stale(&self, now: Instant) -> bool {
+        now.saturating_duration_since(*self.last_callback.lock()) >= Self::STALE_AFTER
     }
 
     /// Longest wait the device survives: the sound queued, and at least two
@@ -95,6 +112,10 @@ impl StreamHealth {
                 self.gaps.fetch_add(1, Ordering::Relaxed);
             }
         }
+        // Completion, not `start`: `start` predates the mixer lock, so a
+        // callback that only waited on that lock would otherwise look
+        // stale for as long as it waited.
+        *self.last_callback.lock() = Instant::now();
     }
 
     /// Logs and resets what happened since the last report.
@@ -322,7 +343,7 @@ fn output_main(
     let mut voice = VoiceRoute::new(voice_ring.clone(), voice_separate.clone());
     loop {
         let mut reopen_now = false;
-        voice.stop();
+        voice.main_reopening(|| main_targets(wanted.as_deref()), Instant::now());
         match open_stream(&mixer, wanted.as_deref(), &reference, &voice_ring, &voice_separate) {
             Ok((stream, new_info, health, device)) => {
                 log::info!(
@@ -368,7 +389,6 @@ fn output_main(
                         Ok(OutputCmd::SetDevice(name)) => {
                             if name != wanted {
                                 wanted = name;
-                                voice.stop();
                                 reopen_now = true;
                                 break;
                             }
@@ -383,6 +403,16 @@ fn output_main(
                         Err(RecvTimeoutError::Timeout) => {
                             if health.failed.load(Ordering::Relaxed) {
                                 log::warn!("audio output lost; reopening the device");
+                                break;
+                            }
+                            if health.stale(Instant::now()) {
+                                // The device stopped calling without
+                                // reporting the stream lost, as when the
+                                // Windows audio services restart.
+                                log::warn!("audio output: no callback for 2 s; reopening the device");
+                                // The voice stream is closed too: a stall of
+                                // the audio service stalls it as well,
+                                // without a failure to report.
                                 voice.stop();
                                 break;
                             }
@@ -390,8 +420,9 @@ fn output_main(
                         Err(RecvTimeoutError::Disconnected) => return,
                     }
                 }
-                // The callback stops before the new stream is built.
-                voice.stop();
+                // The callback stops before the new stream is built. A
+                // separate voice stream stays open through the handoff
+                // (`VoiceRoute::main_reopening`).
                 drop(stream);
             }
             Err(e) => {
@@ -400,6 +431,11 @@ fn output_main(
                     return;
                 }
                 log::debug!("audio output reopen failed: {e}");
+                // A voice stream kept through the handoff may hold the very
+                // hardware the main output needs, behind another name (ALSA's
+                // "default" alias over the voice card): release it before
+                // the retry; it reopens once the main output plays.
+                voice.stop();
             }
         }
         if reopen_now {
@@ -418,6 +454,23 @@ fn output_main(
     }
 }
 
+/// The devices a main-output open may land on: the one asked for (`None` =
+/// the default) and the system default, its fallback.
+fn main_targets(wanted: Option<&str>) -> Vec<String> {
+    let mut targets: Vec<String> = wanted.map(str::to_owned).into_iter().collect();
+    if let Some(device) = devices::pick(Direction::Output, None) {
+        targets.push(devices::device_name(&device.device));
+    }
+    targets
+}
+
+/// Whether the separate voice stream on `stream` stays open while the main
+/// output reopens (`VoiceRoute::main_reopening`): it is still the voice
+/// device asked for, and none of the devices the main output may open.
+fn voice_survives_reopen(stream: &str, wanted: Option<&str>, main_targets: &[String]) -> bool {
+    wanted == Some(stream) && !main_targets.iter().any(|target| target == stream)
+}
+
 fn output_device_snapshot() -> Vec<String> {
     let mut devices = devices::output_devices();
     devices.sort();
@@ -428,9 +481,18 @@ fn output_device_snapshot() -> Vec<String> {
 /// The separate voice stream playing on its own device.
 struct VoiceOut {
     name: String,
-    _stream: cpal::Stream,
+    /// The `cpal::Stream`, only kept alive (a stand-in in the tests).
+    _stream: Box<dyn std::any::Any>,
     health: Arc<StreamHealth>,
     opened: Instant,
+}
+
+impl VoiceOut {
+    /// The device reported the stream lost, or its callback stopped without
+    /// a word (an audio service that stalls).
+    fn lost(&self, now: Instant) -> bool {
+        self.health.failed.load(Ordering::Relaxed) || self.health.stale(now)
+    }
 }
 
 /// A voice device chosen but not playing: voice goes through the main output
@@ -512,6 +574,32 @@ impl VoiceRoute {
         self.ring.clear();
     }
 
+    /// The main output is about to reopen: the default device changed, the
+    /// user picked another device, its stream was lost, or a failed open is
+    /// retried. A healthy separate voice stream on a device the main output
+    /// will not open stays open, with the Voice bus still routed to it, so
+    /// received voice never reaches the main output during the handoff and
+    /// the new main stream feeds it as soon as it plays (`configure` then
+    /// keeps it). Voice is mixed on the main stream's clock, so it is silent
+    /// while no main stream plays, whichever device it is routed to.
+    ///
+    /// The stream is closed first, voice back on the main mix, when the main
+    /// output may open its device (`main_targets`: the device asked for and
+    /// the system default it falls back to), since a device that takes one
+    /// playback stream (ALSA hardware) would refuse the main output while
+    /// voice holds it, or when the voice device asked for changed meanwhile.
+    /// A voice stream that was lost or stalled falls back as usual, the main
+    /// output's stall (no callback for 2 s) closes the voice stream with it,
+    /// and a main open that fails releases it before the retry.
+    fn main_reopening(&mut self, main_targets: impl FnOnce() -> Vec<String>, now: Instant) {
+        self.check_stream(now);
+        if let Some(out) = &self.stream
+            && !voice_survives_reopen(&out.name, self.wanted.as_deref(), &main_targets())
+        {
+            self.stop();
+        }
+    }
+
     /// Opens the voice stream that `wanted` asks for beside `main`, or
     /// returns voice to the main mix.
     fn configure(&mut self, main: &OutputInfo, now: Instant) {
@@ -521,11 +609,7 @@ impl VoiceRoute {
                 self.fallback = None;
             }
             VoiceStream::Separate(name) => {
-                if self
-                    .stream
-                    .as_ref()
-                    .is_some_and(|out| out.name == name && !out.health.failed.load(Ordering::Relaxed))
-                {
+                if self.stream.as_ref().is_some_and(|out| out.name == name && !out.lost(now)) {
                     return;
                 }
                 self.stop();
@@ -536,7 +620,7 @@ impl VoiceRoute {
                         }
                         self.stream = Some(VoiceOut {
                             name,
-                            _stream: stream,
+                            _stream: Box::new(stream),
                             health,
                             opened: now,
                         });
@@ -575,10 +659,10 @@ impl VoiceRoute {
         self.stream.is_some() || self.fallback.is_some()
     }
 
-    /// A stream the device reported lost.
+    /// A stream the device reported lost, or whose callback stalled.
     fn check_stream(&mut self, now: Instant) {
         if let Some(out) = &self.stream
-            && out.health.failed.load(Ordering::Relaxed)
+            && out.lost(now)
         {
             let (name, played) = (out.name.clone(), now.saturating_duration_since(out.opened));
             self.failed(name, output_device_snapshot(), played, now);
@@ -1130,6 +1214,28 @@ mod tests {
     }
 
     #[test]
+    fn health_is_stale_only_after_two_seconds_without_a_callback() {
+        let h = StreamHealth::new(Duration::ZERO);
+        let now = Instant::now();
+        assert!(
+            !h.stale(now + Duration::from_secs(1)),
+            "a fresh stream has its first callback to come"
+        );
+        assert!(h.stale(now + Duration::from_secs(3)), "no callback at all goes stale");
+
+        // A callback that entered five seconds ago but only finished now
+        // (held up on the mixer lock) is live: staleness runs from when
+        // `record` runs, not from its entry `start`.
+        let entered = Instant::now() - Duration::from_secs(5);
+        h.record(entered, None, 480, 48_000);
+        assert!(
+            !h.stale(Instant::now() + Duration::from_secs(1)),
+            "a callback that just finished is not stale"
+        );
+        assert!(h.stale(Instant::now() + Duration::from_secs(3)), "then it goes stale again");
+    }
+
+    #[test]
     fn output_buffer_queues_forty_ms_on_windows() {
         let (size, queued) = output_buffer(44_100);
         if cfg!(windows) {
@@ -1303,6 +1409,100 @@ mod tests {
             2,
             "a stream that played starts again"
         );
+    }
+
+    #[test]
+    fn a_main_reopen_keeps_a_healthy_separate_voice_route() {
+        let separate = Arc::new(AtomicBool::new(true));
+        let mut route = VoiceRoute::new(VoicePcmRing::new(), separate.clone());
+        let now = Instant::now();
+        route.wanted = Some("Headset".into());
+        route.stream = Some(VoiceOut {
+            name: "Headset".into(),
+            _stream: Box::new(()),
+            health: Arc::new(StreamHealth::new(Duration::from_millis(20))),
+            opened: now,
+        });
+        // The default output changed: the main stream reopens, voice stays
+        // on its own device.
+        route.main_reopening(|| vec!["Speakers".into()], now);
+        assert!(separate.load(Ordering::Relaxed), "voice never reaches the main mix");
+        assert!(route.stream.is_some(), "the voice stream stays open");
+        // The new main stream plays on another device: the voice stream is
+        // kept as it is, not reopened.
+        let main = OutputInfo {
+            device_name: "Speakers".into(),
+            ..OutputInfo::default()
+        };
+        route.configure(&main, now);
+        assert!(separate.load(Ordering::Relaxed));
+        assert!(route.stream.as_ref().is_some_and(|out| out.opened == now));
+        // The new default is the voice device itself: one stream for both.
+        let main = OutputInfo {
+            device_name: "Headset".into(),
+            ..OutputInfo::default()
+        };
+        route.configure(&main, now);
+        assert!(!separate.load(Ordering::Relaxed));
+        assert!(route.stream.is_none());
+    }
+
+    #[test]
+    fn a_main_reopen_releases_a_voice_stream_the_main_output_may_need() {
+        let separate = Arc::new(AtomicBool::new(true));
+        let mut route = VoiceRoute::new(VoicePcmRing::new(), separate.clone());
+        let now = Instant::now();
+        let headset = || VoiceOut {
+            name: "Headset".into(),
+            _stream: Box::new(()),
+            health: Arc::new(StreamHealth::new(Duration::from_millis(20))),
+            opened: now,
+        };
+        route.wanted = Some("Headset".into());
+        route.stream = Some(headset());
+        // The new default is the voice device: released before the main
+        // output opens on it.
+        route.main_reopening(|| vec!["Headset".into()], now);
+        assert!(!separate.load(Ordering::Relaxed));
+        assert!(route.stream.is_none());
+        // The voice device asked for changed while the main output was down.
+        route.stream = Some(headset());
+        separate.store(true, Ordering::Relaxed);
+        route.wanted = None;
+        route.main_reopening(|| vec!["Speakers".into()], now);
+        assert!(!separate.load(Ordering::Relaxed));
+        assert!(route.stream.is_none());
+    }
+
+    #[test]
+    fn a_voice_stream_is_lost_when_reported_or_when_its_callback_stalls() {
+        let now = Instant::now();
+        let out = VoiceOut {
+            name: "Headset".into(),
+            _stream: Box::new(()),
+            health: Arc::new(StreamHealth::new(Duration::from_millis(20))),
+            opened: now,
+        };
+        assert!(!out.lost(now), "a stream just opened has its grace");
+        let later = *out.health.last_callback.lock() + StreamHealth::STALE_AFTER;
+        assert!(out.lost(later), "no callback for 2 s: stalled");
+        *out.health.last_callback.lock() = later;
+        assert!(!out.lost(later), "a callback finished: alive");
+        out.health.failed.store(true, Ordering::Relaxed);
+        assert!(out.lost(later), "reported lost");
+    }
+
+    #[test]
+    fn voice_survives_a_reopen_only_on_its_own_device() {
+        let targets = ["Speakers".to_owned(), "Laptop".to_owned()];
+        assert!(voice_survives_reopen("Headset", Some("Headset"), &targets));
+        assert!(!voice_survives_reopen("Headset", Some("Headset"), &["Headset".to_owned()]));
+        assert!(!voice_survives_reopen("Laptop", Some("Laptop"), &targets), "the default fallback");
+        assert!(
+            !voice_survives_reopen("Headset", Some("USB"), &targets),
+            "another voice device asked"
+        );
+        assert!(!voice_survives_reopen("Headset", None, &targets), "voice back on the main output");
     }
 
     #[test]

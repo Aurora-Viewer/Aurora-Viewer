@@ -404,9 +404,9 @@ pub(super) struct Snapshots {
     /// The field of view before the viewfinder opened: its focal length
     /// is the photo's, the view gets this back when it closes.
     pub(super) fov_before: Option<f32>,
-    /// The shadow quality and ambient occlusion last given to the renderer
-    /// (`photo_render_settings`).
-    pub(super) quality_drawn: Option<(u8, u8)>,
+    /// The shadow quality, the ambient occlusion and the shader paths kept
+    /// (`photo_paths`) last given to the renderer (`photo_render_settings`).
+    pub(super) quality_drawn: Option<(u8, u8, bool)>,
     /// The viewfinder's tilt (radians) when it last closed: the view is
     /// levelled meanwhile, the next opening takes it back (feedback 585:
     /// leaving the photo mode to change a setting lost the angle).
@@ -674,6 +674,24 @@ impl Snapshots {
     pub(super) fn say(&mut self, text: String, error: bool) {
         self.message = Some((text, error));
         self.message_seq = self.message_seq.wrapping_add(1);
+    }
+
+    /// The previous outcome is not a real new photo's: drop its line, as its
+    /// stored draw failure is dropped when the photo starts. Quiet previews
+    /// and requests rejected during a 360° capture must not erase an outcome
+    /// that is already being shown (#6530).
+    pub(super) fn clear_message_for_photo(&mut self, purpose: &Purpose, capturing: bool) {
+        if !capturing && !purpose.quiet() {
+            // The viewfinder mirrors the same outcome on its own line; drop
+            // its copy too when it is the one being cleared, so the stale
+            // failure does not linger there until it expires.
+            if let Some((text, _)) = &self.message
+                && matches!(&self.vf.message, Some((shown, _, _)) if shown == text)
+            {
+                self.vf.message = None;
+            }
+            self.message = None;
+        }
     }
 
     /// The photo window's latest photos read again from the folder (one of
@@ -1428,8 +1446,10 @@ impl App {
     pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) {
         // a 360° capture owns the renderer's snapshot slot and the frozen
         // world until its panorama is made: a photo would be taken for a face
+        let capturing = self.capture_360.capturing();
+        self.snapshots.clear_message_for_photo(&purpose, capturing);
         self.snapshots.draw_failures.forget(&purpose);
-        if self.capture_360.capturing() {
+        if capturing {
             self.snapshots.draw_failures.set(purpose, DrawFailure::Busy);
             log::info!("photo: not started, a 360° capture is under way");
             return;
@@ -2073,7 +2093,11 @@ impl App {
         self.photo_light();
         // the photo's shadows and occlusion reach the renderer when they
         // change (the window opening and closing included), not every frame
-        let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
+        let drawn = (
+            self.photo_shadow_quality(),
+            self.photo_ambient_occlusion(),
+            snapshot::light::photo_paths(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+        );
         if self.snapshots.quality_drawn != Some(drawn) {
             self.snapshots.quality_drawn = Some(drawn);
             renderer.apply_settings(self.photo_render_settings());
@@ -2085,7 +2109,7 @@ impl App {
             // (no time limit for the pipelines: without them the photo
             // would not have the quality's MSAA, nor the shadows it asks)
             let settled = pending == 0 && !self.photo_quality_climbing();
-            if (off || settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.settings_applied() {
+            if (off || settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.photo_ready() {
                 log::info!(
                     "photo quality: details loaded in {} ms ({pending} textures left)",
                     t.elapsed().as_millis()
@@ -2278,13 +2302,12 @@ impl App {
                 // them out while they are off, `ShaderPaths`)
                 let quality =
                     self.settings.photo_held.is_some() && (self.scene.textures.pending_in_view() > 0 || self.photo_quality_climbing());
-                if !self.snapshots.ui.pano && (quality || !renderer.settings_applied()) && !std::mem::take(&mut self.snapshots.detail_ready)
-                {
+                if !self.snapshots.ui.pano && (quality || !renderer.photo_ready()) && !std::mem::take(&mut self.snapshots.detail_ready) {
                     if self.snapshots.detail_wait.is_none() && !self.photo_busy() {
                         log::info!(
                             "photo quality: waiting for {} textures{}{}",
                             self.scene.textures.pending_in_view(),
-                            if renderer.settings_applied() { "" } else { " and the pipelines" },
+                            if renderer.photo_ready() { "" } else { " and the pipelines" },
                             if self.photo_quality_climbing() {
                                 ", the boost climbing"
                             } else {
@@ -3020,6 +3043,12 @@ LUT_3D_SIZE {n}
         crate::ui::widgets::toggle_floater(&self.egui_ctx, id, &mut self.panels.snapshot);
     }
 
+    /// The toolbar's 360 button closes the photo window, minimized or not.
+    pub(super) fn photo_window_toggled_off(&mut self) {
+        self.panels.snapshot = false;
+        crate::ui::widgets::closed_by_user(&self.egui_ctx, photo_window_id(self.photo_style()));
+    }
+
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
     /// closes, the free camera comes back, the first person view ends, then
@@ -3453,7 +3482,7 @@ LUT_3D_SIZE {n}
         // which the readings must hold, nor on the readings of small 3D
         // targets (`quality_may_raise`)
         let wait = if fit.climbing { FIT_SETTLE } else { FIT_RAISE_AFTER };
-        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.settings_applied();
+        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.photo_ready();
         let current = fit.step;
         let from = quality_fit_from(current, fit.held_start, may_raise);
         let plan = self.photo_quality_plan(renderer, held.user(), from, may_raise);
@@ -3469,6 +3498,18 @@ LUT_3D_SIZE {n}
                 self.snapshots.fit_note = current > 0;
                 log::info!("photo quality: climbed to step {current} of {}", plan.steps - 1);
                 self.photo_quality_log(renderer, &plan);
+            }
+            // The step held, but the user's values may have changed
+            // meanwhile (a blend order switched in Preferences): the plan
+            // is rebuilt from them, so its values must be reconciled even
+            // at the same step, or a change that only alters the boost's
+            // anti-aliasing (the exact order keeping the user's, the sorted
+            // order taking MSAA 8x) never reaches the settings. `retarget`
+            // keeps the settings the user changed themselves.
+            let before = crate::graphics_presets::Values::read(&self.settings);
+            held.retarget(&mut self.settings, plan.values);
+            if crate::graphics_presets::Values::read(&self.settings) != before {
+                self.snapshots.settings_changed = true;
             }
             return;
         }
@@ -3798,7 +3839,7 @@ LUT_3D_SIZE {n}
                 vf.drawer = v.drawer;
                 vf.light = v.light;
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
-                if v.poser && self.ik_editor.toggle_poser() {
+                if v.poser && self.ik_editor.toggle_poser(&self.egui_ctx) {
                     // the window in its mode (the compact one by default)
                     let window = self.ik_editor.poser_window(&self.settings.poser);
                     crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
@@ -3979,6 +4020,37 @@ mod tests {
         s.say("no LUT".to_owned(), true);
         assert_ne!(s.message_seq, first);
         assert_eq!(s.message, Some(("no LUT".to_owned(), true)));
+    }
+
+    /// A real new photo drops the previous outcome's line, so a stale failure
+    /// is not shown as if it were the new photo's (#6530). A quiet preview or
+    /// a request rejected by a 360° capture leaves the current line alone.
+    #[test]
+    fn only_a_real_new_photo_drops_the_previous_outcome() {
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        assert!(s.message.is_some());
+        s.clear_message_for_photo(&Purpose::Preview, false);
+        assert!(s.message.is_some(), "an automatic preview must not erase a failure");
+        s.clear_message_for_photo(&Purpose::Save(None), true);
+        assert!(s.message.is_some(), "a rejected 360° request is not a new photo");
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+
+        // the viewfinder's copy of the same outcome goes with it
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        s.vf.say("Could not draw the photo.".to_owned(), true, 0.0);
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+        assert_eq!(s.vf.message, None, "the mirrored viewfinder line is dropped too");
+        // a different viewfinder line is left alone
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        s.vf.say("Shutter set.".to_owned(), false, 0.0);
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+        assert!(s.vf.message.is_some(), "an unrelated viewfinder line stays");
     }
 
     #[test]

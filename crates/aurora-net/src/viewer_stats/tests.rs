@@ -61,6 +61,7 @@ fn viewer() -> ViewerSide {
         show_usernames: false,
         inventory_usable: true,
         position_snaps: 1.5,
+        installs_updates: true,
     }
 }
 
@@ -216,6 +217,18 @@ fn the_report_has_every_field_of_the_legacy_viewer_with_its_type() {
             "system"
         ]
     );
+}
+
+#[test]
+fn missing_updater_says_whether_the_viewer_installs_its_updates() {
+    // send_viewer_stats: false with the Second Life viewer's updater
+    // (LL_VELOPACK), true without it; never a constant (#5841)
+    let mut side = viewer();
+    let with = body(&side, &NetCounters::default(), 45.0, 1_800_000_000, 1);
+    assert_eq!(at(&with, "stats.failures.missing_updater"), &Llsd::Boolean(false));
+    side.installs_updates = false;
+    let without = body(&side, &NetCounters::default(), 45.0, 1_800_000_000, 1);
+    assert_eq!(at(&without, "stats.failures.missing_updater"), &Llsd::Boolean(true));
 }
 
 #[test]

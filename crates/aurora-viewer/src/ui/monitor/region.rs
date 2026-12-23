@@ -11,16 +11,20 @@ use egui::vec2;
 
 /// Smooth, slowed or struggling, as the Region window says it
 /// (`ui/region/overview.rs`): by the time dilation and the spare time.
-fn state(p: &Palette, r: &RegionHealth) -> (egui::Color32, &'static str) {
+/// None when the report has neither, so no badge rests on missing data.
+fn state(p: &Palette, r: &RegionHealth) -> Option<(egui::Color32, &'static str)> {
+    if r.dilation.is_none() && r.spare_ms.is_none() {
+        return None;
+    }
     let dilation = r.dilation.unwrap_or(1.0);
     let spare = r.spare_ms.unwrap_or(1.0);
-    if dilation < 0.75 {
+    Some(if dilation < 0.75 {
         (p.danger, tr!("monitor-sim-struggling"))
     } else if dilation < 0.95 || spare <= 0.5 {
         (p.warn, tr!("monitor-sim-slowed"))
     } else {
         (p.success, tr!("monitor-sim-smooth"))
-    }
+    })
 }
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot, out: &mut Vec<Action>) {
@@ -29,13 +33,17 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
         draw::text(ui, tr!("monitor-no-region-stats"), draw::BODY, p.muted);
         return;
     };
-    let (dot, label) = state(p, r);
+    let badge = state(p, r);
     let sub = if r.name.is_empty() {
         tr!("monitor-region-sub").to_owned()
     } else {
         tr!("monitor-region-sub-named", name = r.name.clone())
     };
-    super::heading(ui, p, tr!("monitor-tab-region"), &sub, |ui| draw::pill(ui, p, dot, label));
+    super::heading(ui, p, tr!("monitor-tab-region"), &sub, |ui| {
+        if let Some((dot, label)) = badge {
+            draw::pill(ui, p, dot, label);
+        }
+    });
     let num = |v: Option<f32>, d: usize| v.map_or("–".into(), |v| aurora_i18n::number(f64::from(v), d));
     let count = |v: Option<f32>| v.map_or("–".into(), |v| fmt::count(v.max(0.0) as usize));
     let ms = |v: Option<f32>| v.map_or("–".into(), |v| fmt::ms(f64::from(v)));
@@ -68,7 +76,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
                 tr!(
                     "monitor-capacity",
                     capacity = fmt::count(r.capacity as usize),
-                    free = fmt::count((r.capacity as f32 - r.objects.unwrap_or(0.0)).max(0.0) as usize)
+                    free = count(r.objects.map(|objects| r.capacity as f32 - objects))
                 )
             } else {
                 String::new()
@@ -118,17 +126,19 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
         });
 }
 
+fn network_and_agents_ms(r: &RegionHealth) -> Option<f64> {
+    [r.net_ms, r.agent_ms, r.images_ms, r.other_ms]
+        .into_iter()
+        .try_fold(0.0, |sum, time| time.map(|ms| sum + f64::from(ms.max(0.0))))
+}
+
 fn frame_card(ui: &mut egui::Ui, p: &Palette, r: &RegionHealth, out: &mut Vec<Action>) {
     let colors = draw::part_colors(p);
-    let net = [r.net_ms, r.agent_ms, r.images_ms, r.other_ms]
-        .iter()
-        .flatten()
-        .map(|v| f64::from(v.max(0.0)))
-        .sum::<f64>();
+    let net = network_and_agents_ms(r);
     let parts = [
         (colors[0], tr!("monitor-sim-physics"), r.physics_ms.map(f64::from)),
         (colors[1], tr!("monitor-sim-scripts"), r.script_ms.map(f64::from)),
-        (colors[2], tr!("monitor-sim-net-agents"), Some(net)),
+        (colors[2], tr!("monitor-sim-net-agents"), net),
         (p.raised, tr!("monitor-spare-time"), r.spare_ms.map(f64::from)),
     ];
     draw::card(ui, p, |ui| {
@@ -167,4 +177,52 @@ fn frame_card(ui: &mut egui::Ui, p: &Palette, r: &RegionHealth, out: &mut Vec<Ac
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_and_agents_requires_all_four_timings() {
+        let report = |[net_ms, agent_ms, images_ms, other_ms]: [Option<f32>; 4]| RegionHealth {
+            net_ms,
+            agent_ms,
+            images_ms,
+            other_ms,
+            ..RegionHealth::default()
+        };
+        assert_eq!(network_and_agents_ms(&report([None; 4])), None);
+        for missing in 0..4 {
+            let mut fields = [Some(1.0); 4];
+            fields[missing] = None;
+            assert_eq!(network_and_agents_ms(&report(fields)), None);
+        }
+        let zero = network_and_agents_ms(&report([Some(0.0); 4])).unwrap();
+        assert_eq!(zero.to_bits(), 0.0f64.to_bits());
+        assert_eq!(
+            network_and_agents_ms(&report([Some(1.0), Some(2.0), Some(3.0), Some(4.0)])),
+            Some(10.0)
+        );
+    }
+
+    #[test]
+    fn the_badge_needs_dilation_or_spare_time() {
+        let p = crate::theme::Theme::default().palette();
+        let label = |dilation, spare_ms| {
+            state(
+                &p,
+                &RegionHealth {
+                    dilation,
+                    spare_ms,
+                    ..RegionHealth::default()
+                },
+            )
+            .map(|(_, label)| label)
+        };
+        assert_eq!(label(None, None), None);
+        assert_eq!(label(Some(1.0), None), Some(tr!("monitor-sim-smooth")));
+        assert_eq!(label(None, Some(0.2)), Some(tr!("monitor-sim-slowed")));
+        assert_eq!(label(Some(0.5), Some(10.0)), Some(tr!("monitor-sim-struggling")));
+    }
 }

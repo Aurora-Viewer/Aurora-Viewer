@@ -442,6 +442,7 @@ const BEFORE: &[&str] = &[
     "colors",
     "bandwidth_kbps",
     "download_connections",
+    "downloads_at_once",
     "no_neighbour_regions",
     "cache_size_mb",
     "cache_location",
@@ -616,6 +617,7 @@ fn camera_and_vr_page_resets_are_independent() {
 fn a_page_reset_leaves_the_other_pages_alone() {
     let mut s = Settings {
         draw_distance: 300.0,
+        pbr_enabled: false,
         shadow_quality: 0,
         shadows: false,
         ui_scale: 1.4,
@@ -642,6 +644,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     reset_page_settings(Page::Graphics, &mut s);
     let d = Settings::default();
     assert_eq!(s.draw_distance, d.draw_distance);
+    assert!(s.pbr_enabled);
     assert_eq!((s.shadow_quality, s.shadows), (d.shadow_quality, d.shadows));
     assert_eq!(s.ui_scale, 1.4);
     assert_eq!(s.lookat.style, crate::world::lookat::Style::Legacy);
@@ -874,6 +877,12 @@ fn searched_on_graphics(query: &str) -> Vec<String> {
         run_page(&mut cx, Page::Graphics, None);
     });
     texts.into_iter().map(|t| t.source).collect()
+}
+
+#[test]
+fn pbr_finds_the_material_switch_on_the_graphics_page() {
+    let label = aurora_i18n::tr!("ui-options-pbr-rendering");
+    assert!(searched_on_graphics("pbr").iter().any(|text| text.ends_with(label)));
 }
 
 /// Power saving where no power state is reported (Windows and Linux without
@@ -1733,6 +1742,9 @@ fn the_dot_of_a_modified_row_puts_it_back() {
 #[test]
 fn the_cog_shows_the_rows_behind_it() {
     let mut frames = Frames::new();
+    // The test paints the entire Quality tab without the preferences
+    // window's scroll area. Keep the physics detail row in the viewport.
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     let detail = aurora_i18n::tr!("ui-options-avatar-physics-detail");
     let mut texts = Vec::new();
