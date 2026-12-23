@@ -419,7 +419,8 @@ pub enum DestinationsStyle {
 /// The location field of Aurora's bars (Preferences › Aurora): MCD Next's
 /// (the field at the top is the place search, its list under it as you
 /// type) or Aurora's place menu (a click on the place opens its menu and
-/// its own field). The user's design, a switch for the team (2026-12-03).
+/// its own field). The classic bars always have the menu. The user's design,
+/// a switch for the team (2026-12-03).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PlaceSearchStyle {
     #[default]

@@ -13798,9 +13798,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   once (MapNameRequest finds the regions starting like it). Search's "All" lists the same places first, above
   the directories. Destinations filters the crowd (busy 20+, quiet 5 or fewer) and sorts the
   nearest first; a sentence or a theme is read with a small dictionary ("japanische
-  Stadt mit vielen Geschäften", "Strand", "Mittelalter", "Hogwarts"). The
-  Legacy style's location field keeps the Legacy
-  Viewer's list (`AURORA_DEMO_BARS=legacy,locations`). The planet and the
+  Stadt mit vielen Geschäften", "Strand", "Mittelalter", "Hogwarts"). With
+  the classic bars (`AURORA_DEMO_BARS=legacy`) a click on the place always
+  opens the place menu, so `bar` shows the same as `menu`; the field a
+  toolbar's SLURL button opens keeps Firestorm's list. `bar` as described
+  needs the islands (`AURORA_DEMO_BARS=islands`). The planet and the
   pins of a list start with the regions the map knows and look the others
   up by name one after another, the busiest place's first: four a second at
   most, each once a session, and only while the planet or the list's map is

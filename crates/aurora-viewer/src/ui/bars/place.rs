@@ -567,8 +567,9 @@ fn place(
 
     // MCD Next's location field (Preferences › Aurora › Place search): a
     // click turns the place into the search field itself, its list under
-    // it; the place's menu stays on the right click's options
-    if st.place_search_inline {
+    // it; the place's menu stays on the right click's options. The classic
+    // bars keep the place menu, with the same search in its field.
+    if st.place_search_inline && !st.classic_bars {
         if resp.clicked() {
             panels.nav_edit = Some(st.slurl.clone());
             panels.nav_edit_new = true;
@@ -748,8 +749,7 @@ fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mu
     }
     // one place search over the places visited lately, the landmarks, the
     // regions and the Destination Guide, forgiving typos (MCD Next's
-    // location field, `ui/place_search.rs`; the Legacy style keeps the
-    // Legacy Viewer's list). Kept under @showloc, as
+    // location field, `ui/place_search.rs`). Kept under @showloc, as
     // LLLocationInputCtrl::rebuildLocationHistory has no RLVa test.
     let index = crate::place_search::index(ui.ctx());
     let limits = crate::place_search::Limits::default();
@@ -974,6 +974,32 @@ mod address_tests {
 
     fn typed(text: &str) -> egui::Event {
         egui::Event::Text(text.into())
+    }
+
+    /// Both looks draw this block since the bars are made of blocks: a click
+    /// turns the islands' place into the field, and opens the place menu
+    /// with the classic bars, whatever Preferences › Aurora › Place search.
+    #[test]
+    fn a_click_opens_the_place_menu_with_the_classic_bars() {
+        for (classic, inline) in [(false, true), (false, false), (true, true), (true, false)] {
+            let mut f = SearchField::new(field_rect());
+            f.st.classic_bars = classic;
+            f.st.place_search_inline = inline;
+            let pos = Pos2::new(f.rect.left() + 60.0, f.rect.center().y);
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            f.frame(vec![egui::Event::PointerMoved(pos)]);
+            f.frame(vec![press(true)]);
+            f.frame(vec![press(false)]);
+            f.frame(vec![]);
+            let field = inline && !classic;
+            assert_eq!(f.panels.nav_edit.is_some(), field, "classic {classic}, in the field {inline}");
+            assert_eq!(egui::Popup::is_any_open(&f.ctx), !field, "classic {classic}, in the field {inline}");
+        }
     }
 
     /// Enter goes to a place only once its list shows: opened on the SLURL,
