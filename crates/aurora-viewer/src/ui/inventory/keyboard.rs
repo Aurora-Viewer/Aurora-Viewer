@@ -879,6 +879,13 @@ mod tests {
                 asset_type: 7,
                 ..Default::default()
             },
+            // Notecard already in Trash: Enter must still preview it.
+            InvItem {
+                id: id(81),
+                parent: id(14),
+                asset_type: 7,
+                ..Default::default()
+            },
         ]);
         let open = |rows: &[u128], prefs: &InventoryPreferences, facts: &Facts| {
             let mut st = InventoryUi {
@@ -965,12 +972,6 @@ mod tests {
         );
 
         // A notecard in Trash still opens; a wearable in Trash is skipped.
-        inv.add_items(vec![InvItem {
-            id: id(81),
-            parent: id(14),
-            asset_type: 7,
-            ..Default::default()
-        }]);
         let trash_note = open(&[81], &prefs, &facts);
         assert!(
             matches!(&trash_note[..], [InvAction::Preview(item, _)] if *item == id(81)),
