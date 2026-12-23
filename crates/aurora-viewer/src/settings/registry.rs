@@ -188,6 +188,7 @@ pub fn entries(settings: &Settings, defaults: &Value) -> Vec<Entry> {
     // logged in, so these are the ones listed.
     let mut listed = settings.to_saved();
     listed.autoresponse.clone_from(&settings.autoresponse);
+    listed.audio.gesture_sounds_friends_only = settings.audio.gesture_sounds_friends_only;
     let current = document(&listed);
     if let (Value::Object(values), Value::Object(defaults)) = (&current, defaults) {
         walk("", values, defaults, &mut out);
@@ -259,6 +260,9 @@ impl Settings {
     fn keep_session(&mut self, current: &Settings) {
         self.debug = current.debug;
         self.hover_height_account = current.hover_height_account;
+        self.friend_sounds_account.clone_from(&current.friend_sounds_account);
+        self.friend_sounds_demo = current.friend_sounds_demo;
+        self.friend_sounds_reset = current.friend_sounds_reset;
         self.autoresponse_account = current.autoresponse_account.clone();
         self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();

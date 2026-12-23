@@ -1650,6 +1650,7 @@ pub struct App {
     legacy_lists: legacy_lists::LegacyLists,
     /// The settings backup being written or read (app/settings_backup.rs).
     settings_backup: settings_backup::Job,
+    friend_sound_load: crate::settings::friend_sounds::Load,
     /// The login card's Use waiting for the settings it replaces to be kept
     /// aside (app/safe_graphics.rs).
     safe_graphics: safe_graphics::Job,
@@ -2273,7 +2274,8 @@ fn restore_suppressed_sounds(
             continue;
         }
         suppressed.remove(&id);
-        sounds.apply_object_sound(engine, id, o.sound);
+        sounds.set_radius(id, o.sound.radius);
+        sounds.set_attached_filtered(engine, id, o.sound, world.friend_sound_allowed(id, o.owner_id));
     }
 }
 
@@ -3044,6 +3046,7 @@ impl App {
             neighbours_refused: false,
             folders: Default::default(),
             settings_backup: Default::default(),
+            friend_sound_load: Default::default(),
             safe_graphics: Default::default(),
             stream_list: Default::default(),
             capture: std::env::var_os("AURORA_CAPTURE").map(|p| {
@@ -4394,6 +4397,8 @@ impl App {
         // a relog used to open on that shot, or on the avatar once the
         // shot no longer matched the new region
         self.snapshots.view_kept = None;
+        self.friend_sound_load = Default::default();
+        self.settings.release_friend_sounds_account();
         if !self.demo {
             self.settings.release_hover_account();
             self.settings.release_autoresponse_account();
@@ -4582,6 +4587,7 @@ impl App {
         if self.login_cancel_event(&ev) {
             return;
         }
+        self.world.gesture_sounds_friends_only = self.friend_sound_load.poll(&mut self.settings);
         if matches!(&ev, NetEvent::AgentMovementComplete { .. })
             && let Some(recovery) = &mut self.follow_recovery
         {
@@ -5343,6 +5349,7 @@ impl App {
                     self.settings.select_autoresponse_account(
                         crate::settings::account_dir(&l.agent_id).join(crate::settings::autoresponse_account::FILE),
                     );
+                    self.friend_sound_load.start(&mut self.settings, l.agent_id);
                 }
                 // its own bars and selected interface, before the first frame
                 // in the world
@@ -5734,6 +5741,9 @@ impl App {
                 if object == owner && owner != self.world.agent_id && !a.gesture_sounds {
                     return;
                 }
+                if !self.world.friend_sound_allowed(object, owner) {
+                    return;
+                }
                 if let Some(off) = self.world.region_offset(handle) {
                     // process_sound_trigger: reject parcel-isolated sounds
                     // before asking for their assets.
@@ -5758,14 +5768,15 @@ impl App {
                 // a suppressed sound replays this, not the last full
                 // update's -- a stop packet cancels that restore, and a
                 // replacement while blocked is what later restores
-                let mut retained = false;
+                let allowed = self.world.friend_sound_allowed(object, owner);
+                let mut retained = None;
                 if let Some(idx) = self.world.objects.index_of_uuid(&object)
                     && let Some(o) = self.world.objects.get_mut_untracked(idx)
                 {
                     o.sound.id = sound;
                     o.sound.gain = gain;
                     o.sound.flags = flags;
-                    retained = true;
+                    retained = Some(o.sound);
                 }
                 if !sound.is_nil() && (self.world.sound_blocked(&object, &owner) || self.world.sound_blacklisted(sound, object, owner)) {
                     // record the suppression: the restore pass keys on
@@ -5773,16 +5784,27 @@ impl App {
                     // child unresolved gave it no entry (no full update
                     // of its own, no block-list version change), so
                     // without it the stored loop would never restore
-                    if retained {
+                    if let Some(snapshot) = retained {
+                        self.scene.sounds.discard_denied_one_shot(object, snapshot, allowed);
+                        self.scene.sounds.forget_discarded(&mut self.world);
                         self.sound_blocks.1.insert(object);
                     }
                     return;
                 }
                 self.sound_blocks.1.remove(&object);
-                self.scene
-                    .sounds
-                    .set_attached(self.audio_engine.as_ref(), object, sound, gain, flags);
+                self.scene.sounds.set_attached_filtered(
+                    self.audio_engine.as_ref(),
+                    object,
+                    aurora_net::objects::AttachedSound {
+                        id: sound,
+                        gain,
+                        flags,
+                        ..Default::default()
+                    },
+                    allowed,
+                );
                 self.scene.sounds.set_owner(object, owner);
+                self.scene.sounds.forget_discarded(&mut self.world);
             }
             NetEvent::AttachedSoundGain { object, gain } => {
                 self.flush_object_sounds();
@@ -5795,7 +5817,9 @@ impl App {
             }
             NetEvent::PreloadSounds(sounds) => {
                 for sound in sounds {
-                    if !self.world.sound_blacklisted(sound.sound, sound.object, sound.owner) {
+                    if !self.world.sound_blacklisted(sound.sound, sound.object, sound.owner)
+                        && self.world.friend_sound_allowed(sound.object, sound.owner)
+                    {
                         self.scene.sounds.want(sound.sound);
                     }
                 }
@@ -7517,6 +7541,7 @@ impl App {
     /// Sound changes carried by object updates, applied before a later
     /// sound message (the order LL handles them in).
     fn flush_object_sounds(&mut self) {
+        self.world.gesture_sounds_friends_only = self.friend_sound_load.poll(&mut self.settings);
         let engine = self.audio_engine.as_ref();
         // the block list changed: silence / restore the sounds it covers
         let version = self
@@ -7551,7 +7576,13 @@ impl App {
                         );
                     }
                 } else if self.sound_blocks.1.remove(&o.full_id) {
-                    self.scene.sounds.apply_object_sound(engine, o.full_id, o.sound);
+                    self.scene.sounds.set_radius(o.full_id, o.sound.radius);
+                    self.scene.sounds.set_attached_filtered(
+                        engine,
+                        o.full_id,
+                        o.sound,
+                        self.world.friend_sound_allowed(o.full_id, o.owner_id),
+                    );
                 }
             }
         }
@@ -7573,6 +7604,9 @@ impl App {
                 continue;
             };
             if blocked(&self.world, o) {
+                self.scene
+                    .sounds
+                    .discard_denied_one_shot(o.full_id, o.sound, self.world.friend_sound_allowed(o.full_id, o.owner_id));
                 self.sound_blocks.1.insert(o.full_id);
                 self.scene.sounds.apply_object_sound(
                     engine,
@@ -7584,11 +7618,15 @@ impl App {
                 );
             } else {
                 self.sound_blocks.1.remove(&o.full_id);
-                self.scene.sounds.apply_object_sound(engine, o.full_id, o.sound);
+                self.scene.sounds.set_radius(o.full_id, o.sound.radius);
+                self.scene
+                    .sounds
+                    .set_attached_filtered(engine, o.full_id, o.sound, self.world.friend_sound_allowed(o.full_id, o.owner_id));
             }
         }
         changed.clear();
         self.sound_changes = changed;
+        self.scene.sounds.forget_discarded(&mut self.world);
     }
 
     /// Plays an interface sound when the settings allow it (make_ui_sound /
@@ -7843,6 +7881,7 @@ impl App {
             listener_velocity: self.world.agent.velocity,
         };
         sounds.update(engine, &self.world, &listener, now);
+        sounds.forget_discarded(&mut self.world);
         // what stands between each sound and the listener (Aurora's own)
         let occlusion = crate::scene::sound_occlusion::forced().unwrap_or(self.settings.audio.sound_occlusion);
         self.scene.update_sound_occlusion(&self.world, engine, listener.pos, occlusion, now);
@@ -25654,6 +25693,9 @@ impl ApplicationHandler for App {
                 if value.split(':').nth(1) == Some("animations-sync") {
                     self.settings.synchronize_animations = true;
                 }
+                if value == "sound/0:friends-sounds" {
+                    self.settings.demo_friend_sounds();
+                }
                 if value == "avatars/1:group-titles" {
                     self.settings.group_titles = crate::world::names::GroupTitles::AllExceptMine;
                 }
@@ -25673,6 +25715,9 @@ impl ApplicationHandler for App {
                     self.options_ui.restore = Some(ui::options::backup::Pending::new(backup, logged_in));
                 }
                 ui::options::demo(&mut self.options_ui, &value);
+                if value == "sound/0:friends-sounds" {
+                    self.options_ui.open_setting("audio.gesture_sounds_friends_only".to_owned());
+                }
             }
             if let Ok(mode) = std::env::var("AURORA_DEMO_UNINSTALL") {
                 self.uninstall_demo(&mode);
@@ -30381,6 +30426,69 @@ mod tests {
     use crate::keybinds::Mods;
     use crate::settings::Settings;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn unblocking_cannot_replay_a_friend_filtered_snapshot_but_a_new_request_can_play() {
+        use crate::scene::sounds::{Listener, SoundManager};
+        use aurora_net::objects::AttachedSound;
+        use glam::Vec3;
+        use std::collections::HashSet;
+        use std::time::Instant;
+        use uuid::Uuid;
+
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events().into_iter().chain(crate::demo::hud::events()) {
+            world.apply(event);
+        }
+        world.agent_id = Uuid::from_u128(900001);
+        world.social.friends.clear();
+        let idx = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.key.local_id == crate::demo::hud::CHILD)
+            .unwrap()
+            .0;
+        let id = world.objects.get(idx).unwrap().full_id;
+        let shot = AttachedSound {
+            id: Uuid::from_u128(91),
+            gain: 1.0,
+            ..Default::default()
+        };
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        struct TestCache(PathBuf);
+        impl Drop for TestCache {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        for denied_at_start in [true, false] {
+            let path = std::env::temp_dir().join(format!("aurora-friend-unblock-{}", Uuid::new_v4()));
+            std::fs::create_dir(&path).expect("create isolated sound cache");
+            let cache = TestCache(path);
+            let mut sounds = SoundManager::new(cache.0.clone());
+            sounds.insert(shot.id, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+            let o = world.objects.get_mut_untracked(idx).unwrap();
+            o.sound = shot;
+            o.sound_update = false;
+            world.gesture_sounds_friends_only = denied_at_start;
+            sounds.set_attached_filtered(None, id, shot, world.friend_sound_allowed(id, Uuid::nil()));
+            sounds.forget_discarded(&mut world);
+            world.gesture_sounds_friends_only = true;
+            sounds.update(None, &world, &listener, Instant::now());
+            sounds.forget_discarded(&mut world);
+            assert!(world.objects.get(idx).unwrap().sound.id.is_nil());
+            world.gesture_sounds_friends_only = false;
+            let mut suppressed = HashSet::from([id]);
+            restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+            assert!(suppressed.is_empty());
+            sounds.update(None, &world, &listener, Instant::now());
+            assert_eq!(sounds.voices(), 0);
+            sounds.set_attached_filtered(None, id, shot, true);
+            sounds.update(None, &world, &listener, Instant::now());
+            assert_eq!(sounds.voices(), 1);
+        }
+    }
 
     /// A sound suppressed while its object's ancestry was unresolved
     /// (a parent not arrived yet, matching worn-only and rezzed-only

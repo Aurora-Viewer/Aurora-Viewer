@@ -297,8 +297,28 @@ fn stop(engine: Option<&AudioEngine>, retry: &mut Vec<u64>, voice: u64) -> bool 
     true
 }
 
+/// A filtered loop can resume, but a one-shot and its queue are discarded.
+/// In either case a new sound must wait for the previous voice to stop.
+fn silence_attached(s: &mut Source, now: Instant, stop_voice: impl FnOnce(u64) -> bool) {
+    if let Some(p) = s.playing.take() {
+        if s.flags & FLAG_LOOP != 0 {
+            s.suspended_voice = Some(p.voice);
+        }
+        if !stop_voice(p.voice) {
+            s.stopped_voice = Some(p.voice);
+        }
+    }
+    if s.flags & FLAG_LOOP != 0 {
+        s.pending = Some(now);
+    } else {
+        s.pending = None;
+        s.queued = None;
+    }
+}
+
 /// Sound triggered at a place (LLAudioEngine::triggerSound).
 struct Triggered {
+    local: bool,
     source: Uuid,
     owner: Uuid,
     sound: Uuid,
@@ -419,6 +439,8 @@ pub struct SoundManager {
     tx: crossbeam_channel::Sender<(Uuid, Option<Arc<SoundClip>>, bool)>,
     /// Object sounds by object id.
     sources: HashMap<Uuid, Source>,
+    /// One-shots to remove from the object snapshots after this pass.
+    discarded: Vec<(Uuid, Uuid)>,
     triggered: Vec<Triggered>,
     /// Interface sounds waiting for their clip.
     ui_pending: Vec<(Uuid, Instant)>,
@@ -478,6 +500,7 @@ impl SoundManager {
             rx,
             tx,
             sources: HashMap::new(),
+            discarded: Vec::new(),
             triggered: Vec::new(),
             ui_pending: Vec::new(),
             next_voice: 1,
@@ -566,6 +589,51 @@ impl SoundManager {
 
     /// LLViewerObject::setAttachedSound (object updates and AttachedSound).
     pub fn set_attached(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: Uuid, gain: f32, flags: u8) {
+        self.set_attached_filtered(
+            engine,
+            object,
+            AttachedSound {
+                id: sound,
+                gain,
+                flags,
+                ..Default::default()
+            },
+            true,
+        );
+    }
+
+    /// A mute can prevent the request from reaching normal admission.
+    pub fn discard_denied_one_shot(&mut self, object: Uuid, sound: AttachedSound, allowed: bool) -> bool {
+        let denied = !allowed && !sound.id.is_nil() && sound.flags & FLAG_LOOP == 0;
+        if denied {
+            self.discarded.push((object, sound.id));
+        }
+        denied
+    }
+
+    /// Mute and blacklist recovery consult the object's latest sound even
+    /// after Scene has discarded it. Invalidate just that one-shot, leaving
+    /// loops, unrelated sounds and newer object updates intact.
+    pub fn forget_discarded(&mut self, world: &mut World) {
+        for (object, sound) in self.discarded.drain(..) {
+            if let Some(idx) = world.objects.index_of_uuid(&object)
+                && let Some(o) = world.objects.get_mut_untracked(idx)
+                && !o.sound_update
+                && o.sound.id == sound
+                && o.sound.flags & FLAG_LOOP == 0
+            {
+                o.sound.id = Uuid::nil();
+            }
+        }
+    }
+
+    /// Retain a filtered loop's latest state without requesting its asset.
+    /// A later friendship or setting change resumes it; stop packets still win.
+    pub fn set_attached_filtered(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound, allowed: bool) {
+        let denied = self.discard_denied_one_shot(object, sound, allowed);
+        let AttachedSound {
+            id: sound, gain, flags, ..
+        } = sound;
         let gain = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 0.0 };
         if sound.is_nil() {
             let Some(s) = self.sources.get_mut(&object) else {
@@ -585,6 +653,9 @@ impl SoundManager {
             }
             return;
         }
+        if denied && !self.sources.contains_key(&object) {
+            return;
+        }
         // already looping this sound: only the volume changes
         if flags & FLAG_LOOP != 0
             && let Some(s) = self.sources.get_mut(&object)
@@ -595,7 +666,9 @@ impl SoundManager {
             s.gain = gain;
             return;
         }
-        self.want(sound);
+        if allowed {
+            self.want(sound);
+        }
         let s = self.sources.entry(object).or_insert(Source {
             owner: Uuid::nil(),
             sound,
@@ -612,13 +685,15 @@ impl SoundManager {
             last_place: None,
         });
         let queue = flags & FLAG_QUEUE != 0;
-        s.gain = gain;
         // after the current one: a playing one-shot, or one waiting to
         // play or restart (suspended by a missing object, its queued
         // successor must wait behind it instead of replacing it)
         if queue && (s.playing.is_some_and(|p| p.length.is_some()) || (s.pending.is_some() && s.flags & FLAG_LOOP == 0)) {
-            s.queued = Some(sound);
-            s.flags = flags;
+            if !denied {
+                s.gain = gain;
+                s.queued = Some(sound);
+                s.flags = flags;
+            }
             return;
         }
         // not queued: stop the current sound first (SL-1541)
@@ -627,12 +702,7 @@ impl SoundManager {
         {
             s.stopped_voice = Some(p.voice);
         }
-        s.sound = sound;
-        s.flags = flags;
         s.queued = None;
-        let asked = Instant::now();
-        s.pending = Some(asked);
-        s.asked = asked;
         // a new request replaces any suspended playback's identity and
         // gets its own missing-object patience; a stop of the previous
         // playback that the queue dropped still gates this source's
@@ -643,6 +713,22 @@ impl SoundManager {
         s.suspended_voice = None;
         s.retired_voices.clear();
         s.missing_since = None;
+        // Even a queue-marked one-shot replaces a loop. A denied replacement
+        // leaves no playable request, but the next start must still wait for
+        // a stop that the mixer could not accept.
+        if denied {
+            s.pending = None;
+            if !s.stopped_voice.is_some_and(|voice| self.stops_retry.contains(&voice)) {
+                self.sources.remove(&object);
+            }
+            return;
+        }
+        s.gain = gain;
+        s.sound = sound;
+        s.flags = flags;
+        let asked = Instant::now();
+        s.pending = Some(asked);
+        s.asked = asked;
     }
 
     /// AttachedSoundGainChange (llAdjustSoundVolume).
@@ -664,7 +750,7 @@ impl SoundManager {
     /// A sound played once at a place (or following an object).
     pub fn trigger(&mut self, sound: Uuid, pos: Vec3, follow: Option<Uuid>, gain: f32) {
         let source = follow.unwrap_or_default();
-        self.trigger_owned(
+        self.enqueue_trigger(
             sound,
             pos,
             follow,
@@ -673,16 +759,22 @@ impl SoundManager {
                 object: source,
                 owner: source,
             },
+            true,
         );
     }
 
     pub fn trigger_owned(&mut self, sound: Uuid, pos: Vec3, follow: Option<Uuid>, gain: f32, origin: Origin) {
+        self.enqueue_trigger(sound, pos, follow, gain, origin, false);
+    }
+
+    fn enqueue_trigger(&mut self, sound: Uuid, pos: Vec3, follow: Option<Uuid>, gain: f32, origin: Origin, local: bool) {
         let gain = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 0.0 };
         if sound.is_nil() || gain < f32::EPSILON * 2.0 || self.triggered.len() > 128 {
             return;
         }
         self.want(sound);
         self.triggered.push(Triggered {
+            local,
             source: origin.object,
             owner: origin.owner,
             sound,
@@ -720,6 +812,7 @@ impl SoundManager {
             }
         }
         self.sources.clear();
+        self.discarded.clear();
         self.triggered.clear();
         self.radius.clear();
         self.audible.clear();
@@ -1007,7 +1100,10 @@ impl SoundManager {
             }
         }
         self.triggered.retain(|t| {
-            if !world.sound_blocked(&t.source, &t.owner) && !world.sound_blacklisted(t.sound, t.source, t.owner) {
+            if !world.sound_blocked(&t.source, &t.owner)
+                && !world.sound_blacklisted(t.sound, t.source, t.owner)
+                && (t.local || world.friend_sound_allowed(t.source, t.owner))
+            {
                 return true;
             }
             if let Some(p) = t.playing {
@@ -1052,6 +1148,16 @@ impl SoundManager {
                 s.playing = None;
                 promote_queued(world, id, s, now);
             }
+            // The wearer can be known before its seat arrives. The object
+            // snapshot can hold the queued successor instead of the current sound.
+            let denied = (s.pending.is_some() || s.playing.is_some()) && !world.friend_sound_allowed(*id, s.owner);
+            if denied && s.flags & FLAG_LOOP == 0 {
+                self.discarded.push((*id, s.sound));
+                if let Some(queued) = s.queued {
+                    self.discarded.push((*id, queued));
+                }
+                silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
+            }
             let Some((idx, pos, hud)) = pos_of(id) else {
                 // No transform: the object is absent, or in the store but
                 // unplaced (its parent or wearer has not arrived yet — at a
@@ -1090,19 +1196,8 @@ impl SoundManager {
                     // its cut-off and the voice budget still apply, and
                     // parcel hearing is checked at its last placement.
                     let (placed_origin, placed_pos) = last.rebased(world);
-                    if !world.can_hear_sound(placed_origin) && !same_seat(world, idx) {
-                        if let Some(p) = s.playing.take() {
-                            if s.flags & FLAG_LOOP != 0 {
-                                s.suspended_voice = Some(p.voice);
-                            }
-                            stop(engine, &mut self.stops_retry, p.voice);
-                        }
-                        if s.flags & FLAG_LOOP != 0 {
-                            s.pending = Some(now);
-                        } else {
-                            s.pending = None;
-                            s.queued = None;
-                        }
+                    if denied || (!world.can_hear_sound(placed_origin) && !same_seat(world, idx)) {
+                        silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
                         continue;
                     }
                     let within_radius = self.radius.get(id).is_none_or(|radius| placed_origin.distance(l.pos) < *radius);
@@ -1155,19 +1250,8 @@ impl SoundManager {
             let origin = Scene::wearer_avatar(world, idx)
                 .and_then(|(_, wearer)| Scene::object_transform(world, wearer, now, 0))
                 .map_or(pos, |t| t.0);
-            if !world.can_hear_sound(origin) && !same_seat(world, idx) {
-                if let Some(p) = s.playing.take() {
-                    if s.flags & FLAG_LOOP != 0 {
-                        s.suspended_voice = Some(p.voice);
-                    }
-                    stop(engine, &mut self.stops_retry, p.voice);
-                }
-                if s.flags & FLAG_LOOP != 0 {
-                    s.pending = Some(now);
-                } else {
-                    s.pending = None;
-                    s.queued = None;
-                }
+            if denied || (!world.can_hear_sound(origin) && !same_seat(world, idx)) {
+                silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
                 continue;
             }
             // LLAudioSourceVO::update places HUD audio at the camera, not
@@ -1321,6 +1405,7 @@ impl SoundManager {
                     }
                 }
                 None if audible => {
+                    self.want(sound);
                     let Some(clip) = self.ready(&sound) else {
                         if self.failed(&sound) {
                             self.set_playing(kind, key, None, false);
@@ -1959,6 +2044,225 @@ mod tests {
             .expect("the demo object's update");
         world.objects.remove_idx(world.objects.index_of_uuid(&update.full_id).unwrap());
         (handle, update)
+    }
+
+    #[test]
+    fn friends_filter_drops_denied_one_shots_but_keeps_local_typing() {
+        let mut world = hud_world();
+        let worn = object_id(&world, 9100);
+        let wearer = Scene::wearer_avatar(&world, world.objects.index_of_uuid(&worn).unwrap()).unwrap().0;
+        world.agent_id = Uuid::from_u128(900001);
+        world.social.friends.clear();
+        world.gesture_sounds_friends_only = true;
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-typing-tests"));
+        let asset = Uuid::from_u128(900003);
+        for flags in [0, FLAG_QUEUE] {
+            sounds.set_attached_filtered(
+                None,
+                worn,
+                AttachedSound {
+                    id: asset,
+                    gain: 1.0,
+                    flags: FLAG_LOOP,
+                    ..Default::default()
+                },
+                false,
+            );
+            assert!(sounds.sources.contains_key(&worn));
+
+            sounds.set_attached_filtered(
+                None,
+                worn,
+                AttachedSound {
+                    id: asset,
+                    gain: 1.0,
+                    flags,
+                    ..Default::default()
+                },
+                false,
+            );
+            assert!(!sounds.sources.contains_key(&worn));
+        }
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        sounds.trigger(asset, world.agent.position, Some(wearer), 1.0);
+        sounds.trigger_owned(
+            asset,
+            world.agent.position,
+            None,
+            1.0,
+            Origin {
+                object: wearer,
+                owner: wearer,
+            },
+        );
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        sounds.update(None, &world, &listener, Instant::now());
+        assert_eq!(sounds.triggered.len(), 1);
+        assert!(sounds.triggered[0].local);
+    }
+
+    #[test]
+    fn friends_filter_preserves_queued_predecessors_and_outstanding_stops() {
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-stop-tests"));
+        let object = Uuid::from_u128(42);
+        let sound = |id, flags| AttachedSound {
+            id: Uuid::from_u128(id),
+            gain: 1.0,
+            flags,
+            ..Default::default()
+        };
+        sounds.set_attached_filtered(None, object, sound(1, 0), true);
+        sounds.set_attached_filtered(None, object, sound(2, FLAG_QUEUE), false);
+        let source = &sounds.sources[&object];
+        assert_eq!(source.sound, Uuid::from_u128(1));
+        assert!(source.pending.is_some() && source.queued.is_none());
+
+        // Simulate a mixer stop that has not landed, then a denied
+        // replacement and a new eligible loop on that same object.
+        sounds.stops_retry.push(7);
+        sounds.sources.get_mut(&object).unwrap().stopped_voice = Some(7);
+        sounds.set_attached_filtered(None, object, sound(3, 0), false);
+        assert!(sounds.sources[&object].pending.is_none());
+        sounds.set_attached_filtered(None, object, sound(4, FLAG_LOOP), true);
+        assert_eq!(sounds.sources[&object].stopped_voice, Some(7));
+        assert_eq!(sounds.sources[&object].sound, Uuid::from_u128(4));
+    }
+
+    #[test]
+    fn friends_filter_discards_pending_one_shots_while_the_wearers_seat_is_missing() {
+        let mut world = hud_world();
+        let worn = object_id(&world, 9100);
+        let idx = world.objects.index_of_uuid(&worn).unwrap();
+        let (_, wearer) = Scene::wearer_avatar(&world, idx).unwrap();
+        world.agent_id = Uuid::from_u128(900001);
+        world.social.friends.clear();
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-seat-tests"));
+        let sound = AttachedSound {
+            id: Uuid::from_u128(1),
+            gain: 1.0,
+            ..Default::default()
+        };
+        sounds.set_attached_filtered(None, worn, sound, true);
+        sounds.set_attached_filtered(
+            None,
+            worn,
+            AttachedSound {
+                flags: FLAG_QUEUE,
+                ..sound
+            },
+            true,
+        );
+        world.objects.get_mut_untracked(wearer).unwrap().parent_id = 999_999;
+        let now = Instant::now();
+        assert!(Scene::object_transform(&world, idx, now, 0).is_none());
+        world.gesture_sounds_friends_only = true;
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&worn].pending.is_none());
+        assert!(sounds.sources[&worn].queued.is_none());
+        world.objects.get_mut_untracked(wearer).unwrap().parent_id = 0;
+        world.gesture_sounds_friends_only = false;
+        sounds.insert(sound.id, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0);
+    }
+
+    #[test]
+    fn friends_filter_live_denial_gates_the_next_one_shot_until_the_stop_lands() {
+        let world = hud_world();
+        let worn = object_id(&world, 9100);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-gate-tests"));
+        let sound = AttachedSound {
+            id: Uuid::from_u128(1),
+            gain: 1.0,
+            ..Default::default()
+        };
+        sounds.insert(sound.id, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        sounds.set_attached_filtered(None, worn, sound, true);
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert_eq!(sounds.voices(), 1);
+        silence_attached(sounds.sources.get_mut(&worn).unwrap(), now, |voice| {
+            sounds.stops_retry.push(voice);
+            false
+        });
+        sounds.set_attached_filtered(None, worn, sound, true);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0);
+        sounds.stops_retry.clear();
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        assert_eq!(sounds.voices(), 1);
+    }
+
+    #[test]
+    fn friends_filter_follows_wearer_and_updates_live_loops_without_replaying_one_shots() {
+        let mut world = hud_world();
+        let worn = object_id(&world, 9100);
+        let wearer = Scene::wearer_avatar(&world, world.objects.index_of_uuid(&worn).unwrap()).unwrap().0;
+        world.agent_id = Uuid::from_u128(900001);
+        world.social.friends.clear();
+        world.gesture_sounds_friends_only = true;
+        let rezzed = object_id(&world, 101);
+        assert!(!world.friend_sound_allowed(wearer, wearer));
+        assert!(
+            !world.friend_sound_allowed(worn, world.agent_id),
+            "wearer, not owner, determines friendship"
+        );
+        assert!(world.friend_sound_allowed(rezzed, wearer), "ordinary rezzed objects remain audible");
+        assert!(
+            world.friend_sound_allowed(Uuid::from_u128(900002), wearer),
+            "unknown objects follow the reference rule"
+        );
+        assert!(world.friend_sound_allowed(world.agent_id, world.agent_id));
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friends-sound-tests"));
+        let asset = Uuid::from_u128(900003);
+        let sound = AttachedSound {
+            id: asset,
+            gain: 1.0,
+            flags: FLAG_LOOP,
+            ..Default::default()
+        };
+        sounds.set_attached_filtered(None, worn, sound, world.friend_sound_allowed(worn, wearer));
+        assert!(!sounds.clips.contains_key(&asset), "filtered admission does not preload the sound");
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert_eq!(sounds.voices(), 0);
+        world.social.friends.push(crate::world::social::Friend {
+            id: wearer,
+            online: false,
+            rights_given: 0,
+            rights_has: 0,
+        });
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 1, "friendship restores a retained loop");
+        sounds.trigger_owned(
+            asset,
+            world.agent.position,
+            None,
+            1.0,
+            Origin {
+                object: wearer,
+                owner: wearer,
+            },
+        );
+        world.social.friends.clear();
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        assert_eq!(sounds.voices(), 0, "unfriending stops current and pending sounds");
+        assert!(sounds.triggered.is_empty());
+        world.gesture_sounds_friends_only = false;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(30));
+        assert_eq!(sounds.voices(), 1, "only the loop resumes");
+        world.gesture_sounds_friends_only = true;
+        sounds.set_attached_filtered(None, worn, AttachedSound::default(), false);
+        world.gesture_sounds_friends_only = false;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(40));
+        assert_eq!(sounds.voices(), 0, "a stop received while filtered must not resurrect the loop");
+        world.agent_id = wearer;
+        world.gesture_sounds_friends_only = true;
+        assert!(world.friend_sound_allowed(worn, Uuid::nil()), "own attachments are always allowed");
     }
 
     fn assert_gain(playing: Option<Playing>, gain: (f32, f32)) {

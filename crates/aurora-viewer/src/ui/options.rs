@@ -3442,7 +3442,8 @@ fn undo_bar(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut OptionsUi
             && let Some(undo) = st.undo.take()
         {
             match undo.before {
-                Before::Settings(before) => {
+                Before::Settings(mut before) => {
+                    before.keep_friend_sounds_on_undo(s, matches!(undo.done, Done::All));
                     *s = *before;
                     for page in Page::ALL {
                         st.after_reset(page, s, r);
