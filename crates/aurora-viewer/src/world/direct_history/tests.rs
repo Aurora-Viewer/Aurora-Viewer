@@ -179,6 +179,44 @@ fn the_archive_comes_back_as_history_without_touching_unread() {
     clean(&w, &root);
 }
 
+#[test]
+fn complete_archive_deduplicates_offline_ims_on_the_next_login() {
+    let root = temp();
+    let mut rows = Vec::new();
+    {
+        let mut w = world(&root);
+        for i in 0..10 {
+            let text = format!("offline message {i}");
+            let sent = BASE + i * 60;
+            rows.push(row_at(sent, &text, 0));
+            w.on_im(im(&text, true, sent as u32));
+        }
+        w.chat_service_settle();
+        assert!(w.chat_log.settle(Duration::from_secs(10)));
+        assert!(w.chat_log.flush(Duration::from_secs(10)));
+        let path = w.chat_log.file_of("Jane Doe").unwrap();
+        let transcript = std::fs::read_to_string(path).unwrap();
+        for row in &rows {
+            assert!(transcript.contains(&row.message), "offline delivery was logged");
+        }
+        w.chat_service_logout();
+    }
+    rows.push(row_at(BASE + 900, "another archived message", 0));
+    archive(&root, &rows);
+    let mut w = world(&root);
+    w.on_im(im("online now", false, 0));
+    w.chat_service_settle();
+    w.poll_transcripts();
+    w.chat_service_settle();
+    let actual = texts(&w);
+    assert_eq!(actual.len(), 12, "eleven history rows and one live IM");
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(actual[index], (row.message.clone(), Origin::Log));
+    }
+    assert_eq!(actual[11], ("online now".to_owned(), Origin::Live));
+    clean(&w, &root);
+}
+
 /// A history row without a sender id whose name is not recognised takes
 /// the other resident for its picture and its profile, never for its name:
 /// one we wrote under an earlier account name keeps it.

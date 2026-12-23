@@ -15,7 +15,10 @@
 //! The stitched read of a direct conversation: the resident's archive, its
 //! plaintext transcripts and the head page not written yet, in one
 //! oldest-first history. Unmatched transcript lines survive archive gaps
-//! (#5728). Port of readStitched,
+//! (#5728). Unlike the Second Life viewer's readStitched, Aurora does not
+//! discard all dated plaintext from the first archive row onward: missing
+//! service rows would lose messages. An unmatched copy may appear twice.
+//! Port of readStitched,
 //! serviceMessage and legacyWallEpoch (indra/newview/llchatservicehistory.cpp,
 //! LL viewer 26.5, LGPL 2.1). The transcript worker captures the disk inputs
 //! for one view read at a time. Reconciliation runs outside that worker
@@ -262,10 +265,8 @@ pub(in crate::world) fn read_stitch_input(
     }
     let legacy = match family {
         None => Vec::new(),
-        // every spelling, whole; a line without a date still goes after the
-        // dated ones (mergeDirectHistory), not by its file's modification
-        // time as in the other conversations' reads (human decision,
-        // 2026-11-18)
+        // every spelling, whole; undated lines go before the first service
+        // row (merge_direct_history), not by the file's modification time.
         Some(family) if family.shared => {
             let paths = crate::world::chat_log::names::all_candidate_files(&family.dir, family.peer, &family.stem);
             crate::world::chat_log::store::read_combined_files(&paths)
@@ -633,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_offline_wording_does_not_identify_a_plaintext_copy() {
+    fn saved_offline_wording_identifies_a_plaintext_copy() {
         let agent = Uuid::from_u128(1);
         let peer = Uuid::from_u128(7);
         let service = row_from(peer, "2026-08-12T12:00:05Z", "while away", 0);
@@ -647,14 +648,174 @@ mod tests {
         .map(|e| legacy_message(e, agent))
         .collect();
         let all = stitch(legacy, &[service], &[], 0, agent, peer);
-        assert_eq!(all.len(), 3);
+        assert_eq!(all.len(), 2);
         assert!(all[0].is_service());
         assert_eq!(all[0].message, "while away");
-        assert_eq!(
-            all[1].message, saved,
-            "the transcript wording alone cannot distinguish an ordinary message"
+        assert_eq!(all[1].message, "after login");
+    }
+
+    #[test]
+    fn saved_offline_copies_use_the_send_minute_and_keep_unmatched_lines() {
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let service = row_from(peer, "2026-11-24T19:10:01Z", "repeat", 0);
+        let timestamp = created_at_seconds(&service.created_at).unwrap() as u32;
+        let exact = crate::world::saved_prefix(timestamp) + "repeat";
+        let adjacent = crate::world::saved_prefix(timestamp - 2) + "repeat";
+        let distant = crate::world::saved_prefix(timestamp - 62) + "repeat";
+        let logged = "2026/11/26 11:00";
+        let local = |from, text| legacy_message(&entry(logged, from, text), agent);
+        let all = stitch(
+            vec![local("Some One", &adjacent)],
+            std::slice::from_ref(&service),
+            &[],
+            0,
+            agent,
+            peer,
         );
-        assert_eq!(all[2].message, "after login");
+        assert_eq!(all.len(), 1, "allow a five-second send-time boundary");
+
+        // An earlier approximate match cannot consume the exact occurrence.
+        let all = stitch(
+            vec![
+                local("Some One", &adjacent),
+                local("Some One", &exact),
+                local("Some One", &distant),
+                local("Another Resident", &exact),
+                local("You", &exact),
+                local("Some One", "(Saved Tue Nov 24 05:10:00 2026) repeat"),
+            ],
+            std::slice::from_ref(&service),
+            &[],
+            0,
+            agent,
+            peer,
+        );
+        assert_eq!(all.len(), 6);
+        assert_eq!(all.iter().filter(|m| m.is_service()).count(), 1);
+        assert_eq!(
+            all.iter()
+                .filter(|m| !m.is_service() && m.from == "Some One" && m.message == exact)
+                .count(),
+            0
+        );
+        assert!(all.iter().any(|m| m.message == adjacent));
+        assert!(all.iter().any(|m| m.message == distant));
+        assert!(all.iter().any(|m| m.from == "Another Resident"));
+        assert!(all.iter().any(|m| m.from == "You"));
+
+        let repeat = local("Some One", &exact);
+        let second = row_from(peer, "2026-11-24T19:10:01Z", "repeat", 1);
+        let all = stitch(
+            vec![repeat.clone(), repeat.clone(), repeat.clone()],
+            &[service, second],
+            &[],
+            0,
+            agent,
+            peer,
+        );
+        assert_eq!(all.len(), 3, "two service rows cover exactly two offline copies");
+        assert_eq!(all.iter().filter(|m| m.is_service()).count(), 2);
+        assert_eq!(all.last(), Some(&repeat));
+    }
+
+    #[test]
+    fn complete_archive_with_receipts_crossing_minute_boundaries_has_no_duplicates() {
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let start = created_at_seconds("2026-11-24T19:10:00Z").unwrap() as u64;
+        let mut archive = Vec::new();
+        for i in 0..600 {
+            let created = chrono::DateTime::from_timestamp((start + i) as i64, 0).unwrap();
+            archive.push(row_from(peer, &created.to_rfc3339(), &format!("message {i}"), 0));
+        }
+        for delay in 0..=5 {
+            let legacy = archive
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let logged = UNIX_EPOCH + Duration::from_secs(start + i as u64 + delay);
+                    legacy_message(&entry(&format::stamp(logged, true), "Some One", &row.message), agent)
+                })
+                .collect();
+            let all = stitch(legacy, &archive, &[], 0, agent, peer);
+            assert_eq!(all.len(), 600, "delay {delay}");
+            assert!(all.iter().all(HistoryMessage::is_service));
+        }
+    }
+
+    #[test]
+    fn adjacent_minute_matches_cannot_steal_an_exact_ordinary_or_notice_repeat() {
+        use crate::world::status::AUTO_RESPONSE;
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        for dialog in [0, i32::from(AUTO_RESPONSE)] {
+            let mut service = row_from(peer, "2026-11-24T19:11:01Z", "repeat", 0);
+            service.dialog = dialog;
+            let text = if dialog == 0 {
+                "repeat".to_owned()
+            } else {
+                aurora_i18n::tr!("world-status-auto-response", value0 = "repeat").to_string()
+            };
+            let local = |stamp| legacy_message(&entry(stamp, "Some One", &text), agent);
+            let missing = local("2026/11/24 11:10");
+            let exact = local("2026/11/24 11:11");
+            let all = stitch(vec![missing.clone(), exact], std::slice::from_ref(&service), &[], 0, agent, peer);
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0], missing);
+            assert!(all[1].is_service());
+
+            // Outside the margin, even the same body is an independent line.
+            service = row_from(peer, "2026-11-24T19:11:06Z", "repeat", 0);
+            service.dialog = dialog;
+            assert_eq!(stitch(vec![missing], &[service], &[], 0, agent, peer).len(), 2);
+        }
+    }
+
+    #[test]
+    fn exact_minute_offer_has_priority_over_an_earlier_missing_offer() {
+        use crate::world::notifications::im;
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let mut offer = row_from(peer, "2026-11-24T19:11:01Z", "Club Notecard", 0);
+        offer.dialog = im::INVENTORY_OFFERED.into();
+        let notice = aurora_i18n::tr!(
+            "world-inventory-offers-received",
+            name = crate::world::teleport_invites::agent_link(peer),
+            kind = crate::world::inventory_offers::kind_label(7).to_lowercase(),
+            item = "Club Notecard"
+        );
+        let missing = legacy_message(&entry("2026/11/24 11:10", SYSTEM_FROM, &notice), agent);
+        let exact = legacy_message(&entry("2026/11/24 11:11", SYSTEM_FROM, &notice), agent);
+        let all = stitch(vec![missing.clone(), exact], &[offer], &[], 0, agent, peer);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], missing);
+        assert!(all[1].is_service());
+    }
+
+    #[test]
+    fn undated_transcript_lines_precede_the_first_service_row_and_do_not_evict_new_history() {
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(7);
+        let service = row_from(peer, "2026-11-24T19:10:01Z", "archive", 0);
+        let mut legacy = vec![legacy_message(&entry("2026/11/24 11:09", "Some One", "older dated"), agent)];
+        legacy.extend((0..300).map(|i| legacy_message(&entry("", "Some One", &format!("undated {i}")), agent)));
+        legacy.push(legacy_message(&entry("2026/11/24 11:11", "Some One", "recent gap"), agent));
+        let all = stitch(legacy.clone(), std::slice::from_ref(&service), &[], 0, agent, peer);
+        assert_eq!(all.len(), 303);
+        assert_eq!(all[0].message, "older dated");
+        assert_eq!(all[1].message, "undated 0");
+        assert_eq!(all[300].message, "undated 299");
+        assert_eq!(all[301].message, "archive");
+        assert_eq!(all[302].message, "recent gap");
+        let capped = stitch(legacy.clone(), &[service], &[], SESSION_LIMIT, agent, peer);
+        assert_eq!(capped.len(), SESSION_LIMIT);
+        assert_eq!(capped[SESSION_LIMIT - 2].message, "archive");
+        assert_eq!(capped[SESSION_LIMIT - 1].message, "recent gap");
+        let without_service = stitch(legacy, &[], &[], 0, agent, peer);
+        assert_eq!(without_service[0].message, "older dated");
+        assert_eq!(without_service[1].message, "recent gap");
+        assert_eq!(without_service.last().unwrap().message, "undated 299");
     }
 
     #[test]
