@@ -61,6 +61,22 @@ pub struct Pbr {
     pub material: PbrMaterial,
 }
 
+impl Pbr {
+    /// The textures it draws.
+    pub fn textures(&self) -> impl Iterator<Item = Uuid> + use<> {
+        let m = &self.material;
+        [
+            m.base_color_texture,
+            m.normal_texture,
+            m.metallic_roughness_texture,
+            m.emissive_texture,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|t| !t.is_nil())
+    }
+}
+
 /// A prim to write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourcePrim {

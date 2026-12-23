@@ -858,7 +858,7 @@ fn vs_main(in: VsIn) -> VsOut {
     if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u && !animated) {
         out.uv_n = ll_uv(st, rec.mat_uv, rec.legacy.x);
         out.uv_s = ll_uv(st, rec.spec_uv, rec.legacy.y);
-    } else if ((rec.flags.x & FLAG_PBR) != 0u) {
+    } else if ((rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0) {
         // one KHR transform per map (LLFetchedGLTFMaterial::bind), packed in
         // the legacy fields: normal, metallic-roughness, emissive
         out.uv_n = pbr_uv(st, rec.mat_uv, rec.legacy.x);
@@ -1911,6 +1911,95 @@ fn avatar_wet_skin_tone(c: vec3<f32>) -> f32 {
     return smoothstep(0.06, 0.14, sat) * (1.0 - smoothstep(0.7, 0.85, sat)) * smoothstep(4.0, 10.0, hue) * (1.0 - smoothstep(45.0, 55.0, hue));
 }
 
+// What the wet look's water mirrors along `r` (the sheen, the beads, the
+// meniscus): the reflection probes where they cover the point, as any shiny
+// face's reflection (shade_pbr), else the sky. With the sky alone, a body
+// wet in a lamp-lit hot spring at night mirrored a black sky and looked dry
+// (Aurora's own effect after Radiance's; the Second Life viewer, Firestorm
+// and Alchemy have none).
+fn avatar_wet_env(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, roughness: f32, frag: vec2<f32>) -> vec3<f32> {
+    if (probes_on()) {
+        let s = sample_probes(probe_point(world_pos, n), frag, r, clamp(roughness, 0.0, 1.0) * probe_max_lod());
+        if (s.w > 0.0) {
+            return s.rgb * probe_pass_radiance();
+        }
+    }
+    // (the sky as before, where the traced probes see it)
+    return sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * screen_sky(frag);
+}
+
+// The highlight shapes of the wet look, the same for the sun and for a
+// local light toward `l`: the film's sheen (`amount` how much it shines,
+// `fabric` how much it is a weave), a bead's glint and the meniscus' glow.
+// The sheen and the glint before their strength (WET_SHEEN, WET_GLINT): the
+// sun's are cut below 0.001 before it, as they always were.
+const WET_SHEEN: f32 = 0.6;
+const WET_GLINT: f32 = 1.2;
+
+fn avatar_wet_sheen_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, amount: f32, fabric: f32) -> f32 {
+    let h = normalize(l + v);
+    return pow(max(dot(n, h), 0.0), mix(60.0, 500.0, amount) * mix(1.0, 0.4, fabric)) * max(dot(n, l), 0.0)
+        * mix(2.0, 8.0, amount) * mix(1.0, 0.35, fabric);
+}
+
+fn avatar_wet_bead_lobe(dome: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    return pow(max(dot(reflect(-l, dome), v), 0.0), 120.0) * smoothstep(0.0, 0.1, dot(dome, l));
+}
+
+fn avatar_wet_meniscus_lobe(curve: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    return pow(max(dot(curve, normalize(l + v)), 0.0), 80.0) * 0.8;
+}
+
+// The lobes of one wet pixel that take light: a weight of 0 leaves one out.
+struct WetLobes {
+    sheen_n: vec3<f32>,
+    sheen_amount: f32,
+    fabric: f32,
+    sheen: f32,
+    dome: vec3<f32>,
+    bead: f32,
+    curve: vec3<f32>,
+    meniscus: f32,
+};
+
+// The local lights' highlights in the wet look's lobes, summed and weighted:
+// each light's colour at its attenuation, as shade_pbr takes it (the point
+// lights with their traced share, the projectors through their texture and
+// shadow), in the units of frame.sun_color. One walk of the lights for the
+// three lobes. Before, only the sun lit the wet look: at night by a lamp,
+// none of it showed.
+fn avatar_wet_local(world_pos: vec3<f32>, v: vec3<f32>, frag: vec2<f32>, w: WetLobes) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    var lights = light_walk(world_pos, frag);
+    var spots = projector_walk(lights);
+    let share = local_share(frag);
+    for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
+        let lt = shared_light(i, share);
+        let to_l = lt.pos_radius.xyz - world_pos;
+        let dist = length(to_l);
+        let radius = lt.pos_radius.w;
+        if (dist < radius) {
+            let l = to_l / max(dist, 1e-4);
+            sum += lt.color_falloff.rgb * ll_light_atten(dist / radius, lt.color_falloff.w) * avatar_wet_lobes(w, v, l);
+        }
+    }
+    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+        let at = projector_at(i, world_pos, w.sheen_n, frag);
+        if (at.atten > 0.0) {
+            sum += at.color * at.atten * avatar_wet_lobes(w, v, at.l);
+        }
+    }
+    return sum;
+}
+
+fn avatar_wet_lobes(w: WetLobes, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    var s = 0.0;
+    if (w.sheen > 0.0) { s += avatar_wet_sheen_lobe(w.sheen_n, v, l, w.sheen_amount, w.fabric) * WET_SHEEN * w.sheen; }
+    if (w.bead > 0.0) { s += avatar_wet_bead_lobe(w.dome, v, l) * WET_GLINT * w.bead; }
+    if (w.meniscus > 0.0) { s += avatar_wet_meniscus_lobe(w.curve, v, l) * w.meniscus; }
+    return s;
+}
+
 // Wet on an avatar's material: whatever is under the water line now (with
 // the band above it the waves wash), and what the memory keeps wet
 // (`in.rest_wet.w`), after Radiance's (rdWetLookF.glsl: rad_wet_darken,
@@ -1955,7 +2044,7 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     if (max(in.rest_wet.w, live) <= 0.002 || hud_pass || (rec.flags.x & FLAG_FULLBRIGHT) != 0u) { return m; }
     // drying in patches: some places hold the water longer than others
     let w = clamp(max(live, in.rest_wet.w * (0.85 + 0.3 * avatar_wet_patches(in.rest_wet.xyz))), 0.0, 1.0);
-    let pbr = (rec.flags.x & FLAG_PBR) != 0u;
+    let pbr = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
     // what the surface does with water, from its material: 1 soaks it up,
     // 0 sealed; and whether it lets light through here (hair, fur)
     let strand = (rec.flags.x & FLAG_ALPHA_BLEND) != 0u || ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < 0.99);
@@ -2033,22 +2122,30 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     // drawn; past it, darker still)
     let darkened = wetted * max(floor_ratio / max(ratio, 1e-4), 1.0);
     m.color = vec4<f32>(max(mix(c, darkened, water_fx.wet.x), vec3<f32>(0.0)), m.color.a);
-    // the meniscus: a thin bright line of the sky and the sun in the water's
-    // curve against the body, a darker edge under it
+    let v = normalize(frame.camera_pos.xyz - in.world_pos);
+    // the lobes the local lights light, gathered for one walk of the lights
+    // at the end
+    var lobes: WetLobes;
+    lobes.sheen = 0.0;
+    lobes.bead = 0.0;
+    lobes.meniscus = 0.0;
+    lobes.sheen_n = m.n;
+    lobes.dome = m.n;
+    // (its normal leans out and up, as the water's curve climbs the body)
+    lobes.curve = normalize(m.geo_n + vec3<f32>(0.0, 0.0, 0.6));
+    // the meniscus: a thin bright line of the surroundings and the lights in
+    // the water's curve against the body, a darker edge under it
     if (meniscus > 0.0) {
-        let v = normalize(frame.camera_pos.xyz - in.world_pos);
-        // (its normal leans out and up, as the water's curve climbs the body)
-        let curve = normalize(m.geo_n + vec3<f32>(0.0, 0.0, 0.6));
+        let curve = lobes.curve;
         // (a pale line seen from any side, brighter edge on)
         let fres = 0.35 + 0.65 * pow(1.0 - max(dot(curve, v), 0.0), 5.0);
-        var glow = sky_color(reflect(-v, curve)) * fres;
+        var glow = avatar_wet_env(in.world_pos, curve, reflect(-v, curve), 0.0, in.clip.xy) * fres;
         if (frame.sun_dir.w > 0.01) {
-            let l = normalize(frame.sun_dir.xyz);
-            let h = normalize(l + v);
-            glow += frame.sun_color.rgb * frame.sun_dir.w * pow(max(dot(curve, h), 0.0), 80.0) * 0.8
+            glow += frame.sun_color.rgb * frame.sun_dir.w * avatar_wet_meniscus_lobe(curve, v, normalize(frame.sun_dir.xyz))
                 * sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
         }
         m.emissive += glow * meniscus * m.color.a;
+        lobes.meniscus = meniscus * m.color.a;
         m.color = vec4<f32>(m.color.rgb * (1.0 - 0.2 * meniscus), m.color.a);
     }
     // the shine (rad_wet_shine), in the air only: the film's on what is
@@ -2077,7 +2174,7 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     let soaked = mix(ours, 1.0, his);
     let fresh = clamp(stage - 1.0, 0.0, 1.0) * min(strength, 1.0);
     let shine = min(select(stage * soaked, soaked + (stage - 1.0) * (2.0 - soaked) * min(strength, 1.0), stage > 1.0), 2.0);
-    if (shine <= 0.0 && water_fx.wet.z <= 0.0) { return m; }
+    if (shine <= 0.0 && water_fx.wet.z <= 0.0) { return avatar_wet_lit(m, v, lobes); }
     let sealed = 1.0 - absorb;
     // what soaks even a little is a fabric: its wet sheen soft and dim, its
     // weave still showing (a wet shirt read as satin); none toward
@@ -2115,27 +2212,28 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
             if (b.x > 0.0) {
                 bead = smoothstep(0.0, 0.25, b.x) * seen * air;
                 rim = (1.0 - smoothstep(0.05, 0.45, b.x)) * bead;
-                // its dome catches the sun as a drop does: a small sharp glint
-                // where it turns the sun toward the eye, added over the
-                // light; the surface under it keeps its own shading (a dome
-                // of the surface's normal shaded it as a blister of paint)
+                // its dome catches the sun and the lamps as a drop does: a
+                // small sharp glint where it turns a light toward the eye,
+                // added over the light; the surface under it keeps its own
+                // shading (a dome of the surface's normal shaded it as a
+                // blister of paint)
                 let out = avatar_wet_rest_to_world(b.yzw, drx, dry, dwx, dwy);
                 let along = out - m.n * dot(out, m.n);
                 if (dot(along, along) > 0.0) {
                     let d = length(b.yzw);
                     let dome = normalize(m.n * b.x + normalize(along) * min(d, 1.0));
-                    let v = normalize(frame.camera_pos.xyz - in.world_pos);
-                    // the sky in it, brightest toward its edge (Fresnel)
+                    // the surroundings in it, brightest toward its edge (Fresnel)
                     let edge = pow(1.0 - max(dot(dome, v), 0.0), 5.0);
-                    m.emissive += sky_color(reflect(-v, dome)) * (0.02 + 0.3 * edge) * bead;
+                    m.emissive += avatar_wet_env(in.world_pos, dome, reflect(-v, dome), 0.0, in.clip.xy) * (0.02 + 0.3 * edge) * bead;
                     if (frame.sun_dir.w > 0.01) {
-                        let l = normalize(frame.sun_dir.xyz);
-                        let glint = pow(max(dot(reflect(-l, dome), v), 0.0), 120.0) * smoothstep(0.0, 0.1, dot(dome, l));
+                        let glint = avatar_wet_bead_lobe(dome, v, normalize(frame.sun_dir.xyz));
                         if (glint > 0.001) {
                             let lit = sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
-                            m.emissive += frame.sun_color.rgb * frame.sun_dir.w * glint * 1.2 * lit * bead;
+                            m.emissive += frame.sun_color.rgb * frame.sun_dir.w * glint * WET_GLINT * lit * bead;
                         }
                     }
+                    lobes.dome = dome;
+                    lobes.bead = bead;
                 }
             }
         }
@@ -2162,26 +2260,53 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
         // the sky it mirrors (grey blotches under clouds)
         let amount = clamp(shine * 0.5 * grain, 0.0, 1.0);
         if (amount > 0.0) {
-            let v = normalize(frame.camera_pos.xyz - in.world_pos);
             // (a film of water reads by a clear bright sheen over the skin
             // and a sharp highlight: water's own 2 % of the sky read as no
             // more than a slightly shinier skin)
             let fres = 0.06 + 0.94 * pow(1.0 - max(dot(m.n, v), 0.0), 5.0);
-            var sheen = sky_color(reflect(-v, m.n)) * fres * mix(0.8, 0.45, fabric);
+            // (a weave's sheen mirrors its surroundings blurred)
+            var sheen = avatar_wet_env(in.world_pos, m.n, reflect(-v, m.n), mix(0.0, 0.4, fabric), in.clip.xy) * fres * mix(0.8, 0.45, fabric);
             if (frame.sun_dir.w > 0.01) {
-                let l = normalize(frame.sun_dir.xyz);
-                let h = normalize(l + v);
-                let highlight = pow(max(dot(m.n, h), 0.0), mix(60.0, 500.0, amount) * mix(1.0, 0.4, fabric)) * max(dot(m.n, l), 0.0)
-                    * mix(2.0, 8.0, amount) * mix(1.0, 0.35, fabric);
+                let highlight = avatar_wet_sheen_lobe(m.n, v, normalize(frame.sun_dir.xyz), amount, fabric);
                 if (highlight > 0.001) {
-                    sheen += frame.sun_color.rgb * frame.sun_dir.w * highlight * 0.6
+                    sheen += frame.sun_color.rgb * frame.sun_dir.w * highlight * WET_SHEEN
                         * sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
                 }
             }
             m.emissive += sheen * amount * m.color.a;
+            lobes.sheen_n = m.n;
+            lobes.sheen_amount = amount;
+            lobes.fabric = fabric;
+            lobes.sheen = amount * m.color.a;
         }
     }
+    return avatar_wet_lit(m, v, lobes);
+}
+
+// The wet look's highlights from the local lights (avatar_wet_local), added
+// over the light as the sun's are, by shade_material (avatar_wet_local_light),
+// once a blended layer's own share of the lamps is known. A PBR face's own
+// highlights already take them (its roughness lowered): only its beads and
+// meniscus are added there.
+fn avatar_wet_lit(m: Material, v: vec3<f32>, lobes: WetLobes) -> Material {
+    wet_lobes = lobes;
+    wet_view = v;
     return m;
+}
+
+// The lobes avatar_wet_on left for this fragment: none (all weights 0)
+// unless it ran. One material per invocation, so the last is its own.
+var<private> wet_lobes: WetLobes;
+var<private> wet_view: vec3<f32>;
+
+fn avatar_wet_local_light(in: VsOut) -> vec3<f32> {
+    let w = wet_lobes;
+    if (w.sheen <= 0.0 && w.bead <= 0.0 && w.meniscus <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // added to the emissive, which a classic sky scales by its final scale
+    // (1.1), where the local lights take their own (0.9): as theirs
+    return avatar_wet_local(in.world_pos, wet_view, in.clip.xy, w) * ll_local_scale() / ll_final_scale();
 }
 
 // Aurora Weather: the snow on avatars (the viewer's scene/avatar_snow.rs).
@@ -2411,6 +2536,10 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
     m.legacy_env *= 1.0 - cover;
     m.unlit *= 1.0 - cover;
     m.emissive *= 1.0 - cover;
+    // and the wet look's local highlights, which shade_material adds later
+    wet_lobes.sheen *= 1.0 - cover;
+    wet_lobes.bead *= 1.0 - cover;
+    wet_lobes.meniscus *= 1.0 - cover;
     // the glints: a point somewhere in a cell of 1.7 cm, in about one cell
     // of five up close (the face cuts the cells: fewer meet a point than on
     // the flat ground), no smaller than a pixel and as much light whatever
@@ -2450,6 +2579,7 @@ fn eval_material(in: VsOut, front: bool) -> Material {
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     portal_clip(records[in.record], in.world_pos);
     rez_fw = fwidth(in.world_pos);
     let rec = records[in.record];
@@ -2461,7 +2591,9 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // then), known without reading it (`read_skip`). The slots are the
     // draw's: the four fragments that share their derivatives take the same
     // branches, here and around `perturb_normal`.
-    let lean = read_skip();
+    // A glTF face with just its base colour keeps the UV, tint and
+    // coverage rules of glTF, even when the light is diffuse only.
+    let lean = read_skip() || ((rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w < 0.0);
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
     var mr_s = vec4<f32>(1.0);
     var em_s = vec4<f32>(1.0);
@@ -3119,7 +3251,8 @@ fn shade(in: VsOut, front: bool) -> Shaded {
 // Lighting, haze and fog of an evaluated material. Nothing here takes a
 // screen-space derivative (explicit levels and comparisons only): a fragment
 // may be discarded between `eval_material` and this (fs_blend).
-fn shade_material(in: VsOut, m: Material) -> Shaded {
+fn shade_material(in: VsOut, m_in: Material) -> Shaded {
+    var m = m_in;
     let rec = records[in.record];
     legacy_glare = 0.0;
     legacy_nan = false;
@@ -3219,6 +3352,10 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
             }
         }
     }
+    // the wet look's highlights from the local lights, kept by avatar_wet_on:
+    // here, once the layer's own share of the lamps is set above (a wet
+    // strand takes its own, not the skin's behind it)
+    m.emissive += avatar_wet_local_light(in);
     // What the lighting below leaves out with the same result (common.wgsl
     // `light_skip`). `plain`: a legacy face without highlights nor
     // environment, which takes the sun, the sky and the local lights on its
@@ -3226,7 +3363,8 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     // and legacy_local_spec return before anything else for it). `black`:
     // such a face of no colour, where each of those terms is a product by
     // zero whatever its emissive mask (it mixes black with black).
-    let plain = light_skip() && (rec.flags.x & (FLAG_FULLBRIGHT | FLAG_PBR)) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
+    let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
+    let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
     let black = plain && all(m.color.rgb == vec3<f32>(0.0));
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
@@ -3261,7 +3399,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // softenLightF: (sun + sky + specular + environment + emissive) x
         // final_scale, then the local lights pass, then hazeF
         var local: vec3<f32>;
-        if ((rec.flags.x & FLAG_PBR) != 0u) {
+        if (pbr_lit) {
             col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
             local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
         } else if (black) {
@@ -3293,7 +3431,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         let sh = max(shadow, m.unlit);
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
-        let legacy = (rec.flags.x & FLAG_PBR) == 0u;
+        let legacy = !pbr_lit;
         col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
@@ -4163,8 +4301,10 @@ fn blend_glow(in: VsOut, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
     var a = 0.0;
     if (rec.emissive.w > 0.0) {
         if ((rec.flags.x & FLAG_PBR) != 0u) {
-            let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
-            a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
+            if (rec.legacy.w >= 0.0) {
+                let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
+                a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
+            }
         } else {
             a = blend_sample(rec.tex.x, in.uv, dx, dy).a * rec.emissive.w;
         }
@@ -4873,8 +5013,11 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
         if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && base.a * rec.base_color.a < rec.params.w) {
             discard;
         }
-        let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
-        a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
+        a = 0.0;
+        if (rec.legacy.w >= 0.0) {
+            let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
+            a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
+        }
     } else {
         a = base.a * rec.emissive.w;
     }
@@ -5386,27 +5529,54 @@ struct ShadowParams {
     anim_clock: vec4<u32>,  // the animation clocks, as Frame's
     // x: 1 for the rain prototype's shelter map; y: the shore map's lowest
     // height (f32 bits, fs_shore); z: 1 where a one-sided face casts from
-    // its side turned to the light only (shadow_cull::path::SIDES)
+    // its side turned to the light only (shadow_cull::path::SIDES); w: how
+    // far a face with alpha is pushed away from the light, as a depth (f32
+    // bits; 0 but in the sun's cascades: `layer_push`)
     kind: vec4<u32>,
 };
 
 @group(3) @binding(0) var<uniform> shadow_params: ShadowParams;
 @group(3) @binding(1) var shadow_clamp: sampler;
 
+// How far, as a depth, a masked or blended face is drawn behind its place in
+// the sun's cascades: the margins the shadow lookup had for every surface
+// before it knew the receiver's plane (shadow_cull.rs `layer_push`), wider
+// where the light comes in along the face. A thin layer lying on a surface,
+// the foam of a sea on its sand or a lace on the skin, so casts nothing on
+// what it lies on, as in the Second Life viewer (RenderShadowOffset and
+// RenderShadowBias) and as the traced sun's rays leave it out (rt_view.wgsl
+// `lying_on`).
+fn layer_push(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> f32 {
+    if (shadow_params.kind.w == 0u || (rec.flags.x & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u) {
+        return 0.0;
+    }
+    let vp = shadow_params.vp;
+    let along = vec3<f32>(vp[0].z, vp[1].z, vp[2].z);
+    let n = cofactor(model) * vertex_normal(rec, in, vec3<f32>(0.0));
+    let facing = abs(dot(n, along)) * inverseSqrt(max(dot(n, n) * dot(along, along), 1e-30));
+    return bitcast<f32>(shadow_params.kind.w) / max(facing, 0.1);
+}
+
 @vertex
 fn vs_shadow(in: VsIn) -> ShadowOut {
     let rec = records[in.instance];
-    let wp = skinned_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let model = skinned_model(rec, in);
+    let wp = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: ShadowOut;
     out.clip = shadow_params.vp * wp;
+    out.clip.z += layer_push(rec, in, model);
     out.uv = diffuse_uv(face_st(in, rec), rec, shadow_params.anim_clock.zw);
     out.record = in.instance;
     out.world_pos = wp.xyz;
     return out;
 }
 
-// Transparent texels cast no shadow; semi-transparent texels use alternating
-// shadow-map columns. Opaque material modes ignore the texture alpha.
+// Transparent texels cast no shadow; semi-transparent texels take one texel
+// of the shadow map in two, as the squares of a chessboard. The Second Life
+// viewer takes one column in two and blurs its shadows on the screen; the
+// filter of `cascade_shadow` leaves a quarter of such columns, seen as
+// stripes in the shadow of a glass railing, and next to nothing of the
+// squares. Opaque material modes ignore the texture alpha.
 // Blended faces (a blended face that is also alpha-tested casts like a
 // blended one), as LLPipeline::renderAlphaObjects (pipeline.cpp, LGPL 2.1)
 // draws them:
@@ -5461,7 +5631,7 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
             if (!pbr && !skinned && tex_alpha < 0.598) { discard; }
             if (alpha < 0.05) { discard; }
             let cutoff = select(0.88, 0.598, skinned && !pbr);
-            if (alpha < cutoff && (u32(in.clip.x) % 2u) == 0u) { discard; }
+            if (alpha < cutoff && ((u32(in.clip.x) + u32(in.clip.y)) % 2u) == 0u) { discard; }
         }
     }
 }
@@ -5729,6 +5899,7 @@ struct SpriteIn {
     @location(1) tile: u32,
     @location(2) right: vec3<f32>,
     @location(3) up: vec3<f32>,
+    @location(4) record: u32,
     @builtin(vertex_index) vid: u32,
 };
 
@@ -5744,6 +5915,7 @@ struct SpriteOut {
     @location(2) normal: vec3<f32>,
     @location(3) @interpolate(flat) fullbright: u32,
     @location(4) @interpolate(flat) tile: u32,
+    @location(5) @interpolate(flat) record: u32,
 };
 
 @vertex
@@ -5764,6 +5936,7 @@ fn vs_impostor(in: SpriteIn) -> SpriteOut {
     out.normal = normalize(cross(in.right, in.up));
     out.fullbright = in.tile & IMPOSTOR_FULLBRIGHT;
     out.tile = in.tile;
+    out.record = in.record;
     return out;
 }
 
@@ -5811,6 +5984,16 @@ fn fs_impostor_depth(in: SpriteOut) {
     if (impostor_sample(in).a < 0.5) {
         discard;
     }
+}
+
+// Camera focus sees the same texels as the main view. The surface belongs
+// to the wearer, with the card's depth and no mesh texture coordinates.
+@fragment
+fn fs_pick_impostor(in: SpriteOut) -> @location(0) vec4<u32> {
+    if (in.record == 0xffffffffu || impostor_sample(in).a < 0.5) {
+        discard;
+    }
+    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), 0u, 0u);
 }
 
 // No motion and no normal of its own where the card is drawn (Ray
