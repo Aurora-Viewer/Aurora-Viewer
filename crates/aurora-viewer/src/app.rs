@@ -23179,6 +23179,9 @@ impl App {
                     let note = self.world.block_notes.get(&prompt.key).cloned();
                     self.block_note = Some(ui::block_note::Dialog::ask(prompt, note.as_ref()));
                 }
+                // (turned off meanwhile, by a Preferences window outside the main
+                // one: nothing is noted any more)
+                self.block_note.take_if(|_| !self.world.block_notes.enabled);
                 if let Some(dialog) = &mut self.block_note
                     && let Some(outcome) = dialog.show(&ctx, &p)
                 {
