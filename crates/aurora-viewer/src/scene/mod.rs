@@ -3590,6 +3590,8 @@ impl Scene {
         }
         log::info!("cache: another grid, its assets have their own store");
         self.store_changes += 1;
+        // (the Build window lets it go at its next frame only)
+        self.release_inspected_mesh();
         // (a prim's shape comes from its parameters, on any grid)
         let from_asset = |key: &GeomKey| {
             matches!(

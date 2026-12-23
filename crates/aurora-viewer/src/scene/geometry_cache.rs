@@ -658,8 +658,12 @@ mod tests {
         assert!(!scene.change_store(&dir));
         assert!(scene.geoms.contains_key(&mesh), "the same grid: a relog keeps everything");
 
+        // still held by the Build window's mesh details at the logout
+        scene.geom_ref(mesh);
+        scene.inspected_mesh = Some(uuid::Uuid::from_u128(1));
         let next = dir.join("next");
         assert!(scene.change_store(&next));
+        assert!(scene.inspected_mesh.is_none());
         assert_eq!(scene.textures.cache_dir(), next);
         assert!(!scene.geoms.contains_key(&mesh) && !scene.geoms.contains_key(&sculpt));
         assert!(scene.geoms.contains_key(&prim), "a prim is the same everywhere");

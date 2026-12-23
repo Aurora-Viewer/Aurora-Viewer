@@ -2902,6 +2902,12 @@ impl TextureStreamer {
             e.dirty_cache = false;
             // (a refresh keeps it until the new one replaces it)
             e.sculpt = None;
+            // (a bake names the appearance service of the grid left:
+            // `acquire` gives this grid's)
+            if matches!(e.source, TexSource::Bake { .. }) {
+                e.urgent &= !own_bake(&self.own_bakes, &e.source);
+                e.source = TexSource::Asset;
+            }
             self.ui_previews.invalidate(id);
             self.ui_ready.remove(id);
             Self::settle(&mut self.todo, &mut self.counts, *id, e);
@@ -11364,8 +11370,12 @@ mod tests {
         b.loaded(id);
         b.s.evicted_gone
             .insert(Uuid::from_u128(1), Instant::now() + Duration::from_secs(600));
+        b.s.entries.get_mut(&id).expect("entry").source = TexSource::Bake {
+            url: "https://bakes.example/texture/a/head/b".into(),
+        };
         let next = b.dir.join("grids").join("b");
         b.s.change_grid(next.clone(), &b.jobs);
+        assert_eq!(b.s.entries[&id].source, TexSource::Asset, "never asked of the grid left");
         assert_eq!(b.s.readable_epoch(&id), None, "nothing of it is given meanwhile");
         b.update();
         let e = &b.s.entries[&id];
