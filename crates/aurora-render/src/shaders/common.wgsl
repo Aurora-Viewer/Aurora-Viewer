@@ -785,79 +785,98 @@ fn tile_cell(world_pos: vec3<f32>, frag: vec2<f32>, grid: vec2<f32>, forward: ve
     return vec3<u32>(column, row, slice);
 }
 
-// The lights of the main view's sets for a fragment.
-fn light_set(world_pos: vec3<f32>, frag: vec2<f32>) -> array<u32, LIGHT_WORDS> {
-    let cell = tile_cell(world_pos, frag, frame.light_grid.xy, frame.light_forward.xyz);
-    let c = frame.light_columns[cell.x];
-    let r = frame.light_rows[cell.y];
-    let s = frame.light_slices[cell.z];
-    let lo = c.w[0] & r.w[0] & s.w[0];
-    let hi = c.w[1] & r.w[1] & s.w[1];
-    return array<u32, LIGHT_WORDS>(lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w);
+// Word `k` of the main view's set for a fragment of `cell`.
+fn light_set_word(k: u32, cell: vec3<u32>) -> u32 {
+    let v = k >> 2u;
+    let c = k & 3u;
+    return frame.light_columns[cell.x].w[v][c] & frame.light_rows[cell.y].w[v][c] & frame.light_slices[cell.z].w[v][c];
 }
 
-// The lights a fragment walks: the point lights left in `held` (bit i % 32
-// of word i / 32 for `frame.lights[i]`), and its projectors. The two are
-// walked apart, each with its own loop, and the point lights' is written
-// out in each lighting function: sharing one loop and one `LightAt` with
-// the projectors cost 0.09 ms of GPU time a frame with 64 point lights and
-// no projector. `word`: the first word that may still hold a light.
-struct LightWalk {
-    held: array<u32, LIGHT_WORDS>,
-    projectors: array<u32, LIGHT_WORDS>,
-    word: u32,
-};
-
-// Bits of the first `n` lights of the frame's list.
-fn light_first(n: u32) -> array<u32, LIGHT_WORDS> {
-    var m: array<u32, LIGHT_WORDS>;
-    for (var k = 0u; k < LIGHT_WORDS; k++) {
-        let base = k * 32u;
-        let part = select(0u, (1u << ((n - base) & 31u)) - 1u, n > base);
-        m[k] = select(part, 0xffffffffu, n >= base + 32u);
-    }
-    return m;
-}
-
-fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
-    // the lights of the fragment's sets or, without the sets, the list
-    var held = light_first(u32(frame.params.w));
+// Word `k` of the lights a fragment of `cell` walks: its set's or, without
+// the sets, the list's. `flip`: all ones for the point lights, 0 for the
+// projectors.
+fn light_word(k: u32, cell: vec3<u32>, flip: u32) -> u32 {
+    let n = u32(frame.params.w);
+    let base = k * 32u;
+    var held = select(select(0u, (1u << (n & 31u)) - 1u, n > base), 0xffffffffu, n >= base + 32u);
     // (a uniform in a folded pipeline too: folded, `blend once` is slower)
     if (frame.light_mode.x != 0u) {
-        held = light_set(world_pos, frag);
+        held = light_set_word(k, cell);
     }
+    return held & (frame.light_projectors.w[k >> 2u][k & 3u] ^ flip);
+}
+
+// Words the frame's list fills.
+fn light_words() -> u32 {
+    return min((u32(frame.params.w) + 31u) >> 5u, LIGHT_WORDS);
+}
+
+// Those a walk of the projectors reads: none in a frame without projectors.
+fn projector_words() -> u32 {
     let p = frame.light_projectors.w;
-    var projectors = array<u32, LIGHT_WORDS>(p[0].x, p[0].y, p[0].z, p[0].w, p[1].x, p[1].y, p[1].z, p[1].w);
-    var walk: LightWalk;
-    for (var k = 0u; k < LIGHT_WORDS; k++) {
-        walk.held[k] = held[k] & ~projectors[k];
-        walk.projectors[k] = held[k] & projectors[k];
+    return select(0u, light_words(), any((p[0] | p[1]) != vec4<u32>(0u)));
+}
+
+// The lights a fragment walks: the point lights or, after `projector_walk`,
+// the projectors. The two are walked apart, each with its own loop, and the
+// point lights' is written out in each lighting function: sharing one loop
+// and one `LightAt` with the projectors cost 0.09 ms of GPU time a frame
+// with 64 point lights and no projector. The walk holds one word of the set
+// and reads the next from the frame when it gets there: the eight words held
+// in arrays cost 0.3 ms a frame, with 64 lights as with 256.
+struct LightWalk {
+    // the lights left in `word` (bit i % 32 of word i / 32 for
+    // `frame.lights[i]`)
+    bits: u32,
+    word: u32,
+    // words to walk
+    words: u32,
+    // `light_word`'s
+    flip: u32,
+    cell: vec3<u32>,
+};
+
+fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
+    var cell = vec3<u32>(0u);
+    if (frame.light_mode.x != 0u) {
+        cell = tile_cell(world_pos, frag, frame.light_grid.xy, frame.light_forward.xyz);
     }
-    walk.word = 0u;
-    return walk;
+    return LightWalk(light_word(0u, cell, 0xffffffffu), 0u, light_words(), 0xffffffffu, cell);
 }
 
 // The walk of the fragment's projectors.
 fn projector_walk(walk: LightWalk) -> LightWalk {
-    var w: LightWalk;
-    w.held = walk.projectors;
-    w.word = 0u;
-    return w;
+    return LightWalk(light_word(0u, walk.cell, 0u), 0u, projector_words(), 0u, walk.cell);
 }
 
 // Next light of the walk, in the order of the frame's list (the lights
 // are summed in that order); -1 at its end.
 fn next_light(walk: ptr<function, LightWalk>) -> i32 {
-    for (var k = (*walk).word; k < LIGHT_WORDS; k++) {
-        let b = (*walk).held[k];
-        if (b != 0u) {
-            (*walk).held[k] = b & (b - 1u);
+    let words = min((*walk).words, LIGHT_WORDS);
+    for (var k = (*walk).word; k < words; k++) {
+        if (k != (*walk).word) {
             (*walk).word = k;
+            (*walk).bits = light_word(k, (*walk).cell, (*walk).flip);
+        }
+        let b = (*walk).bits;
+        if (b != 0u) {
+            (*walk).bits = b & (b - 1u);
             return i32(k * 32u + firstTrailingBit(b));
         }
     }
-    (*walk).word = LIGHT_WORDS;
     return -1;
+}
+
+// Whether a fragment has any light to walk, point light or projector.
+fn any_light(world_pos: vec3<f32>, frag: vec2<f32>) -> bool {
+    if (frame.light_mode.x == 0u) {
+        return frame.params.w >= 1.0;
+    }
+    let cell = tile_cell(world_pos, frag, frame.light_grid.xy, frame.light_forward.xyz);
+    let c = frame.light_columns[cell.x].w;
+    let r = frame.light_rows[cell.y].w;
+    let s = frame.light_slices[cell.z].w;
+    return any(((c[0] & r[0] & s[0]) | (c[1] & r[1] & s[1])) != vec4<u32>(0u));
 }
 
 // AURORA_LIGHT_TILES=check: `col`, or magenta where a light of the frame's
@@ -867,11 +886,11 @@ fn light_tiles_checked(col: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) ->
     if (!DEBUG_PATH || frame_light_mode_y() == 0u) {
         return col;
     }
-    var held = light_set(world_pos, frag);
+    let cell = tile_cell(world_pos, frag, frame.light_grid.xy, frame.light_forward.xyz);
     let count = u32(frame.params.w);
     for (var i = 0u; i < count; i++) {
         let lt = frame.lights[i];
-        let bit = held[i >> 5u] >> (i & 31u);
+        let bit = light_set_word(i >> 5u, cell) >> (i & 31u);
         if (distance(lt.pos_radius.xyz, world_pos) < lt.pos_radius.w && (bit & 1u) == 0u) {
             return vec3<f32>(1.0, 0.0, 1.0);
         }
