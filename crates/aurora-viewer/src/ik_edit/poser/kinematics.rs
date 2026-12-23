@@ -313,8 +313,9 @@ impl SubjectPose {
             .filter(|&b| !self.enabled[b] && !foreign.contains(&b))
             .map(|b| (b, self.rotations[b], self.positions[b]))
             .collect();
-        for (bone, ..) in &kept {
-            self.positions[*bone] = reference.positions[*bone];
+        // (all of them, before the places of the joints below are read)
+        for bone in (0..rig.len()).filter(|b| !self.enabled[*b]) {
+            self.positions[bone] = reference.positions[bone];
         }
         self.keep_offsets(rig, reference);
         for (bone, rotation, position) in kept {

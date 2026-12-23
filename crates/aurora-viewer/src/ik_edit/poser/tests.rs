@@ -307,6 +307,30 @@ fn a_loaded_switched_off_joint_neither_pins_nor_bends_the_arm() {
         }
         assert_eq!(session.pose.positions[wrist], base.base.positions[wrist], "{mode:?}");
     }
+    // a shoulder of another body, switched off, does not carry the wrist's
+    // place away: the elbow does not bend after it
+    let mut value = serde_json::to_value(document::Document::capture(rig, &base, "Lengths".into(), 4)).unwrap();
+    let joints = value["joints"].as_array_mut().unwrap();
+    joints.retain(|j| j["name"] == "mWristLeft" || j["name"] == "mShoulderLeft");
+    for joint in joints.iter_mut() {
+        let off = joint["name"] == "mShoulderLeft";
+        let own = base.base.positions[if off { shoulder } else { wrist }];
+        // the wrist's offset differs a little too, or it would not be solved
+        let place = own
+            + if off {
+                Vec3::new(0.0, 0.0, 0.2)
+            } else {
+                Vec3::new(0.0, -0.001, 0.0)
+            };
+        joint["enabled"] = (!off).into();
+        joint["translation"] = serde_json::to_value(place.to_array()).unwrap();
+    }
+    let mut lengths: document::Document = serde_json::from_value(value).unwrap();
+    lengths.channels = document::Channels::LegacyAbsolute;
+    let mut session = fresh();
+    assert!(lengths.apply(rig, &mut session, document::LoadMode::All, Mat4::IDENTITY));
+    let bend = session.pose.rotations[elbow].angle_between(base.pose.rotations[elbow]);
+    assert!(bend < 0.1, "the elbow bends by {bend}");
     // a selective load switches it on again: pinned as the file says
     let mut session = fresh();
     assert!(document.apply(rig, &mut session, document::LoadMode::SelectiveRotations, Mat4::IDENTITY));
