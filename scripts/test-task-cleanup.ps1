@@ -147,6 +147,7 @@ try {
         [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
         # a clone in a deep folder: the PC's own core.longpaths is hidden here
         git config --file $env:GIT_CONFIG_GLOBAL core.longpaths true
+        Assert-CleanupTest ($LASTEXITCODE -eq 0) "git config of the test's own configuration file failed (exit code $LASTEXITCODE, git's own message is above): $env:GIT_CONFIG_GLOBAL"
         git init -q $repo
         Assert-CleanupTest ($LASTEXITCODE -eq 0) "git init of the fixture repository failed (exit code $LASTEXITCODE, git's own message is above): $repo"
         git -C $repo -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m fixture
