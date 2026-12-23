@@ -30382,8 +30382,18 @@ mod tests {
             ..Default::default()
         };
         let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        struct TestCache(PathBuf);
+        impl Drop for TestCache {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
         for denied_at_start in [true, false] {
-            let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-unblock-tests"));
+            let path = std::env::temp_dir().join(format!("aurora-friend-unblock-{}", Uuid::new_v4()));
+            std::fs::create_dir(&path).expect("create isolated sound cache");
+            let cache = TestCache(path);
+            let mut sounds = SoundManager::new(cache.0.clone());
             sounds.insert(shot.id, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
             let o = world.objects.get_mut_untracked(idx).unwrap();
             o.sound = shot;
