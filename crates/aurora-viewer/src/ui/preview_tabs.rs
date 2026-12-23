@@ -87,6 +87,8 @@ impl Group {
 #[derive(Default)]
 pub struct Hosts {
     groups: Vec<Group>,
+    /// Windows of the groups gone since the last `closed`.
+    gone: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -125,7 +127,7 @@ impl Hosts {
                 group.selected = *id;
             }
         }
-        self.groups.retain(|group| group.keys.len() >= 2);
+        self.remove_groups(|group| group.keys.len() < 2);
         let slot = self.free_slot(kind);
         self.groups.push(Group {
             id: Uuid::new_v4(),
@@ -145,7 +147,21 @@ impl Hosts {
             .find(|slot| !self.groups.iter().any(|group| group.kind == kind && group.slot == *slot))
             .expect("a free slot")
     }
+    fn remove_groups(&mut self, gone: impl Fn(&Group) -> bool) {
+        for group in self.groups.extract_if(.., |group| gone(group)) {
+            self.gone.push(window_id(group.kind, group.slot));
+        }
+    }
+    /// Windows whose group is gone since the last call, however its last tab
+    /// closed (its cross, a save, a discard): the slot is another group's
+    /// next, which opens inside the viewer (`widgets::closed_by_user`).
+    pub fn closed(&mut self) -> Vec<String> {
+        let mut gone = std::mem::take(&mut self.gone);
+        gone.retain(|window| !self.groups.iter().any(|group| window_id(group.kind, group.slot) == *window));
+        gone
+    }
     pub fn append(&mut self, other: &mut Self) {
+        self.gone.append(&mut other.gone);
         for mut group in other.groups.drain(..) {
             group.slot = self.free_slot(group.kind);
             self.groups.push(group);
@@ -197,7 +213,7 @@ impl Hosts {
                 group.selected = asking;
             }
         }
-        self.groups.retain(|group| !group.keys.is_empty());
+        self.remove_groups(|group| group.keys.is_empty());
     }
     /// The window of `member`'s group, its tab selected (or selected once
     /// another tab's waiting question is answered, or the close under way
@@ -566,6 +582,23 @@ mod tests {
         hosts.update([member(2)]);
         let second = hosts.view(keys[1]).unwrap();
         assert!(second.active() && second.closing);
+    }
+    #[test]
+    fn a_window_is_told_closed_once_its_group_is_gone() {
+        let mut hosts = Hosts::default();
+        let keys = [1, 2, 3].map(Uuid::from_u128);
+        hosts.group(KIND, keys[..2].to_vec());
+        let window = hosts.view(keys[0]).unwrap().window_id();
+        hosts.update([member(1), member(2)]);
+        hosts.update([member(2)]);
+        assert!(hosts.closed().is_empty(), "one tab left");
+        hosts.update([]);
+        assert_eq!(hosts.closed(), [window]);
+        assert!(hosts.closed().is_empty(), "told once");
+        // a new batch that takes the window over keeps it as it is
+        hosts.group(KIND, keys[..2].to_vec());
+        hosts.group(KIND, keys[1..].to_vec());
+        assert!(hosts.closed().is_empty());
     }
     #[test]
     fn a_failed_save_stops_only_the_close_its_own_tab_carries() {

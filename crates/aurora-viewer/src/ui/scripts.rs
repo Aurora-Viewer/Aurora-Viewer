@@ -880,6 +880,9 @@ impl Editors {
                     asking: e.close_prompt,
                 }),
         );
+        for host in self.tab_hosts.closed() {
+            super::widgets::closed_by_user(ctx, &host);
+        }
         for host in self.tab_hosts.opened() {
             super::widgets::open_floater(ctx, &host, &mut false);
         }

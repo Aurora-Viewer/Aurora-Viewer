@@ -4715,6 +4715,9 @@ pub fn show(
             st.tab_hosts.save_failed(window.id);
         }
     }
+    for host in st.tab_hosts.closed() {
+        super::widgets::closed_by_user(ctx, &host);
+    }
     for host in st.tab_hosts.opened() {
         super::widgets::open_floater(ctx, &host, &mut false);
     }
