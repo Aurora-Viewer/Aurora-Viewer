@@ -76,6 +76,7 @@ mod hover_height;
 pub mod interface_account;
 pub mod registry;
 pub mod stream_list;
+mod test_hold;
 
 /// Where a contact-set marker stands on an avatar (`ui/contact_markers.rs`).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -509,6 +510,8 @@ pub enum DownloadConnections {
     Adaptive,
     /// Always the Legacy Viewer's bounded connections.
     Limited,
+    /// The user's own number, `Settings::downloads_at_once`, on every grid.
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -908,6 +911,11 @@ pub struct Settings {
     /// live ones: never saved, they are what is written in their place.
     #[serde(skip)]
     pub autotune_hold: Option<autotune::Hold>,
+    /// The user's values where the test variables of this launch
+    /// (`AURORA_*`) hold others (settings/test_hold.rs): never saved, they
+    /// are what is written in their place.
+    #[serde(skip)]
+    pub test_hold: Option<test_hold::TestHold>,
     /// The GPU to draw with (Preferences › Graphics; #894): empty for the
     /// automatic choice (discrete first), or the adapter's name; read at
     /// startup (`aurora_render::adapter_choice`), `AURORA_GPU` overrides it.
@@ -997,8 +1005,8 @@ pub struct Settings {
     /// A mesh with a dense high level is drawn from a lighter version that
     /// Aurora generates from it while the object does not fill the screen
     /// (`scene::high_band`), and as uploaded up close. The Legacy Viewer has
-    /// one high level. Off by default while it is marked experimental, like
-    /// `lod_repair`.
+    /// one high level. On by default (the human's request, 2026-12-22; off
+    /// from 2026-12-09 until then), and still marked experimental.
     pub lod_lighten: bool,
     /// With `lod_lighten`, what an avatar wears is drawn as uploaded while
     /// the avatar stands closer than `lod_worn_distance`; off, from its
@@ -1038,6 +1046,16 @@ pub struct Settings {
     /// (the Legacy Viewer's RenderMaxTextureResolution: 512, 1024 or 2048,
     /// 2048 by default): `TextureStreamer::max_resolution`.
     pub max_texture_resolution: u32,
+    /// Start new world textures at lower detail during busy arrivals or
+    /// fast movement. Aurora's own, independent of the graphics level:
+    /// 0 automatic, 1 always, 2 off.
+    pub adaptive_texture_loading: u8,
+    /// Give scenery textures priority over other avatars and their outfits.
+    /// Independent of adaptive texture loading, off by default.
+    pub prioritize_world_textures: bool,
+    /// Full PBR materials on objects and terrain. Potato keeps base color and alpha
+    /// and skips the secondary texture maps to save video memory.
+    pub pbr_enabled: bool,
     /// The windows' scale (Preferences › Interface › Windows): egui's zoom,
     /// so everything that is not a bar follows it (windows, dialogs,
     /// notifications, the overlays over the world). Firestorm has a single
@@ -1608,6 +1626,11 @@ pub struct Settings {
     pub group_snooze_ask: bool,
     /// FSReportBlockToNearbyChat: say in nearby chat when the block list changes.
     pub report_blocks: bool,
+    /// MuteListLimit: how many entries the block list takes before it
+    /// refuses a new one (1000, as in the Second Life viewer, Firestorm and
+    /// Alchemy). Debug Settings only, like theirs; kept within 1000..=5000
+    /// (`world::mutes::clamp_limit`, #6780).
+    pub mute_list_limit: usize,
     /// Show the invitations to a group we are already in (the Legacy
     /// Viewer's FSShowJoinedGroupInvitations, off: they are dropped).
     pub show_joined_group_invitations: bool,
@@ -1835,6 +1858,12 @@ pub struct Settings {
     /// a hovered name plate), and egui's transitions end at once
     /// (`theme::apply_motion`).
     pub reduce_motion: bool,
+    /// Preferences › Accessibility › Previews: the camera's buttons (turn,
+    /// higher, lower, nearer, further) under the 3D previews (Inspect,
+    /// Area Search, the AO window, the import window), for those who cannot
+    /// drag; off, the pointer and the keys turn them (human request,
+    /// 2026-12-21). `ui::object_stage::set_camera_buttons`.
+    pub preview_camera_buttons: bool,
     /// Preferences › Accessibility › Colour blindness: the interface's
     /// colours adapted to a colour vision deficiency (`crate::colorblind`),
     /// off by default.
@@ -2284,6 +2313,9 @@ pub struct Settings {
     /// Avatars still loading: 0 particle cloud + progress bar under the name
     /// (Firestorm), 1 progress bar only (drawn as they load), 2 nothing.
     pub loading_avatars: u8,
+    /// How other avatars appear while loading: 0 usual progressive display
+    /// with `loading_avatars`, 1 camera-facing Aurora logo, 2 hidden until ready.
+    pub avatar_loading_mode: u8,
     /// Aurora's own: while an avatar's worn objects are on their way, draw
     /// copies of the ones kept from the last time (world/avatar_cache), then
     /// the region's own.
@@ -2387,8 +2419,12 @@ pub struct Settings {
     /// How many asset downloads may be under way at once (Preferences ›
     /// Network and cache): automatic follows the link, or stays limited
     /// when a network adapter known to drop under it is present
-    /// (`net_adapters.rs`). Read when the network starts.
+    /// (`net_adapters.rs`). A change applies at once.
     pub download_connections: DownloadConnections,
+    /// The number of `DownloadConnections::Custom`
+    /// (`aurora_net::CUSTOM_FETCH_SLOTS`). Kept as chosen with an adapter
+    /// that allows fewer: `net_adapters::resolve` applies its ceiling.
+    pub downloads_at_once: u32,
     /// Connect only to the region we are in (the Legacy Viewer's
     /// FSDisableNeighbourRegionConnections, off): the neighbours are not
     /// shown nor their nearby voice heard (`voice.rs`), and crossings on
@@ -2569,7 +2605,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 56;
+const SETTINGS_VERSION: u32 = 58;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3021,6 +3057,7 @@ impl Default for Settings {
             draw_stepping: None,
             autotune: Default::default(),
             autotune_hold: None,
+            test_hold: None,
             gpu_adapter: String::new(),
             gpu_driver_dismissed: String::new(),
             allow_overlays: false,
@@ -3053,7 +3090,7 @@ impl Default for Settings {
             occlusion_culling: true,
             lod_factor: 2.0,
             lod_repair: false,
-            lod_lighten: false,
+            lod_lighten: true,
             lod_worn_original: true,
             lod_worn_distance: crate::scene::WORN_NEAR,
             lod_test_bar: false,
@@ -3063,6 +3100,9 @@ impl Default for Settings {
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
+            adaptive_texture_loading: 0,
+            prioritize_world_textures: false,
+            pbr_enabled: true,
             ui_scale: 1.0,
             bar_scale: 1.0,
             use_pie_menu: false,
@@ -3264,6 +3304,7 @@ impl Default for Settings {
             former_group_snooze_seconds: None,
             group_snooze_ask: false,
             report_blocks: false,
+            mute_list_limit: crate::world::mutes::MUTE_LIMIT_DEFAULT,
             show_joined_group_invitations: false,
             script_count_alert: false,
             script_count_threshold: 100,
@@ -3337,6 +3378,7 @@ impl Default for Settings {
             region_restart: Default::default(),
             collisions: Default::default(),
             reduce_motion: false,
+            preview_camera_buttons: false,
             color_blindness: crate::colorblind::Deficiency::Off,
             color_blindness_strength: 1.0,
             high_contrast: false,
@@ -3477,6 +3519,7 @@ impl Default for Settings {
             max_attachment_area: 1000.0,
             complexity_notice_seconds: 0,
             loading_avatars: 0,
+            avatar_loading_mode: 0,
             avatar_cache: true,
             complexity_mode: 0,
             avatar_physics: true,
@@ -3515,6 +3558,7 @@ impl Default for Settings {
             chat_log_account: None,
             bandwidth_kbps: aurora_net::throttle::DEFAULT_KBPS as u32,
             download_connections: DownloadConnections::Automatic,
+            downloads_at_once: aurora_net::LIMITED_FETCH_SLOTS as u32,
             no_neighbour_regions: false,
             proxy: Default::default(),
             parcel_visibility: Default::default(),
@@ -3846,7 +3890,10 @@ impl Settings {
             })
             .unwrap_or_default();
         let forced = std::env::var_os("AURORA_CAPTURE").is_some();
-        s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, forced);
+        s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, false);
+        if forced {
+            s.for_this_launch(|s| s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, true));
+        }
         s.new_profile = new_profile;
         s.defaults_follow_reported_layout |= new_profile;
         if let Some(e) = refused {
@@ -4084,6 +4131,7 @@ impl Settings {
             }
         }
         self.fps_limit = self.fps_limit.clamp(10, 500);
+        self.mute_list_limit = crate::world::mutes::clamp_limit(self.mute_list_limit);
         self.background_fps_limit = self.background_fps_limit.clamp(1, 120);
         for limit in [&mut self.low_power_fps_limit, &mut self.heat_fps_limit] {
             *limit = (*limit).clamp(crate::power_saving::LIMIT_MIN, crate::power_saving::LIMIT_MAX);
@@ -4418,7 +4466,17 @@ impl Settings {
             // and turning it off since stays
             self.maps.world_globe = true;
         }
-        // version 56 (Command Search: `command_search`, its opacity and its
+        if self.settings_version < 56 {
+            crate::graphics_presets::upgrade_pbr(&mut self);
+        }
+        if self.settings_version < 57 {
+            // dense meshes are lightened from a distance by default (the
+            // human's request, 2026-12-22): every earlier file wrote the
+            // former "off", which cannot be told from a choice, so it turns
+            // on once, and turning it off since stays
+            self.lod_lighten = true;
+        }
+        // version 58 (Command Search: `command_search`, its opacity and its
         // shortcut) migrates nothing: its number tells an earlier Aurora,
         // which reads it as newer, to keep these values when it saves
         if !self.audio.mic_gain.is_finite() {
@@ -4448,6 +4506,9 @@ impl Settings {
             1.0
         };
         self.loading_avatars = self.loading_avatars.min(2);
+        if self.avatar_loading_mode > 2 {
+            self.avatar_loading_mode = 0;
+        }
         self.complexity_notice_seconds = self.complexity_notice_seconds.min(60);
         self.max_attachment_area = if self.max_attachment_area.is_finite() {
             self.max_attachment_area.clamp(0.0, 100_000.0)
@@ -4472,8 +4533,13 @@ impl Settings {
             _ => 16,
         };
         self.max_texture_resolution = max_texture_resolution_choice(self.max_texture_resolution);
+        if self.adaptive_texture_loading > 2 {
+            self.adaptive_texture_loading = 0;
+        }
         self.cache_size_mb = self.cache_size_mb.clamp(512, 65536);
         self.bandwidth_kbps = self.bandwidth_kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as u32);
+        let at_once = aurora_net::CUSTOM_FETCH_SLOTS;
+        self.downloads_at_once = self.downloads_at_once.clamp(*at_once.start() as u32, *at_once.end() as u32);
         if !self.chat_bar_width.is_finite() || self.chat_bar_width < 0.0 {
             self.chat_bar_width = 0.0;
         }
@@ -4725,6 +4791,11 @@ impl Settings {
     /// writes the folder the file held at the launch (`ScriptedHold`) and not
     /// the default one; a folder picked by hand goes back to the default.
     pub(crate) fn reset_keeping_account_holding(&mut self, hold: Option<&crate::cache_location::ScriptedHold>) {
+        // (what the reset keeps stays held for the test variables)
+        self.choose(|s| s.reset_keeping_account_now(hold));
+    }
+
+    fn reset_keeping_account_now(&mut self, hold: Option<&crate::cache_location::ScriptedHold>) {
         let responses = self.autoresponse_binding();
         let mut old = std::mem::take(self);
         let cache_location = if hold.is_some_and(|hold| hold.holds(&old.cache_location)) {
@@ -4789,8 +4860,8 @@ impl Settings {
     /// yet is replaced by the newer one.
     pub fn save(&self) {
         self.save_autoresponse_account();
-        self.save_interface_account();
         let copy = self.to_saved();
+        copy.save_interface_account();
         let path = Self::path();
         crate::saves::replace(path.clone(), move || {
             copy.write_owed(&OWED, &path);
@@ -4804,8 +4875,9 @@ impl Settings {
     /// the settings kept aside go once the ones they gave back are saved).
     pub fn save_then(&self, then: impl FnOnce() + Send + 'static) {
         self.save_autoresponse_account();
-        self.save_interface_account();
-        self.to_saved().write_in_turn(&OWED, Self::path(), then);
+        let copy = self.to_saved();
+        copy.save_interface_account();
+        copy.write_in_turn(&OWED, Self::path(), then);
     }
 
     /// `self`, a copy from `to_saved`, written to `path` by
@@ -4834,7 +4906,8 @@ impl Settings {
     }
 
     /// What is written to the file: the user's own graphics values while
-    /// the photo quality raises them, no user name unless remembered.
+    /// the photo quality raises them, their own settings where a test
+    /// variable of this launch holds others, no user name unless remembered.
     pub(crate) fn to_saved(&self) -> Settings {
         self.to_saved_holding(crate::cache_location::scripted_hold())
     }
@@ -4845,29 +4918,42 @@ impl Settings {
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
-        if let Some(mut held) = copy.photo_held.take() {
-            // a setting changed since the last frame is the user's too
-            held.sync(&copy);
-            held.restore(&mut copy);
-        }
-        // the draw distance being stepped: the user's
-        if let Some(steps) = copy.draw_stepping.take() {
-            copy.draw_distance = steps.user;
-        }
-        // the values Autotune holds: the user's (after the two above, whose
-        // own values the hold leaves alone)
-        if let Some(hold) = copy.autotune_hold.take() {
-            hold.restore(&mut copy);
-        }
+        copy.end_passing_holds();
         // the demo's scripted cache folder is never written (cache_location.rs)
         if let Some(hold) = hold {
             copy.cache_location = hold.saved(&copy.cache_location).to_owned();
+        }
+        // the values the test variables hold: the user's (last, the others
+        // above giving back what they found, a variable's too)
+        copy.test_hold = None;
+        if let Some(hold) = &self.test_hold {
+            hold.restore(&mut copy);
         }
         if !copy.remember_username {
             copy.username.clear();
             copy.last_login = None;
         }
         copy
+    }
+
+    /// The values the viewer holds for a while (a photo's quality, the draw
+    /// distance steps, Autotune) given back, and the holds let go of: for a
+    /// copy.
+    fn end_passing_holds(&mut self) {
+        if let Some(mut held) = self.photo_held.take() {
+            // a setting changed since the last frame is the user's too
+            held.sync(self);
+            held.restore(self);
+        }
+        // the draw distance being stepped: the user's
+        if let Some(steps) = self.draw_stepping.take() {
+            self.draw_distance = steps.user;
+        }
+        // the values Autotune holds: the user's (after the two above, whose
+        // own values the hold leaves alone)
+        if let Some(hold) = self.autotune_hold.take() {
+            hold.restore(self);
+        }
     }
 
     #[cfg(test)]
@@ -5183,6 +5269,8 @@ impl Settings {
             occlusion: self.occlusion_culling,
             // the stochastic choice of the order of the blended faces
             oit: self.blend_order == crate::graphics_presets::BLEND_ORDER_STOCHASTIC,
+            // the photo window's (`snapshot::light::render_settings`)
+            photo_paths: false,
         }
     }
 
@@ -7260,6 +7348,24 @@ mod tests {
         assert!(!chosen.maps.world_globe);
     }
 
+    /// Dense meshes are lightened from a distance by default since version
+    /// 57: an earlier file, which wrote the former "off", turns it on once;
+    /// one saved since keeps its choice. The repair of poor levels, in the
+    /// same group of Preferences, stays off and as it was chosen.
+    #[test]
+    fn dense_meshes_are_lightened_by_default_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let default = Settings::default().sanitized();
+        assert!(default.lod_lighten && !default.lod_repair);
+        for (version, repair) in [(0, false), (55, true), (56, false)] {
+            let former = read(serde_json::json!({ "settings_version": version, "lod_lighten": false, "lod_repair": repair }));
+            assert!(former.lod_lighten, "version {version}");
+            assert_eq!(former.lod_repair, repair, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "lod_lighten": false }));
+        assert!(!chosen.lod_lighten);
+    }
+
     /// The bandwidth is the Second Life viewer's 3,000 by default since
     /// version 53 (#3249): an earlier file still on the former 4,000 takes
     /// it once; another value stays, as does 4,000 picked again since.
@@ -8126,6 +8232,7 @@ mod tests {
         };
         Preset::Potato.apply(&mut old);
         old.local_light_count = all;
+        old.pbr_enabled = true; // before version 56
         let read = old.sanitized();
         assert_eq!(read.local_light_count, 8);
         assert_eq!(Preset::matching(&read), Some(Preset::Potato));
@@ -8232,6 +8339,85 @@ mod tests {
     }
 
     #[test]
+    fn only_a_profile_still_on_potato_moves_to_simplified_pbr_once() {
+        use crate::graphics_presets::Preset;
+        let mut s = Settings::default();
+        assert!(s.pbr_enabled);
+        for level in Preset::ALL {
+            level.apply(&mut s);
+            assert_eq!(s.pbr_enabled, level != Preset::Potato, "{level:?}");
+            s.pbr_enabled = !s.pbr_enabled;
+            assert_eq!(Preset::matching(&s), None);
+        }
+        Preset::Potato.apply(&mut s);
+        let mut former = serde_json::to_value(&s).expect("settings");
+        former["settings_version"] = serde_json::json!(55);
+        former.as_object_mut().expect("settings fields").remove("pbr_enabled");
+        let read = |file| serde_json::from_value::<Settings>(file).expect("profile").sanitized();
+        for version in [53, 54, 55] {
+            let mut older = former.clone();
+            older["settings_version"] = serde_json::json!(version);
+            older["maps"]["world_globe"] = serde_json::json!(false);
+            let upgraded = read(older);
+            assert!(!upgraded.pbr_enabled);
+            assert_eq!(upgraded.maps.world_globe, version < 55);
+        }
+        let mut migrated = read(former.clone());
+        assert!(!migrated.pbr_enabled);
+        assert_eq!(Preset::matching(&migrated), Some(Preset::Potato));
+        former["draw_distance"] = serde_json::json!(96);
+        assert!(read(former).pbr_enabled, "a custom profile keeps full PBR");
+        migrated.pbr_enabled = true;
+        assert!(read(serde_json::to_value(migrated).expect("saved choice")).pbr_enabled);
+    }
+
+    #[test]
+    fn adaptive_texture_loading_defaults_to_automatic_and_keeps_explicit_choices() {
+        let mut value = serde_json::to_value(Settings::default()).expect("settings JSON");
+        value.as_object_mut().expect("object").remove("adaptive_texture_loading");
+        let old: Settings = serde_json::from_value(value).expect("settings JSON");
+        assert_eq!(old.sanitized().adaptive_texture_loading, 0);
+        for (choice, expected) in [(0, 0), (1, 1), (2, 2), (3, 0)] {
+            let settings = Settings {
+                adaptive_texture_loading: choice,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&settings).expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
+            assert_eq!(loaded.sanitized().adaptive_texture_loading, expected);
+        }
+    }
+
+    #[test]
+    fn scenery_priority_and_avatar_loading_keep_old_defaults_and_save_independently() {
+        let mut value = serde_json::to_value(Settings::default()).expect("settings JSON");
+        let fields = value.as_object_mut().expect("object");
+        fields.remove("prioritize_world_textures");
+        fields.remove("avatar_loading_mode");
+        let old: Settings = serde_json::from_value(value).expect("settings JSON");
+        let old = old.sanitized();
+        assert!(!old.prioritize_world_textures);
+        assert_eq!(old.avatar_loading_mode, 0);
+
+        for (mode, expected) in [(0, 0), (1, 1), (2, 2), (3, 0)] {
+            let settings = Settings {
+                prioritize_world_textures: true,
+                adaptive_texture_loading: 2,
+                avatar_loading_mode: mode,
+                loading_avatars: 1,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_string(&settings).expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
+            let loaded = loaded.sanitized();
+            assert!(loaded.prioritize_world_textures);
+            assert_eq!(loaded.adaptive_texture_loading, 2);
+            assert_eq!(loaded.avatar_loading_mode, expected);
+            assert_eq!(loaded.loading_avatars, 1);
+        }
+    }
+
+    #[test]
     fn download_connections_stay_automatic_for_earlier_files() {
         assert_eq!(Settings::default().download_connections, DownloadConnections::Automatic);
         // a file written before the setting existed: automatic, the fast
@@ -8248,6 +8434,55 @@ mod tests {
         let saved = serde_json::to_string(&limited).expect("settings JSON");
         let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
         assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+    }
+
+    #[test]
+    fn a_custom_number_of_downloads_is_kept_within_its_range() {
+        // a file written before the choice existed
+        let mut value = serde_json::to_value(Settings {
+            download_connections: DownloadConnections::Limited,
+            ..Settings::default()
+        })
+        .expect("settings JSON");
+        value.as_object_mut().expect("object").remove("downloads_at_once");
+        let loaded: Settings = serde_json::from_value(value).expect("settings JSON");
+        let loaded = loaded.sanitized();
+        assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+        assert_eq!(loaded.downloads_at_once, 24);
+
+        for (saved, kept) in [(0, 2), (2, 2), (60, 60), (192, 192), (5000, 192)] {
+            let json = serde_json::to_string(&Settings {
+                download_connections: DownloadConnections::Custom,
+                downloads_at_once: saved,
+                ..Settings::default()
+            })
+            .expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&json).expect("settings JSON");
+            let loaded = loaded.sanitized();
+            assert_eq!(loaded.download_connections, DownloadConnections::Custom);
+            assert_eq!(loaded.downloads_at_once, kept, "{saved}");
+        }
+    }
+
+    /// What an Aurora without the Custom choice does with it: a choice this
+    /// build does not know stands for it. Only that choice is lost.
+    #[test]
+    fn an_unknown_download_choice_costs_only_itself() {
+        let path = scratch_settings_file();
+        let mut file = serde_json::to_value(Settings {
+            draw_distance: 180.0,
+            bandwidth_kbps: 1500,
+            ..Settings::default()
+        })
+        .expect("synthetic settings");
+        file["download_connections"] = serde_json::json!("SomethingLater");
+        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let s = s.finished(newer);
+        assert_eq!(s.download_connections, DownloadConnections::Automatic);
+        assert_eq!((s.draw_distance, s.bandwidth_kbps), (180.0, 1500));
+        assert!(crate::tolerant::backup_path(&path).exists(), "the file is kept aside");
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
     #[test]

@@ -13,9 +13,17 @@ use crate::imports::try_on::Way;
 use crate::ui::object_stage::tool_lit;
 use crate::ui::widgets::{TrackFace, TrackLit, icon_track_inline};
 
-/// The dock and the room around it (a few pixels shorter than the
-/// mockup's, human request, 2026-12-05).
-pub(super) const HEIGHT: f32 = 50.0;
+/// The dock and the room around it at the column's foot, over the settings
+/// cards, which go on under it (human request, 2026-12-22).
+pub(super) const HEIGHT: f32 = 60.0;
+/// The dock's own height.
+const DOCK: f32 = 42.0;
+/// How far above that room the cards start to dissolve.
+const FADE: f32 = 24.0;
+/// The room left under the last card, for it to scroll clear of both.
+pub(super) const CLEAR: f32 = HEIGHT + FADE - 12.0;
+/// The steps of that fade, about a point each.
+const STEPS: usize = 28;
 /// The action's height inside the dock.
 const ACTION: f32 = 34.0;
 /// One cell of the look switch, its word beside the icon.
@@ -41,8 +49,14 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
     let ready = entry.source.is_some() && matches!(entry.status, Status::Ready | Status::Done(_));
     let reduced = ui.style().animation_time <= 0.0;
     let now = ui.input(|i| i.time);
-    // the settings cards' side margin (`studio::show`)
-    let inner = rect.shrink2(Vec2::new(8.0, 4.0));
+    dissolve(ui, p, rect);
+    // floating clear of the cards' sides and of their scroll bar
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 20.0, rect.bottom() - 10.0 - DOCK),
+        egui::pos2(rect.right() - 38.0, rect.bottom() - 10.0),
+    );
+    // (what is under it takes no click through it)
+    ui.interact(inner, egui::Id::unique(("import_try_dock", id)), egui::Sense::click_and_drag());
 
     // the live tile: how many objects show it, and Remove Preview
     let live = shown > 0 && !placing;
@@ -54,7 +68,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
         let width = 12.0 + 8.0 + 8.0 + galley.size().x + 6.0 + 30.0 + 5.0;
         let tile = egui::Rect::from_min_max(egui::pos2(inner.right() - width, inner.top()), inner.max);
         dock.max.x = tile.left() - 6.0;
-        super::type_cards::paint_surface(ui, p, tile, p.teal.gamma_multiply(0.1));
+        float(ui, p, tile, p.teal.gamma_multiply(0.1));
         let dot = egui::pos2(tile.left() + 16.0, tile.center().y);
         pulse(ui, dot, p.teal, now, reduced);
         let text_at = egui::pos2(dot.x + 12.0, tile.center().y - galley.size().y / 2.0);
@@ -77,11 +91,11 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
     // the dock on the cards' face (a darker one hid the look switch's
     // track, human check, 2026-12-05), and the light that sweeps across it
     // while placing
-    super::type_cards::paint_surface(ui, p, dock, super::type_cards::card_face(p));
+    float(ui, p, dock, super::type_cards::card_face(p));
     if placing && !reduced {
         sweep(ui, dock, p.violet_light, now);
     }
-    let body = dock.shrink(4.0);
+    let body = dock.shrink(ROOM);
 
     // the action, on the left
     let mut left = ui.new_child(
@@ -261,6 +275,67 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
         .data_mut(|data| data.insert_temp(egui::Id::unique("import_try_status"), status));
 }
 
+/// The cards dissolving into the window's own ground toward the column's
+/// foot, behind the dock: its glass (the blurred world under the panel's
+/// tint) covers them more and more. Not a blur of the cards themselves: half
+/// see-through over sharp letters, it put a halo round them (human check,
+/// 2026-12-22).
+fn dissolve(ui: &egui::Ui, p: &Palette, rect: egui::Rect) {
+    let (left, right) = (rect.left(), rect.right() - 14.0);
+    let (top, deep) = (rect.top() - FADE, rect.top() + 8.0);
+    let pixels = ui.pixels_per_point();
+    let line = |n: usize| {
+        let y = top + (deep - top) * n as f32 / STEPS as f32;
+        (y * pixels).round() / pixels
+    };
+    let tint = egui::Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), p.panel_alpha);
+    for n in 0..STEPS {
+        let along = (n + 1) as f32 / STEPS as f32;
+        let share = along * along * (3.0 - 2.0 * along);
+        let bottom = if n + 1 == STEPS { rect.bottom() } else { line(n + 1) };
+        let strip = egui::Rect::from_min_max(egui::pos2(left, line(n)), egui::pos2(right, bottom));
+        ui.painter().add(if p.panel_alpha < 255 {
+            aurora_render::glass_panel_faded(strip, 0.0, tint.gamma_multiply(share), ground_blur(p.panel_alpha, share))
+        } else {
+            egui::Shape::rect_filled(strip, 0.0, tint.gamma_multiply(share))
+        });
+    }
+}
+
+/// The blur's opacity under a tint of `alpha` at `share`, for the two to
+/// cover what is under them by `share` with the window's own mix of world
+/// and tint: more of it would let the world shine through half way.
+fn ground_blur(alpha: u8, share: f32) -> f32 {
+    let alpha = f32::from(alpha) / 255.0;
+    ((1.0 - alpha) * share / (1.0 - alpha * share).max(f32::EPSILON)).min(1.0)
+}
+
+/// The room round the buttons inside the dock.
+const ROOM: f32 = 4.0;
+
+/// A floating piece of the dock, `fill` over a ground dense enough to read
+/// on the cards: lifted by a lighter edge and a deeper shadow than a card's,
+/// its corners a little rounder than the buttons inside (human request,
+/// 2026-12-22).
+fn float(ui: &egui::Ui, p: &Palette, rect: egui::Rect, fill: egui::Color32) {
+    let radius = ui.visuals().widgets.inactive.corner_radius + egui::CornerRadius::same((ROOM / 2.0) as u8);
+    // (none where the theme has none)
+    let shadow = ui.visuals().popup_shadow;
+    if shadow != egui::Shadow::NONE {
+        let deep = egui::Shadow {
+            offset: [0, 6],
+            blur: 20,
+            color: p.bar.gamma_multiply(0.7),
+            ..shadow
+        };
+        ui.painter().add(deep.as_shape(rect, radius));
+    }
+    ui.painter().rect_filled(rect, radius, p.raised.to_opaque().gamma_multiply(0.85));
+    let edge = egui::Stroke::new(1.0, p.raised.lerp_to_gamma(p.muted, 0.25));
+    let edge = crate::ui::widgets::border_stroke(p, edge);
+    ui.painter().rect(rect, radius, fill, edge, egui::StrokeKind::Inside);
+}
+
 /// The live dot: a ring that grows from it and fades, still under Reduce
 /// animations.
 pub(super) fn pulse(ui: &egui::Ui, at: egui::Pos2, color: egui::Color32, now: f64, reduced: bool) {
@@ -428,6 +503,47 @@ pub(super) mod tests {
             let (_, mut actions) = self.frame(event(true));
             actions.extend(self.frame(event(false)).1);
             actions
+        }
+    }
+
+    /// The cards fade by the share asked for, into the window's own ground:
+    /// what is left of them, and the world's part, at each step.
+    #[test]
+    fn the_cards_fade_into_the_windows_own_ground() {
+        let alpha = 230u8;
+        let tint = f32::from(alpha) / 255.0;
+        for share in [0.0f32, 0.1, 0.5, 0.9, 1.0] {
+            let blur = ground_blur(alpha, share);
+            let left = (1.0 - blur) * (1.0 - tint * share);
+            let world = blur * (1.0 - tint * share);
+            assert!((left - (1.0 - share)).abs() < 1e-4, "{share}: {left} of the cards left");
+            assert!((world - (1.0 - tint) * share).abs() < 1e-4, "{share}: {world} of the world");
+        }
+    }
+
+    /// The dock's edge is a soft line, and the light border of every island
+    /// in high contrast.
+    #[test]
+    fn the_dock_takes_the_high_contrast_border() {
+        for high_contrast in [false, true] {
+            let mut p = crate::theme::Theme::default().palette();
+            p.high_contrast = high_contrast;
+            let ctx = egui::Context::default();
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(80.0, 30.0));
+                float(ui, &p, rect, p.panel);
+            });
+            let edges: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.stroke.color),
+                    _ => None,
+                })
+                .collect();
+            crate::ui::login::test_output(output);
+            assert_eq!(edges.len(), 1, "one edge");
+            assert_eq!(edges[0] == p.muted_dim, high_contrast, "high contrast: {high_contrast}");
         }
     }
 

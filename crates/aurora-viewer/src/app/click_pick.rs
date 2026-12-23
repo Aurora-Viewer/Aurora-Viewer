@@ -98,8 +98,10 @@ pub(super) enum Held {
         pressed: bool,
         over_ui: bool,
     },
-    /// Mouse motion (camera drags), summed while nothing comes between.
-    Motion(f32, f32),
+    /// Mouse motion (camera drags), summed while nothing comes between, and
+    /// whether it is a position's (`absolute`, in screen pixels, not counts:
+    /// camera::drag_width), summed only with motion of the same kind.
+    Motion(f32, f32, bool),
     Click(Click),
     LeftRelease(MouseRelease),
     /// The build tools' own release (demo script).
@@ -321,7 +323,9 @@ impl ClickWait {
     }
 
     pub(super) fn hold(&mut self, input: Held) {
-        if let (Held::Motion(dx, dy), Some(Held::Motion(x, y))) = (&input, self.held.back_mut()) {
+        if let (Held::Motion(dx, dy, absolute), Some(Held::Motion(x, y, last))) = (&input, self.held.back_mut())
+            && absolute == last
+        {
             *x += dx;
             *y += dy;
         } else {
@@ -753,7 +757,7 @@ impl App {
             Held::Button { button, pressed, over_ui } => {
                 self.with_mouse_mods(|app| app.mouse_button(button, pressed, over_ui));
             }
-            Held::Motion(dx, dy) => self.camera_mouse_delta(dx, dy),
+            Held::Motion(dx, dy, absolute) => self.camera_mouse_delta(dx, dy, absolute),
             Held::Click(click) => self.run_click(click),
             Held::LeftRelease(release) => self.apply_left_release(release),
             Held::BuildRelease(release) => self.finish_build_release(release),
@@ -1410,7 +1414,7 @@ mod tests {
     #[test]
     fn older_motion_and_release_stay_before_the_new_press() {
         let mut h = ReplayHarness::default();
-        h.clicks.hold(Held::Motion(5.0, -2.0));
+        h.clicks.hold(Held::Motion(5.0, -2.0, false));
         h.clicks.hold(release());
         h.clicks.hold(ui_turn());
         h.clicks.hold(press());
@@ -1418,7 +1422,7 @@ mod tests {
         assert_eq!(
             h.seen,
             [
-                (Held::Motion(5.0, -2.0), None),
+                (Held::Motion(5.0, -2.0, false), None),
                 (release(), None),
                 (press(), Some(((10.0, 20.0), [false, false, true])))
             ]
@@ -1558,16 +1562,41 @@ mod tests {
     fn what_follows_a_waiting_click_keeps_its_order() {
         let mut w = ClickWait::default();
         assert!(!w.waiting());
-        w.hold(Held::Motion(1.0, 2.0));
-        w.hold(Held::Motion(3.0, -1.0));
+        w.hold(Held::Motion(1.0, 2.0, false));
+        w.hold(Held::Motion(3.0, -1.0, false));
         w.hold(release());
-        w.hold(Held::Motion(1.0, 1.0));
+        w.hold(Held::Motion(1.0, 1.0, false));
         w.hold(Held::Click(Click::Menu));
         // motion is summed only while nothing comes between: a drag held
         // before the release must not move the camera after it
         assert_eq!(
             w.held,
-            [Held::Motion(4.0, 1.0), release(), Held::Motion(1.0, 1.0), Held::Click(Click::Menu)]
+            [
+                Held::Motion(4.0, 1.0, false),
+                release(),
+                Held::Motion(1.0, 1.0, false),
+                Held::Click(Click::Menu)
+            ]
+        );
+    }
+
+    /// A tablet's pixels and a mouse's counts turn the camera by different
+    /// widths (camera::drag_width): held behind a click, they stay apart.
+    #[test]
+    fn held_motion_is_summed_only_with_motion_of_the_same_device_kind() {
+        let mut w = ClickWait::default();
+        w.hold(Held::Motion(96.0, 0.0, true));
+        w.hold(Held::Motion(4.0, 1.0, true));
+        w.hold(Held::Motion(96.0, 0.0, false));
+        w.hold(Held::Motion(2.0, 0.0, false));
+        w.hold(Held::Motion(1.0, 0.0, true));
+        assert_eq!(
+            w.held,
+            [
+                Held::Motion(100.0, 1.0, true),
+                Held::Motion(98.0, 0.0, false),
+                Held::Motion(1.0, 0.0, true)
+            ]
         );
     }
 
