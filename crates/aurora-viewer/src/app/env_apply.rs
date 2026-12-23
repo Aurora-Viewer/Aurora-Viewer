@@ -260,6 +260,7 @@ impl App {
                     if self.panels.personal_lighting {
                         self.panels.personal_lighting = false;
                         self.lighting_was_open = false;
+                        self.env_ui.forget_reset_question();
                         self.world.notifications.push(
                             Kind::Info,
                             aurora_i18n::tr!("common-environment"),

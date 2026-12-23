@@ -6329,8 +6329,10 @@ both open states and the selection count. Capture at frame 620.
   a sky is chosen (frame 2600), a water (2900), the next sky with ›
   (3200), a day cycle (3500) and "Shared environment" (3800, 5 s
   fade). `lighting`: "Personal lighting" also opens, a sky is
-  chosen (2600) then modified (2900). `list`: the list of skies unfolded
-  (2500). `list-picked`: a sky chosen (2400), then the list of skies
+  chosen (2600) then modified (2900). `lighting-shared`: as `lighting`,
+  then "Shared environment" is chosen (3300): "Personal lighting" closes
+  with its notice and the sky is the region's again. `list`: the list of
+  skies unfolded (2500). `list-picked`: a sky chosen (2400), then the list of skies
   unfolded (2500): "Shared environment" can be picked (not greyed), the sky
   is the selected row, "Based on day cycle" stays greyed. `search`: the same list, "sunset" typed in its search field
   (2510): only the two sunsets are left, without the two fixed entries.
