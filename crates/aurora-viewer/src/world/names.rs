@@ -334,7 +334,21 @@ impl AvatarName {
     pub fn has_user_name(&self, name: &str) -> bool {
         let name = name.trim();
         let bare = name.strip_suffix(" Resident").unwrap_or(name);
-        !name.is_empty() && self.user_name().eq_ignore_ascii_case(bare)
+        if name.is_empty() {
+            return false;
+        }
+        // `user_name`, compared without building it: a transcript's senders
+        // are looked for among every cached name
+        let (f, l) = (&self.legacy_first, &self.legacy_last);
+        if l.is_empty() || l == "Resident" {
+            let user = if f.is_empty() { &self.display_name } else { f };
+            return user.eq_ignore_ascii_case(bare);
+        }
+        let (bare, f, l) = (bare.as_bytes(), f.as_bytes(), l.as_bytes());
+        bare.len() == f.len() + 1 + l.len()
+            && bare[f.len()] == b' '
+            && bare[..f.len()].eq_ignore_ascii_case(f)
+            && bare[f.len() + 1..].eq_ignore_ascii_case(l)
     }
 
     /// LLAvatarName::getLegacyName: "Firstname Lastname" with the last name

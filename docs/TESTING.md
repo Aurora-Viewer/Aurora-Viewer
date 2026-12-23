@@ -13046,8 +13046,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     run removes the group chat's undated and dated transcripts
     (`…-YYYY-MM.txt`) first, so the last run's lines do not come back as
     history, but only from the demo account's own transcript folder above
-    and only when the removal succeeds (`restore:echo: removed …` in the
-    log). With a folder picked in Preferences (`restore:echo: transcripts
+    and only when the removal succeeds (`restore: removed …` in the
+    log). With a folder picked in Preferences (`restore: transcripts
     in …` warning) or a file that could not be removed (`… not removed`
     warning), the files are kept and the earlier runs' lines come back as
     history above the new ones: count the lines from frame 600 only, or

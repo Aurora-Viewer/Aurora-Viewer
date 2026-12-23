@@ -422,7 +422,7 @@ pub fn restore_senders_event(frame: u64, agent: Uuid) -> Option<NetEvent> {
 pub fn clear_restore_group(dir: &Path, agent: Uuid) {
     if restore_echo() || restore_senders() {
         let own = demo_transcripts_dir(&crate::settings::accounts_dir(), agent);
-        clear_echo_group_transcript(dir, &own);
+        clear_group_transcript(dir, &own);
     }
 }
 
@@ -432,10 +432,10 @@ pub fn clear_restore_group(dir: &Path, agent: Uuid) {
 /// own folder `own`. Transcripts anywhere else (a folder picked in
 /// Preferences, a shared Legacy Viewer folder) are never removed: a warning
 /// is logged and the files are kept. Returns how many files were removed.
-fn clear_echo_group_transcript(dir: &Path, own: &Path) -> usize {
+fn clear_group_transcript(dir: &Path, own: &Path) -> usize {
     if !is_own_demo_folder(dir, own) {
         log::warn!(
-            "restore:echo: transcripts in {}, not the demo account's own {}: the group transcripts are kept",
+            "restore: transcripts in {}, not the demo account's own {}: the group transcripts are kept",
             dir.display(),
             own.display()
         );
@@ -449,10 +449,10 @@ fn clear_echo_group_transcript(dir: &Path, own: &Path) -> usize {
         }
         match std::fs::remove_file(&path) {
             Ok(()) => {
-                log::info!("restore:echo: removed {}", path.display());
+                log::info!("restore: removed {}", path.display());
                 removed += 1;
             }
-            Err(e) => log::warn!("restore:echo: {} not removed: {e}", path.display()),
+            Err(e) => log::warn!("restore: {} not removed: {e}", path.display()),
         }
     }
     removed
@@ -1079,14 +1079,14 @@ mod tests {
         let (own_files, shared_files) = files.split_at(4);
         assert!(own_files[1].to_string_lossy().ends_with("-2026-11.txt"), "{:?}", own_files[1]);
         // the transcripts are elsewhere: refused, every file is kept
-        assert_eq!(clear_echo_group_transcript(&shared, &own), 0);
+        assert_eq!(clear_group_transcript(&shared, &own), 0);
         assert!(shared_files.iter().all(|f| f.is_file()));
         // a folder that only looks like the demo's, elsewhere: refused too
         let lookalike = root.join("elsewhere").join(agent.to_string()).join("chat_logs").join("demo");
-        assert_eq!(clear_echo_group_transcript(&lookalike, &own), 0);
+        assert_eq!(clear_group_transcript(&lookalike, &own), 0);
         // the demo account's own folder: the group's three files go, the
         // other group's stays
-        assert_eq!(clear_echo_group_transcript(&own, &own), 3);
+        assert_eq!(clear_group_transcript(&own, &own), 3);
         assert!(own_files[..3].iter().all(|f| !f.exists()), "{own_files:?}");
         assert!(own_files[3].is_file());
         assert!(shared_files.iter().all(|f| f.is_file()));

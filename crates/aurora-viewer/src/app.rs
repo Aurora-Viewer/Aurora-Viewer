@@ -23662,6 +23662,7 @@ impl App {
                     &self.avatar_pics,
                     &self.world,
                     &mut self.chat_ui.wanted_names,
+                    &mut self.chat_ui.wanted_pics,
                 ) && let Err(e) = crate::logging::open_directory(&dir)
                 {
                     log::warn!("cannot open the transcripts folder: {e}");
