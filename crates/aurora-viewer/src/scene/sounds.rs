@@ -714,6 +714,23 @@ impl SoundManager {
             s.gain = gain;
             return;
         }
+        // an unchanged replay of a packet-asked one-shot whose packet
+        // deadline has passed is refused even when the snapshot's own
+        // (later) ask is still inside its patience: the expiry above
+        // left the packet ask in the source, and the general path below
+        // would re-pend it on the snapshot's later ask and play it late
+        if !new_request
+            && flags & FLAG_LOOP == 0
+            && let Some(s) = self.sources.get(&object)
+            && s.sound == sound
+            && s.flags == flags
+            && s.playing.is_none()
+            && s.pending.is_none()
+            && s.asked_by_packet
+            && now.saturating_duration_since(s.asked) > ONE_SHOT_PATIENCE
+        {
+            return;
+        }
         // a stored snapshot past its deadline never revives its
         // one-shot: an unchanged object update arriving after the
         // sound expired (or was dropped) must not restart it with a
@@ -2446,6 +2463,87 @@ mod tests {
             sounds.sources.get(&object).is_none_or(|s| s.pending.is_none()),
             "and not left pending"
         );
+    }
+
+    /// An unchanged snapshot replayed after the source's packet deadline
+    /// expired (the pending one-shot lapsed at 16 s) is refused even
+    /// though the snapshot's own later ask (10 s) is still inside its
+    /// patience: the general path must not re-pend it on that later ask.
+    #[test]
+    fn an_unchanged_replay_after_the_packet_deadline_is_refused() {
+        let world = hud_world();
+        let object = object_id(&world, 101);
+        let asset = Uuid::from_u128(45);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        // no clip inserted yet: the one-shot waits for its asset
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        let t10 = t0 + Duration::from_secs(10);
+        sounds.attach_at(None, object, asset, 0.6, 0, t0, true, t0);
+        sounds.attach_at(None, object, asset, 0.6, 0, t10, false, t10);
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(16));
+        assert!(
+            sounds.sources.get(&object).is_some_and(|s| s.pending.is_none()),
+            "the pending one-shot expired at the packet deadline"
+        );
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let t17 = t0 + Duration::from_secs(17);
+        sounds.attach_at(None, object, asset, 0.6, 0, t10, false, t17);
+        sounds.update(None, &world, &listener, t17);
+        assert_eq!(sounds.voices(), 0, "the unchanged replay does not play late");
+        assert!(
+            sounds.sources.get(&object).is_none_or(|s| s.pending.is_none()),
+            "and is not re-pended on the snapshot's later ask"
+        );
+    }
+
+    /// A sound changed twice between flushes (A to B and back to A)
+    /// reaches the manager as two changes when each update is flushed
+    /// before the next is applied: the return to A is a snapshot-stamped
+    /// request of its own, so placement after the original packet
+    /// deadline still starts it on the later ask.
+    #[test]
+    fn a_sound_changed_twice_between_flushes_keeps_the_later_ask() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let first = Uuid::from_u128(46);
+        let second = Uuid::from_u128(47);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, first, 0.6, 0, t0, true, t0);
+        sounds.update(None, &world, &listener, t0);
+        assert!(sounds.sources[&child].pending.is_some(), "the packet one-shot waits unplaced");
+        // first change reaches the manager (flushed before the next update)
+        sounds.attach_at(None, child, second, 0.6, 0, t0 + Duration::from_secs(10), false, t0);
+        assert_eq!(sounds.sources[&child].sound, second);
+        // and back: a snapshot-stamped request of its own
+        sounds.attach_at(None, child, first, 0.6, 0, t0 + Duration::from_secs(12), false, t0);
+        let s = &sounds.sources[&child];
+        assert_eq!(s.sound, first);
+        assert_eq!(s.asked, t0 + Duration::from_secs(12), "the return to A carries its own ask");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(16));
+        assert!(sounds.sources[&child].playing.is_some(), "placed inside the later ask's patience");
     }
 
     /// A looped child prim arriving before its parent has no transform for
