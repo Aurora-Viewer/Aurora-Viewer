@@ -268,6 +268,45 @@ fn a_row_that_may_be_in_the_inventory_already_says_so() {
     assert_eq!(with_doubt, error_alone);
 }
 
+/// "Checked for you" never says that a file can go as it is while an earlier
+/// upload of it may have reached the inventory.
+#[test]
+fn the_checks_card_does_not_clear_a_row_that_may_be_in_the_inventory_already() {
+    let mut f = Fixture::new();
+    let id = f.imports.entries[1].id;
+    f.settle();
+    f.click_row(id);
+    let clear = [
+        aurora_i18n::tr!("import-checks-all-good"),
+        aurora_i18n::tr!("import-checks-nothing"),
+    ];
+    let unsure = [
+        aurora_i18n::tr!("import-checks-unsure"),
+        aurora_i18n::tr!("import-checks-nothing-unsure"),
+    ];
+    let output = f.settle();
+    assert!(clear.iter().all(|said| has_text(&output, said)));
+    assert!(!unsure.iter().any(|said| has_text(&output, said)));
+
+    let doubt = aurora_i18n::tr!("import-unknown-outcome");
+    let refused = aurora_i18n::tr!("import-rejected");
+    f.imports.entries[1].unsure = Some(doubt.into());
+    // put back, failed with the doubt itself, or refused since
+    for status in [Status::Ready, Status::Error(doubt.into()), Status::Error(refused.into())] {
+        f.imports.entries[1].status = status;
+        let output = f.settle();
+        assert!(!clear.iter().any(|said| has_text(&output, said)));
+        assert!(unsure.iter().all(|said| has_text(&output, said)));
+    }
+
+    // a tip left as it is takes the sentence's place: the title still says it
+    f.imports.entries[1].status = Status::Ready;
+    f.imports.entries[1].checks.skipped.push(crate::imports::checks::Kind::LargeTexture);
+    let output = f.settle();
+    assert!(!clear.iter().any(|said| has_text(&output, said)));
+    assert!(has_text(&output, unsure[0]) && !has_text(&output, unsure[1]));
+}
+
 #[test]
 fn unified_import_selects_the_first_entry_and_opens_one_window() {
     let mut f = Fixture::new();
