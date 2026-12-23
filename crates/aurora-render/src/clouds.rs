@@ -31,11 +31,14 @@
 //! 2. the noise textures: read from the shipped file (clouds_noise.rs) by a
 //!    thread and uploaded the frame it is done, then nothing; when the file
 //!    cannot be read, a slice of the base noise a frame for 16 frames;
-//! 3. the trace: a quarter of the half resolution sky pixels, a march of 64
-//!    steps (up to 96 at grazing angles; stills 128) with a light march per sample;
-//! 4. the reconstruction: the half resolution image from the trace and the
+//! 3. the trace: the full-resolution sky pixels whose rays enter the layer
+//!    near the camera every frame, the rest on a stride-2 checkerboard, a
+//!    march of 64 steps (up to 96 at grazing angles; stills 128) with a
+//!    light march per sample;
+//! 4. the reconstruction: the full-resolution image from the trace and the
 //!    history, reprojected for the camera's rotation and its horizontal
-//!    move, clamped to the trace's neighbourhood;
+//!    move, clamped to the trace's neighbourhood, with a depth-ramped
+//!    neighbour blend smoothing the far band;
 //! 5. in scene pass A, right after the sky: a full screen triangle blending
 //!    `dst * T + L` ([`Clouds::draw`]). The haze, the stars, the moon and the
 //!    sun already drawn are seen through the transmittance.
@@ -445,7 +448,7 @@ struct Sized {
     size: (u32, u32),
     trace: wgpu::TextureView,
     depth: wgpu::TextureView,
-    /// The half resolution image, one being written while the other is read.
+    /// The full resolution image, one being written while the other is read.
     history: [wgpu::TextureView; 2],
 }
 
@@ -789,7 +792,6 @@ impl Clouds {
         };
         let [ox, oy] = p.offset_km();
         let moved = [0, 1].map(|i| (p.camera_km[i] - self.prev_camera_km[i]) as f32);
-        let (hw, hh) = (size.0 / 2, size.1 / 2);
         let reproject = self.latest.is_some() && still.is_none();
         let u = CloudU {
             inv_vp: p.inv_vp.to_cols_array_2d(),
@@ -802,7 +804,7 @@ impl Clouds {
             delta: [moved[0], moved[1], 0.0, 1.0],
             drift: [0.0, 0.0, p.tile_km, p.extinction],
             layer: [p.layer.0, p.layer.1, p.kind, debug_view() as f32],
-            sizes: [size.0, size.1, hw, hh],
+            sizes: [size.0, size.1, size.0, size.1],
             misc: match still {
                 Some(_) => [0, STILL_STEPS, STILL_LIGHT_STEPS, 0],
                 None => [self.frame, STEPS, LIGHT_STEPS, u32::from(reproject)],
@@ -905,7 +907,7 @@ impl Clouds {
         };
         let write = self.latest.map_or(0, |i| 1 - i);
         let read = self.latest.unwrap_or(1 - write);
-        let ts = (hw.div_ceil(2), hh.div_ceil(2));
+        let ts = size;
         pass(
             "cloud trace",
             &self.pipelines.trace,
@@ -941,7 +943,7 @@ impl Clouds {
                     entry(19, tv(depth)),
                 ],
             ),
-            [hw.div_ceil(8), hh.div_ceil(8), 1],
+            [size.0.div_ceil(8), size.1.div_ceil(8), 1],
         );
         self.composite_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("clouds composite"),
@@ -956,15 +958,13 @@ impl Clouds {
     fn make_sized(device: &wgpu::Device, size: (u32, u32)) -> Sized {
         use wgpu::TextureDimension::D2;
         use wgpu::TextureFormat::Rgba16Float;
-        let (hw, hh) = (size.0 / 2, size.1 / 2);
-        let ts = (hw.div_ceil(2), hh.div_ceil(2));
         let both = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
         let view = |label: &str, w: u32, h: u32| texture(device, label, [w, h, 1], D2, Rgba16Float, both).create_view(&Default::default());
         Sized {
             size,
-            trace: view("cloud trace", ts.0, ts.1),
-            depth: view("cloud trace depth", ts.0, ts.1),
-            history: [view("cloud history 0", hw, hh), view("cloud history 1", hw, hh)],
+            trace: view("cloud trace", size.0, size.1),
+            depth: view("cloud trace depth", size.0, size.1),
+            history: [view("cloud history 0", size.0, size.1), view("cloud history 1", size.0, size.1)],
         }
     }
 
@@ -1142,6 +1142,18 @@ mod tests {
         assert_eq!(std::mem::size_of::<CloudU>(), 2 * 64 + 8 * 16 + 3 * 16 + 16);
         let src = include_str!("shaders/clouds.wgsl");
         assert!(src.contains("sizes: vec4u") && src.contains("gen: vec4u") && src.contains("planet: vec4f"));
+    }
+
+    #[test]
+    fn the_trace_rate_varies_with_entry_distance() {
+        // The variable stride: near rays (entry within NEAR_ENTRY_RATIO of
+        // the layer bottom) trace every frame, far rays on the stride-2
+        // checkerboard, and recon blends the far band toward its neighbours.
+        let src = include_str!("shaders/clouds.wgsl");
+        assert!(src.contains("const NEAR_ENTRY_RATIO: f32 = 2.0;"));
+        assert!(src.contains("sphere_far(dir, r_planet() + u.layer.x)"));
+        assert!(src.contains("checker2(u.misc.x)"));
+        assert!(src.contains("const FAR_BLUR_MAX: f32 = 0.5;"));
     }
 
     #[test]

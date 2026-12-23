@@ -7,8 +7,9 @@
 //
 // Standalone module (its own bindings, no scene shader): the compute entry
 // points generate the noise (`gen_*`, a slice per frame), trace the sky
-// pixels at half resolution, a quarter of them per frame (`trace`), and
-// rebuild the half resolution image from the trace and the history
+// pixels into a sparse full-resolution trace — every pixel whose ray enters
+// the layer near the camera, a stride-2 checkerboard elsewhere (`trace`) —
+// and rebuild the full-resolution image from the trace and the history
 // (`recon`); the render entry points composite that image into the sky
 // (`vs_clouds`, `fs_clouds`, `fs_clouds_g`). The weather map is drawn by the
 // scene shader (env.wgsl `fs_cloud_weather`), which holds the cloud texture.
@@ -26,7 +27,7 @@ struct U {
     delta: vec4f,          // xyz: camera move since the last frame (km, z-up), w: 1 = reproject it
     drift: vec4f,          // xy: offset of the pattern (km), z: map tile (km), w: extinction scale
     layer: vec4f,          // x: bottom, y: top (km above the camera), z: type (0 St .. 1 Cu)
-    sizes: vec4u,          // full w, h, half w, h
+    sizes: vec4u,          // full w, h, live image w, h (also full)
     misc: vec4u,           // frame, steps, light steps, history valid
     gen: vec4u,            // x: z of the first noise layer of this frame's slice; a still: yz: its first pixel in the whole image, w: sub-samples
     planet: vec4f,         // x: the planet's radius (km), y: the camera's height above the sea (km), z: 1 = the world is drawn curved (curvature.rs)
@@ -65,6 +66,19 @@ const CURL_KM: f32 = 3.0;
 const STEP_WARP: f32 = 1.6;
 const STEP_MAX_KM: f32 = 0.3;
 const SIGMA: f32 = 110.0;    // extinction per km at density 1
+// Variable trace rate by entry distance: a ray that enters the layer within
+// NEAR_ENTRY_RATIO × the layer bottom (overhead, roughly elevation > 30°) is
+// traced at every pixel every frame; farther rays keep the stride-2
+// checkerboard. Entry distance is `sphere_far` to the layer's bottom shell,
+// so the ratio is type-independent (`t0` overhead equals the bottom height).
+const NEAR_ENTRY_RATIO: f32 = 2.0;
+// Far-band smoothing in `recon`: blend toward the reprojected neighbourhood
+// mean, ramped by the traced depth between these (km). Far clouds are
+// foreshortened and hazed, so the blur hides march jitter and grazing
+// texture shimmer where it costs least.
+const FAR_BLUR_MAX: f32 = 0.5;
+const FAR_DEPTH_LO_KM: f32 = 6.0;
+const FAR_DEPTH_HI_KM: f32 = 18.0;
 // Brightness of the lit side and of the sky light on a cloud against the
 // Legacy layer's for the same sky: the thick cloud of a demo sky stays at
 // the Legacy layer's mean luminance, and the lit tops reach the white of a
@@ -419,24 +433,9 @@ fn view_dir(px: vec2f) -> vec3f {
 fn is_sky(px: vec2u) -> bool {
     return textureLoad(depth_t, min(px, u.sizes.xy - 1u), 0) == 0.0;
 }
-// A half-res pixel takes clouds when its centre is sky or when any pixel of
-// the 4x4 full-res block around it is: the blocks on a silhouette (foliage,
-// MSAA edges) hold the sky samples the full-res composite still reads.
-fn near_sky(hp: vec2u) -> bool {
-    if is_sky(vec2u((vec2f(hp) + 0.5) * 2.0)) { return true; }
-    let lo = vec2i(hp) * 2 - 1;
-    let hi = vec2i(u.sizes.xy) - 1;
-    for (var dy = 0; dy < 4; dy++) {
-        for (var dx = 0; dx < 4; dx++) {
-            let q = clamp(lo + vec2i(dx, dy), vec2i(0), hi);
-            if is_sky(vec2u(q)) { return true; }
-        }
-    }
-    return false;
-}
-// Stills have no half-res composite, but the same silhouette fringe: a pixel
-// takes clouds when it or any of its 3x3 neighbours (clamped to the viewport)
-// is sky.
+// A full-res pixel takes clouds when it or any of its 3x3 neighbours
+// (clamped to the viewport) is sky: the silhouette fringe (foliage, MSAA
+// edges) holds the sky samples the full-res composite still reads.
 fn still_near_sky(px: vec2u) -> bool {
     let hi = vec2i(u.sizes.xy) - 1;
     for (var dy = -1; dy <= 1; dy++) {
@@ -446,13 +445,10 @@ fn still_near_sky(px: vec2u) -> bool {
     }
     return false;
 }
-fn checker(frame: u32) -> vec2u {
-    switch frame % 4u {
-        case 0u: { return vec2u(0u, 0u); }
-        case 1u: { return vec2u(1u, 1u); }
-        case 2u: { return vec2u(1u, 0u); }
-        default: { return vec2u(0u, 1u); }
-    }
+// The stride-2 checker's phase this frame: the traced residue class modulo 2
+// in each axis, cycling through the four over four frames.
+fn checker2(frame: u32) -> vec2u {
+    return vec2u(frame & 1u, (frame >> 1u) & 1u);
 }
 fn jitter_of(p: vec2u) -> f32 {
     // Interleaved gradient noise, rotated each frame by the golden ratio.
@@ -490,19 +486,19 @@ fn bilinear_samples(img: texture_2d<f32>, p: vec2f) -> vec4f {
     return sum / w;
 }
 
-// The half-resolution image (or a still's) at a screen uv.
+// The full-resolution live image (or a still's) at a screen uv.
 fn read_samples(uv: vec2f) -> vec4f {
     return bilinear_samples(hist_t, uv * vec2f(textureDimensions(hist_t)) - 0.5);
 }
 
-// ---------------------------------------------------------------- main-view trace (sky pixels, half res, a quarter a frame)
+// ---------------------------------------------------------------- main-view trace (sky pixels, full res, variable stride)
 @compute @workgroup_size(8, 8)
 fn trace(@builtin(global_invocation_id) id: vec3u) {
     let ts = textureDimensions(trace_w);
     if any(id.xy >= ts) { return; }
-    let hp = id.xy * 2u + checker(u.misc.x);
-    let fpx = (vec2f(hp) + 0.5) * 2.0;
-    if any(hp >= u.sizes.zw) || !near_sky(hp) {
+    let hp = id.xy;
+    let fpx = vec2f(hp) + 0.5;
+    if !still_near_sky(hp) {
         textureStore(trace_w, id.xy, NO_SAMPLE);
         textureStore(tdepth_w, id.xy, vec4f(FAR_KM));
         return;
@@ -537,7 +533,19 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         textureStore(tdepth_w, id.xy, vec4f(10.0));
         return;
     }
-    let r = march(yup(view_dir(fpx)), u.misc.y, u.misc.z, jitter_of(hp), sky_off());
+    let dir = yup(view_dir(fpx));
+    // Entry distance into the layer (the shell `march` starts at): near rays
+    // are traced every frame, far rays only on this frame's checkerboard
+    // residue. An untraced pixel still stores its entry depth, which the
+    // reconstruction reprojects its history point at.
+    let entry = sphere_far(dir, r_planet() + u.layer.x);
+    let near = dir.y > 0.0 && entry <= NEAR_ENTRY_RATIO * u.layer.x;
+    if !near && !all(hp % 2u == checker2(u.misc.x)) {
+        textureStore(trace_w, id.xy, NO_SAMPLE);
+        textureStore(tdepth_w, id.xy, vec4f(clamp(entry, 0.0, FAR_KM)));
+        return;
+    }
+    let r = march(dir, u.misc.y, u.misc.z, jitter_of(hp), sky_off());
     textureStore(trace_w, id.xy, vec4f(r.col, r.t));
     textureStore(tdepth_w, id.xy, vec4f(r.depth));
 }
@@ -573,26 +581,28 @@ fn trace_still(@builtin(global_invocation_id) id: vec3u) {
     textureStore(hist_w, id.xy, vec4f(col / f32(n), t / f32(n)));
 }
 
-// ---------------------------------------------------------------- temporal reconstruction (half res)
+// ---------------------------------------------------------------- temporal reconstruction (full res)
 @compute @workgroup_size(8, 8)
 fn recon(@builtin(global_invocation_id) id: vec3u) {
     let hp = id.xy;
-    if any(hp >= u.sizes.zw) { return; }
-    let fpx = (vec2f(hp) + 0.5) * 2.0;
-    if !near_sky(hp) {
+    if any(hp >= u.sizes.xy) { return; }
+    let fpx = vec2f(hp) + 0.5;
+    if !still_near_sky(hp) {
         textureStore(hist_w, hp, NO_SAMPLE);
         return;
     }
-    let c = vec2i(hp / 2u);
     let ts = vec2i(textureDimensions(trace_t)) - 1;
-    // The clamp's range and the fallback mean, over the samples only.
+    // The clamp's range and the fallback mean, over the samples only: this
+    // frame's stride-2 lattice (the near band is traced everywhere, so its
+    // lattice subset still holds samples) around this pixel's block.
+    let org = vec2i(hp) - vec2i(hp % 2u) + vec2i(checker2(u.misc.x));
     var mn = vec4f(1e9);
     var mx = vec4f(-1e9);
     var sum = vec4f(0.0);
     var n = 0.0;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
-            let s = textureLoad(trace_t, clamp(c + vec2i(dx, dy), vec2i(0), ts), 0);
+            let s = textureLoad(trace_t, clamp(org + vec2i(dx * 2, dy * 2), vec2i(0), ts), 0);
             if has_sample(s) {
                 mn = min(mn, s);
                 mx = max(mx, s);
@@ -601,9 +611,9 @@ fn recon(@builtin(global_invocation_id) id: vec3u) {
             }
         }
     }
-    let fresh = textureLoad(trace_t, c, 0);
-    let depth = textureLoad(tdepth_t, c, 0).r;
-    let is_fresh = all(hp % 2u == checker(u.misc.x));
+    let fresh = textureLoad(trace_t, vec2i(hp), 0);
+    let depth = textureLoad(tdepth_t, vec2i(hp), 0).r;
+    let is_fresh = has_sample(fresh);
     // Reprojection: the rotation, and the camera's horizontal move (the
     // pattern is anchored to the world); time comes through the clamp.
     let dir = view_dir(fpx);
@@ -620,25 +630,42 @@ fn recon(@builtin(global_invocation_id) id: vec3u) {
         h = read_samples(puv);
     }
     // The pixel is near the sky, so it always leaves with a sample: the
-    // history, else (sky just uncovered by a moving object) the trace read
-    // bilinearly at this pixel (this frame's samples sit at `checker`), else
-    // its neighbours' mean, and "no cloud" only when an object hides the
-    // whole neighbourhood.
+    // history, else (sky just uncovered by a moving object) this frame's
+    // neighbouring trace samples' mean, and "no cloud" only when an object
+    // hides the whole neighbourhood.
     var o = vec4f(0.0, 0.0, 0.0, 1.0);
     if has_sample(h) {
         if n > 0.0 {
             h = clamp(h, mn, mx);
         }
         o = h;
-        if is_fresh && has_sample(fresh) {
+        if is_fresh {
             o = mix(h, fresh, 0.25);
         }
-    } else {
-        let fill = bilinear_samples(trace_t, (vec2f(hp) - vec2f(checker(u.misc.x))) * 0.5);
-        if has_sample(fill) {
-            o = fill;
-        } else if n > 0.0 {
-            o = sum / n;
+    } else if n > 0.0 {
+        o = sum / n;
+    }
+    // Far-band smoothing: far clouds are foreshortened and hazed, and their
+    // history reprojects accurately (slow screen motion), so blending toward
+    // the reprojected neighbourhood mean hides march jitter and grazing
+    // shimmer there at no visible cost. Taps with no sample are skipped.
+    if valid && (has_sample(h) || n > 0.0) {
+        let fw = FAR_BLUR_MAX * smoothstep(FAR_DEPTH_LO_KM, FAR_DEPTH_HI_KM, depth);
+        if fw > 0.001 {
+            let texel = vec2f(1.0) / vec2f(textureDimensions(hist_t));
+            let offs = array<vec2f, 4>(vec2f(1.0, 0.0), vec2f(-1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, -1.0));
+            var blur = vec4f(0.0);
+            var bw = 0.0;
+            for (var k = 0; k < 4; k++) {
+                let s = read_samples(puv + offs[k] * texel);
+                if has_sample(s) {
+                    blur += s;
+                    bw += 1.0;
+                }
+            }
+            if bw > 0.0 {
+                o = mix(o, blur / bw, fw);
+            }
         }
     }
     textureStore(hist_w, hp, o);
