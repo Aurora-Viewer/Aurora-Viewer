@@ -197,24 +197,335 @@ pub(crate) fn aside(ui: &egui::Ui, painter: &egui::Painter, p: &Palette, side: f
     }
 }
 
-/// What stands for a picture there is none of: `icon`, lit from above.
-pub(crate) fn lit_icon(painter: &egui::Painter, p: &Palette, icons: &Icons, icon: &str, rect: Rect) {
+/// The light on a picture's edge, or on the icon that stands for one: it
+/// turns by itself, and to the pointer once it is near.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Glint {
+    /// Where it looks (radians, on the picture as a square).
+    pub angle: f32,
+    /// How near the pointer is, 0 to 1.
+    pub near: f32,
+    /// Where the pointer is on the picture, -1 to 1.
+    pub pull: Vec2,
+}
+
+impl Default for Glint {
+    fn default() -> Self {
+        Self {
+            angle: -2.2,
+            near: 0.0,
+            pull: Vec2::ZERO,
+        }
+    }
+}
+
+impl Glint {
+    /// Follow the pointer (None: there is none, or it rests) round `rect`.
+    pub(crate) fn follow(&mut self, rect: Rect, pointer: Option<Pos2>, dt: f32) {
+        let side = rect.height().max(1.0);
+        // (as on a square, whatever the shape of the picture)
+        let away = pointer.map(|at| (at - rect.center()) * vec2(side / rect.width().max(1.0), 1.0));
+        let far = away.map_or(f32::INFINITY, Vec2::length);
+        let near = (1.0 - far / (side * 1.9)).max(0.0);
+        self.near += (near - self.near) * (dt * 6.0).min(1.0);
+        match away.filter(|away| far < side * 2.6 && *away != Vec2::ZERO) {
+            Some(away) => {
+                let turn = std::f32::consts::TAU;
+                let off = (away.angle() - self.angle + turn * 0.5).rem_euclid(turn) - turn * 0.5;
+                self.angle += off * (dt * 5.0).min(1.0);
+                let pull = (away / side).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
+                self.pull += (pull * self.near - self.pull) * (dt * 8.0).min(1.0);
+            }
+            None => {
+                self.angle += dt * 0.28;
+                self.pull *= 1.0 - (dt * 4.0).min(1.0);
+            }
+        }
+    }
+}
+
+/// The pointer while it is used: it rests after a few seconds, and the
+/// light turns by itself again.
+pub(crate) fn live_pointer(ctx: &egui::Context) -> Option<Pos2> {
+    ctx.input(|i| i.pointer.latest_pos().filter(|_| i.pointer.time_since_last_movement() < 4.0))
+}
+
+/// The sheen on a picture, under the pointer.
+pub(crate) fn gloss(painter: &egui::Painter, p: &Palette, rect: Rect, glint: &Glint) {
+    let at = rect.center() + glint.pull * rect.size() * 0.55;
+    let light = p.on_accent.gamma_multiply(0.02 + 0.13 * glint.near).additive();
+    painter
+        .with_clip_rect(rect.intersect(painter.clip_rect()))
+        .add(soft_shade(Rect::from_center_size(at, Vec2::splat(rect.height() * 1.25)), light));
+}
+
+/// What stands for a picture there is none of: `icon`, lit from above, with
+/// `glint` on its edge in the two `tones`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lit_icon(painter: &egui::Painter, p: &Palette, icons: &Icons, icon: &str, rect: Rect, glint: &Glint, tones: [Color32; 2]) {
     let Some(icon) = icons.get(icon) else {
         return;
     };
-    let (top, bottom) = (p.violet_light.lerp_to_gamma(p.on_accent, 0.55), p.violet_light);
-    let mut mesh = egui::Mesh::with_texture(icon.id());
-    for (corner, uv, color) in [
-        (rect.left_top(), pos2(0.0, 0.0), top),
-        (rect.right_top(), pos2(1.0, 0.0), top),
-        (rect.right_bottom(), pos2(1.0, 1.0), bottom),
-        (rect.left_bottom(), pos2(0.0, 1.0), bottom),
+    // its outline: the icon itself, a little to every side, under it; what
+    // it sheds, then the rim
+    let ink = p.on_accent;
+    let near = glint.near;
+    for (reach, copies, rest, lit) in [
+        (11.0, 16, 0.0, 0.05 + 0.04 * near),
+        (7.0, 16, 0.0, 0.08 + 0.06 * near),
+        (4.2, 16, 0.0, 0.14 + 0.1 * near),
+        (2.4, 20, 0.16, 0.75),
     ] {
-        mesh.vertices.push(egui::epaint::Vertex { pos: corner, uv, color });
+        for k in 0..copies {
+            let off = Vec2::angled(k as f32 / copies as f32 * std::f32::consts::TAU) * reach;
+            painter.add(icon_mesh(icon.id(), rect.translate(off), |at| {
+                let (tone, share) = glint_tone(at.angle() - glint.angle, ink, tones);
+                tone.gamma_multiply(rest + (lit - rest) * share)
+            }));
+        }
     }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(mesh);
+    // its face is deep, so that the rim reads, and light where it looks
+    let to = Vec2::angled(glint.angle);
+    let (deep, light) = (p.violet.lerp_to_gamma(p.violet_light, 0.3), p.violet_light.lerp_to_gamma(ink, 0.6));
+    painter.add(icon_mesh(icon.id(), rect, |at| {
+        let t = (0.5 + 0.55 * at.dot(to)).clamp(0.0, 1.0);
+        deep.lerp_to_gamma(light, t * t * (3.0 - 2.0 * t))
+    }));
+}
+
+/// The colour of the light on an edge, `off` (radians) from where it looks,
+/// and how much of it there is.
+fn glint_tone(off: f32, ink: Color32, tones: [Color32; 2]) -> (Color32, f32) {
+    let facing = off.cos();
+    let lobe = facing.max(0.0).powi(3) + 0.7 * (-facing).max(0.0).powi(4);
+    let side = off.sin();
+    let tone = ink.lerp_to_gamma(tones[usize::from(side > 0.0)], side.abs().sqrt().min(1.0) * 0.9);
+    (tone, lobe.min(1.0))
+}
+
+/// A texture over `rect`, `color` giving its tint from the middle (0) to
+/// the sides (-1 and 1).
+fn icon_mesh(texture: egui::TextureId, rect: Rect, color: impl Fn(Vec2) -> Color32) -> egui::Mesh {
+    const STEPS: u32 = 10;
+    let mut mesh = egui::Mesh::with_texture(texture);
+    for y in 0..=STEPS {
+        for x in 0..=STEPS {
+            let uv = vec2(x as f32, y as f32) / STEPS as f32;
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: rect.min + uv * rect.size(),
+                uv: uv.to_pos2(),
+                color: color(uv * 2.0 - Vec2::splat(1.0)),
+            });
+        }
+    }
+    for y in 0..STEPS {
+        for x in 0..STEPS {
+            let at = y * (STEPS + 1) + x;
+            mesh.add_triangle(at, at + 1, at + STEPS + 1);
+            mesh.add_triangle(at + 1, at + STEPS + 2, at + STEPS + 1);
+        }
+    }
+    mesh
+}
+
+/// Where what goes to the inventory is told: on its button, or under it on
+/// a bar at the top. `shown` slides it there.
+pub(crate) fn by_inventory(ctx: &egui::Context, shown: f32) -> (Align2, Pos2) {
+    let screen = ctx.content_rect();
+    let bag = ctx.read_response(super::bars::tool_button_id("inventory")).map_or(
+        Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 30.0), Vec2::splat(30.0)),
+        |r| r.rect,
+    );
+    let slide = (1.0 - shown) * 10.0;
+    if bag.center().y < screen.center().y {
+        (Align2::CENTER_TOP, bag.center_bottom() + vec2(0.0, 24.0 - slide))
+    } else {
+        (Align2::CENTER_BOTTOM, bag.center_top() + vec2(0.0, slide - 24.0))
+    }
+}
+
+/// What became of an answer, in words without a panel: `caps`, the name, a
+/// line of light as far as it is `drawn`, and one button.
+pub(crate) struct Note<'a> {
+    pub id: egui::Id,
+    pub place: (Align2, Pos2),
+    pub caps: (&'a str, Color32),
+    pub name: String,
+    /// The button's icon and label.
+    pub button: (&'a str, &'a str),
+    pub shown: f32,
+    pub drawn: f32,
+}
+
+impl Note<'_> {
+    /// Whether its button was clicked, and whether the pointer is on it.
+    pub(crate) fn show(self, ctx: &egui::Context, p: &Palette) -> (bool, bool) {
+        let screen = ctx.content_rect();
+        let mut clicked = false;
+        let area = egui::Area::new(self.id)
+            .fade_in(false)
+            .order(egui::Order::Foreground)
+            .pivot(self.place.0)
+            .fixed_pos(self.place.1)
+            .constrain_to(screen.shrink(12.0))
+            .show(ctx, |ui| {
+                ui.multiply_opacity(self.shown);
+                let over = ui.painter().with_clip_rect(screen);
+                let soft = over.add(egui::Shape::Noop);
+                let shade = over.add(egui::Shape::Noop);
+                let caps = spaced(ui, &self.caps.0.to_uppercase(), 10.5, self.caps.1);
+                let mut job = egui::text::LayoutJob::simple_singleline(self.name, semibold(ui, 17.0), p.ink);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(340.0);
+                let name = ui.painter().layout_job(job);
+                let (icon, label) = self.button;
+                let face = vec2(widgets::action_button_fit(ui, icon, label), 32.0);
+                let width = face.x.max(name.size().x).max(caps.size().x);
+                let tall = caps.size().y + 3.0 + name.size().y + 8.0 + 13.0 + face.y;
+                let (whole, _) = ui.allocate_exact_size(vec2(width, tall), egui::Sense::hover());
+                // (a name tag or a text may be behind it)
+                let around = whole.expand2(vec2(150.0, 46.0));
+                over.set(soft, aurora_render::soften(around, self.shown));
+                over.set(shade, soft_shade(around, p.navy));
+                let mut y = whole.top();
+                for (galley, gap) in [(caps, 3.0), (name, 8.0)] {
+                    let left = pos2(whole.center().x - galley.size().x * 0.5, y);
+                    y += galley.size().y + gap;
+                    over.galley_with_override_text_color(left + vec2(0.0, 1.0), galley.clone(), p.navy.gamma_multiply(0.7));
+                    over.galley(left, galley, p.ink);
+                }
+                hair(&over, pos2(whole.center().x, y), width * 0.5 * self.drawn, p.ink);
+                y += 13.0;
+                let rect = Rect::from_min_size(pos2(whole.center().x - face.x * 0.5, y), face);
+                clicked = button(ui, p, rect, icon, label, ActionKind::Flat, 1.0).clicked();
+            });
+        (clicked, area.response.contains_pointer())
+    }
+}
+
+/// How long a refusal can be taken back.
+const UNDO: f64 = 5.0;
+
+/// An offer declined in the middle of the view: nothing is answered until
+/// the time to take it back is over.
+#[derive(Clone, Debug)]
+struct Held {
+    /// Its notification.
+    id: u64,
+    name: String,
+    since: f64,
+    until: f64,
+    /// Something else took the middle: it is told by the inventory's button.
+    aside: bool,
+}
+
+/// What became of a refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undone {
+    /// It is taken back: the offer waits again.
+    Back(u64),
+    /// To be answered now.
+    Decline(u64),
+}
+
+#[derive(Default)]
+pub struct UndoUi {
+    held: Option<Held>,
+    /// The button, for the demo.
+    pub press: bool,
+}
+
+impl UndoUi {
+    /// The offer `id` is declined. Returns the one before it, to be answered
+    /// now: only the last one can be taken back.
+    pub fn hold(&mut self, id: u64, name: String, now: f64) -> Option<u64> {
+        let since = now + 0.55;
+        let held = Held {
+            id,
+            name,
+            since,
+            until: since + UNDO,
+            aside: false,
+        };
+        self.held.replace(held).map(|before| before.id)
+    }
+
+    /// The offer that waits to be answered.
+    pub fn holds(&self) -> Option<u64> {
+        self.held.as_ref().map(|h| h.id)
+    }
+
+    /// It is told by the inventory's button, where a kept gift is.
+    pub fn aside(&self) -> bool {
+        self.held.as_ref().is_some_and(|h| h.aside)
+    }
+
+    /// `waits`: its notification is still there. `allowed`: something may
+    /// cover the view. `busy`: something else has its middle.
+    fn follow(&mut self, now: f64, waits: bool, allowed: bool, busy: bool) -> Option<Undone> {
+        let held = self.held.as_mut()?;
+        held.aside |= busy;
+        let id = held.id;
+        if !waits {
+            // answered from the bell
+            self.held = None;
+            return None;
+        }
+        if !allowed || now >= held.until {
+            self.held = None;
+            return Some(Undone::Decline(id));
+        }
+        if std::mem::take(&mut self.press) {
+            self.held = None;
+            return Some(Undone::Back(id));
+        }
+        None
+    }
+
+    /// "Declined", what was, and "Undo".
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, waits: bool, allowed: bool, busy: bool, motion: bool) -> Option<Undone> {
+        let now = ctx.input(|i| i.time);
+        if let Some(over) = self.follow(now, waits, allowed, busy) {
+            return Some(over);
+        }
+        let held = self.held.as_mut()?;
+        ctx.request_repaint_after(std::time::Duration::from_millis(if motion { 0 } else { 100 }));
+        if now < held.since {
+            return None;
+        }
+        let shown = if motion {
+            ease_out(progress(now, held.since, 0.4)) * (1.0 - progress(now, held.until - 0.4, 0.4))
+        } else {
+            1.0
+        };
+        let place = if held.aside {
+            by_inventory(ctx, shown)
+        } else {
+            let middle = ctx.content_rect().center();
+            (Align2::CENTER_TOP, middle + vec2(0.0, 10.0 - shown * 10.0))
+        };
+        let note = Note {
+            id: egui::Id::unique("moment_undo"),
+            place,
+            caps: (aurora_i18n::tr!("ui-notifications-outcome-declined"), p.ink),
+            name: held.name.clone(),
+            button: ("arrow-back-up", aurora_i18n::tr!("inventory-undo")),
+            shown,
+            drawn: if motion {
+                ease_out(progress(now, held.since + 0.1, 0.7))
+            } else {
+                1.0
+            },
+        };
+        let (clicked, looked) = note.show(ctx, p);
+        if looked {
+            // looked at: it stays
+            held.until = held.until.max(now + 2.0);
+        }
+        if !clicked {
+            return None;
+        }
+        self.held.take().map(|held| Undone::Back(held.id))
+    }
 }
 
 /// The name of who gives or invites; it is asked for until it is known.
@@ -380,4 +691,78 @@ pub(crate) fn ease_in_out(t: f32) -> f32 {
 
 pub(crate) fn linear(c: [f32; 3]) -> [f32; 3] {
     c.map(|v| v.max(0.0).powf(2.2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square() -> Rect {
+        Rect::from_center_size(pos2(400.0, 300.0), Vec2::splat(160.0))
+    }
+
+    #[test]
+    fn the_light_on_an_edge_turns_to_the_pointer_and_by_itself() {
+        let mut glint = Glint::default();
+        for _ in 0..120 {
+            glint.follow(square(), Some(pos2(500.0, 300.0)), 1.0 / 60.0);
+        }
+        assert!(glint.angle.cos() > 0.99 && glint.near > 0.5 && glint.pull.x > 0.2, "{glint:?}");
+        // the short way round, over the half turn
+        let mut glint = Glint {
+            angle: 3.0,
+            ..Glint::default()
+        };
+        glint.follow(square(), Some(pos2(300.0, 299.0)), 1.0 / 60.0);
+        assert!((3.0..3.2).contains(&glint.angle));
+        // far away, or at rest
+        for pointer in [None, Some(pos2(4000.0, 300.0))] {
+            let mut glint = Glint {
+                near: 1.0,
+                ..Glint::default()
+            };
+            let before = glint.angle;
+            for _ in 0..120 {
+                glint.follow(square(), pointer, 1.0 / 60.0);
+            }
+            assert!(glint.angle > before && glint.near < 0.01);
+        }
+        // on a wide picture its corners are where a square's are
+        let wide = Rect::from_center_size(pos2(400.0, 300.0), vec2(320.0, 160.0));
+        let mut glint = Glint::default();
+        for _ in 0..240 {
+            glint.follow(wide, Some(wide.right_bottom()), 1.0 / 60.0);
+        }
+        assert!((glint.angle.rem_euclid(std::f32::consts::TAU) - std::f32::consts::FRAC_PI_4).abs() < 0.02);
+    }
+
+    #[test]
+    fn a_refusal_is_answered_once_it_can_no_longer_be_taken_back() {
+        let mut undo = UndoUi::default();
+        assert_eq!(undo.hold(1, "Cardigan".into(), 10.0), None);
+        assert_eq!(undo.holds(), Some(1));
+        assert_eq!(undo.follow(12.0, true, true, false), None);
+        assert_eq!(undo.follow(20.0, true, true, false), Some(Undone::Decline(1)));
+        assert_eq!((undo.holds(), undo.follow(21.0, true, true, false)), (None, None));
+        // another refusal, or the view kept clear: nothing is lost
+        undo.hold(2, "Rings".into(), 30.0);
+        assert_eq!(undo.hold(3, "Shorts".into(), 31.0), Some(2));
+        assert_eq!(undo.follow(31.1, true, false, false), Some(Undone::Decline(3)));
+    }
+
+    #[test]
+    fn a_refusal_taken_back_or_answered_elsewhere_answers_nothing() {
+        let mut undo = UndoUi::default();
+        undo.hold(1, "Cardigan".into(), 10.0);
+        undo.press = true;
+        assert_eq!(undo.follow(12.0, true, true, false), Some(Undone::Back(1)));
+        undo.hold(2, "Rings".into(), 20.0);
+        assert_eq!(undo.follow(21.0, false, true, false), None);
+        assert_eq!(undo.holds(), None);
+        // it makes room for what takes the middle, and stays there
+        undo.hold(3, "Shorts".into(), 30.0);
+        undo.follow(31.0, true, true, true);
+        undo.follow(32.0, true, true, false);
+        assert!(undo.aside());
+    }
 }

@@ -65,6 +65,8 @@ pub struct Gift {
 #[derive(Debug, Clone)]
 pub enum Action {
     Answer(u64, Response),
+    /// Its refusal, and its name: it can be taken back for a while.
+    Decline(u64, String),
     /// Show what was kept in the inventory.
     Show(Uuid),
     Profile(Uuid),
@@ -81,6 +83,8 @@ pub struct Env<'a> {
     pub colours: bool,
     /// The bell, where "Later" goes.
     pub bell: Option<Rect>,
+    /// A refusal is told by the inventory's button: what was kept waits.
+    pub noted: bool,
 }
 
 /// A gift in its place on the line, since when.
@@ -148,6 +152,10 @@ pub struct GiftMomentUi {
     pulses: Vec<(f64, Option<Uuid>)>,
     /// The details show without the pointer (AURORA_DEMO_GIFT=look).
     pub look: bool,
+    /// The light on the edge of the picture.
+    glint: Glint,
+    /// A gift whose refusal was taken back: it returns without a spark.
+    back: Option<u64>,
     now: f64,
     /// The picture in the middle at the last frame: the one that leaves.
     seen: Option<Uuid>,
@@ -183,18 +191,15 @@ impl GiftMomentUi {
         self.tints.insert(picture, tint::of(rgba));
     }
 
-    /// The gifts waiting for an answer here, oldest first. With the moment
-    /// on (`enabled`), each gets no toast (it is `quiet`: listed under the
-    /// bell only); while nothing may cover the view (`allowed` false) they
-    /// wait, and show after.
-    pub fn next(&mut self, list: &mut Notifications, enabled: bool, allowed: bool) -> Vec<u64> {
+    /// The gifts waiting for an answer here, oldest first, of those the user
+    /// wants here (`wanted`). Each gets no toast (it is `quiet`: listed under
+    /// the bell only); while nothing may cover the view (`allowed` false)
+    /// they wait, and show after.
+    pub fn next(&mut self, list: &mut Notifications, wanted: &HashSet<u64>, allowed: bool) -> Vec<u64> {
         self.later.retain(|id| list.list.iter().any(|n| n.id == *id));
-        if !enabled {
-            return Vec::new();
-        }
         let mut waiting = Vec::new();
         for n in list.list.iter_mut() {
-            if gives(&n.data) && !self.later.contains(&n.id) {
+            if gives(&n.data) && wanted.contains(&n.id) && !self.later.contains(&n.id) {
                 n.quiet = true;
                 waiting.push(n.id);
             }
@@ -240,6 +245,16 @@ impl GiftMomentUi {
 
     pub fn press(&mut self, button: Press) {
         self.press = Some(button);
+    }
+
+    /// The refusal of `id` is taken back.
+    pub fn back(&mut self, id: u64) {
+        self.back = Some(id);
+    }
+
+    /// Whether a gift is in the middle, or on its way there.
+    pub fn engaged(&self) -> bool {
+        self.middle.is_some()
     }
 
     /// Whether it has the middle of the view.
@@ -371,13 +386,16 @@ impl GiftMomentUi {
                 return;
             }
             self.kept = None;
-            let open = if motion {
+            let back = self.back.take_if(|id| *id == first.id).is_some();
+            let open = if back {
+                now + 0.05
+            } else if motion {
                 self.send_from(first, line, now, screen).end()
             } else {
                 now
             };
             self.stage = Some(Stage { open, close: None });
-            self.pulse(first, open, motion);
+            self.pulse(first, open, motion && !back);
             self.middle = Some(Placed { id: first.id, since: open });
             self.settled = open + 0.9;
             return;
@@ -389,12 +407,13 @@ impl GiftMomentUi {
             && let Some(gift) = gifts.iter().find(|g| new(self, g))
         {
             let slot = slot(self.beside.len().min(SHOWN - 1), line).center_bottom();
-            let since = if motion {
+            let back = self.back.take_if(|id| *id == gift.id).is_some();
+            let since = if motion && !back {
                 self.send_from(gift, slot + vec2(0.0, GAP), now, screen).end()
             } else {
                 now
             };
-            self.pulse(gift, since, motion);
+            self.pulse(gift, since, motion && !back);
             self.coming = Some(Placed { id: gift.id, since });
         }
     }
@@ -497,6 +516,12 @@ impl GiftMomentUi {
             return out;
         }
         self.colour(gifts, env, dt);
+        if env.motion {
+            let pic = Rect::from_center_size(line - vec2(0.0, GAP + PIC * 0.5), Vec2::splat(PIC));
+            // (the demo's pointer goes round the picture)
+            let round = self.look.then(|| pic.center() + Vec2::angled(now as f32 * 0.9) * 46.0);
+            self.glint.follow(pic, round.or_else(|| live_pointer(ctx)), dt);
+        }
         if self.stage.is_some() || self.flight.is_some() {
             self.draw(ctx, p, icons, gifts, env, screen, line, &mut out);
         }
@@ -608,6 +633,7 @@ impl GiftMomentUi {
                     picture: pic,
                     radius: CORNER,
                     edge: if has_picture { progress(up.into(), 0.8, 0.2) * fade } else { 0.0 },
+                    look: [self.glint.angle, self.glint.near],
                 };
                 // the whole screen while a spark crosses it, the line's
                 // surroundings once it waits
@@ -647,11 +673,20 @@ impl GiftMomentUi {
         let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         if let Some(texture) = picture.and_then(|id| env.images.get(&id)) {
             painter.add(egui::epaint::RectShape::filled(rect, CORNER, widgets::PICTURE_TINT).with_texture(texture.id(), whole));
+            gloss(painter, p, rect, &self.glint);
             return;
         }
         // no picture, or not here yet: a gift, lit from above
         let rect = Rect::from_center_size(rect.center() + vec2(0.0, rect.height() * 0.08), rect.size() * 0.8);
-        lit_icon(painter, p, icons, "gift-filled", rect);
+        lit_icon(
+            painter,
+            p,
+            icons,
+            "gift-filled",
+            rect,
+            &self.glint,
+            [self.tone(0, p), self.tone(1, p)],
+        );
     }
 
     /// Who made it and what we can do with it, on either side of the
@@ -860,7 +895,7 @@ impl GiftMomentUi {
                 self.leave_middle(now, Some(bell), line);
             }
             Some(_) => {
-                out.push(Action::Answer(gift.id, Response::Decline));
+                out.push(Action::Decline(gift.id, gift.item.clone()));
                 self.leave_middle(now, None, line);
             }
             None => {}
@@ -878,7 +913,7 @@ impl GiftMomentUi {
     fn draw_kept(&mut self, ctx: &egui::Context, p: &Palette, env: &Env<'_>, out: &mut Vec<Action>) {
         let now = self.now;
         // not under a line still open: the next gift has the view
-        if self.middle.is_some() {
+        if self.middle.is_some() || env.noted {
             if let Some(kept) = &mut self.kept {
                 kept.show = now + 0.2;
                 kept.until = kept.show + KEPT;
@@ -900,65 +935,31 @@ impl GiftMomentUi {
         let mut done = now >= kept.until;
         // it stands on the inventory's button, where the gift went, and
         // hangs from it on a bar at the top
-        let screen = ctx.content_rect();
-        let bag = ctx.read_response(super::bars::tool_button_id("inventory")).map_or(
-            Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 30.0), Vec2::splat(30.0)),
-            |r| r.rect,
-        );
-        let below = bag.center().y < screen.center().y;
-        let slide = (1.0 - shown) * 10.0;
-        let (pivot, at) = if below {
-            (Align2::CENTER_TOP, bag.center_bottom() + vec2(0.0, 24.0 - slide))
+        let name = if kept.count > 1 {
+            aurora_i18n::tr!("ui-gift-moment-kept-more", name = kept.item.clone(), count = kept.count - 1)
         } else {
-            (Align2::CENTER_BOTTOM, bag.center_top() + vec2(0.0, slide - 24.0))
+            kept.item.clone()
         };
-        let area = egui::Area::new(egui::Id::unique("gift_moment_kept"))
-            .fade_in(false)
-            .order(egui::Order::Foreground)
-            .pivot(pivot)
-            .fixed_pos(at)
-            .constrain_to(screen.shrink(12.0))
-            .show(ctx, |ui| {
-                ui.multiply_opacity(shown);
-                let over = ui.painter().with_clip_rect(screen);
-                let shade = over.add(egui::Shape::Noop);
-                let caps = spaced(ui, &aurora_i18n::tr!("ui-gift-moment-kept").to_uppercase(), 10.5, p.teal);
-                let name = if kept.count > 1 {
-                    aurora_i18n::tr!("ui-gift-moment-kept-more", name = kept.item.clone(), count = kept.count - 1)
-                } else {
-                    kept.item.clone()
-                };
-                let mut job = egui::text::LayoutJob::simple_singleline(name, semibold(ui, 17.0), p.ink);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(340.0);
-                let name = ui.painter().layout_job(job);
-                let open = aurora_i18n::tr!("ui-gift-moment-open-inventory");
-                let face = vec2(widgets::action_button_fit(ui, "briefcase-filled", open), 32.0);
-                let width = face.x.max(name.size().x).max(caps.size().x);
-                let tall = caps.size().y + 3.0 + name.size().y + 8.0 + 13.0 + face.y;
-                let (whole, _) = ui.allocate_exact_size(vec2(width, tall), egui::Sense::hover());
-                over.set(shade, soft_shade(whole.expand2(vec2(150.0, 46.0)), p.navy));
-                let mut y = whole.top();
-                for (galley, gap) in [(caps, 3.0), (name, 8.0)] {
-                    let left = pos2(whole.center().x - galley.size().x * 0.5, y);
-                    y += galley.size().y + gap;
-                    over.galley_with_override_text_color(left + vec2(0.0, 1.0), galley.clone(), p.navy.gamma_multiply(0.7));
-                    over.galley(left, galley, p.ink);
-                }
-                // the line of light, drawn from its middle
-                let drawn = if env.motion {
-                    ease_out(progress(now, kept.show + 0.1, 0.7))
-                } else {
-                    1.0
-                };
-                hair(&over, pos2(whole.center().x, y), width * 0.5 * drawn, p.ink);
-                y += 13.0;
-                let rect = Rect::from_min_size(pos2(whole.center().x - face.x * 0.5, y), face);
-                if button(ui, p, rect, "briefcase-filled", open, ActionKind::Flat, 1.0).clicked() {
-                    out.push(Action::Show(kept.object));
-                    done = true;
-                }
-            });
-        if area.response.contains_pointer() {
+        let note = Note {
+            id: egui::Id::unique("gift_moment_kept"),
+            place: by_inventory(ctx, shown),
+            caps: (aurora_i18n::tr!("ui-gift-moment-kept"), p.teal),
+            name,
+            button: ("briefcase-filled", aurora_i18n::tr!("ui-gift-moment-open-inventory")),
+            shown,
+            // the line of light, drawn from its middle
+            drawn: if env.motion {
+                ease_out(progress(now, kept.show + 0.1, 0.7))
+            } else {
+                1.0
+            },
+        };
+        let (clicked, looked) = note.show(ctx, p);
+        if clicked {
+            out.push(Action::Show(kept.object));
+            done = true;
+        }
+        if looked {
             // looked at: it stays
             kept.until = kept.until.max(now + 2.0);
         }
@@ -1080,20 +1081,22 @@ mod tests {
         let mut list = Notifications::default();
         let id = offer(&mut list, Uuid::from_u128(5), false);
         let mut ui = GiftMomentUi::default();
-        assert!(ui.next(&mut list, true, false).is_empty());
+        let wanted = HashSet::from([id]);
+        assert!(ui.next(&mut list, &wanted, false).is_empty());
         assert!(list.list[0].quiet);
-        assert_eq!(ui.next(&mut list, true, true), [id]);
+        assert_eq!(ui.next(&mut list, &wanted, true), [id]);
     }
 
     #[test]
     fn an_object_s_offer_and_the_moment_turned_off_keep_the_toast() {
         let mut list = Notifications::default();
-        offer(&mut list, Uuid::nil(), true);
+        let task = offer(&mut list, Uuid::nil(), true);
         let mut ui = GiftMomentUi::default();
-        assert!(ui.next(&mut list, true, true).is_empty());
+        assert!(ui.next(&mut list, &HashSet::from([task]), true).is_empty());
         assert!(!list.list[0].quiet);
         offer(&mut list, Uuid::from_u128(5), false);
-        assert!(ui.next(&mut list, false, true).is_empty());
+        // (or a giver the moment is not for)
+        assert!(ui.next(&mut list, &HashSet::new(), true).is_empty());
         assert!(!list.list[1].quiet);
     }
 
@@ -1126,6 +1129,20 @@ mod tests {
         ui.follow(14.0, &[], LINE, screen(), false);
         ui.follow(14.5, &[], LINE, screen(), false);
         assert!(ui.stage.is_none() && ui.middle.is_none());
+    }
+
+    #[test]
+    fn a_gift_whose_refusal_is_taken_back_returns_without_a_spark() {
+        let mut ui = GiftMomentUi::default();
+        ui.back(1);
+        ui.follow(10.0, &[gift(1)], LINE, screen(), true);
+        assert!(ui.flight.is_none() && ui.pulses.is_empty() && ui.back.is_none());
+        assert!(ui.stage.is_some_and(|s| s.open < 10.1) && ui.settled > 10.5);
+        // or beside the one that has the middle
+        ui.back(2);
+        ui.follow(12.0, &[gift(1), gift(2)], LINE, screen(), true);
+        ui.follow(12.1, &[gift(1), gift(2)], LINE, screen(), true);
+        assert!(ui.flight.is_none() && ui.beside.len() == 1);
     }
 
     #[test]

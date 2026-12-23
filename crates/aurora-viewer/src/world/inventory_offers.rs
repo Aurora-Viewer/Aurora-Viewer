@@ -180,7 +180,8 @@ pub struct InventoryOffers {
     /// ShowInInventory, from the preferences.
     pub show_accepted: bool,
     reveal: Option<(Reveal, Instant)>,
-    /// The residents our gifts went to (`false`) or who kept one (`true`),
+    /// The residents our gifts and teleport offers went to (`false`) or who
+    /// accepted one (`true`),
     /// for the light between us (`ui::gift_moment`), drawn here only.
     pub given: Vec<(Uuid, bool)>,
 }
@@ -647,7 +648,8 @@ impl World {
         self.direct_offer_sent(to, context, name);
     }
 
-    /// A gift of ours left for `with`, or they kept it. Nothing points at
+    /// A gift or a teleport offer of ours left for `with`, or they accepted
+    /// it. Nothing points at
     /// someone whose name RLVa hides.
     pub(super) fn note_given(&mut self, with: Uuid, kept: bool) {
         // (one light for several gifts at once, and none pile up unseen)

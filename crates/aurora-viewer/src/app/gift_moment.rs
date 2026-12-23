@@ -3,12 +3,15 @@
 //! demo (AURORA_DEMO_GIFT).
 
 use super::App;
+use crate::settings::MomentsFrom;
 use crate::theme::Palette;
 use crate::ui::gift_moment::{Action, Env, Press, gifts};
-use crate::world::notifications::Response;
+use crate::ui::moment::Undone;
+use crate::world::notifications::{Data, Response};
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
 use aurora_render::{PointLight, SpotShadow};
 use glam::Vec3;
+use std::collections::HashSet;
 
 /// How far its light reaches (m), and how strong it is at its middle.
 const LIGHT_RADIUS: f32 = 11.0;
@@ -22,9 +25,10 @@ impl App {
         let demo = crate::demo::gift::mode().filter(|_| self.demo);
         let on = self.settings.gift_moment || demo.is_some();
         let allowed = allowed && !taken;
-        let ids = self.gift_moment.next(&mut self.world.notifications, on, allowed);
+        let wanted = self.moment_offers(on, demo.is_some());
+        let ids = self.gift_moment.next(&mut self.world.notifications, &wanted, allowed);
         for (with, kept) in std::mem::take(&mut self.world.inventory_offers.given) {
-            if self.settings.gift_moment_sent || demo.is_some() {
+            if self.settings.moment_sent || demo.is_some() {
                 self.gift_moment.given(with, kept);
             }
         }
@@ -39,9 +43,10 @@ impl App {
             me: self.world.agent_id,
             colours: self.settings.gift_moment_colours && demo.as_deref() != Some("plain-light"),
             bell: self.notif_ui.bell,
+            noted: self.moment_undo.aside(),
         };
         let actions = self.gift_moment.show(ctx, p, &self.skin.icons, &shown, allowed, &env);
-        if self.settings.gift_moment_light {
+        if self.settings.moment_light {
             let waves = self.gift_moment.waves(env.colours);
             self.paint_pulse(ctx, waves);
         }
@@ -49,6 +54,7 @@ impl App {
         for action in actions {
             match action {
                 Action::Answer(id, response) => answers.push((id, response)),
+                Action::Decline(id, name) => answers.extend(self.hold_refusal(ctx, id, name)),
                 Action::Show(object) => {
                     self.inventory_ui.show_notified(&self.world.inventory, object);
                     crate::ui::widgets::open_floater(ctx, "inventory", &mut self.panels.inventory);
@@ -59,6 +65,60 @@ impl App {
             }
         }
         answers
+    }
+
+    /// The gifts and teleport offers that open in the middle of the view:
+    /// the moment is `on`, and it is for who makes them (`every`: a demo).
+    /// Not one whose refusal can still be taken back.
+    pub(super) fn moment_offers(&mut self, on: bool, every: bool) -> HashSet<u64> {
+        let from = if every { MomentsFrom::Everyone } else { self.settings.moments_from };
+        let me = self.world.agent_id;
+        if from == MomentsFrom::Partner {
+            // (asked once: who the partner is, is in our own profile)
+            self.world.profiles.want(me);
+        }
+        if !on {
+            return HashSet::new();
+        }
+        let partner = self.world.profiles.get(&me).map(|own| own.partner).filter(|id| !id.is_nil());
+        let held = self.moment_undo.holds();
+        self.world
+            .notifications
+            .list
+            .iter()
+            .filter(|n| {
+                let (Data::Inventory { from: who, .. } | Data::Lure { from: who, .. }) = &n.data else {
+                    return false;
+                };
+                let named = self.world.rlva_can_name(*who);
+                Some(n.id) != held && from.includes(self.world.social.is_friend(who), partner == Some(*who), named)
+            })
+            .map(|n| n.id)
+            .collect()
+    }
+
+    /// An offer declined in the middle of the view: it is answered once
+    /// "Undo" is gone. Returns the answer to the one before it.
+    pub(super) fn hold_refusal(&mut self, ctx: &egui::Context, id: u64, name: String) -> Option<(u64, Response)> {
+        let now = ctx.input(|i| i.time);
+        self.moment_undo.hold(id, name, now).map(|before| (before, Response::Decline))
+    }
+
+    /// "Undo", after a refusal in the middle of the view. Returns its
+    /// answer, once it can no longer be taken back.
+    pub(super) fn show_moment_undo(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool) -> Option<(u64, Response)> {
+        let id = self.moment_undo.holds()?;
+        let waits = self.world.notifications.list.iter().any(|n| n.id == id);
+        let busy = self.gift_moment.engaged() || self.teleport_moment.engaged();
+        let motion = !self.settings.reduce_motion;
+        match self.moment_undo.show(ctx, p, waits, allowed, busy, motion)? {
+            Undone::Decline(id) => Some((id, Response::Decline)),
+            Undone::Back(id) => {
+                self.gift_moment.back(id);
+                self.teleport_moment.back(id);
+                None
+            }
+        }
     }
 
     /// The pulses of a moment: each goes down our body, then over the world;
@@ -95,11 +155,15 @@ impl App {
         if self.settings.local_light_count == 0 {
             return (lights, shadows);
         }
-        let gift = self.settings.gift_moment_light && !plain;
-        let teleport = self.settings.teleport_moment_light;
-        let gift = gift.then(|| self.gift_moment.world_lights());
-        let teleport = teleport.then(|| self.teleport_moment.world_lights());
-        for light in gift.into_iter().chain(teleport).flatten() {
+        if plain || !self.settings.moment_light {
+            return (lights, shadows);
+        }
+        for light in self
+            .gift_moment
+            .world_lights()
+            .into_iter()
+            .chain(self.teleport_moment.world_lights())
+        {
             let id = light.around.unwrap_or(self.world.agent_id);
             let Some(at) = crate::ui::context::avatar_position(&self.world, &id) else {
                 continue;
@@ -191,10 +255,13 @@ impl App {
             match mode.as_str() {
                 "accept" => self.gift_moment.press(Press::Accept),
                 "later" => self.gift_moment.press(Press::Later),
-                "decline" => self.gift_moment.press(Press::Decline),
+                "decline" | "undo" => self.gift_moment.press(Press::Decline),
                 "all" => self.gift_moment.press(Press::All),
                 _ => {}
             }
+        }
+        if mode == "undo" && self.frame_count == crate::demo::gift::ANSWER_AT + 120 {
+            self.moment_undo.press = true;
         }
     }
 }

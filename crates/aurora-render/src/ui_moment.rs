@@ -48,6 +48,9 @@ pub struct Moment {
     pub picture: Rect,
     pub radius: f32,
     pub edge: f32,
+    /// Where that light looks (radians, on the picture as a square), and how
+    /// near the pointer is, 0 to 1.
+    pub look: [f32; 2],
 }
 
 /// Draw `moment` in `rect`, under what the painter adds next.
@@ -95,6 +98,7 @@ struct Locals {
     first: [f32; 4],
     second: [f32; 4],
     picture: [f32; 4],
+    look: [f32; 4],
 }
 
 impl Locals {
@@ -111,6 +115,7 @@ impl Locals {
             first: [m.colours[0][0], m.colours[0][1], m.colours[0][2], half.y],
             second: [m.colours[1][0], m.colours[1][1], m.colours[1][2], 0.0],
             picture: [m.picture.center().x, m.picture.center().y, half.x, m.radius],
+            look: [m.look[0], m.look[1], 0.0, 0.0],
         }
     }
 }
@@ -295,6 +300,7 @@ mod tests {
             picture: Rect::ZERO,
             radius: 4.0,
             edge: 1.0,
+            look: [0.0; 2],
         };
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(10.0, 10.0));
         let mut primitives = vec![ClippedPrimitive {

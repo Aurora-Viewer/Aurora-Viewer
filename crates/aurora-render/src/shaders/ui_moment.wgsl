@@ -25,6 +25,8 @@ struct Locals {
     second: vec4<f32>,
     // the picture: middle, half its width, its radius (points)
     picture: vec4<f32>,
+    // where the light on its edge looks, how near the pointer is
+    look: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> l: Locals;
 
@@ -74,6 +76,17 @@ fn aurora(at: f32) -> vec3<f32> {
     own = mix(own, violet, clamp(x * 4.0 - 2.0, 0.0, 1.0));
     own = mix(own, pink, clamp(x * 4.0 - 3.0, 0.0, 1.0));
     return mix(own, mix(l.first.rgb, l.second.rgb, smoothstep(0.1, 0.9, x)), l.shade.z * 0.86);
+}
+
+// The light round the picture: white where it looks (a quarter of the way
+// round), its colours on both sides, another across, `rest` between them.
+fn edge_light(around: f32, rest: vec3<f32>) -> vec3<f32> {
+    var c = mix(rest, aurora(0.25), smoothstep(0.07, 0.16, around));
+    c = mix(c, vec3<f32>(1.0), smoothstep(0.16, 0.25, around));
+    c = mix(c, aurora(0.72), smoothstep(0.25, 0.34, around));
+    c = mix(c, rest, smoothstep(0.34, 0.47, around));
+    c = mix(c, aurora(0.95), smoothstep(0.58, 0.74, around));
+    return mix(c, rest, smoothstep(0.74, 0.88, around));
 }
 
 // where the spark is on its way (points)
@@ -184,12 +197,12 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
         let q = abs(px - l.picture.xy) - half + l.picture.w;
         let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - l.picture.w;
         let away = (px - l.picture.xy) / half;
-        let turn = atan2(away.y, away.x) - time * 0.55;
-        let lobe = pow(max(cos(turn), 0.0), 3.0) + 0.55 * pow(max(-cos(turn), 0.0), 5.0);
-        let tone = aurora(0.5 + 0.5 * sin(turn));
-        let edge = exp(-pow((d - 0.7) / 0.95, 2.0));
-        light += mix(tone, vec3<f32>(1.0), lobe * 0.6) * edge * (0.25 + 0.95 * lobe) * l.shade.w;
-        light += tone * exp(-max(d, 0.0) / 11.0) * step(0.0, d) * (0.06 + 0.26 * lobe) * l.shade.w;
+        let around = fract((atan2(away.y, away.x) - l.look.x) / 6.2831853 + 0.25);
+        // a rim a little outside it, and what it sheds
+        let rim = smoothstep(1.7, 2.6, d) * (1.0 - smoothstep(3.5, 4.4, d));
+        light += edge_light(around, vec3<f32>(0.36, 0.37, 0.41)) * rim * l.shade.w;
+        light += edge_light(around, vec3<f32>(0.0)) * exp(-max(d - 3.0, 0.0) / 9.0) * smoothstep(0.0, 2.0, d)
+            * (0.2 + 0.32 * l.look.y) * l.shade.w;
     }
     if l.bend.w > 0.001 {
         for (var k = 0; k < 30; k++) {

@@ -1122,47 +1122,48 @@ fn notifications(cx: &mut Cx) {
         );
         cx.slider(tr!("ui-options-toast-duration"), "", &field!(im_toast_seconds), 3.0..=60.0, " s");
     });
-    // the gifts between residents (`ui::gift_moment`)
-    cx.group(tr!("ui-options-gifts"), |cx| {
+    // what residents offer in the middle of the view (`ui::gift_moment`,
+    // `ui::teleport_moment`)
+    cx.group(tr!("ui-options-prompts"), |cx| {
+        use crate::settings::MomentsFrom;
         cx.toggle(
-            tr!("ui-options-gift-moment"),
-            tr!("ui-options-gift-moment-hint"),
+            tr!("ui-options-prompts-gifts"),
+            tr!("ui-options-prompts-gifts-hint"),
             &field!(gift_moment),
         );
         let off = !cx.s.gift_moment;
         cx.subs(off, |cx| {
             cx.toggle(
-                tr!("ui-options-gift-moment-colors"),
-                tr!("ui-options-gift-moment-colors-hint"),
+                tr!("ui-options-prompts-colors"),
+                tr!("ui-options-prompts-colors-hint"),
                 &field!(gift_moment_colours),
             );
         });
         cx.toggle(
-            tr!("ui-options-gift-moment-sent"),
-            tr!("ui-options-gift-moment-sent-hint"),
-            &field!(gift_moment_sent),
-        );
-        cx.toggle(
-            tr!("ui-options-gift-moment-light"),
-            tr!("ui-options-gift-moment-light-hint"),
-            &field!(gift_moment_light),
-        );
-    });
-    // the teleport offers of residents (`ui::teleport_moment`)
-    cx.group(tr!("ui-options-teleport-offers"), |cx| {
-        cx.toggle(
-            tr!("ui-options-teleport-moment"),
-            tr!("ui-options-teleport-moment-hint"),
+            tr!("ui-options-prompts-teleports"),
+            tr!("ui-options-prompts-teleports-hint"),
             &field!(teleport_moment),
         );
-        let off = !cx.s.teleport_moment;
-        cx.subs(off, |cx| {
-            cx.toggle(
-                tr!("ui-options-gift-moment-light"),
-                tr!("ui-options-gift-moment-light-hint"),
-                &field!(teleport_moment_light),
-            );
-        });
+        cx.combo(
+            tr!("ui-options-prompts-from"),
+            tr!("ui-options-prompts-from-hint"),
+            &field!(moments_from),
+            &[
+                (MomentsFrom::Everyone, tr!("common-everyone")),
+                (MomentsFrom::Friends, tr!("common-friends")),
+                (MomentsFrom::Partner, tr!("ui-profile-partner")),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-prompts-sent"),
+            tr!("ui-options-prompts-sent-hint"),
+            &field!(moment_sent),
+        );
+        cx.toggle(
+            tr!("ui-options-prompts-light"),
+            tr!("ui-options-prompts-light-hint"),
+            &field!(moment_light),
+        );
     });
     // ScriptDialogLimitations, the Legacy Viewer's User Interface › 2D
     // Overlay › "Script Dialogs per Object" (panel_preferences_UI.xml)

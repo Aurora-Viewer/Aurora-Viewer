@@ -441,6 +441,9 @@ impl World {
         if !reason.is_empty() {
             text = format!("{text} : {reason}");
         }
+        if accepted {
+            self.note_given(im.from_agent_id, true);
+        }
         self.note_with(im.from_agent_id, text);
     }
 
@@ -913,6 +916,22 @@ mod tests {
                 godlike: true
             }]
         ));
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn our_offer_sends_a_light_to_the_first_invited_and_one_back_when_accepted() {
+        let root = temp();
+        let mut w = world(&root);
+        let many: Vec<Uuid> = (1..=9).map(Uuid::from_u128).collect();
+        w.offer_teleport(many.clone(), "Come");
+        let lit = [0, 1, 2].map(|k| (many[k], false));
+        assert_eq!(w.inventory_offers.given, lit);
+        w.inventory_offers.given.clear();
+        w.on_im(im(im::LURE_DECLINED, "", b""));
+        assert!(w.inventory_offers.given.is_empty());
+        w.on_im(im(im::LURE_ACCEPTED, "", b""));
+        assert_eq!(w.inventory_offers.given, [(JANE, true)]);
         clean(&w, &root);
     }
 

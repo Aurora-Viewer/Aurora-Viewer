@@ -5,7 +5,8 @@
 //! leaves them. `two`: another offer comes while the first is open. `look`:
 //! the details show as if the pointer were on the picture. `accept` (to
 //! another region), `local` (in this one), `fail`, `cancel`, `later` and
-//! `decline` answer at `ANSWER_AT`.
+//! `decline` answer at `ANSWER_AT`, `undo` declines then and takes it back
+//! 120 frames later.
 
 use super::{DEMO_LOUP, DEMO_NOVA, DEMO_TESS};
 use aurora_net::NetEvent;

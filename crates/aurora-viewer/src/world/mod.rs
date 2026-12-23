@@ -7455,6 +7455,10 @@ impl World {
         let aurora_net::NetCommand::OfferTeleport { to, message: body } = sent else {
             return offer;
         };
+        // (a light to the first ones only: they leave one after the other)
+        for id in to.iter().take(3) {
+            self.note_given(*id, false);
+        }
         for id in to {
             let context = self.direct_outgoing_context(id);
             self.teleport_offer_sent(id);

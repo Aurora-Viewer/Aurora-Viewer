@@ -78,6 +78,8 @@ pub struct Offer {
 #[derive(Debug, Clone)]
 pub enum Action {
     Answer(u64, Response),
+    /// Its refusal, and the place: it can be taken back for a while.
+    Decline(u64, String),
     Profile(Uuid),
 }
 
@@ -158,6 +160,10 @@ pub struct TeleportMomentUi {
     welcome: Option<Welcome>,
     /// How much of the picture shows over the icon.
     pictured: f32,
+    /// The light on the edge of the picture.
+    glint: Glint,
+    /// An offer whose refusal was taken back: it returns without a spark.
+    back: Option<u64>,
     /// Where the pointer pulls the picture, -1 to 1.
     pull: Vec2,
     now: f64,
@@ -177,19 +183,16 @@ impl TeleportMomentUi {
         *self = Self::default();
     }
 
-    /// The offer to show, the newest. With the moment on (`enabled`) it gets
+    /// The offer to show, the newest the user wants here (`wanted`). It gets
     /// no toast (it is `quiet`: listed under the bell only), and the older
     /// ones stay there; while nothing may cover the view (`allowed` false)
     /// it waits. One that comes while something else has the middle of the
     /// view (`busy`) keeps its toast.
-    pub fn next(&mut self, list: &mut Notifications, enabled: bool, allowed: bool, busy: bool) -> Option<u64> {
+    pub fn next(&mut self, list: &mut Notifications, wanted: &HashSet<u64>, allowed: bool, busy: bool) -> Option<u64> {
         self.later.retain(|id| list.list.iter().any(|n| n.id == *id));
-        if !enabled {
-            return None;
-        }
         let mut newest: Option<u64> = None;
         for n in list.list.iter_mut() {
-            if !matches!(n.data, Data::Lure { change_rating: false, .. }) || self.later.contains(&n.id) {
+            if !matches!(n.data, Data::Lure { change_rating: false, .. }) || !wanted.contains(&n.id) || self.later.contains(&n.id) {
                 continue;
             }
             if busy && !n.quiet {
@@ -206,6 +209,16 @@ impl TeleportMomentUi {
 
     pub fn press(&mut self, button: Press) {
         self.press = Some(button);
+    }
+
+    /// The refusal of `id` is taken back.
+    pub fn back(&mut self, id: u64) {
+        self.back = Some(id);
+    }
+
+    /// Whether an offer or a welcome is in the middle.
+    pub fn engaged(&self) -> bool {
+        self.shown.is_some() || self.welcome.is_some() || self.going.is_some()
     }
 
     /// Whether it has the middle of the view.
@@ -393,7 +406,10 @@ impl TeleportMomentUi {
         let Some(offer) = offer.filter(|_| self.stage.is_none() && self.flight.is_none()) else {
             return;
         };
-        let open = if motion {
+        let back = self.back.take_if(|id| *id == offer.id).is_some();
+        let open = if back {
+            now + 0.05
+        } else if motion {
             let at = self.places.get(&offer.from).copied().filter(|_| offer.pointed);
             let flight = Flight {
                 from: at.unwrap_or(pos2(screen.right() + 20.0, screen.top() + screen.height() * 0.68)),
@@ -410,7 +426,7 @@ impl TeleportMomentUi {
             now
         };
         self.stage = Some(Stage { open, close: None });
-        self.pulse = motion.then_some(open);
+        self.pulse = (motion && !back).then_some(open);
         self.shown = Some((offer.clone(), open));
         self.pictured = 0.0;
         self.settled = open + 0.9;
@@ -468,6 +484,13 @@ impl TeleportMomentUi {
         let pull = ((pointer - screen.center()) / (screen.size() * 0.5)).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
         if env.motion {
             self.pull += (pull - self.pull) * (1.0 - (-dt * 6.0).exp());
+            let frame = self
+                .shown
+                .as_ref()
+                .map_or(standing(line, 1.0), |(offer, _)| frame_of(offer, env, line));
+            // (the demo's pointer goes round the picture)
+            let round = self.look.then(|| frame.center() + Vec2::angled(now as f32 * 0.9) * 46.0);
+            self.glint.follow(frame, round.or_else(|| live_pointer(ctx)), dt);
         }
         let has = self
             .shown
@@ -542,6 +565,7 @@ impl TeleportMomentUi {
                         picture: frame,
                         radius: CORNER,
                         edge: self.pictured * progress(up.into(), 0.8, 0.2) * fade,
+                        look: [self.glint.angle, self.glint.near],
                     };
                     let around = if spark > 0.0 {
                         screen
@@ -594,7 +618,7 @@ impl TeleportMomentUi {
             let mut painter = painter.clone();
             painter.multiply_opacity(1.0 - pictured);
             let rect = Rect::from_center_size(frame.center_bottom() - vec2(0.0, ICON * 0.5), Vec2::splat(ICON));
-            lit_icon(&painter, p, icons, "map-pin-filled", rect);
+            lit_icon(&painter, p, icons, "map-pin-filled", rect, &self.glint, [p.teal, p.violet_light]);
         }
         if let Some(texture) = picture {
             let tint = super::widgets::PICTURE_TINT.gamma_multiply(pictured);
@@ -602,6 +626,9 @@ impl TeleportMomentUi {
                 egui::epaint::RectShape::filled(frame, CORNER, tint)
                     .with_texture(texture.id(), crop(texture.size(), frame.size(), ROOM, self.pull)),
             );
+            let mut painter = painter.clone();
+            painter.multiply_opacity(pictured);
+            gloss(&painter, p, frame, &self.glint);
         }
     }
 
@@ -728,7 +755,7 @@ impl TeleportMomentUi {
                 });
             }
             _ => {
-                out.push(Action::Answer(offer.id, Response::Decline));
+                out.push(Action::Decline(offer.id, offer.place.clone()));
                 self.gone = Some((offer.clone(), now));
             }
         }
@@ -977,6 +1004,12 @@ mod tests {
         )
     }
 
+    /// Every offer is for the middle of the view.
+    fn next(ui: &mut TeleportMomentUi, list: &mut Notifications, allowed: bool, busy: bool) -> Option<u64> {
+        let wanted = list.list.iter().map(|n| n.id).collect();
+        ui.next(list, &wanted, allowed, busy)
+    }
+
     fn quiet(list: &Notifications, id: u64) -> bool {
         list.list.iter().any(|n| n.id == id && n.quiet)
     }
@@ -1019,14 +1052,14 @@ mod tests {
         let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
         let first = lure(&mut list, false);
         // kept back while the view must stay clear, without a toast
-        assert_eq!(ui.next(&mut list, true, false, false), None);
+        assert_eq!(next(&mut ui, &mut list, false, false), None);
         assert!(quiet(&list, first));
-        assert_eq!(ui.next(&mut list, true, true, false), Some(first));
+        assert_eq!(next(&mut ui, &mut list, true, false), Some(first));
         let second = lure(&mut list, false);
-        assert_eq!(ui.next(&mut list, true, true, false), Some(second));
+        assert_eq!(next(&mut ui, &mut list, true, false), Some(second));
         // answered, the older one does not come back by itself
         list.list.retain(|n| n.id != second);
-        assert_eq!(ui.next(&mut list, true, true, false), None);
+        assert_eq!(next(&mut ui, &mut list, true, false), None);
         assert!(quiet(&list, first));
     }
 
@@ -1034,13 +1067,13 @@ mod tests {
     fn an_offer_that_needs_another_rating_the_option_off_or_an_open_gift_keep_the_toast() {
         let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
         let rated = lure(&mut list, true);
-        assert_eq!(ui.next(&mut list, true, true, false), None);
+        assert_eq!(next(&mut ui, &mut list, true, false), None);
         let plain = lure(&mut list, false);
-        assert_eq!(ui.next(&mut list, false, true, false), None);
-        assert_eq!(ui.next(&mut list, true, false, true), None);
+        assert_eq!(ui.next(&mut list, &HashSet::new(), true, false), None);
+        assert_eq!(next(&mut ui, &mut list, false, true), None);
         assert!(!quiet(&list, rated) && !quiet(&list, plain));
         // and it stays one once the gift is answered
-        assert_eq!(ui.next(&mut list, true, true, false), None);
+        assert_eq!(next(&mut ui, &mut list, true, false), None);
     }
 
     #[test]
@@ -1061,6 +1094,17 @@ mod tests {
         ui.now += 3.0;
         ui.follow(None, LINE, screen(), true);
         assert!(ui.shown.is_none() && ui.stage.unwrap().close.is_some());
+    }
+
+    #[test]
+    fn an_offer_whose_refusal_is_taken_back_returns_without_a_spark() {
+        let mut ui = TeleportMomentUi {
+            now: 10.0,
+            ..Default::default()
+        };
+        ui.back(1);
+        ui.follow(Some(&to(1)), LINE, screen(), true);
+        assert!(ui.flight.is_none() && ui.pulse.is_none() && ui.stage.is_some_and(|s| s.open < 10.1));
     }
 
     #[test]
