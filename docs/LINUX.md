@@ -71,7 +71,9 @@ cd Aurora-Viewer-vX.Y.Z-linux-x64
 The first start puts the viewer in your desktop's menu, with its icon in
 the panel, the dock and the task switcher: it writes its desktop entry
 (`~/.local/share/applications/aurora-viewer.desktop`, with the viewer's
-path) and its icon (`~/.local/share/icons/hicolor/scalable/apps/aurora-viewer.svg`).
+path) and its icon (`~/.local/share/icons/hicolor/scalable/apps/aurora-viewer.svg`),
+under `$XDG_DATA_HOME` instead of `~/.local/share` when you set that to an
+absolute path.
 If you move the folder, the next start points the entry to the new place,
 and a deleted or outdated icon is put back. An `aurora-viewer.desktop` you
 installed yourself is left as it is (delete it to let the viewer manage
@@ -87,12 +89,14 @@ case "${XDG_DATA_HOME-}" in /*) data="$XDG_DATA_HOME" ;; *) data="$HOME/.local/s
 mkdir -p "$data/applications"
 entry="$data/applications/aurora-viewer.desktop"
 # an entry of your own is kept: add Hidden=true to it instead. A link to a
-# missing file is yours too: bring its file back and edit that, or remove the
-# link and run this again
-if { [ -e "$entry" ] || [ -L "$entry" ]; } && ! grep -qs '^X-Aurora-Managed=true' "$entry"; then
-  echo "Your own $entry is kept: add Hidden=true to it to hide the viewer (a broken link: restore its file first, or remove the link and run this again)." >&2
+# missing file is yours too: remove the link and run this again
+if { [ -e "$entry" ] || [ -L "$entry" ]; } && ! grep -qsE '^[[:space:]]*X-Aurora-Managed=true[[:space:]]*$' "$entry"; then
+  echo "Your own $entry is kept: add Hidden=true to it to hide the viewer (a broken link: remove the link and run this again)." >&2
 else
-  printf '[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n' > "$entry"
+  # a new file takes its place: a link is replaced, not the file it points to
+  new="$(mktemp "$entry.XXXXXX")" &&
+    printf '[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n' > "$new" &&
+    chmod 644 "$new" && mv -fT "$new" "$entry"
 fi
 ```
 
