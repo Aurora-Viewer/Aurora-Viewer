@@ -5686,10 +5686,9 @@ impl Session<'_> {
         // a region without a circuit keeps its requests due: they leave when
         // it connects, not 10 s later (LLMessageSystem drops a send to an
         // unknown host, and the Legacy Viewer waits for its next pass)
-        let sims = &self.sims;
-        let batches = self
-            .images
-            .take_outbound(now, |region| sims.values().any(|sim| sim.handle == region));
+        let mut images = std::mem::take(&mut self.images);
+        let batches = images.take_outbound(now, |region| self.sim_for_handle(region));
+        self.images = images;
         for batch in batches {
             let Some(addr) = self.sim_for_handle(batch.region) else {
                 continue;
@@ -5699,9 +5698,18 @@ impl Session<'_> {
         }
     }
 
+    /// Whether `from` is the circuit the image is asked of, and still its
+    /// region's: two can hold one handle while a region hands over.
+    fn answers_host_image(&self, id: &Uuid, from: SocketAddr) -> bool {
+        self.images.asked(id) == Some(from) && self.sim_for_handle(self.handle_of(from)) == Some(from)
+    }
+
     fn on_image_data(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
         let message: ImageData = pkt.decode()?;
         let id = message.image_id.id;
+        if !self.answers_host_image(&id, from) {
+            return Ok(());
+        }
         let region = self.handle_of(from);
         if let Some(arrival) = self.images.header(
             id,
@@ -5741,6 +5749,9 @@ impl Session<'_> {
     fn on_image_packet(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
         let message: ImagePacket = pkt.decode()?;
         let id = message.image_id.id;
+        if !self.answers_host_image(&id, from) {
+            return Ok(());
+        }
         let region = self.handle_of(from);
         if let Some(arrival) = self
             .images
@@ -5754,6 +5765,9 @@ impl Session<'_> {
     fn on_image_missing(&mut self, from: SocketAddr, pkt: &IncomingPacket) -> Result<(), aurora_msg::DecodeError> {
         let message: ImageNotInDatabase = pkt.decode()?;
         let id = message.image_id.id;
+        if !self.answers_host_image(&id, from) {
+            return Ok(());
+        }
         if self.images.not_in_database(id, self.handle_of(from))
             && let Some((region, generation)) = self.images.request(&id)
         {

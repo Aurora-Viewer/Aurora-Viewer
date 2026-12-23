@@ -11665,7 +11665,7 @@ mod tests {
                 assert!(s.background.paused());
             }
             s.recompute_wants();
-            let mut ids: Vec<u128> = s.reductions.iter().map(|r| r.0.as_u128()).collect();
+            let mut ids: Vec<u128> = s.reductions.iter().map(|r| r.id.as_u128()).collect();
             ids.sort_unstable();
             ids
         };

@@ -1,19 +1,17 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/lltexturefetch.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] newview/lltexturefetch.cpp
 //     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, OpenSim compatibility)
-//     originally LGPL 2.1 only
-//   newview/llvoavatar.cpp
+//   [Firestorm] newview/llvoavatar.cpp, newview/llviewertexture.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llviewertexture.cpp
+//     with changes by Ansariel Hiller (FS:Ansariel, Legacy Bake)
+//   [Firestorm] newview/llviewertexturelist.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llviewertexturelist.cpp
-//     Copyright (C) 2010, Linden Research, Inc.
-//     originally LGPL 2.1 only
-//   llimage/llimage.h
+//   [Firestorm] llimage/llimage.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -49,7 +47,10 @@
 //! times, waiting longer each time, then the image is given up as missing.
 //!
 //! `ImageNotInDatabase` marks an image missing only when it comes from the
-//! simulator it was asked of and the image is not already complete. A missing
+//! simulator it was asked of and the image is not already complete. Two
+//! circuits can hold the same region handle for a while (a handoff): the
+//! circuit is what a transfer belongs to ([`Fetch::asked`]), and one whose
+//! region moves to another circuit starts over there. A missing
 //! image is asked again when the viewer acquires it afresh ([`Want::fresh`]),
 //! as `LLVOAvatar::getBakedTextureImage` clears the missing flag
 //! (`setIsMissingAsset(false)`) on every `setTETexture`, or when the avatar's
@@ -57,6 +58,7 @@
 
 use aurora_msg::msgs::{self, RequestImage};
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -159,6 +161,8 @@ struct Slot {
     sent_discard: Option<i8>,
     sent_priority: f32,
     sent_at: Option<Instant>,
+    /// The circuit it was last asked of.
+    asked: Option<SocketAddr>,
     /// Times the packets came short of the header's size.
     short: u8,
     /// Not asked again before this (after packets that came short).
@@ -249,18 +253,26 @@ impl Fetch {
     /// when something is returned, so the first want leaves at once and an
     /// idle fetch does not postpone the next one.
     ///
-    /// `has_circuit` says whether a region can be sent to: a slot of a region
-    /// without one is left unmarked, so it leaves at once when the circuit
-    /// comes, and a cancel to it is dropped (nothing there to stop).
-    pub fn take_outbound(&mut self, now: Instant, has_circuit: impl Fn(u64) -> bool) -> Vec<Batch> {
+    /// `circuit` is where a region is sent to: a slot of a region without one
+    /// is left unmarked, so it leaves at once when the circuit comes, and a
+    /// cancel to it is dropped (nothing there to stop). A slot whose region
+    /// is on another circuit now is asked again there from its start.
+    pub fn take_outbound(&mut self, now: Instant, circuit: impl Fn(u64) -> Option<SocketAddr>) -> Vec<Batch> {
         if self.last_flush.is_some_and(|t| now.saturating_duration_since(t) < REQUEST_DELTA) {
             return Vec::new();
         }
         let mut requests: BTreeMap<u64, Vec<ImageRequest>> = BTreeMap::new();
         for (id, slot) in &mut self.slots {
-            if !slot.due(now) || !has_circuit(slot.region) {
+            let Some(addr) = circuit(slot.region) else {
+                continue;
+            };
+            if slot.asked.is_some_and(|asked| asked != addr) {
+                slot.restart();
+            }
+            if !slot.due(now) {
                 continue;
             }
+            slot.asked = Some(addr);
             let item = ImageRequest {
                 image: *id,
                 discard: slot.discard,
@@ -276,7 +288,7 @@ impl Fetch {
         let mut cancel_by: BTreeMap<u64, Vec<ImageRequest>> = BTreeMap::new();
         for (region, image) in std::mem::take(&mut self.cancels)
             .into_iter()
-            .filter(|(region, _)| has_circuit(*region))
+            .filter(|(region, _)| circuit(*region).is_some())
         {
             cancel_by.entry(region).or_default().push(ImageRequest {
                 image,
@@ -387,6 +399,12 @@ impl Fetch {
         true
     }
 
+    /// The circuit the image was last asked of: the answers of any other are
+    /// late ones, even from the same region handle.
+    pub fn asked(&self, id: &Uuid) -> Option<SocketAddr> {
+        self.slots.get(id).and_then(|slot| slot.asked)
+    }
+
     pub fn is_missing(&self, id: &Uuid) -> bool {
         self.slots.get(id).is_some_and(|slot| slot.missing)
     }
@@ -417,9 +435,27 @@ impl Slot {
             sent_discard: None,
             sent_priority: 0.0,
             sent_at: None,
+            asked: None,
             short: 0,
             not_before: None,
         }
+    }
+
+    /// Forget what another circuit sent of an unfinished transfer.
+    fn restart(&mut self) {
+        self.asked = None;
+        if self.done || self.missing {
+            return;
+        }
+        self.header = false;
+        self.total = 0;
+        self.size = 0;
+        self.last = -1;
+        self.parts.clear();
+        self.sent_discard = None;
+        self.sent_at = None;
+        self.short = 0;
+        self.not_before = None;
     }
 
     /// Not missing, not already complete, and the discard changed, or the
@@ -542,6 +578,36 @@ mod tests {
     use super::*;
     use aurora_msg::packet::{build_packet, parse_packet};
 
+    fn sim(n: u8) -> Option<SocketAddr> {
+        Some(SocketAddr::from(([127, 0, 0, n], 13000)))
+    }
+
+    /// A region that moves to another circuit under the same handle: the
+    /// bytes of the first are dropped, and the second is asked at once.
+    #[test]
+    fn a_new_circuit_of_the_same_region_starts_the_transfer_over() {
+        let mut fetch = Fetch::default();
+        let id = Uuid::from_u128(1);
+        fetch.sync(&[want(1)]);
+        let t0 = Instant::now();
+        assert_eq!(fetch.take_outbound(t0, |_| sim(1)).len(), 1);
+        assert_eq!(fetch.asked(&id), sim(1));
+        let size = (FIRST_PACKET_SIZE + 10) as u32;
+        assert_eq!(fetch.header(id, 7, 2, size, vec![1; FIRST_PACKET_SIZE], t0), None);
+        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(2));
+        assert_eq!((out.len(), out[0].items[0].packet), (1, 0), "asked from its start");
+        assert_eq!(fetch.asked(&id), sim(2));
+        // the last packet alone completes nothing: the header is the new one's
+        assert_eq!(fetch.packet(id, 7, 1, vec![2; 10], t0), None);
+        let whole = fetch.header(id, 7, 2, size, vec![3; FIRST_PACKET_SIZE], t0);
+        let Some(Arrival::Complete(bytes)) = whole else {
+            panic!("complete from the second circuit");
+        };
+        assert_eq!((bytes[0], bytes[FIRST_PACKET_SIZE]), (3, 2));
+        // a finished one is not asked again for another handoff
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA * 2, |_| sim(3)).is_empty());
+    }
+
     fn want(n: u128) -> Want {
         Want {
             region: 7,
@@ -560,7 +626,7 @@ mod tests {
         let wants: Vec<Want> = (1..=51).map(want).collect();
         fetch.sync(&wants);
         let t0 = Instant::now();
-        let batches = fetch.take_outbound(t0, |_| true);
+        let batches = fetch.take_outbound(t0, |_| sim(1));
         assert_eq!(batches.len(), 2, "{batches:?}");
         assert_eq!(batches[0].items.len(), 50);
         assert_eq!(batches[1].items.len(), 1);
@@ -586,7 +652,7 @@ mod tests {
         let back: RequestImage = parse_packet(&buf).unwrap().decode().unwrap();
         assert_eq!(back, message);
         // 10 Hz: nothing else leaves in the same tenth of a second.
-        assert!(fetch.take_outbound(t0 + Duration::from_millis(50), |_| true).is_empty());
+        assert!(fetch.take_outbound(t0 + Duration::from_millis(50), |_| sim(1)).is_empty());
     }
 
     #[test]
@@ -605,7 +671,7 @@ mod tests {
             })
             .collect();
         fetch.sync(&wants);
-        let batches = fetch.take_outbound(Instant::now(), |_| true);
+        let batches = fetch.take_outbound(Instant::now(), |_| sim(1));
         assert_eq!(batches.len(), 2, "{batches:?}");
         assert_eq!(batches[0].items[0].image, Uuid::from_u128(51));
         assert_eq!(batches[0].items[1].image, Uuid::from_u128(3));
@@ -624,14 +690,14 @@ mod tests {
         let mut fetch = Fetch::default();
         fetch.sync(&[want(1)]);
         let t0 = Instant::now();
-        assert!(fetch.take_outbound(t0, |_| false).is_empty());
-        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |region| region == 7);
+        assert!(fetch.take_outbound(t0, |_| None).is_empty());
+        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |region| sim(1).filter(|_| region == 7));
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].items[0].packet, 0);
         // given up while unreachable: no cancel is sent anywhere
         fetch.sync(&[]);
-        assert!(fetch.take_outbound(t0 + REQUEST_DELTA * 2, |_| false).is_empty());
-        assert!(fetch.take_outbound(t0 + REQUEST_DELTA * 3, |_| true).is_empty());
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA * 2, |_| None).is_empty());
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA * 3, |_| sim(1)).is_empty());
     }
 
     #[test]
@@ -640,11 +706,11 @@ mod tests {
         let id = Uuid::from_u128(4);
         fetch.sync(&[want(4)]);
         let t0 = Instant::now();
-        let first = fetch.take_outbound(t0, |_| true);
+        let first = fetch.take_outbound(t0, |_| sim(1));
         assert_eq!(first[0].items[0].packet, 0);
         let header = vec![1u8; FIRST_PACKET_SIZE];
         assert!(fetch.header(id, 7, 2, 610, header, t0).is_none());
-        let again = fetch.take_outbound(t0 + SIM_LAZY_FLUSH, |_| true);
+        let again = fetch.take_outbound(t0 + SIM_LAZY_FLUSH, |_| sim(1));
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].items[0].packet, 1);
         assert_eq!(again[0].items[0].type_, TYPE_AVATAR_BAKE);
@@ -676,13 +742,13 @@ mod tests {
         let w = want(6);
         fetch.sync(std::slice::from_ref(&w));
         let t0 = Instant::now();
-        assert_eq!(fetch.take_outbound(t0, |_| true).len(), 1);
+        assert_eq!(fetch.take_outbound(t0, |_| sim(1)).len(), 1);
         assert!(fetch.not_in_database(id, 7));
         assert!(fetch.is_missing(&id));
-        assert!(fetch.take_outbound(t0 + Duration::from_secs(600), |_| true).is_empty());
+        assert!(fetch.take_outbound(t0 + Duration::from_secs(600), |_| sim(1)).is_empty());
         // still missing: the viewer is told again, nothing is asked
         assert_eq!(fetch.sync(std::slice::from_ref(&w)), vec![id]);
-        assert!(fetch.take_outbound(t0 + Duration::from_secs(601), |_| true).is_empty());
+        assert!(fetch.take_outbound(t0 + Duration::from_secs(601), |_| sim(1)).is_empty());
     }
 
     #[test]
@@ -690,9 +756,9 @@ mod tests {
         let mut fetch = Fetch::default();
         fetch.sync(&[want(3)]);
         let t0 = Instant::now();
-        assert_eq!(fetch.take_outbound(t0, |_| true).len(), 1);
+        assert_eq!(fetch.take_outbound(t0, |_| sim(1)).len(), 1);
         fetch.sync(&[]);
-        let cancel = fetch.take_outbound(t0 + REQUEST_DELTA, |_| true);
+        let cancel = fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(1));
         assert_eq!(cancel.len(), 1);
         assert_eq!(
             cancel[0].items,
@@ -732,7 +798,7 @@ mod tests {
         let id = Uuid::from_u128(11);
         fetch.sync(&[want(11)]);
         let t0 = Instant::now();
-        fetch.take_outbound(t0, |_| true);
+        fetch.take_outbound(t0, |_| sim(1));
         // header says 2600 bytes in 3 packets; the last one comes short
         let head = vec![1u8; FIRST_PACKET_SIZE];
         assert!(fetch.header(id, 7, 3, 2600, head, t0).is_none());
@@ -740,8 +806,8 @@ mod tests {
         assert!(fetch.packet(id, 7, 1, vec![2u8; 1000], t0).is_none());
         assert!(fetch.packet(id, 7, 2, vec![4u8; 10], t0).is_none());
         // asked again from the start, but not before a second has passed
-        assert!(fetch.take_outbound(t0 + REQUEST_DELTA, |_| true).is_empty());
-        let again = fetch.take_outbound(t0 + MIN_REQUEST_TIME, |_| true);
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(1)).is_empty());
+        let again = fetch.take_outbound(t0 + MIN_REQUEST_TIME, |_| sim(1));
         assert_eq!(again[0].items[0].packet, 0, "{again:?}");
     }
 
@@ -759,20 +825,20 @@ mod tests {
         let id = Uuid::from_u128(16);
         fetch.sync(&[want(16)]);
         let mut now = Instant::now();
-        assert_eq!(fetch.take_outbound(now, |_| true).len(), 1);
+        assert_eq!(fetch.take_outbound(now, |_| sim(1)).len(), 1);
         for wait in [1, 2, 4] {
             assert!(send_short(&mut fetch, id, now).is_none());
             let wait = Duration::from_secs(wait);
             assert!(
-                fetch.take_outbound(now + wait - REQUEST_DELTA, |_| true).is_empty(),
+                fetch.take_outbound(now + wait - REQUEST_DELTA, |_| sim(1)).is_empty(),
                 "asked again before {wait:?}"
             );
             now += wait;
-            assert_eq!(fetch.take_outbound(now, |_| true).len(), 1, "asked again after {wait:?}");
+            assert_eq!(fetch.take_outbound(now, |_| sim(1)).len(), 1, "asked again after {wait:?}");
         }
         assert_eq!(send_short(&mut fetch, id, now), Some(Arrival::GaveUp));
         assert!(fetch.is_missing(&id));
-        assert!(fetch.take_outbound(now + SIM_LAZY_FLUSH, |_| true).is_empty());
+        assert!(fetch.take_outbound(now + SIM_LAZY_FLUSH, |_| sim(1)).is_empty());
     }
 
     #[test]
@@ -781,13 +847,13 @@ mod tests {
         let id = Uuid::from_u128(17);
         fetch.sync(&[want(17)]);
         let t0 = Instant::now();
-        fetch.take_outbound(t0, |_| true);
+        fetch.take_outbound(t0, |_| sim(1));
         assert!(fetch.not_in_database(id, 7));
-        assert!(fetch.take_outbound(t0 + REQUEST_DELTA, |_| true).is_empty());
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(1)).is_empty());
         let fresh = Want { fresh: true, ..want(17) };
         assert!(fetch.sync(std::slice::from_ref(&fresh)).is_empty());
         assert!(!fetch.is_missing(&id));
-        let out = fetch.take_outbound(t0 + REQUEST_DELTA * 2, |_| true);
+        let out = fetch.take_outbound(t0 + REQUEST_DELTA * 2, |_| sim(1));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].items[0].packet, 0);
     }
@@ -798,7 +864,7 @@ mod tests {
         let id = Uuid::from_u128(18);
         fetch.sync(&[want(18)]);
         let t0 = Instant::now();
-        fetch.take_outbound(t0, |_| true);
+        fetch.take_outbound(t0, |_| sim(1));
         // another simulator does not decide for the one asked
         assert!(!fetch.not_in_database(id, 8));
         assert!(!fetch.is_missing(&id));
@@ -818,10 +884,10 @@ mod tests {
         fetch.sync(&[want(19)]);
         let t0 = Instant::now();
         assert!(fetch.header(id, 7, 2, 610, vec![1u8; FIRST_PACKET_SIZE], t0).is_none());
-        assert_eq!(fetch.take_outbound(t0, |_| true).len(), 1);
+        assert_eq!(fetch.take_outbound(t0, |_| sim(1)).len(), 1);
         let moved = Want { region: 8, ..want(19) };
         fetch.sync(std::slice::from_ref(&moved));
-        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| true);
+        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(1));
         let by_region: Vec<(u64, i8, u32)> = out
             .iter()
             .flat_map(|batch| batch.items.iter().map(|item| (batch.region, item.discard, item.packet)))
@@ -832,7 +898,7 @@ mod tests {
         assert_eq!(by_region.len(), 2, "{out:?}");
         // the same region again sends no cancel
         fetch.sync(std::slice::from_ref(&moved));
-        assert!(fetch.take_outbound(t0 + REQUEST_DELTA * 2, |_| true).is_empty());
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA * 2, |_| sim(1)).is_empty());
         // a late answer of the old simulator is not joined to the new one's
         assert!(fetch.packet(id, 7, 1, vec![2u8; 10], t0).is_none());
         assert!(fetch.slots[&id].parts.is_empty() && !fetch.slots[&id].header);
@@ -856,10 +922,11 @@ mod tests {
         let moved = Want { region: 8, ..want(20) };
         fetch.sync(std::slice::from_ref(&moved));
         assert!(!fetch.slots[&id].done);
-        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| true);
-        assert!(out.iter().any(|batch| {
-            batch.region == 8 && batch.items.iter().any(|item| item.packet == 0)
-        }));
+        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(1));
+        assert!(
+            out.iter()
+                .any(|batch| { batch.region == 8 && batch.items.iter().any(|item| item.packet == 0) })
+        );
     }
 
     #[test]
@@ -895,10 +962,10 @@ mod tests {
         let mut fetch = Fetch::default();
         fetch.sync(&[want(12)]);
         let t0 = Instant::now();
-        fetch.take_outbound(t0, |_| true);
+        fetch.take_outbound(t0, |_| sim(1));
         fetch.sync(&[]);
         fetch.sync(&[want(12)]);
-        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| true);
+        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(1));
         let items: Vec<&ImageRequest> = out.iter().flat_map(|batch| &batch.items).collect();
         assert_eq!(items.len(), 1, "{out:?}");
         assert_eq!(items[0].discard, 3);
@@ -910,10 +977,10 @@ mod tests {
         let id = Uuid::from_u128(13);
         fetch.sync(&[want(13)]);
         let t0 = Instant::now();
-        fetch.take_outbound(t0, |_| true);
+        fetch.take_outbound(t0, |_| sim(1));
         assert!(fetch.header(id, 7, 1, 300, vec![5u8; 300], t0).is_some());
         fetch.sync(&[]);
-        assert!(fetch.take_outbound(t0 + REQUEST_DELTA, |_| true).is_empty());
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(1)).is_empty());
     }
 
     #[test]
@@ -929,12 +996,12 @@ mod tests {
         let id = Uuid::from_u128(15);
         fetch.sync(&[want(15)]);
         let t0 = Instant::now();
-        fetch.take_outbound(t0, |_| true);
+        fetch.take_outbound(t0, |_| sim(1));
         assert!(fetch.not_in_database(id, 7));
         let moved = Want { region: 8, ..want(15) };
         fetch.sync(std::slice::from_ref(&moved));
         assert!(!fetch.is_missing(&id));
-        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| true);
+        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(1));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].region, 8);
     }
