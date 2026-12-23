@@ -3109,6 +3109,10 @@ pub struct RenderStats {
     /// the same with them (`ShaderPaths::photo_waits`): what a photo waits
     /// for.
     pub photo_settings: Option<RenderSettings>,
+    /// The frame wanted the stochastic order and drew the sorted one, its
+    /// pipelines being made or waiting for others to compile first. False
+    /// again once they are there, or cannot be made.
+    pub order_pending: bool,
     /// Pipelines are being made on a worker for a change of the settings
     /// (the scene's set, the ray tracer's), and whether the driver compiles
     /// them or loads them from the viewer's cache: the interface says so.

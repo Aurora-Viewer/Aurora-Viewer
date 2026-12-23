@@ -1493,6 +1493,8 @@ pub struct App {
     texture_res_demo: Option<crate::demo::texture_res::TextureResDemo>,
     /// AURORA_DEMO_AA_SWITCH: the anti-aliasing changes still to come.
     aa_switch_demo: Vec<(u64, u8)>,
+    /// AURORA_DEMO_BLEND_ORDER_SWITCH: the transparency orders still to come.
+    blend_order_switch_demo: Option<crate::demo::blend_order_switch::BlendOrderSwitch>,
     /// AURORA_DEMO_WINDOW_SIZE_SWITCH: the window sizes still to come.
     window_size_demo: Vec<(u64, (u32, u32))>,
     /// AURORA_DEMO_RT_SWITCH: ray tracing turned on at given frames.
@@ -2959,6 +2961,7 @@ impl App {
             } else {
                 Vec::new()
             },
+            blend_order_switch_demo: std::env::var_os("AURORA_DEMO").and_then(|_| crate::demo::blend_order_switch::from_env()),
             window_size_demo: if std::env::var_os("AURORA_DEMO").is_some() {
                 crate::demo::window_size::from_env()
             } else {
@@ -13599,6 +13602,14 @@ impl App {
         if self.demo && matches!(self.screen, Screen::World) && crate::demo::water::reef_to_install() {
             self.scene.install_demo_reef(&mut gfx.renderer);
         }
+        if let Some(order) = self
+            .blend_order_switch_demo
+            .as_mut()
+            .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.stalled_for()))
+        {
+            self.settings.blend_order = order;
+            gfx.renderer.apply_settings(self.photo_render_settings());
+        }
         // the order of the blended faces: the user's, the exact one only
         // where the renderer draws it (not under MSAA, scene/blend_order.rs)
         let msaa = match self.settings.antialiasing {
@@ -17304,17 +17315,24 @@ impl App {
                 && self.inventory_images.capturing.is_none()
                 && !self.inventory_images.staged
                 && !self.scene_capture_pending
-                // (with the MSAA and SSR asked, once their pipelines compiled)
+                // (with the MSAA, SSR and order of transparent surfaces
+                // asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()
+                && !gfx.renderer.order_pending()
             {
                 gfx.renderer.capture_request = true;
                 self.inventory_images.auto_capture_pending = true;
             }
-            // the picture of the earliest pending capture
-            if let Some((w, h, px)) = gfx.renderer.captured.take()
+            // the picture of the earliest pending capture (its own frame may
+            // have been the first to want the stochastic order: then dropped
+            // here, and asked again above once the order is drawn)
+            let picture = gfx.renderer.captured.take();
+            if picture.is_some() {
+                self.inventory_images.auto_capture_pending = false;
+            }
+            if let Some((w, h, px)) = picture.filter(|_| !gfx.renderer.captured_order_pending())
                 && !files.is_empty()
             {
-                self.inventory_images.auto_capture_pending = false;
                 let (at, file) = files.remove(0);
                 match image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8) {
                     Ok(()) => log::info!("frame {at} captured to {}", file.display()),
