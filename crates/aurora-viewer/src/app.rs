@@ -14992,10 +14992,7 @@ impl App {
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.fitted_probe_slots(self.settings.probe_count.clamp(8, 256));
             let resolution = crate::settings::probe_resolution_choice(self.settings.probe_resolution);
-            if self.probes.slots != slots
-                || self.probes.resolution != resolution
-                || self.probes.level != self.settings.reflection_probes
-            {
+            if self.probes.slots != slots || self.probes.resolution != resolution || self.probes.level != self.settings.reflection_probes {
                 self.probes.slots = slots;
                 self.probes.resolution = resolution;
                 self.probes.level = self.settings.reflection_probes.min(3);
@@ -16269,7 +16266,12 @@ impl App {
             crate::link_trust::configure(&self.settings.trusted_sites);
             crate::link_preview::configure_sites(&self.settings.link_previews.picture_sites, crate::demo::picture_sites());
             sync_auto_render_scale(&mut self.settings, gfx.window.scale_factor());
-            gfx.renderer.apply_settings(self.photo_render_settings());
+            let rendered = self.photo_render_settings();
+            if self.probes.resolution != rendered.probe_resolution {
+                self.probes.resolution = rendered.probe_resolution;
+                self.probes.reset();
+            }
+            gfx.renderer.apply_settings(rendered);
             // (a parcel's saved preset is not in the settings: it stays shown)
             if !self.world.eep.parcel_held() {
                 self.panels.time_of_day = self.settings.time_of_day;
