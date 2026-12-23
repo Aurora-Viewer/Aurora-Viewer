@@ -35,7 +35,7 @@ mod windows_end;
 #[cfg(test)]
 pub(crate) use summary::state_value as summary_state_value;
 #[cfg(test)]
-pub(crate) use watchdog::{OPTION_WORDS, WINDOW_STATES};
+pub(crate) use watchdog::{HUNG_AFTER, OPTION_WORDS, WINDOW_STATES};
 pub use watchdog::{State, note as note_state, pumped, watch_window};
 
 use std::io::{Read, Write};
@@ -43,8 +43,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
-use std::time::{Duration, Instant};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -349,11 +349,24 @@ pub fn panic(info: &std::panic::PanicHookInfo<'_>, trace: &std::backtrace::Backt
     }
 }
 
-/// An allocation the allocator could not give (allocator.rs): recorded
-/// with its stack before the standard library aborts. Allocates nothing.
+/// An allocation the allocator could not give, even after `waited_ms`
+/// (allocator/refused.rs): recorded with its stack before the standard
+/// library aborts. Allocates nothing. Threads refused together give up
+/// together: while one writes, another waits for it up to `give_way`, or its
+/// abort would cut that record short. Returns whether it did.
 #[cold]
-pub fn out_of_memory(size: usize) {
-    native::out_of_memory(size);
+pub fn out_of_memory(size: usize, waited_ms: u32, give_way: Duration) -> bool {
+    static WRITING: AtomicBool = AtomicBool::new(false);
+    if !WRITING.swap(true, Ordering::Acquire) {
+        native::out_of_memory(size, waited_ms);
+        WRITING.store(false, Ordering::Release);
+        return false;
+    }
+    let since = std::time::Instant::now();
+    while WRITING.load(Ordering::Acquire) && since.elapsed() < give_way {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    !give_way.is_zero()
 }
 
 /// The renderer was dropped and its driver is being unloaded: a fatal
@@ -1176,6 +1189,34 @@ pub fn demo_thread_death() {
     let _ = std::thread::Builder::new()
         .name("aurora-net".into())
         .spawn(|| panic!("Offline thread death demonstration"));
+}
+
+/// `AURORA_DEMO_CRASH=oom-wait`, once the window shows: the system refuses
+/// the main thread 4 MB for 0.6 s, then a background thread for 1.5 s; both
+/// get them and the viewer goes on. `oom-full`: the background thread is then
+/// refused for good, and the viewer ends out of memory after its wait
+/// (allocator/refused.rs).
+pub fn demo_refused_memory() {
+    let full = match demo_mode() {
+        Some("oom-wait") => false,
+        Some("oom-full") => true,
+        _ => return,
+    };
+    // once a session: a recovery's new window comes through here too
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    use crate::allocator::refused::demo;
+    demo(Some(Duration::from_millis(600)));
+    let _ = std::thread::Builder::new().name("aurora-demo-oom".into()).spawn(move || {
+        demo(Some(Duration::from_millis(1500)));
+        // past the window its waits add up in
+        std::thread::sleep(Duration::from_secs(11));
+        if full && !demo(None) {
+            std::alloc::handle_alloc_error(std::alloc::Layout::new::<[u8; 4 << 20]>());
+        }
+    });
 }
 
 /// `AURORA_DEMO_CRASH`'s mode in the offline demo.

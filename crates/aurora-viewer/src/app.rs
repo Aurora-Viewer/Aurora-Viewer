@@ -16516,6 +16516,7 @@ impl App {
             crate::crash::watch_window(&gfx.window);
             crate::crash::demo_freeze();
             crate::crash::demo_thread_death();
+            crate::crash::demo_refused_memory();
         }
         if stats.presented && !self.update_acknowledged {
             self.update_acknowledged = true;
