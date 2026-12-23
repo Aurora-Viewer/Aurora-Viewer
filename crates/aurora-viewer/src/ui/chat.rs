@@ -927,7 +927,8 @@ impl ChatUi {
     /// offline messages): a nearby chat put away stays so, even when the
     /// window has nothing to show.
     pub fn open_unasked(&mut self, ctx: &egui::Context, open: &mut bool) {
-        self.opened_unasked = !*open;
+        // (a call and offline messages can both ask before it is drawn)
+        self.opened_unasked |= !*open;
         super::notifications::open_conversations(ctx, open);
     }
 

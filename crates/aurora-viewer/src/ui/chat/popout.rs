@@ -1461,6 +1461,11 @@ mod tests {
             kit.st.open_unasked(&ctx, &mut kit.main_open);
             settle(&mut frames, &mut kit);
             assert!(!kit.main_open && !kit.st.popped.shown(None), "{style:?}: not asked by the user");
+            // by both, before it is drawn
+            kit.st.open_unasked(&ctx, &mut kit.main_open);
+            kit.st.open_unasked(&ctx, &mut kit.main_open);
+            settle(&mut frames, &mut kit);
+            assert!(!kit.main_open && !kit.st.popped.shown(None), "{style:?}: asked twice by the viewer");
             // pressed: the nearby chat, ready to type in
             crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
             settle(&mut frames, &mut kit);
