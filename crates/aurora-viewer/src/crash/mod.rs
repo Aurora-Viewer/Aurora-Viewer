@@ -554,6 +554,8 @@ pub fn gpu_loss_snapshot() {
 /// The public part of the driver's fault report, numbers only
 /// (`Report::encode_public`), read back into the crash report's row.
 pub(crate) const GPU_FAULT: &str = "gpu-fault.txt";
+/// [`GPU_FAULT`] being written, before it is renamed over it.
+const GPU_FAULT_PENDING: &str = "gpu-fault.pending";
 
 /// Its addresses and the driver's texts: kept on the PC, never read into
 /// the crash report.
@@ -571,7 +573,7 @@ fn save_gpu_fault(report: &aurora_render::gpu_diagnostics::Report) {
     // written beside it, then renamed over it (as `save`): a failed write
     // leaves the report written before it whole
     if let Some(session) = SESSION.get() {
-        let pending = session.dir.join("gpu-fault.pending");
+        let pending = session.dir.join(GPU_FAULT_PENDING);
         if std::fs::write(&pending, report.encode_public()).is_ok() {
             let _ = std::fs::rename(pending, session.dir.join(GPU_FAULT));
         }
@@ -975,15 +977,17 @@ fn killed_by_test_harness(dir: &Path, exit_code: u32) -> bool {
 /// `recovery-attempted` created only if absent ([`recover_in`]): whichever
 /// comes first owns the session. Another viewer started meanwhile with the
 /// same crash root then never shows a window for a test's own end, nor a
-/// window whose files are removed under it. False when the recovery came
-/// first (or the claim cannot be written): the session is left to it.
+/// window whose files are removed under it. `AlreadyExists` when the
+/// recovery came first: the session is left to it. Any other error (the
+/// claim cannot be written) hands nobody the session: the watcher then
+/// reports it as it would without the tag.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn claim_quiet_end(dir: &Path) -> bool {
+fn claim_quiet_end(dir: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(dir.join("recovery-attempted"))
-        .is_ok()
+        .map(drop)
 }
 
 /// Removes a session [`claim_quiet_end`] claimed, so that no recovery can
@@ -992,7 +996,8 @@ fn claim_quiet_end(dir: &Path) -> bool {
 /// the path it holds (no marker to create, no note or window to write);
 /// then its record (`session.json`) goes, before the claim it holds is
 /// removed with the rest, so a recovery reading the root meanwhile never
-/// loads it. A session that cannot be moved (an antivirus, the search
+/// loads it; a record that cannot be removed keeps the claim, as below. A
+/// session that cannot be moved (an antivirus, the search
 /// indexer or an Explorer window holding it open) keeps its folder and its
 /// claim for good: only its record and its other files go. A recovery that
 /// read it before the claim then still finds `recovery-attempted` there and
@@ -1005,12 +1010,16 @@ fn remove_quiet_end(dir: &Path) {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn remove_quiet_end_with(dir: &Path, rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) {
     let aside = dir.with_extension("removing");
-    if rename(dir, &aside).is_ok() {
-        let _ = std::fs::remove_file(aside.join("session.json"));
-        let _ = std::fs::remove_dir_all(&aside);
+    let moved = rename(dir, &aside).is_ok();
+    let dir = if moved { aside } else { dir.to_owned() };
+    let record_gone = match std::fs::remove_file(dir.join("session.json")) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if moved && record_gone {
+        let _ = std::fs::remove_dir_all(&dir);
         return;
     }
-    let _ = std::fs::remove_file(dir.join("session.json"));
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if entry.file_name() == "recovery-attempted" {
             continue;
@@ -1077,7 +1086,8 @@ fn note_trouble_with(dir: &Path, write: impl FnOnce(&Path) -> std::io::Result<()
 /// whose stacks were still being read when it ended,
 /// and its GPU was never lost ([`GPU_LOSS_SIGNS`]), recovered from or not,
 /// including a loss whose recovery the harness ended halfway, nor reported
-/// lost by the driver ([`GPU_FAULT`] saying so: its reader thread can write
+/// lost by the driver ([`GPU_FAULT`], or its copy not yet renamed over it,
+/// saying so: its reader thread can write
 /// it before the frame that sees the lost device writes any of those signs;
 /// the crash report reads it the same way, `summary.rs`). A missing or
 /// unreadable `alive.txt` is no proof of health: the session is reported.
@@ -1092,10 +1102,12 @@ fn healthy_until_ended(dir: &Path) -> bool {
         || dir.join(watchdog::START_STACKS).exists()
         || watchdog::freezes_begun(dir).is_some()
         || GPU_LOSS_SIGNS.iter().any(|name| dir.join(name).exists())
-        || read_limited(&dir.join(GPU_FAULT), MAX_RECORD)
-            .ok()
-            .and_then(|text| aurora_render::gpu_diagnostics::Report::decode_public(&text))
-            .is_some_and(|report| report.after_loss())
+        || [GPU_FAULT, GPU_FAULT_PENDING].iter().any(|name| {
+            read_limited(&dir.join(name), MAX_RECORD)
+                .ok()
+                .and_then(|text| aurora_render::gpu_diagnostics::Report::decode_public(&text))
+                .is_some_and(|report| report.after_loss())
+        })
     {
         return false;
     }
@@ -1983,8 +1995,12 @@ mod tests {
         // No process started at instant 1: these viewers have stopped.
         // The watcher first: the recovery shows nothing.
         let quiet = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
-        assert!(claim_quiet_end(&quiet));
-        assert!(!claim_quiet_end(&quiet), "claimed once only");
+        assert!(claim_quiet_end(&quiet).is_ok());
+        assert_eq!(
+            claim_quiet_end(&quiet).map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::AlreadyExists),
+            "claimed once only"
+        );
         let mut shown = Vec::new();
         recover_in(&root, |dir| shown.push(dir.to_owned()));
         assert!(shown.is_empty(), "{shown:?}");
@@ -1993,12 +2009,15 @@ mod tests {
         let recovered = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
         recover_in(&root, |dir| shown.push(dir.to_owned()));
         assert_eq!(shown, std::slice::from_ref(&recovered));
-        assert!(!claim_quiet_end(&recovered));
+        assert_eq!(
+            claim_quiet_end(&recovered).map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::AlreadyExists)
+        );
         assert!(recovered.join("session.json").exists());
         // A claimed session goes whole, also from the name it was moved to,
         // and a recovery holding its old path can write nothing there.
         let quiet = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
-        assert!(claim_quiet_end(&quiet));
+        assert!(claim_quiet_end(&quiet).is_ok());
         remove_quiet_end(&quiet);
         assert!(!quiet.exists() && !quiet.with_extension("removing").exists());
         assert!(
@@ -2014,7 +2033,7 @@ mod tests {
         let held = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
         std::fs::create_dir(held.join("sub")).unwrap();
         std::fs::write(held.join("sub").join("trace.txt"), "x").unwrap();
-        assert!(claim_quiet_end(&held));
+        assert!(claim_quiet_end(&held).is_ok());
         remove_quiet_end_with(&held, |_, _| Err(std::io::Error::other("held open")));
         let left: Vec<_> = std::fs::read_dir(&held).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(left, ["recovery-attempted"]);
@@ -2030,6 +2049,20 @@ mod tests {
         recover_in(&root, |dir| shown.push(dir.to_owned()));
         assert!(shown.is_empty(), "{shown:?}");
         std::fs::remove_dir_all(&held).unwrap();
+        // Moved aside but its record cannot be removed (here a folder in its
+        // place): the claim stays, so no recovery takes it.
+        let stuck = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        assert!(claim_quiet_end(&stuck).is_ok());
+        let aside = stuck.with_extension("removing");
+        std::fs::remove_file(stuck.join("session.json")).unwrap();
+        std::fs::create_dir(stuck.join("session.json")).unwrap();
+        remove_quiet_end(&stuck);
+        assert!(!stuck.exists());
+        assert!(aside.join("recovery-attempted").exists());
+        shown.clear();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert!(shown.is_empty(), "{shown:?}");
+        std::fs::remove_dir_all(&aside).unwrap();
         // Halfway through, its record gone before its claim: never loaded.
         let halfway = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
         std::fs::remove_file(halfway.join("session.json")).unwrap();
@@ -2341,7 +2374,14 @@ mod tests {
         assert!(killed_by_test_harness(&dir, 0xFFFF_FFFF), "fault report with no loss");
         std::fs::write(dir.join(GPU_FAULT), "f1 1 1 0 0 0 0 1\n").unwrap();
         assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "fault report of a loss");
+        // the report of the loss still pending, the published one healthy
+        std::fs::write(dir.join(GPU_FAULT), "f1 1 1 0 0 0 0 0\n").unwrap();
+        std::fs::write(dir.join(GPU_FAULT_PENDING), "f1 1 1 0 0 0 0 1\n").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "pending fault report of a loss");
+        std::fs::write(dir.join(GPU_FAULT_PENDING), "f1 1 1 0 0 0 0 0\n").unwrap();
+        assert!(killed_by_test_harness(&dir, 0xFFFF_FFFF), "pending fault report with no loss");
         std::fs::remove_file(dir.join(GPU_FAULT)).unwrap();
+        std::fs::remove_file(dir.join(GPU_FAULT_PENDING)).unwrap();
         // Stop-Process / Process.Kill (0xFFFFFFFF), taskkill /F (1)
         for code in [1, 0xFFFF_FFFF] {
             assert!(killed_by_test_harness(&dir, code), "{code:#X}");
