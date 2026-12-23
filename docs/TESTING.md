@@ -3696,8 +3696,9 @@ button order and full label tooltips in both notification styles.
 `symbols` (#6686): a script's dialog drawn as Firestorm's, every triangle
 as text (▶ ◀ and their look-alikes on plain buttons, ▶ with U+FE0E or
 U+FE0F); the message holds text symbols, the same with U+FE0F (text too),
-then ⌚ ⭐ ☕ ⚡ as text and ✅ ✨ ❌ ⏯ ❣ 🔥 🌡 as pictures (⏯ and ❣ have no
-text glyph: never an empty box).
+then ⌚ ☕ ⚡ ⬜ as text, and as pictures ⭐ ⏱ ⏩ ❓ ❗ ⚽ ⛔ ⬛, which no text font
+of Firestorm has, and ✅ ✨ ❌ ⏯ ❣ 🔥 🌡 (⏯ and ❣ have no text glyph: never
+an empty box).
 `scripted`: every window a
 scripted object sends at once (an llDialog menu, an llTextBox, an
 llRequestPermissions question, an llLoadURL link and an object's
