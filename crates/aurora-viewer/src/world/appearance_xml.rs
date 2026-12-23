@@ -364,7 +364,7 @@ mod tests {
         assert!(params.len() > 50);
         // world()'s own look, not the defaults: the male shape
         assert_eq!(params.get("80").map(String::as_str), Some("1.000"));
-        let other = Uuid::from_u128(99);
+        let (other, library) = (Uuid::from_u128(99), Uuid::from_u128(98));
         for (what, owner, group_owned, owner_mask, editor_button) in [
             ("full permissions", world.agent_id, false, FULL, true),
             ("no copy", world.agent_id, false, MODIFY | TRANSFER, true),
@@ -372,6 +372,7 @@ mod tests {
             ("no modify", world.agent_id, false, COPY | TRANSFER, false),
             ("someone else's", other, false, FULL, false),
             ("group owned", world.agent_id, true, FULL, false),
+            ("a Library item", library, false, FULL, false),
         ] {
             let item = world.inventory.items.get_mut(&shape).expect("shape item");
             item.owner = owner;
