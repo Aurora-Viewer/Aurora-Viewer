@@ -6665,10 +6665,6 @@ appearance-xml-export-failed = Não foi possível guardar o ficheiro de aparênc
 appearance-xml-export-refused = A exportação requer direitos de modificação sobre este item.
 appearance-xml-export-mine = Exportar o XML da minha aparência…
 appearance-xml-saved = Aparência guardada em { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 item vestido foi deixado de fora: a exportação requer direitos de modificação sobre ele.
-   *[other] { $count } itens vestidos foram deixados de fora: a exportação requer direitos de modificação sobre eles.
-    }
 common-unmute = Reativar o som
 ui-options-restore-default-shortcuts = Restaurar os atalhos predefinidos
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restaurar o ambiente local (céu, água e ciclo diurno selecionados) no próximo início de sessão
