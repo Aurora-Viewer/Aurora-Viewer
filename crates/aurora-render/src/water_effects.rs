@@ -1904,7 +1904,6 @@ mod tests {
         assert!(!uses_fine_ocean(true, 1, 1, &maps));
         maps.fine = Some(Arc::new(FineSpectrum {
             texels: vec![[0.0; 4]; 2 * FINE_N * FINE_N],
-            generation: 1,
         }));
         assert!(!uses_fine_ocean(true, 1, 0, &maps));
         assert!(!uses_fine_ocean(true, 2, 1, &maps));

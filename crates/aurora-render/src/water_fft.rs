@@ -163,11 +163,10 @@ pub struct OceanMaps {
 
 /// The GPU's finer maps' initial spectrum: per cascade (the short one at
 /// `FINE_N`, the same waves as the CPU's, and the finest, `FINE_TILE`) and
-/// texel, h0(k) and conj(h0(-k)). `generation` changes with each layout.
+/// texel, h0(k) and conj(h0(-k)). Each layout makes a new one.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FineSpectrum {
     pub texels: Vec<[f32; 4]>,
-    pub generation: u64,
 }
 
 /// The angular frequency of wave number `len` (deep water, with surface
@@ -470,10 +469,7 @@ impl Ocean {
                 [a.0, a.1, b.0, b.1]
             })
             .collect();
-        self.fine = std::sync::Arc::new(FineSpectrum {
-            texels,
-            generation: self.fine.generation.wrapping_add(1),
-        });
+        self.fine = std::sync::Arc::new(FineSpectrum { texels });
     }
 
     /// The maps at `time` (s) for a wind blowing toward `toward` at
