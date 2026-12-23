@@ -2079,6 +2079,7 @@ fn shared_material_maps_are_charged_once_with_equivalent_effective_encoding() {
         asset: None,
         empty_alpha: false,
         from_group: false,
+        stored: None,
     };
     let source = Source::Material {
         value: PbrMaterial::default(),
@@ -2417,6 +2418,7 @@ fn a_material_s_maps_are_uploaded_by_what_they_hold() {
         asset: None,
         empty_alpha: false,
         from_group: false,
+        stored: None,
     };
     let key = |slot| map.upload_key(map_options(options, slot));
     assert_eq!(key(0), key(3));

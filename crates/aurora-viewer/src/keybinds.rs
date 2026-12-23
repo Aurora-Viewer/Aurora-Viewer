@@ -1830,11 +1830,40 @@ pub fn keypad_navigation(code: KeyCode) -> Option<KeyCode> {
 /// originally LGPL 2.1). winit keeps the keypad's physical code and reports
 /// the navigation key as the logical one; with NumLock on (a digit) or on
 /// macOS (no NumLock) the keypad keeps its own code.
+///
+/// Only the key's own navigation key counts: an input method reports a
+/// keypad digit as another named key (Process on a Japanese keyboard), and
+/// taking any named key for the arrow turned or crouched the avatar while
+/// typing digits in the chat bar (#6403).
 pub fn binding_code(code: KeyCode, logical: &winit::keyboard::Key) -> KeyCode {
-    match (keypad_navigation(code), logical) {
-        (Some(nav), winit::keyboard::Key::Named(_)) => nav,
+    let Some(nav) = keypad_navigation(code) else {
+        return code;
+    };
+
+    match logical {
+        winit::keyboard::Key::Named(named) if navigation_named(nav) == Some(*named) => nav,
         _ => code,
     }
+}
+
+/// The logical key the system reports for a navigation key.
+fn navigation_named(nav: KeyCode) -> Option<winit::keyboard::NamedKey> {
+    use KeyCode as K;
+    use winit::keyboard::NamedKey as N;
+
+    Some(match nav {
+        K::Insert => N::Insert,
+        K::End => N::End,
+        K::ArrowDown => N::ArrowDown,
+        K::PageDown => N::PageDown,
+        K::ArrowLeft => N::ArrowLeft,
+        K::ArrowRight => N::ArrowRight,
+        K::Home => N::Home,
+        K::ArrowUp => N::ArrowUp,
+        K::PageUp => N::PageUp,
+        K::Delete => N::Delete,
+        _ => return None,
+    })
 }
 
 /// Current modifier state.
@@ -3106,6 +3135,24 @@ mod tests {
         }
         assert!(chat_bar_held_moves(&Input::key(KeyCode::PageUp), true));
         assert!(!chat_bar_held_moves(&Input::key(KeyCode::KeyW), false));
+    }
+
+    /// An input method reports a keypad digit as a named key that is not
+    /// its arrow (Process on a Japanese keyboard, #6403): the key keeps its
+    /// own code, and typing 6 or 3 in the chat bar no longer turns or
+    /// crouches the avatar.
+    #[test]
+    fn keypad_digit_under_an_input_method_is_no_arrow() {
+        use winit::keyboard::{Key, NamedKey};
+
+        for code in [KeyCode::Numpad6, KeyCode::Numpad3, KeyCode::Numpad8] {
+            for named in [NamedKey::Process, NamedKey::Convert, NamedKey::Enter] {
+                assert_eq!(binding_code(code, &Key::Named(named)), code, "{code:?} as {named:?}");
+            }
+        }
+
+        // the arrow of another keypad key is not this key's either
+        assert_eq!(binding_code(KeyCode::Numpad6, &Key::Named(NamedKey::PageDown)), KeyCode::Numpad6);
     }
 
     /// NumLock off: the keypad moves and flies like the Legacy Viewer's
