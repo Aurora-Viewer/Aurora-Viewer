@@ -4217,7 +4217,35 @@ object receives commands, and list/radial menus share visibility and ordering.
 Show Textures on an avatar or attachment opens the same grid;
 changing avatars replaces the inspected bakes without exposing full asset UUIDs.
 
-**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+`take-locked` locks the bell and opens Take's mandatory OK/Cancel warning at
+frame 740. `take-other` makes the bell another resident's modifiable and
+transferable object and warns about next-owner permissions. `take-separate`
+selects the bell and crate, locks the bell and makes the crate non-owned, then
+chooses Take as separate items; both warnings appear in one dialog. Capture
+at frame 780. The `-yes` modes confirm at frame 820; the result at frame 900
+should show the bell gone, and for separate items the crate gone as well.
+Without confirmation both objects stay; Cancel or Escape must leave them in
+the world. On the grid, also verify an unlocked owned object takes immediately,
+locked owned no-copy objects still ask, Take Copy does not ask, and the original
+combined/separate mode and destination are retained. Check both list and pie
+menus. Select an owned object and a non-transferable object owned by another
+resident. Both Take and Take as separate items must ask before sending DeRez;
+OK takes only the owned object and leaves the non-transferable one in the world.
+A changed or missing initially eligible root, newly forbidden Take or newly
+required warning must refuse the delayed confirmation and report the reason in
+the Build window's status. An initially ineligible root must not become a new
+target even if its permissions change while the question is open. When object
+properties are still pending, either mode waits before presenting the
+confirmation. Cancel or a timeout leaves every object in the world; a received
+permission denial excludes that root. When the wait ends, the eligible roots
+determine the destination from their rez folders (or Objects when there is no
+common usable folder); the destination stays fixed while the confirmation is
+open. The original selection policy still applies when the confirmation is answered. Pending Take retains the required
+property replies while Area Search is active and through cache trimming.
+For a reachable clicked surface, verify that the delayed Take respects the
+original menu selection policy and revalidates it at confirmation.
+
 `profile` opens the bell's actual demo ObjectProperties in the directly editable
 General form: name/description, group and share/deed, everyone/next-owner rights,
 click action, sale type/price and search inclusion, plus actual pathfinding flags.
