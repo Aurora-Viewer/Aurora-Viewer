@@ -214,7 +214,10 @@ fn subfolders_with(inv: &Inventory, folder: Uuid, display_name: impl Fn(&Invento
 
 /// Strip a complete leading path component, ignoring case.
 fn strip_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let at = if text.get(..name.len()).is_some_and(|head| head.to_lowercase() == name.to_lowercase()) {
+    let at = if text
+        .get(..name.len())
+        .is_some_and(|head| head.to_lowercase() == name.to_lowercase())
+    {
         name.len()
     } else if text.is_ascii() && name.is_ascii() {
         return None;
@@ -397,11 +400,17 @@ fn resolve_from_all(
         matches.sort_by_key(|(rank, _, _)| *rank);
         if let Some(((_, primary), folder, rest)) = matches.pop() {
             let start = matches.len().saturating_sub(branches_left);
-            pending.extend(
-                matches
-                    .drain(start..)
-                    .map(|((_, primary), folder, rest)| (PathMatch { folder, primary, named: true }, rest, true)),
-            );
+            pending.extend(matches.drain(start..).map(|((_, primary), folder, rest)| {
+                (
+                    PathMatch {
+                        folder,
+                        primary,
+                        named: true,
+                    },
+                    rest,
+                    true,
+                )
+            }));
             pending.push((
                 PathMatch {
                     folder,
@@ -542,7 +551,12 @@ fn listed(
     // folder's own path, which tells them apart
     let same: Vec<bool> = rows
         .iter()
-        .map(|row| rows.iter().filter(|other| other.label == row.label && other.detail == row.detail).count() > 1)
+        .map(|row| {
+            rows.iter()
+                .filter(|other| other.label == row.label && other.detail == row.detail)
+                .count()
+                > 1
+        })
         .collect();
     for (row, same) in rows.iter_mut().zip(same) {
         if same {
@@ -1319,8 +1333,16 @@ mod tests {
     fn a_copied_path_spells_several_levels_as_shown_when_one_is_not_enough() {
         let (mut inv, root, _, friends, _) = calling_cards();
         inv.folders.remove(&Uuid::from_u128(32));
-        inv.folders.get_mut(&Uuid::from_u128(30)).unwrap().children.retain(|id| *id != Uuid::from_u128(32));
-        for (n, name) in [(40, "Calling Cards/Friends"), (41, "Cartes de visite/Friends"), (42, "Calling Cards/Amis")] {
+        inv.folders
+            .get_mut(&Uuid::from_u128(30))
+            .unwrap()
+            .children
+            .retain(|id| *id != Uuid::from_u128(32));
+        for (n, name) in [
+            (40, "Calling Cards/Friends"),
+            (41, "Cartes de visite/Friends"),
+            (42, "Calling Cards/Amis"),
+        ] {
             folder(&mut inv, n, 1, name);
         }
         let copied = path_text_with(&inv, root, friends, french_name);
@@ -1370,7 +1392,10 @@ mod tests {
         // Enter on the full path finds the system folder's child
         assert_eq!(resolve_with(&inv, root, "~/Habits/Shirts", french_name), Some(shirts));
         let rows = completions_with(&inv, root, "~/Habits/Sh", french_name);
-        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [hats, shirts, Uuid::from_u128(4)]);
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [hats, shirts, Uuid::from_u128(4)]
+        );
         assert_eq!(rows[0].detail, "~/Habits");
         assert_eq!(rows[1].detail, "~/Clothing");
         assert_eq!(resolve_with(&inv, root, "~/Habits", french_name), Some(resident));
