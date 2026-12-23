@@ -189,6 +189,9 @@ struct MeshEntry {
     save_pending: bool,
     /// The active job owns the token until it publishes or unwinds.
     saving: Weak<()>,
+    /// Whether its last write succeeded, once `saving` ended (None: no
+    /// write yet).
+    saved: Option<Arc<AtomicBool>>,
     /// The parts held before they were let go (`idle.rs`), which its disk
     /// cache file has: empty again once it is read back.
     on_disk: Vec<(usize, usize)>,
@@ -296,21 +299,22 @@ impl MeshEntry {
     /// Nothing uses it: no geometry of the scene, no export or inspector,
     /// and no job or download of it is under way.
     fn unused(&self) -> bool {
-        !self.local
-            && !self.in_scene
-            && self.external == 0
-            && !self.wanted_physics
-            && self.wanted_lods.is_empty()
-            && self.held.is_empty()
-            && self.building.is_empty()
-            && self.inflight.is_empty()
-            && self.stage != Stage::Reading
+        !self.local && !self.wanted() && self.building.is_empty() && self.inflight.is_empty() && self.stage != Stage::Reading
     }
 
-    /// Its disk cache file does not have all it holds yet: a write waits
-    /// for more blocks or for its turn, or is under way.
+    /// The scene, an export or the inspector uses it or waits for it.
+    fn wanted(&self) -> bool {
+        self.in_scene || self.external != 0 || self.wanted_physics || !self.wanted_lods.is_empty() || !self.held.is_empty()
+    }
+
+    /// Its disk cache file does not have all it holds: a write waits for
+    /// more blocks or for its turn, is under way, or failed (a full disk).
+    /// The next block that arrives writes it all again.
     fn unsaved(&self) -> bool {
-        self.save_pending || self.save_after.is_some() || self.saving.strong_count() != 0
+        self.save_pending
+            || self.save_after.is_some()
+            || self.saving.strong_count() != 0
+            || self.saved.as_ref().is_some_and(|saved| !saved.load(Ordering::Acquire))
     }
 
     /// Only the first original high, with another worker still available.
@@ -510,8 +514,9 @@ impl MeshEntry {
         self.lod_block(lod).is_some_and(has) && self.rebuild_source(lod).is_none_or(has)
     }
 
-    /// Blocks wanted and not held: the skin, those of the wanted levels
-    /// (with the high level behind a level made again from it).
+    /// Blocks wanted and not held: the skin while something uses the mesh,
+    /// those of the wanted levels (with the high level behind a level made
+    /// again from it).
     fn missing(&self) -> Vec<(usize, usize)> {
         self.missing_blocks(false)
     }
@@ -522,7 +527,7 @@ impl MeshEntry {
         let Some(h) = &self.header else {
             return Vec::new();
         };
-        let skin = h.skin.filter(|_| self.skin.is_none() && !self.skin_bad);
+        let skin = h.skin.filter(|_| self.wanted() && self.skin.is_none() && !self.skin_bad);
         let levels = || self.wanted_lods.iter().filter(|&&lod| !shown || !self.generates(lod));
         skin.into_iter()
             .chain(levels().filter_map(|&lod| self.lod_block(lod)))
@@ -2444,10 +2449,12 @@ impl MeshStreamer {
                 if !jobs.try_raw_write(e.bytes.capacity(), || {
                     let token = Arc::new(());
                     e.saving = Arc::downgrade(&token);
+                    let saved = Arc::new(AtomicBool::new(false));
+                    e.saved = Some(Arc::clone(&saved));
                     let path = crate::cache::path(&self.tangents.dir, "mesh", &id, "mesh");
                     let bytes = e.bytes.clone();
                     move || {
-                        let _ = bytes.save(&path);
+                        saved.store(bytes.save(&path).is_ok(), Ordering::Release);
                         drop(token);
                     }
                 }) {

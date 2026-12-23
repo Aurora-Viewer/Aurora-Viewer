@@ -116,7 +116,8 @@ impl MeshStreamer {
             e.idle_since = None;
             if e.looked.swap(false, Ordering::Relaxed) || e.unsaved() {
                 // a window shows it without asking for it, or its file does
-                // not have it all yet: the write takes its bytes from here
+                // not have it all: the write takes its bytes from here, and
+                // after one that failed they are nowhere else
                 self.idle.add(id, e, now);
                 continue;
             }
@@ -479,6 +480,74 @@ mod tests {
         written(&s, id);
         assert_eq!(s.let_idle_go(start + AFTER * 3).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The disk is full, or the cache folder cannot be written: the bytes
+    /// are nowhere else and stay, without another try at each frame. The
+    /// next block writes them all, and the mesh goes like the others.
+    #[test]
+    fn a_mesh_whose_write_failed_stays() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-idle-{}", Uuid::new_v4()));
+        // (a file where the folder should be: every write fails)
+        std::fs::write(&dir, b"").expect("file");
+        let mut s = MeshStreamer::new(dir.clone());
+        s.idle.budget = 0;
+        let (jobs, _rx) = Jobs::new();
+        let start = Instant::now();
+        let id = drawn(&mut s, 1);
+        let write = |s: &mut MeshStreamer| {
+            s.save_raw(&jobs, id);
+            let until = Instant::now() + Duration::from_secs(30);
+            while s.entries[&id].saving.strong_count() != 0 {
+                assert!(Instant::now() < until, "its write never ended");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        write(&mut s);
+        left(&mut s, id, start);
+        assert!(s.let_idle_go(start + AFTER).is_empty());
+        assert!(s.let_idle_go(start + AFTER * 2).is_empty());
+        assert_eq!((held(&s, &[id]), s.idle.bytes), (vec![true], HELD));
+        assert_eq!(s.submit_saves(&jobs), 0, "not tried again by itself");
+
+        std::fs::remove_file(&dir).expect("removed");
+        let path = super::super::cache_path(&dir, &id).expect("path");
+        std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+        write(&mut s);
+        assert_eq!(s.let_idle_go(start + AFTER * 3).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Its last object left before its skin came: the skin is not asked for
+    /// until something uses the mesh again, so no reply comes for a mesh
+    /// already let go.
+    #[test]
+    fn a_mesh_nothing_uses_does_not_ask_for_its_skin() {
+        let mut s = streamer();
+        s.idle.budget = 0;
+        let (jobs, _rx) = Jobs::new();
+        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let (fetcher, _results) = aurora_net::Fetcher::new(rt.handle(), reqwest::Client::new(), 1, Default::default());
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let cap = Some("https://assets.example/cap");
+        let start = Instant::now();
+        let ids = [1, 2].map(|n| drawn(&mut s, n));
+        for id in ids {
+            let mut header = part(0, HELD, true).header.expect("header");
+            header.skin = Some((4 * HELD, HELD));
+            s.entries.get_mut(&id).expect("entry").header = Some(header);
+            left(&mut s, id, start);
+            // (a block still parsed when it left)
+            assert!(s.keep(id, part(2 * HELD, HELD, false), true));
+        }
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert_eq!(s.requests, 0);
+        let [gone, back] = ids;
+        s.want_variant(back, 3, 0);
+        s.update(&jobs, &fetcher, cap, &rig);
+        assert_eq!((s.requests, s.entries[&back].inflight.len()), (1, 1));
+        assert_eq!(s.let_idle_go(start + AFTER).len(), 1);
+        assert_eq!((held(&s, &[gone, back]), s.idle.bytes), (vec![false, true], 0));
     }
 
     /// A generated level asked for while the scene loads, taken at once
