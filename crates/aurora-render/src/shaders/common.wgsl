@@ -3487,6 +3487,10 @@ fn perturb_normal(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, vt: vec3<f32>, vt_s
     let dp2 = dpdy(p);
     let duv1 = dpdx(uv);
     let duv2 = dpdy(uv);
+    return perturb_normal_d(n, dp1, dp2, duv1, duv2, vt, vt_sign, front, map);
+}
+
+fn perturb_normal_d(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>, vt: vec3<f32>, vt_sign: f32, front: bool, map: vec3<f32>) -> vec3<f32> {
     if (dot(vt, vt) > 1e-12) {
         // (after the derivatives, which need uniform control flow)
         // materialF.glsl / pbropaqueF.glsl getNormal: B = sign * cross(N, T)

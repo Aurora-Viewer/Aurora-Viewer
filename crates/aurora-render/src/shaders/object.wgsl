@@ -2593,9 +2593,13 @@ fn eval_material(in: VsOut, front: bool) -> Material {
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
+    let dp1 = dpdx(in.world_pos);
+    let dp2 = dpdy(in.world_pos);
+    let duv1 = dpdx(in.uv_t);
+    let duv2 = dpdy(in.uv_t);
     set_shadow_surface(in.clip, in.world_pos, in.normal);
     portal_clip(records[in.record], in.world_pos);
-    rez_fw = fwidth(in.world_pos);
+    rez_fw = abs(dp1) + abs(dp2);
     let rec = records[in.record];
     var m: Material;
     let base_s = sample_tex(rec.tex.x, in.uv);
@@ -2636,7 +2640,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     m.geo_n = n;
     m.n = n;
     if (!skip_maps && (!lean || rec.tex.y != 1u)) {
-        let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);
+        let mapped = perturb_normal_d(n, dp1, dp2, duv1, duv2, in.tangent, in.tangent_sign, front, nrm_s.xyz);
         if (rec.tex.y != 1u) {
             m.n = mapped;
         }
