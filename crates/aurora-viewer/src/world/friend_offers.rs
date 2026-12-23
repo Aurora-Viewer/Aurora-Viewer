@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer sources (indra/):
 //   [Second Life viewer] newview/llnotificationofferhandler.cpp,
-//   newview/llnotificationhandlerutil.cpp
+//   newview/llnotificationhandlerutil.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/skins/default/xui/en/notifications.xml
