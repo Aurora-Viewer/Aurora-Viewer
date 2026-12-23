@@ -300,14 +300,16 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
     }
 
     // One pass: collect unworn wearables for a single WearSelection, and the
-    // other rows (folders, notecards, worn items when nothing is worn on) for
-    // their usual open / double-click. A link whose target sits in Trash is
-    // skipped. Mixed worn + unworn: wear the unworn batch and skip removals
-    // in the same frame, so apply_appearance_action_from cannot drop either
-    // half while a COF update is pending.
+    // other rows (folders, notecards, …) for their usual open / double-click.
+    // Non-wearables are checked before Trash so a notecard (or other opener)
+    // in Trash still previews. Trashed wearables are skipped. Mixed worn +
+    // unworn: wear the unworn batch and skip removals in the same frame, so
+    // apply_appearance_action_from cannot drop either half while a COF update
+    // is pending. Worn-only clothing and objects come off together as one
+    // RemoveItems (body parts stay on, as wear_toggle does).
     let mut wear_items = Vec::new();
     let mut wear_replace_any = false;
-    let mut worn_skipped = HashSet::new();
+    let mut worn_removals = Vec::new();
     let mut rest = Vec::new();
     for &id in &rows {
         if inv.folders.contains_key(&id) {
@@ -318,10 +320,6 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
             rest.push(id);
             continue;
         };
-        // Skip links (and items) whose target is in the Trash.
-        if rules::in_type(inv, original, 14) {
-            continue;
-        }
         let Some(it) = inv.items.get(&original) else {
             rest.push(id);
             continue;
@@ -330,9 +328,16 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
             rest.push(id);
             continue;
         }
+        // Skip wearables (and wearable links) whose target is in the Trash.
+        if rules::in_type(inv, original, 14) {
+            continue;
+        }
         if facts.worn.contains(&it.id) {
-            worn_skipped.insert(id);
-            rest.push(id);
+            // Matching wear_toggle: worn body parts stay; clothing and
+            // objects come off.
+            if it.asset_type != 13 {
+                worn_removals.push(it.id);
+            }
             continue;
         }
         wear_replace_any |= wear_replace(it, prefs);
@@ -346,7 +351,8 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
             point: 0,
         });
         // Mixed selection: leave worn items alone this frame (no Remove).
-        rest.retain(|id| !worn_skipped.contains(id));
+    } else if !worn_removals.is_empty() {
+        actions.push(InvAction::Appearance(crate::world::appearance::Action::RemoveItems(worn_removals)));
     }
 
     for &id in &rest {
@@ -665,7 +671,7 @@ mod tests {
         let mut actions = Vec::new();
         open_selected(&inv, &mut st, &prefs, &facts, &mut actions);
         assert!(
-            matches!(&actions[..], [InvAction::Appearance(Wear::Remove(item))] if *item == id(100)),
+            matches!(&actions[..], [InvAction::Appearance(Wear::RemoveItems(items))] if *items == [id(100)]),
             "worn: take it off"
         );
     }
@@ -941,9 +947,36 @@ mod tests {
         );
         let off = open(&[20], &prefs, &worn);
         assert!(
-            matches!(&off[..], [InvAction::Appearance(Wear::Remove(item))] if *item == id(20)),
+            matches!(&off[..], [InvAction::Appearance(Wear::RemoveItems(items))] if *items == [id(20)]),
             "a worn clothing item alone still comes off"
         );
+
+        let mut many_worn = Facts::default();
+        many_worn.worn.insert(id(20));
+        many_worn.worn.insert(id(21));
+        many_worn.worn.insert(id(30));
+        let take_off = open(&[20, 21, 30], &prefs, &many_worn);
+        assert!(
+            matches!(
+                &take_off[..],
+                [InvAction::Appearance(Wear::RemoveItems(items))] if *items == [id(20), id(21)]
+            ),
+            "several worn clothes come off together; a worn body part stays"
+        );
+
+        // A notecard in Trash still opens; a wearable in Trash is skipped.
+        inv.add_items(vec![InvItem {
+            id: id(81),
+            parent: id(14),
+            asset_type: 7,
+            ..Default::default()
+        }]);
+        let trash_note = open(&[81], &prefs, &facts);
+        assert!(
+            matches!(&trash_note[..], [InvAction::Preview(item, _)] if *item == id(81)),
+            "a notecard in Trash still opens"
+        );
+        assert!(open(&[70], &prefs, &facts).is_empty(), "a wearable in Trash is skipped");
 
         let mut st = InventoryUi {
             selection: HashSet::from([id(50), id(80)]),
