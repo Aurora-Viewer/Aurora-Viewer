@@ -339,9 +339,13 @@ impl OwedFiles {
         self.files.lock().iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
     }
 
-    /// Whether a refused write of `path` is still owed.
-    pub fn is_owed(&self, path: &std::path::Path) -> bool {
-        self.files.lock().iter().any(|(p, _)| p == path)
+    /// Whether nothing is owed for `path`, asked without waiting. False
+    /// also while a write holds the files, which it does across the disk
+    /// write and its flush: it may be writing this one, so a caller on the
+    /// frame thread neither waits for the disk nor takes a write under way
+    /// for one that went through.
+    pub fn settled(&self, path: &std::path::Path) -> bool {
+        self.files.try_lock().is_some_and(|files| !files.iter().any(|(p, _)| p == path))
     }
 
     /// The viewer closing: what is still owed is tried once more.
@@ -405,6 +409,26 @@ mod tests {
         b.succeeded();
         assert!(b.due(t));
         assert_eq!(b.failed(t), Duration::from_secs(5));
+    }
+
+    /// A file is settled once nothing is owed for it, and never while a
+    /// write holds the files: the frame thread asks without waiting.
+    #[test]
+    fn a_file_is_not_settled_while_a_write_is_under_way() {
+        static OWED: OwedFiles = OwedFiles::new("aurora-test-settled", "test file");
+        let path = std::path::Path::new("settled-test.json");
+        assert!(OWED.settled(path), "nothing owed, nothing under way");
+        let writing = OWED.files.lock();
+        assert!(!OWED.settled(path), "a write under way is not one that went through");
+        drop(writing);
+        OWED.files.lock().push((path.to_owned(), b"owed".to_vec()));
+        assert!(!OWED.settled(path), "owed");
+        assert!(
+            OWED.settled(std::path::Path::new("another.json")),
+            "another file's write is not this one's"
+        );
+        OWED.files.lock().clear();
+        assert!(OWED.settled(path));
     }
 
     /// A save that is refused twice then goes through: tried again by

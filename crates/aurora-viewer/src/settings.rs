@@ -3678,10 +3678,20 @@ pub fn save_before_exit() {
     finish_owed(&OWED, EXIT_RETRY_WAIT);
 }
 
-/// Whether the last save of the settings was refused and is still owed:
-/// settings.json holds an older state until a later try goes through.
-pub fn save_owed() -> bool {
-    OWED.is_owed(&Settings::path())
+/// `proxy.extra_ca_pem` as the last write of settings.json carried it, once
+/// that write was tried (it may have been refused, and then is owed): what
+/// the file holds as soon as nothing is owed. None before the first save of
+/// the session. Held by a write from before it starts until it has been
+/// tried, so that the value is never read as written while the disk is
+/// still being asked; the frame thread only tries the lock
+/// ([`Settings::extra_ca_saved`]).
+static EXTRA_CA_HANDED: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
+/// Whether settings.json holds `value` as its `proxy.extra_ca_pem`: the last
+/// write of the file carried it (`handed`) and nothing is owed for the file
+/// (`settled`), in a session that writes its settings (not `blocked`).
+fn extra_ca_written(handed: Option<&str>, value: &str, blocked: bool, settled: bool) -> bool {
+    !blocked && settled && handed == Some(value)
 }
 
 /// [`save_before_exit`] for the writes kept in `owed`, waiting `timeout` at
@@ -5001,13 +5011,39 @@ impl Settings {
         let Some(bytes) = self.saved_bytes() else {
             return false;
         };
-        match owed.write(path, bytes) {
+        // settings.json itself (not a test's file): what its last write
+        // carried, held across the write and noted once it was tried, so
+        // that it is never taken as written before it is owed or on the disk
+        let mut handed = std::ptr::eq(owed, &OWED).then(|| EXTRA_CA_HANDED.lock());
+        let written = owed.write(path, bytes);
+        if let Some(handed) = handed.as_mut() {
+            **handed = Some(self.proxy.extra_ca_pem.clone());
+        }
+        drop(handed);
+        match written {
             Ok(()) => true,
             Err(e) => {
                 log::warn!("cannot save settings ({e}): kept, tried again later");
                 false
             }
         }
+    }
+
+    /// Whether settings.json holds `proxy.extra_ca_pem` as it is here, asked
+    /// without waiting for the disk: the Preferences say a removal of the
+    /// extra authorities is saved only then. False before the first save of
+    /// the session (Preferences save when they close), while a write is owed
+    /// or under way, and in a session that writes no settings.
+    pub fn extra_ca_saved(&self) -> bool {
+        let Some(handed) = EXTRA_CA_HANDED.try_lock() else {
+            return false; // a write of the file is under way
+        };
+        extra_ca_written(
+            handed.as_deref(),
+            &self.proxy.extra_ca_pem,
+            self.save_blocked,
+            OWED.settled(&Self::path()),
+        )
     }
 
     /// The bytes of the file `self` (a copy from `to_saved`) is written as;
@@ -8541,11 +8577,11 @@ mod tests {
         assert!(!path.exists(), "nothing written while refused");
         let owed = OWED.owed(&path).expect("kept owed");
         assert_eq!(Some(owed), newer.to_saved().saved_bytes(), "the latest state only");
-        assert!(OWED.is_owed(&path), "what the Preferences ask before saying a change is saved");
+        assert!(!OWED.settled(&path), "what the Preferences ask before saying a change is saved");
         std::fs::remove_file(&folder).expect("blocker removed");
         OWED.retry_now();
         assert_eq!(OWED.owed(&path), None, "nothing owed once written");
-        assert!(!OWED.is_owed(&path));
+        assert!(OWED.settled(&path));
         let read = Settings::load_from(&path);
         assert!(read.glow);
         assert_eq!(read.draw_distance, 96.0);
@@ -8863,6 +8899,35 @@ mod tests {
         assert_eq!(loaded.proxy.http_type, aurora_proxy::HttpProxyType::Socks);
         loaded.save_to(&path);
         assert_eq!(read_back(&path)["proxy"]["extra_ca_pem"], pem);
+    }
+
+    #[test]
+    fn extra_ca_pem_counts_as_saved_only_once_the_file_holds_it() {
+        let pem = "-----BEGIN CERTIFICATE-----\nMIIBsaved\n-----END CERTIFICATE-----\n";
+        // the last write carried this value and went through
+        assert!(extra_ca_written(Some(""), "", false, true));
+        assert!(extra_ca_written(Some(pem), pem, false, true));
+        // no save yet in this session: the file is as it was at the start
+        // (Preferences save when they close, not at "Remove all")
+        assert!(!extra_ca_written(None, "", false, true));
+        // the last write carried the value from before the removal
+        assert!(!extra_ca_written(Some(pem), "", false, true));
+        // refused and owed, or under way: not on the disk yet
+        assert!(!extra_ca_written(Some(""), "", false, false));
+        // a session that writes no settings
+        assert!(!extra_ca_written(Some(""), "", true, true));
+        // a test's own file never counts as settings.json's
+        static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-test-extra-ca-saved", "settings");
+        let path = scratch_settings_file();
+        let before = EXTRA_CA_HANDED.lock().clone();
+        let mut settings = Settings::default();
+        settings.proxy.extra_ca_pem = pem.into();
+        assert!(settings.to_saved().write_owed(&OWED, &path));
+        assert_eq!(*EXTRA_CA_HANDED.lock(), before);
+        // while a write of settings.json is under way, nothing is saved yet
+        let writing = EXTRA_CA_HANDED.lock();
+        assert!(!settings.extra_ca_saved());
+        drop(writing);
     }
 
     #[test]

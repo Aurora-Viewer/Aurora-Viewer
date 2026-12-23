@@ -17321,7 +17321,7 @@ ui-options-proxy-extra-ca-refused = { $count }件のエントリは使用でき�
 ui-options-proxy-extra-ca-remove = すべて削除
 ui-options-proxy-extra-ca-in-use = ビューアの起動時にインストールされ、ビューアを閉じるまで信頼されます：
 ui-options-proxy-extra-ca-gone = 設定からは削除されています。次回の起動時にはインストールされません。
-ui-options-proxy-extra-ca-unsaved = ここで削除しましたが、設定ファイルにまだ書き込めていません。書き込まれるまでは、次回の起動時に再びインストールされます。
+ui-options-proxy-extra-ca-unsaved = ここで削除しましたが、設定ファイルにはまだ書き込まれていません（環境設定を閉じると保存されます）。書き込まれるまでは、次回の起動時に再びインストールされます。
 ui-options-proxy-extra-ca-not-saving = このセッションでは設定を保存しません（起動時に設定ファイルを読み込めませんでした）。ファイルにまだ残っている場合は、次回の起動時に再びインストールされます。
 
 game-control-title = ゲームコントロール

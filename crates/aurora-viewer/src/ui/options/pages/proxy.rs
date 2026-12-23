@@ -314,7 +314,7 @@ fn extra_anchors(cx: &mut Cx) {
                     }
                     ui.label(RichText::new(tr!("ui-options-proxy-extra-ca-in-use")).size(11.5).color(p.warn));
                     anchor_lines(ui, &p, described(&mut st.proxy.extra_ca_in_use, installed));
-                    let next = NextStart::of(s.save_blocked, crate::settings::save_owed());
+                    let next = NextStart::of(s.save_blocked, s.extra_ca_saved());
                     let color = if next == NextStart::Gone { p.muted } else { p.warn };
                     ui.add(egui::Label::new(RichText::new(next.text()).size(11.5).color(color)).wrap());
                 }
@@ -361,11 +361,11 @@ fn still_in_use<'a>(installed: &'a str, value: &str) -> Option<&'a str> {
 /// Whether the next start installs again the anchors still in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NextStart {
-    /// The setting no longer holds them, and no write of the settings is
-    /// owed.
+    /// settings.json holds the setting as it is here, without them
+    /// (`Settings::extra_ca_saved`).
     Gone,
-    /// The last write of the settings was refused and is tried again
-    /// (`settings::save_owed`): the file still holds them.
+    /// The file does not hold it yet: no save since the change (Preferences
+    /// save when they close), or a write refused or still under way.
     Unsaved,
     /// This session writes no settings (settings.json could not be read at
     /// the start, `Settings::save_blocked`): the file is as it was.
@@ -373,13 +373,13 @@ enum NextStart {
 }
 
 impl NextStart {
-    fn of(save_blocked: bool, save_owed: bool) -> NextStart {
+    fn of(save_blocked: bool, saved: bool) -> NextStart {
         if save_blocked {
             NextStart::NotSaving
-        } else if save_owed {
-            NextStart::Unsaved
-        } else {
+        } else if saved {
             NextStart::Gone
+        } else {
+            NextStart::Unsaved
         }
     }
 
@@ -677,11 +677,12 @@ AAAA
 
     #[test]
     fn extra_ca_row_says_whether_the_next_start_installs_them_again() {
-        // saved: gone at the next start
-        assert_eq!(NextStart::of(false, false), NextStart::Gone);
-        // the write was refused and is owed: the file still holds them
-        assert_eq!(NextStart::of(false, true), NextStart::Unsaved);
-        // a session that writes no settings, whatever is owed
+        // the file holds the setting without them: gone at the next start
+        assert_eq!(NextStart::of(false, true), NextStart::Gone);
+        // not in the file yet (Preferences still open, a write refused or
+        // under way): the file still holds them
+        assert_eq!(NextStart::of(false, false), NextStart::Unsaved);
+        // a session that writes no settings
         assert_eq!(NextStart::of(true, false), NextStart::NotSaving);
         assert_eq!(NextStart::of(true, true), NextStart::NotSaving);
         let texts = [NextStart::Gone, NextStart::Unsaved, NextStart::NotSaving].map(NextStart::text);

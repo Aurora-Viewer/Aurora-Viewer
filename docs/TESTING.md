@@ -10535,7 +10535,8 @@ Viewer's upload window.
     all, or a settings file that could not be read after the install), the
     row stays and lists them as installed and trusted until the viewer
     closes, and says whether they come back at the next start: removed and
-    saved, a removal the settings file has not taken yet, or a session that
+    saved, a removal the settings file does not hold yet (Preferences save
+    when they close; a refused write is tried again), or a session that
     saves no settings. The anchors serve the simulator's
     capability traffic only (capabilities, voice provisioning and
     signalling, event queue, assets, the LSL bridge, release notes), for the

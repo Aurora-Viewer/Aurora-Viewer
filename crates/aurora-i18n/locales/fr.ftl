@@ -17592,7 +17592,7 @@ ui-options-proxy-extra-ca-refused = { $count ->
 ui-options-proxy-extra-ca-remove = Tout enlever
 ui-options-proxy-extra-ca-in-use = Installées au démarrage du viewer, et approuvées jusqu'à sa fermeture :
 ui-options-proxy-extra-ca-gone = Elles ne sont plus dans les réglages : le prochain démarrage ne les installe pas.
-ui-options-proxy-extra-ca-unsaved = Enlevées ici, mais le fichier des réglages n'a pas encore pu être écrit : tant qu'il ne l'est pas, le prochain démarrage les installe à nouveau.
+ui-options-proxy-extra-ca-unsaved = Enlevées ici, mais pas encore écrites dans le fichier des réglages (il est enregistré à la fermeture des Préférences) : tant que ce n'est pas fait, le prochain démarrage les installe à nouveau.
 ui-options-proxy-extra-ca-not-saving = Cette session n'enregistre aucun réglage (le fichier des réglages n'a pas pu être lu au démarrage) : si le fichier les contient encore, le prochain démarrage les installe à nouveau.
 
 game-control-title = Contrôles de jeu
