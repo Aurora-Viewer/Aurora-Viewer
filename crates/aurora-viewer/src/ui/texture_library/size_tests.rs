@@ -698,6 +698,15 @@ fn a_resource_tab_group_left_with_one_tab_by_a_new_batch_is_dissolved() {
     // the first texture shows in a window of its own
     assert_eq!(f.resources.windows.len(), 3);
     let _ = f.rect(110);
+    // the group's first tab closes, then other textures open together: its
+    // last tab keeps the group's window
+    let host = f.resources.preview_groups[0].id;
+    f.resources.windows.retain(|window| window.id != ids[1]);
+    f.settle();
+    assert_eq!(f.resources.preview_groups[0].items, ids[2..]);
+    f.resources.open_group(&f.ctx, &f.world, [113, 114].map(Uuid::from_u128).to_vec());
+    assert_eq!(f.resources.preview_groups.len(), 2);
+    assert_eq!(f.resources.preview_groups[0].id, host);
 }
 
 #[test]

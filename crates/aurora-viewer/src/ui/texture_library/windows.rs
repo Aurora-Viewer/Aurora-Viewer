@@ -440,8 +440,12 @@ impl LibraryUi {
             let before = group.items.clone();
             group.items.retain(|id| !seen.contains(id));
             group.keep_selected(&before);
+            // (one down to its last tab that gives none keeps its window)
+            if group.items.len() < before.len() && group.items.len() < 2 {
+                group.items.clear();
+            }
         }
-        self.preview_groups.retain(|group| group.items.len() >= 2);
+        self.preview_groups.retain(|group| !group.items.is_empty());
         let id = (0..)
             .map(group_slot_id)
             .find(|id| !self.preview_groups.iter().any(|group| group.id == *id))

@@ -119,15 +119,21 @@ impl Hosts {
         if keys.len() < 2 {
             return false;
         }
+        // (a group down to its last tab that gives none keeps its window)
+        let mut taken = HashSet::new();
         for group in &mut self.groups {
+            let before = group.keys.len();
             group.keys.retain(|id| !seen.contains(id));
+            if group.keys.len() < before {
+                taken.insert(group.id);
+            }
             if !group.keys.contains(&group.selected)
                 && let Some(id) = group.keys.first()
             {
                 group.selected = *id;
             }
         }
-        self.remove_groups(|group| group.keys.len() < 2);
+        self.remove_groups(|group| group.keys.len() < 2 && taken.contains(&group.id));
         let slot = self.free_slot(kind);
         self.groups.push(Group {
             id: Uuid::new_v4(),
@@ -670,9 +676,13 @@ mod tests {
         hosts.group(KIND, keys[1..].to_vec());
         assert!(hosts.view(keys[0]).is_none(), "its window shows on its own");
         assert_eq!(hosts.view(keys[1]).unwrap().id, hosts.view(keys[2]).unwrap().id);
-        // a tab closing down to one keeps its group's window
+        // a tab closing down to one keeps its group's window, a batch of
+        // other items opened next included
         hosts.update([member(2)]);
         assert!(hosts.view(keys[1]).is_some());
+        let window = hosts.view(keys[1]).unwrap().window_id();
+        hosts.group(KIND, [4, 5].map(Uuid::from_u128).to_vec());
+        assert_eq!(hosts.view(keys[1]).unwrap().window_id(), window);
     }
     #[test]
     fn regrouping_does_not_let_stale_host_events_change_the_new_batch() {
