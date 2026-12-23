@@ -403,12 +403,19 @@ fn still_linked(world: &World, idx: usize, root_id: Uuid) -> Option<usize> {
 }
 
 /// The prim a Pay or Buy window was opened on, while the simulator still
-/// gives it the number it had: `Interactions::confirm` pays or buys no other,
-/// and a renumbered prim (a region restarted, an object that crossed a
-/// border) leaves a window that can only be closed.
+/// gives it, and the object paid or bought (the root for Buy), the number it
+/// had: `Interactions::confirm` pays or buys no other, `ObjectBuy` naming the
+/// object by that number alone. A renumbered one (a region restarted, an
+/// object that crossed a border) leaves a window that can only be closed.
 fn clicked_prim(world: &World, target: &Target) -> Option<usize> {
-    let idx = world.objects.index_of(&target.clicked)?;
-    (world.objects.get(idx)?.full_id == target.clicked_id).then_some(idx)
+    let named = |key: &ObjKey, id: Uuid| {
+        world
+            .objects
+            .index_of(key)
+            .filter(|&i| world.objects.get(i).is_some_and(|o| o.full_id == id))
+    };
+    named(&target.key, target.object)?;
+    named(&target.clicked, target.clicked_id)
 }
 
 impl Interactions {
@@ -963,25 +970,65 @@ mod tests {
         assert_eq!(open.outline(&w, false), vec![(index(&w, 971), true)]);
     }
 
+    /// The simulator sends the demo object `id` again, under another number
+    /// and parent.
+    fn renumber(w: &mut World, id: Uuid, local_id: u32, parent_id: u32) {
+        for event in crate::demo::action_events() {
+            if let aurora_net::NetEvent::ObjectUpdates { handle, objects } = event
+                && let Some(mut update) = objects.into_iter().find(|o| o.full_id == id)
+            {
+                update.local_id = local_id;
+                update.parent_id = parent_id;
+                w.apply(aurora_net::NetEvent::ObjectUpdates {
+                    handle,
+                    objects: vec![update],
+                });
+                return;
+            }
+        }
+        panic!("no demo object {id}");
+    }
+
+    /// Buy names the root by its number: once the root has another one, the
+    /// old number could be another object's. The prim clicked keeps its own
+    /// here, still linked to that root.
+    #[test]
+    fn a_renumbered_root_is_neither_bought_nor_outlined() {
+        let mut w = world();
+        w.balance = Some(100);
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        let mut buy = Interactions::default();
+        let t = target(&w, child, &buy.props).unwrap();
+        buy.open(t);
+        buy.on_properties(&[ObjectProps {
+            object_id: t.root,
+            sale_type: 2,
+            sale_price: 10,
+            ..Default::default()
+        }]);
+        assert_eq!(buy.outline(&w, false), vec![(root, true), (child, false)]);
+
+        renumber(&mut w, t.root, 9971, 0);
+        renumber(&mut w, t.clicked_id, 974, 9971);
+        let now = target(&w, child, &buy.props).unwrap();
+        assert_eq!(
+            (now.clicked, now.root, now.key.local_id),
+            (t.clicked, t.root, 9971),
+            "the same linkset"
+        );
+        assert!(buy.confirm(&w, None).is_none());
+        assert!(buy.outline(&w, false).is_empty());
+
+        renumber(&mut w, t.root, 971, 0);
+        renumber(&mut w, t.clicked_id, 974, 971);
+        assert_eq!(buy.outline(&w, false), vec![(root, true), (child, false)]);
+        assert!(matches!(buy.confirm(&w, None), Some(NetCommand::BuyObject { local_id: 971, .. })));
+    }
+
     /// The simulator can give a prim another number: `confirm` then refuses
     /// the window opened on the old one, which must not stay outlined.
     #[test]
     fn a_renumbered_prim_loses_the_outline_of_the_window_confirm_refuses() {
-        fn renumber(w: &mut World, id: Uuid, local_id: u32) {
-            for event in crate::demo::action_events() {
-                if let aurora_net::NetEvent::ObjectUpdates { handle, objects } = event
-                    && let Some(mut update) = objects.into_iter().find(|o| o.full_id == id)
-                {
-                    update.local_id = local_id;
-                    w.apply(aurora_net::NetEvent::ObjectUpdates {
-                        handle,
-                        objects: vec![update],
-                    });
-                    return;
-                }
-            }
-            panic!("no demo object {id}");
-        }
         let mut w = world();
         w.balance = Some(100);
         let (root, child) = (index(&w, 971), index(&w, 974));
@@ -1001,7 +1048,7 @@ mod tests {
             assert_eq!(state.outline(&w, false), vec![(root, true), (child, false)]);
         }
 
-        renumber(&mut w, t.clicked_id, 9974);
+        renumber(&mut w, t.clicked_id, 9974, 971);
         w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
         assert_eq!(w.objects.index_of_uuid(&t.clicked_id), Some(child), "the same prim, still linked");
         assert!(pay.confirm(&w, Some(20)).is_none());
@@ -1010,7 +1057,7 @@ mod tests {
         // the Open window lists the root's contents by its id
         assert_eq!(open.outline(&w, false), vec![(root, true), (child, false)]);
 
-        renumber(&mut w, t.clicked_id, t.clicked.local_id);
+        renumber(&mut w, t.clicked_id, t.clicked.local_id, 971);
         w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
         assert_eq!(pay.outline(&w, false), vec![(root, true), (child, false)]);
         assert!(pay.confirm(&w, Some(20)).is_some());
