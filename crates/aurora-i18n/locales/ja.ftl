@@ -1270,6 +1270,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = ファイル名、フォルダ、設定を確認してください。
 import-service-unavailable = このリージョンは必要なアップロードサービスを提供していません。
 import-rejected = サーバーがインポートを拒否しました。下書きは保持されています。
+import-price-failed = 「{ $name }」の価格を取得できませんでした。何もアップロードされておらず、下書きは保持されています。
 import-error-http = ＨＴＴＰレスポンス{ $status }
 import-error-code = コード：{ $code }
 import-error-no-details = サーバーはそれ以上の理由を返しませんでした。
