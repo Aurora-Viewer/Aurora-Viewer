@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcolorswatch.cpp, newview/llfloatercolorpicker.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Compact color picker of the interface: a saturation / value field, a hue
 //! bar, the new color over the one the picker opened with, the R G B and
 //! hexadecimal fields, an eyedropper. `color_button` is the swatch that opens
@@ -196,7 +207,7 @@ pub mod pipette {
 /// The saved colors shared by every compact picker: the 32 slots of the
 /// construction tools' color picker (`build.color_picker.palette`), which
 /// the application lends at the start of each pass and takes back at its
-/// end, as it does for the eyedropper. The Legacy Viewer's swatches
+/// end, as it does for the eyedropper. Firestorm's swatches
 /// (LLColorSwatchCtrl, llcolorswatch.cpp) all open LLFloaterColorPicker,
 /// whose ColorPaletteEntry01..32 slots every swatch shares
 /// (llfloatercolorpicker.cpp). Only that behaviour is followed, no code is
