@@ -17,9 +17,9 @@
 // See NOTICE.md.
 
 //! The display stays awake while a viewer window is in front (#5698), when
-//! Preferences › Graphics › "Keep the screen awake" is on. It is off by
-//! default, unlike the reference viewers, which always do it: a screen that
-//! never sleeps costs power, so the user asks for it.
+//! Preferences › Graphics › "Keep the screen awake" is on. It is on by
+//! default, as the reference viewers always do it; unlike them, it can be
+//! turned off, since a screen that never sleeps costs power.
 //!
 //! The Second Life viewer and Firestorm eat the screen saver and monitor
 //! power commands in their window procedure (LLWindowWin32::mainWindowProc,
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn the_display_is_held_only_while_the_option_is_on() {
-        assert!(!crate::settings::Settings::default().keep_display_awake, "off by default");
+        assert!(crate::settings::Settings::default().keep_display_awake, "on by default");
         let mut k = KeepAwake::with(Calls::default());
         let t = Instant::now();
         k.update(true, t);
