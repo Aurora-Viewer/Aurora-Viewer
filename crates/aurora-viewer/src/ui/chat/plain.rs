@@ -220,6 +220,10 @@ fn head(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, space: f32) {
         ui.add_space(space);
         rect.max.x += space;
     }
+    // the text follows without a gap: the head ends in the space before it,
+    // or a press on the text's first letter would count as on the head
+    // (`select::on_head` takes a little around each piece)
+    rect.max.x -= super::select::HEAD_MARGIN.min(rect.width());
     super::select::head_end(ui, behind, rect);
 }
 
