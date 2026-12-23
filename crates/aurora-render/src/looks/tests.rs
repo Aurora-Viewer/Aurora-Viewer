@@ -964,6 +964,8 @@ const RETRO: LookOp = LookOp::Retro {
     lines: 12.0,
     levels: 32.0,
     dither: true,
+    wobble: 0.0,
+    warp: 0.0,
 };
 
 /// What the retro style makes of `image`, worked out apart from the shader:
@@ -1005,6 +1007,7 @@ fn off(a: &[u8], b: &[u8]) -> f64 {
 
 #[test]
 fn the_retro_style_draws_blocks_of_few_dithered_colours() {
+    let _gpu = crate::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
         return;
     };
@@ -1016,6 +1019,8 @@ fn the_retro_style_draws_blocks_of_few_dithered_colours() {
             lines: 12.0,
             levels,
             dither,
+            wobble: 0.0,
+            warp: 0.0,
         };
         let got = draw(
             &device,
@@ -1033,6 +1038,7 @@ fn the_retro_style_draws_blocks_of_few_dithered_colours() {
 
 #[test]
 fn the_retro_style_keeps_black_white_and_every_colour_of_256_levels() {
+    let _gpu = crate::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
         return;
     };
@@ -1043,6 +1049,8 @@ fn the_retro_style_keeps_black_white_and_every_colour_of_256_levels() {
             lines: 64.0,
             levels,
             dither: true,
+            wobble: 0.0,
+            warp: 0.0,
         };
         look_over(Arc::from([op]), size)
     };
@@ -1062,6 +1070,7 @@ fn the_retro_style_keeps_black_white_and_every_colour_of_256_levels() {
 /// whole photo, so that a tile shows what the photo drawn whole does.
 #[test]
 fn a_tile_shows_the_retro_blocks_of_the_whole_photo() {
+    let _gpu = crate::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
         return;
     };
@@ -1100,6 +1109,7 @@ fn a_tile_shows_the_retro_blocks_of_the_whole_photo() {
 /// one, it is still drawn.
 #[test]
 fn the_retro_style_is_drawn_over_a_full_stack() {
+    let _gpu = crate::test_gpu::lock();
     let Some((device, queue)) = gpu() else {
         return;
     };
@@ -1119,4 +1129,214 @@ fn the_retro_style_is_drawn_over_a_full_stack() {
     let got = draw(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &look, size, &image);
     let by_hand = retro_by_hand(&image, (97, 63), 5, 32, true);
     assert!(off(&got, &by_hand) < 0.01, "{:.1} % off", off(&got, &by_hand) * 100.0);
+}
+
+fn shapes_look(lines: f32, wobble: f32, warp: f32, size: (u32, u32)) -> PhotoLook {
+    let op = LookOp::Retro {
+        lines,
+        levels: 32.0,
+        dither: true,
+        wobble,
+        warp,
+    };
+    look_over(Arc::from([op]), size)
+}
+
+#[test]
+fn the_retro_shapes_snap_to_the_pixels_the_look_draws() {
+    let size = (1600u32, 900u32);
+    assert_eq!(look_over(legacy_look("Negative").expect("Negative"), size).shapes(size), None);
+    assert_eq!(shapes_look(240.0, 0.0, 0.0, size).shapes(size), None, "neither asked for");
+    // 900 rows for 240 lines: blocks of 4
+    let shapes = shapes_look(240.0, 1.0, 0.4, size).shapes(size).expect("shapes");
+    assert_eq!((shapes.origin, shapes.warp), (glam::Vec2::new(-1.0, 1.0), 0.4));
+    assert!((shapes.cell - glam::Vec2::new(8.0 / 1600.0, 8.0 / 900.0)).length() < 1e-6);
+    let twice = shapes_look(240.0, 2.0, 0.0, size).shapes(size).expect("shapes");
+    assert!((twice.cell - shapes.cell * 2.0).length() < 1e-6);
+    // 1080 rows: 4.5 goes to 4, as the shader's `round` does
+    let hd = shapes_look(240.0, 1.0, 0.0, (1920, 1080)).shapes((1920, 1080)).expect("shapes");
+    assert!((hd.cell.y - 8.0 / 1080.0).abs() < 1e-6);
+}
+
+/// A photo's tile has the whole photo's grid: the same places, seen through
+/// the tile's own coordinates.
+#[test]
+fn a_tile_has_the_retro_grid_of_the_whole_photo() {
+    let photo = (4000u32, 2160u32);
+    let whole = shapes_look(240.0, 1.0, 0.0, photo).shapes(photo).expect("shapes");
+    let (at, tile) = (glam::Vec2::new(1300.0, 700.0), (1024u32, 768u32));
+    let mut look = shapes_look(240.0, 1.0, 0.0, photo);
+    look.image[0] = -at.x;
+    look.image[1] = -at.y;
+    let part = look.shapes(tile).expect("shapes");
+    // in pixels of the photo, y down
+    let pixels =
+        |ndc: glam::Vec2, size: (u32, u32)| glam::Vec2::new((ndc.x + 1.0) * 0.5 * size.0 as f32, (1.0 - ndc.y) * 0.5 * size.1 as f32);
+    let origin = pixels(part.origin, tile) + at;
+    assert!((origin - pixels(whole.origin, photo)).length() < 1e-2, "{origin}");
+    let side = |s: &Shapes, size: (u32, u32)| s.cell * 0.5 * glam::Vec2::new(size.0 as f32, size.1 as f32);
+    assert!((side(&part, tile) - side(&whole, photo)).length() < 1e-3);
+}
+
+/// object.wgsl `retro_snap` and `retro_warp` as they are, over clip
+/// positions, with a frame whose `retro` is given.
+fn shapes_on_gpu(retro: [[f32; 4]; 2], clips: &[[f32; 4]]) -> Option<Vec<[f32; 4]>> {
+    use wgpu::util::DeviceExt;
+    let _gpu = crate::test_gpu::lock();
+    let (device, queue) = gpu()?;
+    let object = crate::object_wgsl();
+    let function = |name: &str| {
+        let start = object.find(&format!("fn {name}(")).expect("the function");
+        let end = start
+            + object[start..]
+                .find("\n}")
+                .or_else(|| object[start..].find("\r\n}"))
+                .expect("its end");
+        format!("{}\n}}\n", &object[start..end])
+    };
+    let source = format!(
+        "struct Frame {{ retro: array<vec4<f32>, 2> }};
+        @group(0) @binding(0) var<uniform> frame: Frame;
+        @group(0) @binding(1) var<storage, read_write> clips: array<vec4<f32>>;
+        {}{}
+        @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+            let clip = clips[id.x];
+            clips[id.x] = vec4<f32>(retro_snap(clip, frame.retro[0].xy).xyw, retro_warp(clip.w));
+        }}",
+        function("retro_snap"),
+        function("retro_warp"),
+    );
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("retro shapes test"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+        label: Some("retro shapes test"),
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let buffer = |contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let frame = buffer(bytemuck::cast_slice(&retro), wgpu::BufferUsages::UNIFORM);
+    let data = buffer(
+        bytemuck::cast_slice(clips),
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    );
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: crate::readback::readback_size(data.size()),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: data.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(clips.len() as u32, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&data, 0, &read, 0, data.size());
+    queue.submit([encoder.finish()]);
+    read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("mapped"));
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("done");
+    let view = read.slice(..).get_mapped_range().expect("mapped");
+    Some(bytemuck::cast_slice(&view).to_vec())
+}
+
+#[test]
+fn the_vertices_snap_to_the_nearest_retro_pixel_and_stay_there() {
+    let size = (1600u32, 900u32);
+    let shapes = shapes_look(240.0, 1.0, 0.0, size).shapes(size).expect("shapes");
+    // (reverse z: 0.1 is well in front of the near plane)
+    let at = |x: f32, y: f32, w: f32| [(x / 800.0 - 1.0) * w, (1.0 - y / 450.0) * w, 0.1, w];
+    let behind = [3.0, 2.0, 0.1, -1.0];
+    let nearer = [0.3, 0.2, 0.1, 0.05];
+    let clips = [at(101.0, 203.0, 5.0), at(102.5, 201.0, 40.0), behind, nearer];
+    let Some(still) = shapes_on_gpu(shapes.uniform(glam::Vec2::ZERO), &clips) else {
+        return;
+    };
+    let pixels = |c: [f32; 4]| ((c[0] / c[2] + 1.0) * 800.0, (1.0 - c[1] / c[2]) * 450.0);
+    for (got, want) in [(still[0], (100.0, 204.0)), (still[1], (104.0, 200.0))] {
+        let (x, y) = pixels(got);
+        assert!((x - want.0).abs() < 0.01 && (y - want.1).abs() < 0.01, "{x} {y} for {want:?}");
+    }
+    for (got, was) in [(still[2], behind), (still[3], nearer)] {
+        assert_eq!([got[0], got[1], got[2]], [was[0], was[1], was[3]], "left where it is");
+    }
+    // the anti-aliasing's jitter moves the vertex and its grid alike: the
+    // same cell, moved by the jitter
+    let jitter = glam::Vec2::new(0.9 / 1600.0, -0.8 / 900.0);
+    let moved = clips[0..2]
+        .iter()
+        .map(|c| [c[0] + jitter.x * c[3], c[1] + jitter.y * c[3], c[2], c[3]]);
+    let moved = shapes_on_gpu(shapes.uniform(jitter), &moved.collect::<Vec<_>>()).expect("a GPU");
+    for (a, b) in still.iter().zip(&moved) {
+        let d = glam::Vec2::new(b[0] / b[2] - a[0] / a[2], b[1] / b[2] - a[1] / a[2]);
+        assert!((d - jitter).length() < 1e-5, "{d}");
+    }
+    // without the style, every position is the very one given
+    let off = shapes_on_gpu([[0.0; 4]; 2], &clips).expect("a GPU");
+    for (got, was) in off.iter().zip(&clips) {
+        assert_eq!(*got, [was[0], was[1], was[3], 1.0]);
+    }
+}
+
+/// The coordinate halfway on screen between two vertices, one ten times as
+/// far as the other, as the rasterizer interpolates it.
+#[test]
+fn the_textures_lose_their_perspective_with_the_warp() {
+    let (near, far) = (2.0f32, 20.0f32);
+    let middle = |warp: f32| {
+        let g = shapes_on_gpu([[0.0; 4], [warp, 0.0, 0.0, 0.0]], &[[0.0, 0.0, 0.1, near], [0.0, 0.0, 0.1, far]])?;
+        let (a, b) = (g[0][3] / near, g[1][3] / far);
+        // 0 at the near vertex, 1 at the far one
+        Some(b / (a + b))
+    };
+    let Some(none) = middle(0.0) else { return };
+    assert!((none - near / (near + far)).abs() < 1e-5, "the true perspective: {none}");
+    let whole = middle(1.0).expect("a GPU");
+    assert!((whole - 0.5).abs() < 1e-3, "halfway on screen is halfway on the texture: {whole}");
+    let part = middle(0.4).expect("a GPU");
+    assert!(none < part && part < whole, "{none} {part} {whole}");
+}
+
+/// The pick's view is a few pixels of the main one: its grid is the same
+/// places seen closer, or a click would land beside the shape drawn.
+#[test]
+fn the_pick_sees_the_main_views_grid() {
+    let size = (1600u32, 900u32);
+    let main = shapes_look(240.0, 1.0, 0.0, size)
+        .shapes(size)
+        .expect("shapes")
+        .uniform(glam::Vec2::ZERO);
+    let narrow = crate::drawn_pick::narrow(500, 300, size.0, size.1);
+    let seen = Shapes::seen_through(main, narrow);
+    for k in [0.0f32, 125.0, 130.0] {
+        let place = glam::Vec2::new(main[0][0] + k * main[0][2], main[0][1] - k * main[0][3]);
+        let through = narrow * place.extend(0.5).extend(1.0);
+        let cell = glam::Vec2::new(seen[0][0] + k * seen[0][2], seen[0][1] - k * seen[0][3]);
+        assert!((through.truncate().truncate() - cell).length() < 0.02, "{through} {cell}");
+    }
 }

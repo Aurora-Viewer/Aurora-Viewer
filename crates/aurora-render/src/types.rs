@@ -4177,6 +4177,32 @@ mod tests {
         }
     }
 
+    /// The retro style's bent textures are undone at the start of every
+    /// fragment stage that takes a face's coordinates: one left out would
+    /// draw or cut the face with other texels than its neighbours.
+    #[test]
+    fn every_fragment_stage_of_a_face_starts_from_its_unwarped_coordinates() {
+        let object = crate::object_wgsl();
+        let mut stages = 0;
+        for stage in object.split("@fragment").skip(1) {
+            let code = &stage[stage.find("fn ").expect("a fragment stage")..];
+            let open = code.find('{').expect("its body");
+            let (signature, body) = (&code[..open], &code[open + 1..]);
+            let undo = if signature.contains(": VsOut") {
+                "let in = unwarped(drawn);"
+            } else if signature.contains(": DepthMaskOut") {
+                "let in = unwarped_mask(drawn);"
+            } else if signature.contains(": PickOut") {
+                "let in = unwarped_pick(drawn);"
+            } else {
+                continue;
+            };
+            assert!(body.trim_start().starts_with(undo), "{signature}");
+            stages += 1;
+        }
+        assert!(stages > 30, "{stages}");
+    }
+
     #[test]
     fn draw_record_control_flags_do_not_overlap() {
         assert_eq!(flags::STUDIO_STAGE & flags::OBJECT_MASK_PICK, 0);

@@ -469,7 +469,40 @@ fn motion_clips(rec: DrawRecord, in: VsIn, rest: vec4<f32>, ep: vec4<f32>) -> ma
     // both on this frame's curved planet: its centre moves with the camera,
     // which changes the drop by dÂ·Î”/R (a camera moving a metre a frame: a
     // fifth of a millimetre at 1 km on the Earth), no motion to show
-    return mat2x4<f32>(frame.motion_vp * curve_eye(ep), frame.motion_prev_vp * curve_eye(prev));
+    // (snapped as the vertex is, so that the motion is the drawn shape's;
+    // these positions have no jitter, and neither has their grid)
+    let grid = frame.retro[0].xy - frame.retro[1].yz;
+    return mat2x4<f32>(
+        retro_snap(frame.motion_vp * curve_eye(ep), grid),
+        retro_snap(frame.motion_prev_vp * curve_eye(prev), grid),
+    );
+}
+
+// ------------------------------------------------------------ retro style
+//
+// The two marks of the late 1990s consoles that a filter over the finished
+// image cannot give (looks.rs `Shapes`), Aurora's own and off by default.
+// They had no fraction of a pixel to place a vertex on, so the shapes
+// trembled as the view moved; and they laid the textures without the
+// perspective, so those bent with the angle.
+
+// A clip position with its place on the screen snapped to the grid through
+// `grid`. Its depth stays, and so does a vertex behind the near plane, whose
+// place means nothing.
+fn retro_snap(clip: vec4<f32>, grid: vec2<f32>) -> vec4<f32> {
+    let cell = frame.retro[0].zw;
+    if (cell.x <= 0.0 || clip.w <= 0.0 || clip.z >= clip.w) { return clip; }
+    let at = floor((clip.xy / clip.w - grid) / cell + vec2<f32>(0.5)) * cell + grid;
+    return vec4<f32>(at * clip.w, clip.z, clip.w);
+}
+
+// What a vertex's texture coordinates are multiplied by, for `unwarped` to
+// divide them by: w^strength. The interpolation divides by w, so 0 leaves
+// the perspective as it is and 1 takes it away; between them, part of it.
+// Never near 0, for a floor that goes on behind the camera.
+fn retro_warp(clip_w: f32) -> f32 {
+    if (frame.retro[1].x <= 0.0) { return 1.0; }
+    return pow(max(clip_w, 0.05), frame.retro[1].x);
 }
 
 // The world-space passes do not use @invariant. Their matrix products
@@ -499,8 +532,9 @@ fn eye_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
 fn eye_clip(rec: DrawRecord, ep: vec4<f32>) -> vec4<f32> {
     let clip = frame.eye_view_proj * curve_eye(ep);
     let rank = (rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX;
+    let snapped = retro_snap(clip, frame.retro[0].xy);
     // reverse Z: a greater depth is nearer
-    return vec4<f32>(clip.xy, clip.z * (1.0 + f32(rank) * LAYER_DEPTH_STEP), clip.w);
+    return vec4<f32>(snapped.xy, clip.z * (1.0 + f32(rank) * LAYER_DEPTH_STEP), clip.w);
 }
 
 struct VsOut {
@@ -524,8 +558,8 @@ struct VsOut {
     // Aurora Weather: how much snow lies on this point of the avatar
     // wearing it (0..1): the memory of its body part's side (avatar_snow),
     // and the point on the body its patches and crystals are laid out by
-    // (avatar_snow_at)
-    @location(11) snow: f32,
+    // (avatar_snow_at); y: the retro style's texture factor (`retro_warp`)
+    @location(11) snow: vec2<f32>,
     @location(12) snow_at: vec3<f32>,
     // enhanced water's wet look (avatar_wet_on): where the point sits on
     // the avatar at rest (xyz, m: a rigged mesh's bind pose, a worn prim's
@@ -540,6 +574,21 @@ struct VsOut {
     // however the avatar stands
     @location(15) rest_down: vec3<f32>,
 };
+
+// A fragment's inputs with their texture coordinates as the retro style
+// bends them (`retro_warp`), the vertices' own without it: what every
+// fragment stage that reads them starts from (types.rs checks it).
+fn unwarped(in: VsOut) -> VsOut {
+    if (!frame_retro_warps()) { return in; }
+    var out = in;
+    let k = 1.0 / in.snow.y;
+    out.uv = in.uv * k;
+    out.uv_n = in.uv_n * k;
+    out.uv_s = in.uv_s * k;
+    out.uv_e = in.uv_e * k;
+    out.uv_t = in.uv_t * k;
+    return out;
+}
 
 fn cofactor(m: mat4x4<f32>) -> mat3x3<f32> {
     let a = m[0].xyz;
@@ -770,7 +819,7 @@ fn diffuse_uv(st: vec2<f32>, rec: DrawRecord, clock: vec2<u32>) -> vec2<f32> {
 fn vs_land_overlay(in: VsIn) -> VsOut {
     let rec = records[in.instance];
     var out: VsOut;
-    out.snow = 0.0;
+    out.snow = vec2<f32>(0.0, 1.0);
     out.rest_wet = vec4<f32>(0.0);
     out.waterline = vec4<f32>(0.0);
     out.rest_down = vec3<f32>(0.0, 0.0, -1.0);
@@ -780,7 +829,8 @@ fn vs_land_overlay(in: VsIn) -> VsOut {
         out.world_pos.z = max(out.world_pos.z, rec.params.y);
     }
     out.world_pos.z += 0.025;
-    out.clip = frame.eye_view_proj * curve_eye(vec4<f32>(out.world_pos - frame.eye.xyz, 1.0));
+    // (on the terrain's own vertices, snapped as they are)
+    out.clip = retro_snap(frame.eye_view_proj * curve_eye(vec4<f32>(out.world_pos - frame.eye.xyz, 1.0)), frame.retro[0].xy);
     return out;
 }
 
@@ -832,10 +882,10 @@ fn vs_main(in: VsIn) -> VsOut {
     }
     // snow on avatars, read by the facing just found (before it, the
     // normal was zero: its up a NaN, and no snow ever showed)
-    out.snow = 0.0;
+    out.snow = vec2<f32>(0.0, retro_warp(out.clip.w));
     out.snow_at = vec3<f32>(0.0);
     if (avatar_snowed(rec)) {
-        out.snow = avatar_snow(rec, in, out.normal);
+        out.snow.x = avatar_snow(rec, in, out.normal);
         out.snow_at = avatar_snow_at(rec, in, rest);
     }
     var st = face_st(in, rec);
@@ -876,6 +926,13 @@ fn vs_main(in: VsIn) -> VsOut {
     if ((rec.flags.x & FLAG_PBR) == 0u) {
         out.uv_t = vec2<f32>(in.uv.x, 1.0 - in.uv.y);
     }
+    // the retro style's bent textures (`unwarped`; without it, times 1)
+    let warp = out.snow.y;
+    out.uv *= warp;
+    out.uv_n *= warp;
+    out.uv_s *= warp;
+    out.uv_e *= warp;
+    out.uv_t *= warp;
     // The tangents built with the face (scene/tangents.rs), moved as the
     // Legacy Viewer moves them: by the normal's matrix, a rigged vertex's by
     // its skinning matrix (materialV.glsl, pbropaqueV.glsl)
@@ -922,7 +979,8 @@ override HUD_SRGB_TARGET: bool = false;
 var<private> hud_pass: bool = false;
 
 @fragment
-fn fs_hud(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_hud(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     // LLGLSPipeline / LLRenderPass::pushGLTFBatch (indra/llrender/llglstates.h,
     // indra/newview/lldrawpool.cpp, originally LGPL 2.1): back faces are
@@ -979,7 +1037,8 @@ fn prepass_mask_alpha(rec: DrawRecord, uv: vec2<f32>) -> f32 {
 
 // Depth prepass for alpha-masked faces: alpha test only.
 @fragment
-fn fs_depth_mask(in: VsOut) {
+fn fs_depth_mask(drawn: VsOut) {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
     lod_fade_clip(rec, in.clip.xy);
@@ -1037,7 +1096,17 @@ struct DepthMaskOut {
     @location(3) @interpolate(flat) record: u32,
     @location(4) motion_cur: vec4<f32>,
     @location(5) motion_prev: vec4<f32>,
+    // the retro style's texture factor (`retro_warp`)
+    @location(6) warp: f32,
 };
+
+// `unwarped`, for the masked prepass: both must cut the same texels.
+fn unwarped_mask(in: DepthMaskOut) -> DepthMaskOut {
+    if (!frame_retro_warps()) { return in; }
+    var out = in;
+    out.uv = in.uv / in.warp;
+    return out;
+}
 
 @vertex
 fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
@@ -1056,7 +1125,8 @@ fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
-    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
+    out.warp = retro_warp(out.clip.w);
+    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw) * out.warp;
     out.record = in.instance;
     let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
@@ -1079,7 +1149,8 @@ fn fs_depth_normal(in: DepthNormalOut, @builtin(front_facing) front: bool) -> @l
 // Only selected while an avatar intersects a portal. The ordinary normal
 // prepass keeps its compact vertex output without a record/position fetch.
 @fragment
-fn fs_depth_portal_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_depth_portal_normal(drawn: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped_mask(drawn);
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(rec));
@@ -1087,7 +1158,8 @@ fn fs_depth_portal_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) 
 
 // fs_depth_mask with the normal.
 @fragment
-fn fs_depth_mask_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_depth_mask_normal(drawn: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped_mask(drawn);
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
     lod_fade_clip(rec, in.clip.xy);
@@ -1204,7 +1276,8 @@ fn vs_fiber_depth(in: VsIn) -> VsOut {
     out.world_pos = ep.xyz + frame.eye.xyz;
     // (`texel_lies` measures the face's turn from the surface behind it)
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
-    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
+    out.snow.y = retro_warp(out.clip.w);
+    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw) * out.snow.y;
     out.record = in.instance;
     return out;
 }
@@ -1225,7 +1298,8 @@ fn vs_fiber_depth_normal(in: VsIn) -> DepthMaskOut {
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
-    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
+    out.warp = retro_warp(out.clip.w);
+    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw) * out.warp;
     out.record = in.instance;
     let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
@@ -1453,7 +1527,8 @@ fn depth_contact(record: u32, uv: vec2<f32>, world_pos: vec3<f32>) -> f32 {
 }
 
 @fragment
-fn fs_depth_contact(in: VsOut, @builtin(front_facing) front: bool) {
+fn fs_depth_contact(drawn: VsOut, @builtin(front_facing) front: bool) {
+    let in = unwarped(drawn);
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     _ = depth_contact(in.record, in.uv, in.world_pos);
     // (a layer lying on the surface behind it: the rising texels' pass
@@ -1463,7 +1538,8 @@ fn fs_depth_contact(in: VsOut, @builtin(front_facing) front: bool) {
 
 // fs_depth_contact with the normal and the motion (FSR's blended faces).
 @fragment
-fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_depth_contact_normal(drawn: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped_mask(drawn);
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     _ = depth_contact(in.record, in.uv, in.world_pos);
     // (as fs_depth_contact: the surface behind keeps its normal)
@@ -1481,7 +1557,8 @@ const FAR_LAYER_ALPHA: f32 = 0.1;
 // The nearest fading surface that needs its own probe lighting. This
 // target has its own depth test; the opaque background keeps its lighting.
 @fragment
-fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_sky_layer(drawn: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped_mask(drawn);
     let rec = records[in.record];
     if ((!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) ||
             (rec.flags.x & (FLAG_FULLBRIGHT | FLAG_PORTAL_EFFECT)) != 0u) { discard; }
@@ -1523,7 +1600,8 @@ const NORMAL_RR_FACE: f32 = 2.0;
 // fs_depth_contact_normal with the normal marked (renderer.rs `RrInputs`,
 // `rr_blend`): the guides take this face's normal there.
 @fragment
-fn fs_depth_rr_face(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_depth_rr_face(drawn: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped_mask(drawn);
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     _ = depth_contact(in.record, in.uv, in.world_pos);
     let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
@@ -1590,7 +1668,8 @@ fn lying_depth(clip: vec4<f32>, behind: f32, lies: f32) -> f32 {
 // test rules out before the shader stays ruled out.
 @fragment
 @early_depth_test(less_equal)
-fn fs_depth_occlusion(in: VsOut, @builtin(front_facing) front: bool) -> @builtin(frag_depth) f32 {
+fn fs_depth_occlusion(drawn: VsOut, @builtin(front_facing) front: bool) -> @builtin(frag_depth) f32 {
+    let in = unwarped(drawn);
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     let alpha = depth_contact(in.record, in.uv, in.world_pos);
     // (common.wgsl `solid_depth`, of the size of the depth written here)
@@ -1611,7 +1690,8 @@ fn fs_depth_occlusion(in: VsOut, @builtin(front_facing) front: bool) -> @builtin
 // shows through it by 5 % at most, while a fainter one, a soft strand edge,
 // must not hide the strands drawn after it (#935).
 @fragment
-fn fs_depth_opaque(in: VsOut, @builtin(front_facing) front: bool) {
+fn fs_depth_opaque(drawn: VsOut, @builtin(front_facing) front: bool) {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     portal_clip(rec, in.world_pos);
@@ -2487,13 +2567,13 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
     snow_glint = vec3<f32>(0.0);
     // (none on a two-sided face's back: the inside of a hood, under a brim
     // or a skirt; its snow is the outside's, judged by the front's facing)
-    if (in.snow <= 0.001 || hud_pass || !front) { return m; }
+    if (in.snow.x <= 0.001 || hud_pass || !front) { return m; }
     let p = in.snow_at;
     // where it lies: broad, gentle patches (about 20 cm; the
     // stronger and smaller ones drew blotches), whole where there is
     // enough of it...
     let patches = 0.5 + (snow_noise3(p * 5.0).w * 0.7 + snow_noise3(p * 13.0 + vec3<f32>(3.1, 7.7, 1.3)).w * 0.3 - 0.5) * 0.6;
-    let level = in.snow * 1.25 - patches * 0.8;
+    let level = in.snow.x * 1.25 - patches * 0.8;
     let core = smoothstep(0.0, 0.3, level);
     // ...and thinning out past their edge into a dusting of grains (about
     // 2 cm), the fewer the farther out; where a pixel spans grains, an even
@@ -3545,13 +3625,15 @@ fn mask_color(rec: DrawRecord, c: vec4<f32>) -> vec4<f32> {
 }
 
 @fragment
-fn fs_opaque(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_opaque(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let c = shade(in, front);
     return vec4<f32>(c.color.rgb, 1.0);
 }
 
 @fragment
-fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_mask(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     let m = eval_material(in, front);
     // Evaluate derivatives before rejection, but do not light uncovered pixels.
@@ -3575,7 +3657,8 @@ var<private> g_albedo: vec3<f32> = vec3<f32>(0.0);
 
 // Variants writing normal / roughness / metallic for screen-space reflections.
 @fragment
-fn fs_opaque_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
+fn fs_opaque_g(drawn: VsOut, @builtin(front_facing) front: bool) -> GOut {
+    let in = unwarped(drawn);
     let s = shade(in, front);
     var o: GOut;
     o.color = vec4<f32>(s.color.rgb, 1.0);
@@ -3585,7 +3668,8 @@ fn fs_opaque_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 }
 
 @fragment
-fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
+fn fs_mask_g(drawn: VsOut, @builtin(front_facing) front: bool) -> GOut {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     let m = eval_material(in, front);
     lod_fade_clip(rec, in.clip.xy);
@@ -3601,7 +3685,8 @@ fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 
 // Planar reflection passes (water, mirror): clip plane + alpha test.
 @fragment
-fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_reflect(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     // A mirrored view (water, mirror, the faces of a probe) flips the winding: the side facing
     // its camera is the one rasterized as a back face. Single-sided faces
@@ -3643,7 +3728,8 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
 // included (LLHeroProbeManager::renderProbes -> display_cube_face ->
 // renderGeomPostDeferred). fs_blend's rules with fs_reflect's side and clip.
 @fragment
-fn fs_reflect_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_reflect_blend(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     let facing = front != mirrored_pass();
     if ((!facing && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) || reflection_clip(in.world_pos)) {
@@ -3679,7 +3765,8 @@ override BLEND_EARLY_DISCARD: bool = true;
 override BLEND_SPLIT: u32 = 0u;
 
 @fragment
-fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_blend(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     // The batch mixes material sidedness: reject single-sided backs before
     // texture samples, keeping glTF doubleSided backs and their flipped normals.
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
@@ -3885,7 +3972,8 @@ fn blend_alpha(in: VsOut, front: bool) -> f32 {
 }
 
 @fragment
-fn fs_st_alpha(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_st_alpha(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let a = blend_alpha(in, front);
     if (a < 0.0) {
         discard;
@@ -3897,7 +3985,8 @@ fn fs_st_alpha(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) ve
 // The fallback route: one invocation per sample, the samples off the mask
 // discarded (the sample mask route's module cannot always be made).
 @fragment
-fn fs_st_depth_index(in: VsOut, @builtin(front_facing) front: bool, @builtin(sample_index) s: u32, /*ST_PRIM_PARAM*/) {
+fn fs_st_depth_index(drawn: VsOut, @builtin(front_facing) front: bool, @builtin(sample_index) s: u32, /*ST_PRIM_PARAM*/) {
+    let in = unwarped(drawn);
     let a = blend_alpha(in, front);
     if (a < 0.0) {
         discard;
@@ -3916,7 +4005,8 @@ struct StMaskOut {
 // The default route: the mask written once per fragment (the hardware ands it with
 // the fragment's coverage).
 @fragment
-fn fs_st_depth_mask(in: VsOut, @builtin(front_facing) front: bool, /*ST_PRIM_PARAM*/) -> StMaskOut {
+fn fs_st_depth_mask(drawn: VsOut, @builtin(front_facing) front: bool, /*ST_PRIM_PARAM*/) -> StMaskOut {
+    let in = unwarped(drawn);
     let a = blend_alpha(in, front);
     if (a < 0.0) {
         discard;
@@ -3931,7 +4021,8 @@ fn fs_st_depth_mask(in: VsOut, @builtin(front_facing) front: bool, /*ST_PRIM_PAR
 // average its glow times the transparency of the layers in front of it,
 // what fs_glow drawn after each face in order leaves in the scene alpha.
 @fragment
-fn fs_st_glow(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_st_glow(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     return vec4<f32>(glow_amount(in, front), 0.0, 0.0, 0.0);
 }
 // ST_END
@@ -4326,7 +4417,8 @@ struct BlendOnce {
 // only what the opaque scene leaves visible is lit and filed.
 @fragment
 @early_depth_test(force)
-fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
+fn fs_blend_once(drawn: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
+    let in = unwarped(drawn);
     // (a fragment that leaves says so and returns: `discard` alone lets the
     // rest of the shader run, for nothing)
     var out: BlendOnce;
@@ -4981,7 +5073,8 @@ fn fs_blend_glow(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
 // translucent shell (hair, fur, an aura) would glow through its near side
 // without being dimmed by it.
 @fragment
-fn fs_glow(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_glow(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     return vec4<f32>(0.0, 0.0, 0.0, glow_amount(in, front));
 }
 
@@ -5041,12 +5134,14 @@ fn debug_flat_color(in: VsOut) -> vec4<f32> {
 }
 
 @fragment
-fn fs_debug_flat(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_debug_flat(drawn: VsOut) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     return debug_flat_color(in);
 }
 
 @fragment
-fn fs_hud_debug(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_hud_debug(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     portal_clip(records[in.record], in.world_pos);
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     return vec4<f32>(debug_r, debug_g, debug_b, debug_a);
@@ -5060,7 +5155,8 @@ fn parcel_cell(rec: DrawRecord, cell: vec2<f32>) -> vec4<f32> {
 }
 
 @fragment
-fn fs_land_overlay(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_land_overlay(drawn: VsOut) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     let local = (in.world_pos.xy - rec.model[3].xy) / 4.0;
     let width = max(vec2<f32>(0.0625 / 4.0), fwidth(local) * 0.6);
@@ -5096,7 +5192,8 @@ fn selection_coverage(in: VsOut, keep_invisible: bool) {
 }
 
 @fragment
-fn fs_selection_mask(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_selection_mask(drawn: VsOut) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     selection_coverage(in, true);
     return vec4<f32>(1.0, 0.0, 0.0, 1.0);
 }
@@ -5107,25 +5204,29 @@ fn prim_outline_coverage(in: VsOut, front: bool, keep_invisible: bool) {
 }
 
 @fragment
-fn fs_prim_outline_root(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) u32 {
+fn fs_prim_outline_root(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) u32 {
+    let in = unwarped(drawn);
     prim_outline_coverage(in, front, false);
     return records[in.record].identity.y;
 }
 
 @fragment
-fn fs_prim_outline_child(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) u32 {
+fn fs_prim_outline_child(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) u32 {
+    let in = unwarped(drawn);
     prim_outline_coverage(in, front, false);
     return records[in.record].identity.y | 0x80000000u;
 }
 
 @fragment
-fn fs_prim_outline_transparent_root(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<u32> {
+fn fs_prim_outline_transparent_root(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<u32> {
+    let in = unwarped(drawn);
     prim_outline_coverage(in, front, true);
     return vec4<u32>(1u);
 }
 
 @fragment
-fn fs_prim_outline_transparent_child(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<u32> {
+fn fs_prim_outline_transparent_child(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<u32> {
+    let in = unwarped(drawn);
     prim_outline_coverage(in, front, true);
     return vec4<u32>(2u);
 }
@@ -5216,13 +5317,15 @@ fn selection_pattern(in: VsOut, front: bool) -> vec4<f32> {
 
 // The world's faces: blended into the HDR scene, before the post pass.
 @fragment
-fn fs_selection_pattern_hdr(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_selection_pattern_hdr(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     return selection_pattern(in, front);
 }
 
 // The HUDs' faces: blended over the finished HUD image.
 @fragment
-fn fs_selection_pattern(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_selection_pattern(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let c = selection_pattern(in, front);
     var rgb = c.rgb;
     if (!HUD_SRGB_TARGET) { rgb = ll_linear_to_srgb(rgb); }
@@ -5396,7 +5499,8 @@ fn fs_part_pick(in: PoserPickOut, @builtin(front_facing) front: bool) -> @locati
 // Glow suppression of a face LL draws in its alpha pool: the glow under it
 // is scaled by (1 - its alpha) before it adds its own (fs_glow).
 @fragment
-fn fs_glow_suppress(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_glow_suppress(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     portal_clip(records[in.record], in.world_pos);
     let rec = records[in.record];
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
@@ -5421,7 +5525,18 @@ struct PickOut {
     @location(1) st: vec2<f32>,
     @location(2) @interpolate(flat) record: u32,
     @location(3) world_pos: vec3<f32>,
+    // the retro style's texture factor (`retro_warp`)
+    @location(4) warp: f32,
 };
+
+// `unwarped`, for a click: it touches the texel drawn under the cursor.
+fn unwarped_pick(in: PickOut) -> PickOut {
+    if (frame.retro[1].x <= 0.0) { return in; }
+    var out = in;
+    out.uv = in.uv / in.warp;
+    out.st = in.st / in.warp;
+    return out;
+}
 
 @vertex
 fn vs_pick(in: VsIn) -> PickOut {
@@ -5431,8 +5546,9 @@ fn vs_pick(in: VsIn) -> PickOut {
     var out: PickOut;
     out.clip = eye_clip(rec, ep);
     let st = face_st(in, rec);
-    out.st = st;
-    out.uv = diffuse_uv(st, rec, frame.anim_clock.zw);
+    out.warp = retro_warp(out.clip.w);
+    out.st = st * out.warp;
+    out.uv = diffuse_uv(st, rec, frame.anim_clock.zw) * out.warp;
     out.record = in.instance;
     out.world_pos = ep.xyz + frame.eye.xyz;
     return out;
@@ -5450,7 +5566,8 @@ fn pick_clip(rec: DrawRecord, world_pos: vec3<f32>) {
 // LLViewerWindow::pickAsync / pickImmediate include them while debug alpha
 // is shown, so camera focus must stop at that displayed surface too.
 @fragment
-fn fs_pick_overlay(in: PickOut) -> @location(0) vec4<u32> {
+fn fs_pick_overlay(drawn: PickOut) -> @location(0) vec4<u32> {
+    let in = unwarped_pick(drawn);
     pick_clip(records[in.record], in.world_pos);
     return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), bitcast<u32>(in.st.x), bitcast<u32>(in.st.y));
 }
@@ -5459,7 +5576,8 @@ fn fs_pick_overlay(in: PickOut) -> @location(0) vec4<u32> {
 // System avatar alpha layers keep their displayed cutouts: their hidden
 // body triangles must not occlude a worn clicker.
 @fragment
-fn fs_pick_mask(in: PickOut) -> @location(0) vec4<u32> {
+fn fs_pick_mask(drawn: PickOut) -> @location(0) vec4<u32> {
+    let in = unwarped_pick(drawn);
     let rec = records[in.record];
     if ((rec.flags.w & FLAG_OBJECT_MASK_PICK) == 0u) {
         discard;
@@ -5474,7 +5592,8 @@ const PICK_ALPHA_CUTOFF: f32 = 32.0 / 255.0;
 // Mask keeps its displayed cutout. World Blend left picks use the legacy
 // texture threshold; worn objects and right clicks keep their alpha policy.
 @fragment
-fn fs_pick(in: PickOut) -> @location(0) vec4<u32> {
+fn fs_pick(drawn: PickOut) -> @location(0) vec4<u32> {
+    let in = unwarped_pick(drawn);
     let rec = records[in.record];
     pick_clip(rec, in.world_pos);
     let world_left = WORLD_LEFT_PICK && (rec.flags.w & FLAG_WORLD_BLEND_PICK) != 0u;
@@ -5497,7 +5616,8 @@ fn fs_pick(in: PickOut) -> @location(0) vec4<u32> {
 // Test the texture's alpha, not its tint: a faint but solid glass pane is
 // still a surface. Invisible TE faces are already absent from the draw lists.
 @fragment
-fn fs_pick_visible(in: PickOut) -> @location(0) vec4<u32> {
+fn fs_pick_visible(drawn: PickOut) -> @location(0) vec4<u32> {
+    let in = unwarped_pick(drawn);
     let rec = records[in.record];
     pick_clip(rec, in.world_pos);
     // A legacy material in emissive mask mode stays a camera target on its
@@ -6037,7 +6157,8 @@ fn fs_impostor_g(in: SpriteOut) -> GOut {
 
 // Picture of an impostor: opaque and alpha-masked faces (alpha 1 = covered).
 @fragment
-fn fs_impostor_capture(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_impostor_capture(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     let s = shade(in, front);
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && s.color.a < rec.params.w) {
@@ -6060,7 +6181,8 @@ const IMPOSTOR_SOLID_ALPHA: f32 = 0.5;
 // unless the lighting can raise its alpha (the rule of fs_blend's invisible
 // fragments): the empty texels of a hair cost their texture samples only.
 @fragment
-fn fs_impostor_capture_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_impostor_capture_blend(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
@@ -6090,7 +6212,8 @@ fn fs_impostor_capture_blend(in: VsOut, @builtin(front_facing) front: bool) -> @
 // this pass every texel under half was, and a layered hair, each layer
 // faint, was missing from its impostor.
 @fragment
-fn fs_impostor_capture_faint(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_impostor_capture_faint(drawn: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped(drawn);
     let rec = records[in.record];
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;

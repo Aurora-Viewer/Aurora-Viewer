@@ -196,10 +196,15 @@ pub enum LookOp {
     /// pixels, each a whole number of the photo's, and `levels` levels for
     /// each of red, green and blue, laid in an ordered pattern when
     /// `dither`. One operation, since the pattern follows its pixels.
+    /// `wobble` (in its pixels) and `warp` (0..1) are the scene's to draw,
+    /// before the look: the grid the vertices snap to and how far the
+    /// textures bend ([`Shapes`]).
     Retro {
         lines: f32,
         levels: f32,
         dither: bool,
+        wobble: f32,
+        warp: f32,
     },
     /// Bands of `band` torn by up to `amount`, the channels apart.
     Glitch {
@@ -424,7 +429,60 @@ pub struct PhotoLook {
     pub focus: Option<f32>,
 }
 
+/// How the retro style has the scene's shapes drawn (object.wgsl
+/// `retro_snap`, `retro_warp`): on the same grid as the pixels its look lays
+/// over them, whether the frame is the 3D view, a photo or one of its tiles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shapes {
+    /// A point of the vertices' grid, in normalised device coordinates.
+    pub origin: glam::Vec2,
+    /// Its cell, the same (0: the vertices stay where they are).
+    pub cell: glam::Vec2,
+    /// How far the textures bend: 0 not at all, 1 without any perspective.
+    pub warp: f32,
+}
+
+impl Shapes {
+    /// The frame uniform's `retro`, for a view moved by `jitter`
+    /// (normalised device coordinates): the grid moves with it, so that a
+    /// still view's vertices stay on the same cell in every frame.
+    pub(crate) fn uniform(&self, jitter: glam::Vec2) -> [[f32; 4]; 2] {
+        let at = self.origin + jitter;
+        [[at.x, at.y, self.cell.x, self.cell.y], [self.warp, jitter.x, jitter.y, 0.0]]
+    }
+
+    /// The grid as `narrow` shows it (the pick's view of a few pixels, a
+    /// scale and an offset of the main one's).
+    pub(crate) fn seen_through(uniform: [[f32; 4]; 2], narrow: glam::Mat4) -> [[f32; 4]; 2] {
+        let [[x, y, w, h], rest] = uniform;
+        let (sx, sy) = (narrow.x_axis.x, narrow.y_axis.y);
+        [[x * sx + narrow.w_axis.x, y * sy + narrow.w_axis.y, w * sx, h * sy], rest]
+    }
+}
+
 impl PhotoLook {
+    /// The retro style's shapes on a frame of `size` (pixels), when one of
+    /// the layers asks for them.
+    pub(crate) fn shapes(&self, size: (u32, u32)) -> Option<Shapes> {
+        let (lines, wobble, warp) = self.layers.iter().flat_map(|l| l.ops.iter()).find_map(|op| match *op {
+            LookOp::Retro { lines, wobble, warp, .. } => Some((lines, wobble, warp)),
+            _ => None,
+        })?;
+        let (wobble, warp) = (wobble.max(0.0), warp.clamp(0.0, 1.0));
+        if (wobble == 0.0 && warp == 0.0) || size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        // the block of looks.wgsl OP_RETRO, whose `round` goes to the even
+        // one halfway too
+        let block = (self.image[3] / lines.max(1.0)).round_ties_even().max(1.0);
+        let pixel = glam::Vec2::new(2.0 / size.0 as f32, 2.0 / size.1 as f32);
+        Some(Shapes {
+            origin: glam::Vec2::new(self.image[0] * pixel.x - 1.0, 1.0 - self.image[1] * pixel.y),
+            cell: pixel * (block * self.scale * wobble),
+            warp,
+        })
+    }
+
     /// A look that changes nothing (one layer at 0 %): the frame routed
     /// through the looks' input, where the catalogue pictures' still is
     /// taken (look_thumbs.rs).
@@ -643,7 +701,7 @@ fn plan(ops: &[LookOp]) -> Plan {
                 d: [0.0; 4],
             },
             LookOp::Pixelate(block) => kind(13.0, [block, 0.0, 0.0]),
-            LookOp::Retro { lines, levels, dither } => kind(
+            LookOp::Retro { lines, levels, dither, .. } => kind(
                 23.0,
                 [lines.max(1.0), levels.clamp(2.0, 256.0).round(), f32::from(u8::from(dither))],
             ),

@@ -29,6 +29,8 @@ struct DrawRecord {{params:vec4<f32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) uv:vec2<f32>,
     @location(1) @interpolate(flat) record:u32}};
+// (the retro style is off)
+fn unwarped(v:VsOut)->VsOut {{return v;}}
 fn mask_cutoff(r:DrawRecord)->f32 {{return r.params.w;}}
 // The reference covers alpha-masked faces at a fixed LOD and distance.
 fn lod_fade_opaque(r:DrawRecord)->bool {{return false;}}

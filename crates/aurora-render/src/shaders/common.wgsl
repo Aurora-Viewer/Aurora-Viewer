@@ -258,6 +258,12 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
+    // The retro style's shapes (looks.rs `Shapes`; main view, zero in the
+    // other passes): [0] the grid the vertices snap to, in this view's
+    // normalised device coordinates, xy a point of it (the jitter included)
+    // and zw its cell (0: none); [1] x how far the textures bend (0..1), yz
+    // the jitter in the grid's point
+    retro: array<vec4<f32>, 2>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -368,6 +374,7 @@ const FOLD_FEATURES_Y: u32 = 0u;
 const FOLD_FOG_MODE: f32 = 0.0;
 const FOLD_SKY_OBJ_LIGHT_W: f32 = 0.0;
 const FOLD_TEX_LOD_X: f32 = 0.0;
+const FOLD_RETRO_WARP: u32 = 0u;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
 // No water or snow marked in any of this frame's joint palettes.
@@ -435,7 +442,7 @@ const MORE_MODES: u32 = 1u;     // light_mode.y, .z
 const MORE_SHADOWS: u32 = 2u;   // params.z
 const MORE_FEATURES: u32 = 4u;  // features.x, .y
 const MORE_FOG: u32 = 8u;       // fog_look[2].w
-const MORE_VALUES: u32 = 16u;   // sky_obj_light.w, tex_lod.x
+const MORE_VALUES: u32 = 16u;   // sky_obj_light.w, tex_lod.x, retro[1].x set
 const MORE_MIRROR: u32 = 32u;   // whether mirror_plane holds a mirror
 const MORE_PROBES: u32 = 64u;   // probe_set.enabled
 
@@ -493,6 +500,12 @@ fn frame_jitter() -> vec2<f32> {
 fn frame_tex_lod_x() -> f32 {
     if ((FOLD_MORE & MORE_VALUES) != 0u) { return FOLD_TEX_LOD_X; }
     return frame.tex_lod.x;
+}
+
+// (whether the retro style bends the textures, object.wgsl `unwarped`)
+fn frame_retro_warps() -> bool {
+    if ((FOLD_MORE & MORE_VALUES) != 0u) { return FOLD_RETRO_WARP != 0u; }
+    return frame.retro[1].x > 0.0;
 }
 
 // Whether the frame has no mirror (a zero normal). Folded only for a zero

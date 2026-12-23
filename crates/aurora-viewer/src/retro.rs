@@ -1,6 +1,7 @@
 //! The retro style, Aurora's own: the 3D view drawn as a late 1990s console
-//! would, in large pixels of few colours laid in an ordered pattern
-//! (`aurora_render::looks::LookOp::Retro`). A choice of style, off by
+//! would, in large pixels of few colours laid in an ordered pattern, its
+//! shapes trembling as the view moves and its textures bending with the
+//! angle (`aurora_render::looks::LookOp::Retro`). A choice of style, off by
 //! default: off, the frame is drawn as it is without this module.
 //!
 //! It is drawn like one more look, over the filters of whatever picture the
@@ -22,6 +23,8 @@ use std::sync::{Arc, OnceLock};
 
 /// Rows of pixels the setting offers.
 pub const LINES: RangeInclusive<u32> = 120..=480;
+/// How far the shapes may tremble, in the style's pixels.
+pub const WOBBLE: RangeInclusive<f32> = 0.0..=4.0;
 /// Levels of red, green and blue the setting offers (256: all of them).
 pub const LEVELS: [u32; 6] = [4, 8, 16, 32, 64, 256];
 
@@ -39,6 +42,12 @@ pub struct Settings {
     pub levels: u32,
     /// The levels between two of them drawn as a pattern of both.
     pub dither: bool,
+    /// The grid the shapes' vertices snap to, in the style's pixels (1: as
+    /// those consoles did; 0: none).
+    pub wobble: f32,
+    /// How far the textures lose their perspective, in percent (100: as on
+    /// the consoles that had none; 0: not at all).
+    pub warp: u32,
 }
 
 impl Default for Settings {
@@ -48,6 +57,8 @@ impl Default for Settings {
             lines: 240,
             levels: 32,
             dither: true,
+            wobble: 1.0,
+            warp: 40,
         }
     }
 }
@@ -58,6 +69,12 @@ impl Settings {
         // the closest the list offers, so that it shows the one in use
         let wanted = self.levels;
         self.levels = LEVELS.into_iter().min_by_key(|l| l.abs_diff(wanted)).unwrap_or(32);
+        self.wobble = if self.wobble.is_finite() {
+            self.wobble.clamp(*WOBBLE.start(), *WOBBLE.end())
+        } else {
+            Settings::default().wobble
+        };
+        self.warp = self.warp.min(100);
     }
 
     fn op(&self) -> Option<LookOp> {
@@ -65,13 +82,15 @@ impl Settings {
             lines: self.lines as f32,
             levels: self.levels as f32,
             dither: self.dither,
+            wobble: self.wobble,
+            warp: self.warp as f32 / 100.0,
         })
     }
 }
 
-/// `AURORA_RETRO=<lines>[:<levels>][:plain]`: the retro style with those
-/// values for this launch, whatever the setting says (`0`: none); unset, the
-/// setting.
+/// `AURORA_RETRO=<lines>[:<levels>][:plain][:wobble=<pixels>][:warp=<%>]`:
+/// the retro style with those values for this launch, whatever the setting
+/// says (`0`: none); unset, the setting.
 fn forced() -> Option<&'static Settings> {
     static FORCED: OnceLock<Option<Settings>> = OnceLock::new();
     FORCED
@@ -88,9 +107,12 @@ fn parse_forced(v: &str) -> Option<Settings> {
         ..Default::default()
     };
     for part in parts {
-        match part {
-            "plain" => s.dither = false,
-            levels => s.levels = levels.parse().ok()?,
+        match part.split_once('=') {
+            Some(("wobble", v)) => s.wobble = v.parse().ok()?,
+            Some(("warp", v)) => s.warp = v.parse().ok()?,
+            Some(_) => return None,
+            None if part == "plain" => s.dither = false,
+            None => s.levels = part.parse().ok()?,
         }
     }
     s.sanitize();
@@ -162,7 +184,9 @@ mod tests {
             [LookOp::Retro {
                 lines: 240.0,
                 levels: 32.0,
-                dither: true
+                dither: true,
+                wobble: 1.0,
+                warp: 0.4,
             }]
         );
         assert_eq!(both.layers[1].intensity, 1.0);
@@ -179,6 +203,18 @@ mod tests {
         assert_eq!(read(r#"{"on":true,"lines":0,"levels":0,"dither":false}"#), (true, 120, 4, false));
         assert_eq!(read(r#"{"lines":9000,"levels":9000}"#), (false, 480, 256, true));
         assert_eq!(read(r#"{"levels":30}"#).2, 32);
+        let shapes = |wobble, warp| {
+            let mut s = Settings {
+                wobble,
+                warp,
+                ..Default::default()
+            };
+            s.sanitize();
+            (s.wobble, s.warp)
+        };
+        assert_eq!(shapes(2.5, 100), (2.5, 100));
+        assert_eq!(shapes(-1.0, 101), (0.0, 100));
+        assert_eq!(shapes(f32::INFINITY, 0), (1.0, 0));
     }
 
     #[test]
@@ -190,5 +226,11 @@ mod tests {
         assert_eq!(asked("0").map(|s| s.0), Some(false), "none, whatever the setting says");
         assert_eq!(asked("lots"), None);
         assert_eq!(asked("240:many"), None);
+        let shapes = |v: &str| parse_forced(v).map(|s| (s.levels, s.wobble, s.warp));
+        assert_eq!(shapes("240"), Some((32, 1.0, 40)));
+        assert_eq!(shapes("240:16:wobble=2.5:warp=100"), Some((16, 2.5, 100)));
+        assert_eq!(shapes("240:wobble=0:warp=0"), Some((32, 0.0, 0)));
+        assert_eq!(shapes("240:warp=lots"), None);
+        assert_eq!(shapes("240:tilt=3"), None);
     }
 }

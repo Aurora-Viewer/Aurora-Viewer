@@ -2124,11 +2124,8 @@ fn world_look(cx: &mut Cx) {
 fn retro(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-retro"), |cx| {
-        cx.keywords("pixel pixelated pixelate console low resolution 90s 16-bit").toggle(
-            tr!("ui-options-retro-on"),
-            tr!("ui-options-retro-on-help"),
-            &field!(retro.on),
-        );
+        cx.keywords("pixel pixelated pixelate console low resolution 90s 16-bit vertex snapping jitter affine")
+            .toggle(tr!("ui-options-retro-on"), tr!("ui-options-retro-on-help"), &field!(retro.on));
         let off = !cx.s.retro.on;
         cx.subs(off, |cx| {
             cx.slider(
@@ -2150,6 +2147,21 @@ fn retro(cx: &mut Cx) {
                 tr!("ui-options-retro-dither"),
                 tr!("ui-options-retro-dither-help"),
                 &field!(retro.dither),
+            );
+            cx.slider_step(
+                tr!("ui-options-retro-wobble"),
+                tr!("ui-options-retro-wobble-help"),
+                &field!(retro.wobble),
+                crate::retro::WOBBLE,
+                0.5,
+                " px",
+            );
+            cx.slider(
+                tr!("ui-options-retro-warp"),
+                tr!("ui-options-retro-warp-help"),
+                &field!(retro.warp),
+                0..=100,
+                " %",
             );
         });
     });
