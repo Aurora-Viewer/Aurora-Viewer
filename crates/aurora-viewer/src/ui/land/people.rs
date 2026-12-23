@@ -35,6 +35,7 @@ use crate::ui::sheet::{matches, names};
 use crate::ui::widgets;
 use crate::world::World;
 use crate::world::land::{OwnerList, add_entry, powers};
+use crate::world::names::NameScope;
 use aurora_net::land::{AL_ACCESS, AL_BAN, AccessEntry, ObjectOwner, PARCEL_MAX_ACCESS_LIST};
 use egui::{Rect, RichText, Sense, Vec2, pos2, vec2};
 use uuid::Uuid;
@@ -133,16 +134,21 @@ pub(super) fn suggestions(
     out
 }
 
-/// The friends whose name or user name holds `query`, by name, with the user
-/// name beside it. As in the picker's Friends tab, RLVa @shownames hides
-/// none of them: they are known besides the world (`NameScope::Roster`).
+/// The friends whose display name or user name holds `query`, by name, with
+/// the user name beside it. Both are looked at even when Preferences hides
+/// one, as the grid's name search does. As in the picker's Friends tab, RLVa
+/// @shownames hides none of them: they are known besides the world
+/// (`NameScope::Roster`).
 fn friend_rows(world: &mut World, query: &str) -> Vec<(Uuid, String, String)> {
     let ids: Vec<Uuid> = world.social.friends.iter().map(|f| f.id).collect();
     let mut rows: Vec<(Uuid, String, String)> = ids
         .into_iter()
         .filter_map(|id| {
             let (name, user) = names(world, &id);
-            matches(query, &name, user.as_deref()).then(|| (id, name, user.unwrap_or_default()))
+            let known = world.social.avatar_names.get_in(NameScope::Roster, &id);
+            let found = matches(query, &name, user.as_deref())
+                || known.is_some_and(|n| matches(query, &n.display_name, Some(&n.username)) || matches(query, &n.user_name(), None));
+            found.then(|| (id, name, user.unwrap_or_default()))
         })
         .collect();
     rows.sort_by_key(|r| crate::natural_order::key(&r.1));
@@ -719,7 +725,7 @@ fn file_buttons(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &World, k
         free && !list.is_empty(),
     ) {
         let file = if ban { "land_banned_list.csv" } else { "land_access_list.csv" };
-        let csv = super::access::export_csv(list, |id| world.social.name_in(crate::world::names::NameScope::Roster, id));
+        let csv = super::access::export_csv(list, |id| world.social.name_in(NameScope::Roster, id));
         s.file_job = Some(super::files::save(file, csv));
     }
     if widgets::icon_button(
@@ -908,9 +914,11 @@ fn name_field(
         s.people_hi = 0;
     }
     // the name search, once the typing pauses (AvatarPickerSearch: 3
-    // characters at least, LLFloaterAvatarPicker::onBtnFind)
+    // characters at least, LLFloaterAvatarPicker::onBtnFind). The picker
+    // shares it: while it is open, the search is the picker's
+    let picking = s.picker.open;
     let searched = world.land.avatar_search.as_ref().map(|(sq, _)| sq.trim().to_owned());
-    if q.chars().count() >= 3 && s.people_typed.0 == kind && searched.as_deref() != Some(q.as_str()) {
+    if !picking && q.chars().count() >= 3 && s.people_typed.0 == kind && searched.as_deref() != Some(q.as_str()) {
         let wait = s.people_typed.1 + SEARCH_PAUSE - now_t;
         if wait <= 0.0 {
             world.land.search_avatars(&q);
@@ -986,7 +994,8 @@ fn name_field(
             taken = Some(*id);
         }
     }
-    if rows.is_empty() || waiting {
+    // (a name the picker keeps from being searched is neither)
+    if (rows.is_empty() || waiting) && !(waiting && picking) {
         let text = if waiting {
             aurora_i18n::tr!("ui-land-p-searching")
         } else if q.chars().count() < 3 {
@@ -1412,7 +1421,7 @@ fn owner_row(
                 if o.is_group {
                     crate::ui::group_profile::request_open(ui.ctx(), o.id);
                 } else {
-                    crate::ui::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, o.id);
+                    crate::ui::profile::request_open_in(ui.ctx(), NameScope::Roster, o.id);
                 }
             }
             let tag = if o.id == v.agent {

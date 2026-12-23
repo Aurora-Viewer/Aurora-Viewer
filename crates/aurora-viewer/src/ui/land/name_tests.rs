@@ -826,3 +826,53 @@ fn a_friend_is_suggested_as_the_name_is_typed() {
         assert_eq!(harness.drawn("Orion"), 0, "{typed}");
     }
 }
+
+/// The field and the picker share one name search: a name left in the field
+/// does not replace what the picker looks for, and the field searches again
+/// once the picker is closed.
+#[test]
+fn a_name_left_in_the_field_leaves_the_picker_its_search() {
+    let mut harness = Harness::on_people(false, &[]);
+    let searched = |h: &Harness| h.world.land.avatar_search.as_ref().map(|(q, _)| q.clone());
+    harness.land.allow_query = "vesper".into();
+    harness.land.people_typed = (AL_ACCESS, harness.time);
+    for _ in 0..8 {
+        harness.frame(vec![]);
+    }
+    assert_eq!(searched(&harness).as_deref(), Some("vesper"), "the field's search");
+    people::open_picker(&mut harness.land, &harness.world, AL_ACCESS);
+    harness.world.land.search_avatars("orion");
+    for _ in 0..8 {
+        harness.frame(vec![]);
+    }
+    assert_eq!(searched(&harness).as_deref(), Some("orion"), "the picker's");
+    assert_eq!(
+        harness.drawn(aurora_i18n::tr!("ui-land-p-searching")),
+        0,
+        "the field is not searching"
+    );
+    harness.land.picker.open = false;
+    harness.frame(vec![]);
+    assert_eq!(searched(&harness).as_deref(), Some("vesper"), "the field's again");
+}
+
+/// A friend is found by the display name and the user name even when the
+/// names shown leave one out (Preferences), as the grid's name search finds
+/// both: the row shows what the setting says.
+#[test]
+fn a_friend_is_suggested_by_a_name_not_shown() {
+    for typed in ["quill acc", "quill.a", "vesp"] {
+        let mut harness = Harness::on_people(false, &[VESPER, ORION]);
+        harness.world.social.avatar_names.options.show_usernames = false;
+        harness.land.allow_query = typed.into();
+        harness.frame(vec![]);
+        assert_eq!(harness.drawn("Vesper"), 1, "{typed}");
+        assert_eq!(harness.drawn("Quill Account"), 0, "{typed}");
+        assert_eq!(harness.drawn("Orion"), 0, "{typed}");
+    }
+    let mut harness = Harness::on_people(false, &[VESPER, ORION]);
+    harness.world.social.avatar_names.options.use_display_names = false;
+    harness.land.allow_query = "vesp".into();
+    harness.frame(vec![]);
+    assert_eq!((harness.drawn("Quill Account"), harness.drawn("Vesper")), (1, 0));
+}
