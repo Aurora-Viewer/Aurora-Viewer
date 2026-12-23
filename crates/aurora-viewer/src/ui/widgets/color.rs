@@ -11,9 +11,10 @@
 
 //! Compact color picker of the interface: a saturation / value field, a hue
 //! bar, the new color over the one the picker opened with, the R G B and
-//! hexadecimal fields, an eyedropper. `color_button` is the swatch that opens
-//! it as a pop-up; `color_panel` is its body, for any window. The palette
-//! dialog of the construction tools (`ui/color_picker.rs`) stays apart.
+//! hexadecimal fields, an eyedropper, and the saved colors. `color_button` is
+//! the swatch that opens it as a pop-up; `color_panel` is its body, for any
+//! window. The palette dialog of the construction tools (`ui/color_picker.rs`)
+//! is a window of its own, but its 32 saved slots are the same ones (`saved`).
 
 use crate::theme::Palette;
 use egui::{Color32, Rect, RichText, Sense, Stroke, Vec2, pos2};
@@ -244,12 +245,17 @@ pub mod saved {
         });
     }
 
-    /// Application, after the windows: the slots saved during the pass, to
-    /// store in the settings. Nothing is lent until the next `lend`.
-    pub fn take(ctx: &egui::Context) -> Vec<(usize, Rgb)> {
+    /// Application, after the windows: stores the slots saved during the
+    /// pass in `palette` (the settings'), in the order they were saved, and
+    /// says whether there were any, for the settings to be saved. Nothing is
+    /// lent until the next `lend`.
+    pub fn keep(ctx: &egui::Context, palette: &mut crate::ui::color_picker::Preferences) -> bool {
         let shared = load(ctx);
         ctx.data_mut(|d| d.remove::<Shared>(key()));
-        shared.stored
+        for &(slot, rgb) in &shared.stored {
+            palette.store(slot, rgb);
+        }
+        !shared.stored.is_empty()
     }
 
     /// Picker: the slots lent for this pass, if any.
@@ -308,9 +314,12 @@ const HUE_BAR: f32 = 14.0;
 const COLUMN: f32 = 80.0;
 /// Space between the field, the bar and the column.
 const GAP: f32 = 8.0;
+/// Width of the picker's body: the field, the bar, the column and their gaps.
+const PICKER_WIDTH: f32 = FIELD + HUE_BAR + COLUMN + 2.0 * GAP;
 
 /// Body of the picker. `alpha` adds the alpha to the fields; without it the
-/// alpha of `color` is left as it is. True when `color` changed.
+/// alpha of `color` is left as it is. The saved colors (`saved`) follow,
+/// when the application lends them. True when `color` changed.
 pub fn color_panel(ui: &mut egui::Ui, p: &Palette, state: &mut ColorPickState, color: &mut Rgba, alpha: bool) -> bool {
     let before = *color;
     if let Some(rgb) = pipette::take(ui.ctx(), state.id) {
@@ -376,6 +385,16 @@ pub fn color_panel(ui: &mut egui::Ui, p: &Palette, state: &mut ColorPickState, c
             });
         });
     });
+    // every caller gets the slots: the pop-up of `color_button` and the
+    // windows that draw the body themselves (avatar marks, contact sets). A
+    // scope of the body's width keeps the slots' spacing to themselves and
+    // their row width independent of the window around them.
+    if let Some(slots) = saved::slots(ui.ctx()) {
+        ui.scope(|ui| {
+            ui.set_width(PICKER_WIDTH);
+            saved_palette(ui, p, &slots, color);
+        });
+    }
     *color != before
 }
 
@@ -602,7 +621,7 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
         .show(|ui| {
             super::overlay(ui, p, egui::Margin::same(8), |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
-                ui.set_width(FIELD + HUE_BAR + COLUMN + 2.0 * GAP);
+                ui.set_width(PICKER_WIDTH);
                 let mut closed = false;
                 ui.horizontal(|ui| {
                     let title = aurora_i18n::tr!("color-picker-title");
@@ -614,9 +633,6 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
                     });
                 });
                 color_panel(ui, p, &mut state, color, alpha);
-                if let Some(slots) = saved::slots(ui.ctx()) {
-                    saved_palette(ui, p, &slots, color);
-                }
                 closed
             })
             .inner
@@ -863,12 +879,9 @@ mod tests {
                             self.changed = color_button(ui, &p, "swatch", &mut self.color, self.alpha).changed();
                         });
                     });
-                    let stored = saved::take(ui.ctx());
-                    if let Some(palette) = &mut self.palette {
-                        for (slot, rgb) in stored {
-                            palette.store(slot, rgb);
-                        }
-                    }
+                    // the application's own step (`App::keep_saved_colors`)
+                    let mut scratch = crate::ui::color_picker::Preferences::default();
+                    saved::keep(ui.ctx(), self.palette.as_mut().unwrap_or(&mut scratch));
                 },
             );
             output.textures_delta.clear();
@@ -982,6 +995,79 @@ mod tests {
         assert_eq!(bench.color, [0, 0, 0, 77]);
         bench.click(bench.slot(31).center());
         assert_eq!(bench.color, [255, 128, 0, 77]);
+    }
+
+    /// The body drawn alone, as the avatar mark window and the contact set
+    /// menu draw it: the saved colors come with it, at the picker's width,
+    /// and leave the spacing of what follows as it was.
+    #[test]
+    fn the_body_alone_shows_the_saved_colors_too() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let id = egui::Id::new("panel");
+        let mut state = ColorPickState::new(id, [10, 20, 30, 255]);
+        let mut color: Rgba = [10, 20, 30, 255];
+        let mut palette = crate::ui::color_picker::Preferences::default();
+        // (whether the body changed the color, the spacing after it)
+        let frame = |events: Vec<egui::Event>,
+                     state: &mut ColorPickState,
+                     color: &mut Rgba,
+                     palette: &mut crate::ui::color_picker::Preferences|
+         -> (bool, Vec2) {
+            let (mut changed, mut after_spacing) = (false, Vec2::ZERO);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(700.0, 500.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    saved::lend(ui.ctx(), &palette.palette);
+                    ui.set_width(400.0);
+                    ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+                    changed = color_panel(ui, &p, state, color, false);
+                    after_spacing = ui.spacing().item_spacing;
+                    ui.label("after");
+                    saved::keep(ui.ctx(), palette);
+                },
+            );
+            output.textures_delta.clear();
+            (changed, after_spacing)
+        };
+        let (_, after_spacing) = frame(vec![], &mut state, &mut color, &mut palette);
+        let slot = |n: usize| -> Rect { ctx.data(|d| d.get_temp(palette_slot_id(n))).expect("the slots are drawn") };
+        assert_eq!(after_spacing, Vec2::splat(6.0), "the slots keep their spacing to themselves");
+        let row = slot(15).right() - slot(0).left();
+        assert!(
+            (row - PICKER_WIDTH).abs() < 1.0,
+            "a row of slots is the picker's width, not the window's: {row}"
+        );
+        // a click on a slot is a change of the color
+        let click = |button: egui::PointerButton, pos: egui::Pos2| {
+            [true, false].map(|pressed| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]
+            })
+        };
+        let mut took = false;
+        for events in click(egui::PointerButton::Primary, slot(2).center()) {
+            took |= frame(events, &mut state, &mut color, &mut palette).0;
+        }
+        assert!(took, "the body reports the slot's color as a change");
+        assert_eq!(color, [128, 0, 0, 255]);
+        // a right-click saves the current color, through the application's step
+        color = [255, 128, 0, 255];
+        for events in click(egui::PointerButton::Secondary, slot(31).center()) {
+            frame(events, &mut state, &mut color, &mut palette);
+        }
+        assert_eq!(crate::ui::color_picker::bytes(palette.palette[31]), [255, 128, 0]);
     }
 
     #[test]

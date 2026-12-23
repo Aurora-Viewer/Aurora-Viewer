@@ -25,14 +25,7 @@ impl App {
     /// the build color picker's palette, which they share, and the settings
     /// are saved at once (not in demo mode), as the script editor does.
     pub(super) fn keep_saved_colors(&mut self, ctx: &egui::Context) {
-        let stored = crate::ui::widgets::color::saved::take(ctx);
-        if stored.is_empty() {
-            return;
-        }
-        for (slot, rgb) in stored {
-            self.settings.build.color_picker.store(slot, rgb);
-        }
-        if !self.demo {
+        if crate::ui::widgets::color::saved::keep(ctx, &mut self.settings.build.color_picker) && !self.demo {
             self.settings.save();
         }
     }
