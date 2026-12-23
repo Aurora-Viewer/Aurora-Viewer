@@ -289,7 +289,7 @@ impl Picker {
                 RowKind::FindRegions => {
                     menu::heading(ui, p, aurora_i18n::tr!("place-search-actions"));
                     let label = aurora_i18n::tr!("place-search-find-regions", text = text.trim().to_owned());
-                    menu::suggestion_row(
+                    menu::hinted_row(
                         ui,
                         p,
                         "world-search",
@@ -303,7 +303,7 @@ impl Picker {
                         menu::heading(ui, p, aurora_i18n::tr!("place-search-actions"));
                     }
                     let label = aurora_i18n::tr!("place-search-discover", text = text.trim().to_owned());
-                    menu::suggestion_row(
+                    menu::hinted_row(
                         ui,
                         p,
                         "search-filled",

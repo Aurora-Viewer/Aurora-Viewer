@@ -725,6 +725,23 @@ pub fn suggestion_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, detail:
     row_lead(ui, p, Lead::Icon(icon), label, true, End::Keys(detail), selected)
 }
 
+/// [`suggestion_row`] for an action whose `hint` only explains it: shown at
+/// the right end when the label keeps its whole width beside it, else on
+/// hover. A menu of a set width ([`fixed_width`]) would otherwise cut what
+/// the row does to show the hint whole.
+pub fn hinted_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, hint: &str, selected: bool) -> egui::Response {
+    let width = |text: &str, size: f32| {
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(size), p.ink);
+        galley.size().x
+    };
+    // the icon and the paddings around it and the two texts (`row_presented`)
+    if PAD * 5.0 + ICON + width(label, 12.5) + width(hint, 11.5) <= row_room(ui) {
+        suggestion_row(ui, p, icon, label, hint, selected)
+    } else {
+        suggestion_row(ui, p, icon, label, "", selected).on_hover_text(hint)
+    }
+}
+
 /// One row: icon, label, right end. Hover highlight like a menu item.
 fn row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, end: End, open: bool) -> egui::Response {
     row_lead(ui, p, Lead::Icon(icon), label, enabled, end, open)
@@ -2113,6 +2130,34 @@ mod tests {
         }
         let other = egui::Shape::rect_filled(rect, 4.0, p.violet);
         assert!(stock_frame(&other, tint, frame_border(&p)).is_none());
+    }
+
+    /// An action's hint gives way to its label in a menu of a set width (the
+    /// place menu keeps the width of its cards): the label whole, the hint
+    /// on hover.
+    #[test]
+    fn a_hint_gives_way_to_its_label_in_a_narrow_menu() {
+        let p = crate::theme::Theme::default().palette();
+        let label = "Search everything for \u{201c}lantern\u{201d} in Destinations";
+        let hint = "Asks the grid, as the world map's search does";
+        let painted = |width: f32| {
+            let mut frames = Frames::new();
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                texts = frames.run(Vec::new(), |ui| {
+                    fixed_width(ui, width, |ui| {
+                        hinted_row(ui, &p, "search-filled", label, hint, false);
+                    });
+                });
+            }
+            texts
+        };
+        let narrow = painted(400.0);
+        assert!(narrow.iter().any(|t| t.source == label && !t.cut), "the label whole");
+        assert!(!narrow.iter().any(|t| t.source == hint), "the hint on hover only");
+        let wide = painted(700.0);
+        assert!(wide.iter().any(|t| t.source == label && !t.cut), "the label whole");
+        assert!(wide.iter().any(|t| t.source == hint), "room for both");
     }
 
     /// The glass of a menu over a window blurs what is drawn before it: the
