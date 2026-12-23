@@ -23,9 +23,9 @@ fn pbr_terrain_samples_all_layers_maps_and_triplanar_normals_on_gpu() {
         return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("terrain GPU device");
-    let common = include_str!("shaders/common.wgsl");
-    let env = include_str!("shaders/env.wgsl");
-    let object = include_str!("shaders/object.wgsl");
+    let common = crate::common_wgsl();
+    let env = crate::env_wgsl();
+    let object = crate::object_wgsl();
     let declaration = |source: &str, name: &str| {
         let start = source.find(&format!("struct {name} {{")).unwrap();
         let end = source[start..].find("};").unwrap() + start + 2;
@@ -62,7 +62,7 @@ fn pbr_terrain_samples_all_layers_maps_and_triplanar_normals_on_gpu() {
 {}
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
-    if (id.x >= 32u) {{
+    if (id.x >= 32u && id.x < 36u) {{
         let noise = array<f32, 4>(0.1, 0.5, 0.9, 0.5)[id.x - 32u];
         let c = select(0.5, 1.5, id.x == 35u);
         result[id.x * 4u] = terrain_noise_weights(c, noise, vec2<f32>(0.0), vec2<f32>(0.0), lin_clamp);
@@ -92,6 +92,10 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
         input.comp = 0.0;
         input.record = 12u;
         input.tangent0 = vec4<f32>(0.5,0.25,0.0,1.0);
+    }}
+    if (id.x == 36u) {{
+        input.region_pos = vec3<f32>(0.375, 0.875, 20.0);
+        input.record = 44u;
     }}
     if (id.x != 31u) {{
         let parent = records[input.record];
@@ -210,6 +214,19 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
             ..base
         });
     }
+    // Sample 24's rotated base map, with a mask and lighting maps that
+    // would change the result if the parent requested full shading.
+    records.push(DrawRecord {
+        tex: [45; 4],
+        legacy: [0.0, 0.0, 0.0, -1.0],
+        ..Default::default()
+    });
+    records.push(DrawRecord {
+        tex: [16, 15, 6, 7],
+        params: [std::f32::consts::FRAC_PI_2, 1.0, 0.2, 0.4],
+        emissive: [1.0; 4],
+        ..records[33]
+    });
     let record_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
         contents: bytemuck::cast_slice(&records),
@@ -310,15 +327,17 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
         ..Default::default()
     });
     let ramp_view = alpha_ramp_view(&device, &queue);
+    let probes = 37;
+    let bytes = u64::from(probes) * 4 * 16;
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: 2304,
+        size: bytes,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: crate::readback::readback_size(2304),
+        size: crate::readback::readback_size(bytes),
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -361,9 +380,9 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(36, 1, 1);
+        pass.dispatch_workgroups(probes, 1, 1);
     }
-    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 2304);
+    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, bytes);
     queue.submit([encoder.finish()]);
     readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("terrain readback"));
     device.poll(wgpu::PollType::wait_indefinitely()).expect("terrain GPU completion");
@@ -468,6 +487,15 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
         glam::Vec3::from_slice(&samples[31 * 4 + 2]).distance(expected) < 0.001,
         "Mikk tangent must remain interpolated"
     );
+    let base = &samples[36 * 4..];
+    for (got, want) in base[0].into_iter().zip(samples[24 * 4]) {
+        assert!((got - want).abs() < 0.001, "base colour must keep its transform");
+    }
+    for (got, want) in base[1].into_iter().zip([1.0, 0.92, 0.0, 0.4]) {
+        assert!((got - want).abs() < 0.001, "plain ground must keep its mask");
+    }
+    assert!(glam::Vec3::from_slice(&base[2]).distance(glam::Vec3::Z) < 0.001);
+    assert_eq!(base[3], [0.0, 0.0, 0.0, 1.0]);
 }
 
 /// pbrterrainUtilF.glsl's _t_normal_post_x/y/z followed by mikktspace;
@@ -513,9 +541,9 @@ fn pbr_terrain_shadow_depth_and_paintmap_holes_agree_on_gpu() {
         return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("terrain masks GPU");
-    let common = include_str!("shaders/common.wgsl");
-    let env = include_str!("shaders/env.wgsl");
-    let object = include_str!("shaders/object.wgsl");
+    let common = crate::common_wgsl();
+    let env = crate::env_wgsl();
+    let object = crate::object_wgsl();
     let structure = |source: &str, name: &str| {
         let start = source.find(&format!("struct {name} {{")).unwrap();
         let end = source[start..].find("};").unwrap() + start + 2;
@@ -579,7 +607,7 @@ fn shadow_surface(vi: u32, sample_index: u32) -> TerrainShadowOut {
     // entry points and their alpha/gradient/material code unchanged; the
     // frame's mip bias (sample_tex, unused here) is 0 without its uniform.
     let source = source
-        .replace("frame.tex_lod.x", "0.0")
+        .replace("frame_tex_lod_x()", "0.0")
         .replace("tex_pages[texture_page_index(loc)]", "tex_pages")
         .replace("tex_pages[texture_page_index(ramp_loc)]", "alpha_ramp")
         .replace("let ramp_loc = tex_loc.values[6u];", "let ramp_loc = 0u;")

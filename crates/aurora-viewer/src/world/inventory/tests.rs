@@ -244,6 +244,156 @@ fn viewer_made_calling_cards_take_their_resident_from_the_description() {
 }
 
 #[test]
+fn keyed_calling_cards_take_their_residents_user_name_locally() {
+    let mut inv = fixture();
+    let me = id(2);
+    let jane = Uuid::from_u128(0x7A4E);
+    let card = |n: u128, name: &str, desc: &str| InvItem {
+        id: id(n),
+        parent: id(8000),
+        name: name.into(),
+        asset_type: 2,
+        desc: desc.into(),
+        creator: me,
+        owner: me,
+        ..Default::default()
+    };
+    // A card with no name, and one without a key, which keeps its name.
+    inv.add_items(vec![card(9110, "", &jane.to_string()), card(9111, "Old friend", "no key")]);
+    assert_eq!(inv.items[&id(9110)].name, "");
+    // The name is not known yet: the card waits, nothing is renamed.
+    let asked = std::cell::RefCell::new(Vec::new());
+    assert!(!inv.name_calling_cards(|id| {
+        asked.borrow_mut().push(id);
+        None
+    }));
+    assert!(asked.into_inner().contains(&jane));
+    assert_eq!(inv.items[&id(9110)].name, "");
+    // LLAvatarName::getUserName: "Jane Doe" (a "janedoe Resident" reads "janedoe").
+    let generation = inv.generation;
+    let revision = inv.items.revision();
+    assert!(inv.name_calling_cards(|id| (id == jane).then(|| "Jane Doe".to_owned())));
+    assert_eq!(inv.items[&id(9110)].name, "Jane Doe");
+    assert_eq!(inv.items[&id(9111)].name, "Old friend");
+    assert!(inv.generation > generation && inv.items.revision() > revision);
+    // sorted again by its new name, before "Old friend"
+    let rows = &inv.folders[&id(8000)].items;
+    let pos = |n: u128| rows.iter().position(|row| *row == id(n));
+    assert!(pos(9110) < pos(9111), "{rows:?}");
+    // Her card is not asked for again until it is read again.
+    inv.name_calling_cards(|id| {
+        assert_ne!(id, jane, "no lookup left");
+        None
+    });
+    // The server resends the card without its name: it takes the known name
+    // at once, and the record is not seen as changed.
+    let version = inv.folders[&id(8000)].info.version;
+    inv.server_updated(Vec::new(), vec![card(9110, "", &jane.to_string())]);
+    assert_eq!(inv.items[&id(9110)].name, "Jane Doe");
+    assert_eq!(inv.folders[&id(8000)].info.version, version);
+    // A card the resident's name already titles is renamed too, as updateItem
+    // does for every keyed card.
+    inv.add_items(vec![card(9112, "Somebody", &jane.to_string())]);
+    assert_eq!(inv.items[&id(9112)].name, "Jane Doe");
+    // A newer name in the cache wins when the card is read again.
+    inv.server_updated(Vec::new(), vec![card(9110, "", &jane.to_string())]);
+    inv.name_calling_cards(|id| (id == jane).then(|| "Jane Smith".to_owned()));
+    assert_eq!(inv.items[&id(9110)].name, "Jane Smith");
+    // Names sort as the folder does, numbers by value (`natural_order`).
+    inv.add_items(vec![card(9113, "user2", "no key"), card(9114, "user10", "no key")]);
+    let bob = Uuid::from_u128(0xB0B);
+    inv.add_items(vec![card(9115, "", &bob.to_string())]);
+    inv.sort_children(id(8000));
+    inv.name_calling_cards(|id| (id == bob).then(|| "user3".to_owned()));
+    let rows = &inv.folders[&id(8000)].items;
+    let pos = |n: u128| rows.iter().position(|row| *row == id(n));
+    assert!(pos(9113) < pos(9115) && pos(9115) < pos(9114), "{rows:?}");
+}
+
+#[test]
+fn the_demo_calling_card_keeps_its_key_in_the_prepared_views() {
+    // `seed_view` runs right after `seed` for the prepared inventory views
+    // (`AURORA_DEMO_INVENTORY=aurora-explorer`…) and rewrites the description
+    // of the personal folder's items: the calling card keeps its resident's
+    // key, so it still takes the name.
+    let mut inv = fixture();
+    demo::seed_view(&mut inv, id(2), false);
+    let wolf = crate::demo::DEMO_LOUP;
+    assert_eq!(inv.items[&id(8114)].desc, wolf.to_string());
+    assert!(inv.name_calling_cards(|id| (id == wolf).then(|| "Jane Doe".to_owned())));
+    assert_eq!(inv.items[&id(8114)].name, "Jane Doe");
+    // the other items still take the filter text
+    assert_ne!(inv.items[&id(8100)].desc, inv.items[&id(8114)].desc);
+}
+
+#[test]
+fn a_restored_card_renamed_from_a_known_name_takes_its_sorted_place() {
+    // The cache holds a card saved without a name, before "Middle". At the
+    // next login another card of the same resident has already given her
+    // name: the restored card takes it and moves to its sorted place, so a
+    // later insertion (`partition_point`) still finds a sorted folder.
+    let mut inv = fixture();
+    let jane = Uuid::from_u128(0x7A4E);
+    inv.add_items(vec![
+        InvItem {
+            id: id(9130),
+            parent: id(8000),
+            name: String::new(),
+            asset_type: 2,
+            desc: jane.to_string(),
+            ..Default::default()
+        },
+        InvItem {
+            id: id(9131),
+            parent: id(8000),
+            name: "Middle".into(),
+            asset_type: 7,
+            ..Default::default()
+        },
+    ]);
+    let path = std::env::temp_dir().join(format!("aurora-card-cache-{}.bin", Uuid::new_v4()));
+    inv.save_cache(&path);
+    let cached = read_cache(&path).expect("synthetic inventory snapshot");
+    std::fs::remove_file(path).expect("remove synthetic snapshot");
+    let mut login = fixture();
+    login.items.clear();
+    for folder in login.folders.values_mut() {
+        folder.items.clear();
+        folder.state = FetchState::Unknown;
+    }
+    login.card_names.insert(jane, "Zoe".into());
+    login.apply_cache(cached);
+    assert_eq!(login.items[&id(9130)].name, "Zoe");
+    let rows = login.folders[&id(8000)].items.clone();
+    let pos = |n: u128| rows.iter().position(|row| *row == id(n));
+    assert!(pos(9131) < pos(9130), "{rows:?}");
+    let mut sorted = rows.clone();
+    sorted.sort_by_cached_key(|row| login.items.get(row).map(item_order_key).unwrap_or_default());
+    assert_eq!(rows, sorted, "the restored folder is in the folder order");
+}
+
+#[test]
+fn a_new_item_takes_the_folder_order_at_once() {
+    // `add_items_inner` places a new item by `item_order_key`, numbers by
+    // value, as the next full sort would.
+    let mut inv = fixture();
+    let item = |n: u128, name: &str| InvItem {
+        id: id(n),
+        parent: id(8000),
+        name: name.into(),
+        asset_type: 7,
+        ..Default::default()
+    };
+    inv.add_items(vec![item(9120, "user2"), item(9121, "user10")]);
+    inv.add_items(vec![item(9122, "user3")]);
+    let placed = inv.folders[&id(8000)].items.clone();
+    let pos = |n: u128| placed.iter().position(|row| *row == id(n));
+    assert!(pos(9120) < pos(9122) && pos(9122) < pos(9121), "{placed:?}");
+    inv.sort_children(id(8000));
+    assert_eq!(inv.folders[&id(8000)].items, placed);
+}
+
+#[test]
 fn partial_inventory_updates_preserve_favorites_until_an_authoritative_removal() {
     let mut inv = fixture();
     inv.items.insert(
@@ -292,6 +442,53 @@ fn partial_inventory_updates_preserve_favorites_until_an_authoritative_removal()
     folder.favorite_known = true;
     inv.server_updated(vec![folder], Vec::new());
     assert!(!is_favorite(&inv, id(8001)));
+}
+
+/// #5775: the BulkUpdateInventory record of a move carries no thumbnail; the
+/// item keeps its picture until a record that can say it is gone.
+#[test]
+fn a_moved_item_keeps_its_picture_until_an_authoritative_removal() {
+    let mut inv = fixture();
+    let picture = id(9500);
+    inv.items.insert(
+        id(9000),
+        InvItem {
+            id: id(9000),
+            parent: id(8000),
+            thumbnail: picture,
+            thumbnail_known: true,
+            ..Default::default()
+        },
+    );
+    inv.server_updated(
+        Vec::new(),
+        vec![InvItem {
+            id: id(9000),
+            parent: id(8001),
+            name: "Moved".into(),
+            ..Default::default()
+        }],
+    );
+    assert_eq!(inv.items[&id(9000)].parent, id(8001));
+    assert_eq!(inv.items[&id(9000)].thumbnail, picture, "a UDP record does not clear the picture");
+    // a fetch record without the thumbnail says nothing of it either
+    let legacy = aurora_net::inventory::parse_fetch_response(&aurora_llsd::llsd_map! {
+        "folders" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+            "folder_id" => id(8001), "version" => 20,
+            "items" => Llsd::Array(vec![aurora_llsd::llsd_map! { "item_id" => id(9000), "parent_id" => id(8001), "name" => "Moved" }]),
+            "categories" => Llsd::Array(Vec::new())
+        }])
+    });
+    inv.apply(legacy);
+    assert_eq!(inv.items[&id(9000)].thumbnail, picture);
+    // a complete AIS record without a thumbnail is an explicit removal
+    inv.add_items(vec![InvItem {
+        id: id(9000),
+        parent: id(8001),
+        thumbnail_known: true,
+        ..Default::default()
+    }]);
+    assert!(inv.items[&id(9000)].thumbnail.is_nil());
 }
 
 #[test]
@@ -520,7 +717,7 @@ fn protected_folder_cannot_move_but_its_contents_can_move_in_and_out() {
 #[test]
 fn moving_or_pasting_into_received_items_explains_the_folder_restriction() {
     let mut inv = fixture();
-    super::demo::seed_received(&mut inv, id(1));
+    super::demo::seed_received(&mut inv, id(2));
     let outside = id(8100);
     let inbox = system(&inv, 50).expect("inbox");
     let purchase = id(8_300_001);
@@ -542,7 +739,7 @@ fn moving_or_pasting_into_received_items_explains_the_folder_restriction() {
 #[test]
 fn explicit_copy_paste_into_a_loaded_purchase_keeps_the_original() {
     let mut inv = fixture();
-    super::demo::seed_received(&mut inv, id(1));
+    super::demo::seed_received(&mut inv, id(2));
     let inbox = system(&inv, 50).expect("inbox");
     let purchase = id(8_300_001);
     let copyable = id(8100);
@@ -567,14 +764,14 @@ fn a_received_purchase_offer_reaches_acknowledgement_without_consuming_a_copyabl
     use aurora_net::{InventoryOfferStatus, NetCommand};
 
     let mut inv = fixture();
-    super::demo::seed_received(&mut inv, id(1));
+    super::demo::seed_received(&mut inv, id(2));
     let item = id(8_300_002);
     let recipient = id(77);
     let session = Some(id(78));
     let bucket = offer_for_residents(&inv, item, &HashSet::new(), 1).expect("eligible item");
     let NetCommand::OfferInventory {
         to, receipt, ref bucket, ..
-    } = inv.begin_offer(session, recipient, item, bucket).unwrap()
+    } = inv.begin_offer(session, recipient, item, bucket, None).unwrap()
     else {
         panic!("expected an outgoing offer");
     };
@@ -609,6 +806,7 @@ fn cut_and_paste_move_a_locked_folders_contents_out_and_in() {
     let none = HashSet::new();
     let outside = id(8900);
     inv.add_items(vec![InvItem {
+        owner: inv.owner,
         id: outside,
         parent: inv.root,
         asset_type: 6,
@@ -806,7 +1004,7 @@ fn restore_uses_the_root_for_a_folder_and_the_original_type_for_a_link() {
 fn ungroup_moves_contents_before_the_empty_folder_to_trash() {
     let mut inv = fixture();
     let old = inv.items[&id(8100)].asset_id;
-    let group = group(&inv, &[id(8100), id(8103)], &HashSet::new(), &HashSet::new()).expect("group");
+    let group = group(&inv, &[id(8100), id(8103)], &HashSet::new()).expect("group");
     let reply = demo_mutate(&mut inv, id(2), group).expect("group reply");
     let grouped = *reply.created.values().next().expect("folder");
     let ungroup = ungroup(&inv, grouped, &HashSet::new(), &HashSet::new()).expect("ungroup");
@@ -814,6 +1012,32 @@ fn ungroup_moves_contents_before_the_empty_folder_to_trash() {
     assert_eq!(inv.items[&id(8100)].parent, id(8000));
     assert_eq!(inv.items[&id(8100)].asset_id, old);
     assert_eq!(inv.folders[&grouped].info.parent, system(&inv, 14).expect("trash"));
+}
+
+/// #5001: folder from selection takes worn items like any other, as the
+/// Legacy Viewer's `new_folder_from_selected` has no worn check: `group`
+/// no longer reads what is worn, and the items move (same ids, so they
+/// stay worn); a protected item is still refused.
+#[test]
+fn a_worn_item_can_be_grouped_into_a_new_folder() {
+    let mut inv = fixture();
+    // worn is kept by item id (the attachment / wearable records name the item)
+    let worn: HashSet<Uuid> = [id(8100)].into_iter().collect();
+    let before = inv.items[&id(8100)].parent;
+    assert!(worn_ancestors(&inv, &worn).contains(&before), "worn in its first folder");
+    let change = group(&inv, &[id(8100), id(8103)], &HashSet::new()).expect("grouped");
+    let reply = demo_mutate(&mut inv, id(2), change).expect("group reply");
+    let folder = *reply.created.values().next().expect("folder");
+    assert_eq!((inv.items[&id(8100)].parent, inv.items[&id(8103)].parent), (folder, folder));
+    // the same item moved, so it is still the worn one, now in the new folder
+    assert!(worn_ancestors(&inv, &worn).contains(&folder), "still worn, in the new folder");
+    let protected: HashSet<Uuid> = [id(8100)].into_iter().collect();
+    let (moved, other) = (id(8100), id(8103));
+    assert_eq!(
+        group(&inv, &[moved, other], &protected).err().as_deref(),
+        Some(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-item")),
+        "a protected item is still refused, and the message says so"
+    );
 }
 
 #[test]
@@ -974,6 +1198,40 @@ fn names_are_trimmed_bounded_and_cannot_inject_legacy_asset_headers() {
     }
 }
 
+/// LLInvFVBridge::isClipboardPasteableAsLink: a copied link (item or
+/// folder link) is not pasted as a link; its original still is (#6028).
+#[test]
+fn a_copied_link_is_not_pasted_as_another_link() {
+    let mut inv = fixture();
+    let original = id(8109);
+    let link = |n: u128, asset_type: i32, asset_id: Uuid| InvItem {
+        id: id(n),
+        parent: id(8001),
+        asset_type,
+        asset_id,
+        ..Default::default()
+    };
+    inv.add_items(vec![link(9800, 24, original), link(9801, 25, id(8001))]);
+    let none = HashSet::new();
+    assert!(paste_allowed(&inv, &[original], id(8000), false, true, &none, &none));
+    for copied in [id(9800), id(9801)] {
+        assert!(!paste_allowed(&inv, &[copied], id(8000), false, true, &none, &none), "{copied}");
+        // a link with its original: the whole paste is refused, as in Firestorm
+        assert!(
+            !paste_allowed(&inv, &[original, copied], id(8000), false, true, &none, &none),
+            "{copied}"
+        );
+        // pasted or dropped as a link, the plan refuses it too
+        assert!(paste(&inv, &[copied], id(8000), false, true, &none, &none).is_err(), "{copied}");
+    }
+    assert!(paste(&inv, &[original], id(8000), false, true, &none, &none).is_ok());
+    // a folder with a link inside it, both selected: the plan checks every
+    // id as `paste_allowed` does, not only the selection's roots
+    let folder_and_link = [id(8001), id(9800)];
+    assert!(!paste_allowed(&inv, &folder_and_link, id(8000), false, true, &none, &none));
+    assert!(paste(&inv, &folder_and_link, id(8000), false, true, &none, &none).is_err());
+}
+
 #[test]
 fn a_link_can_be_pasted_into_an_outfit_folder_but_a_copy_cannot() {
     let mut inv = fixture();
@@ -1040,7 +1298,10 @@ fn a_link_can_be_pasted_into_an_outfit_folder_but_a_copy_cannot() {
 
 #[test]
 fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
-    let mut inv = Inventory::default();
+    let mut inv = Inventory {
+        owner: id(9800),
+        ..Default::default()
+    };
     let asset = id(9801);
     assert!(!asset_uuid_shown(&inv, asset), "not in the inventory");
     assert!(asset_uuid_shown_to(&inv, asset, true), "a god may see any asset UUID");
@@ -1050,6 +1311,7 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
         inv.items.insert(
             id(9802),
             InvItem {
+                owner: inv.owner,
                 id: id(9802),
                 asset_id: asset,
                 owner_mask: FULL & !missing,
@@ -1061,6 +1323,7 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
     inv.items.insert(
         id(9803),
         InvItem {
+            owner: inv.owner,
             id: id(9803),
             asset_id: asset,
             owner_mask: FULL,
@@ -1068,6 +1331,48 @@ fn an_asset_uuid_shows_for_full_permissions_or_a_built_in_texture() {
         },
     );
     assert!(asset_uuid_shown(&inv, asset), "a second item gives full permissions");
+}
+
+#[test]
+fn an_asset_label_names_the_item_and_shows_a_uuid_only_where_the_rule_allows() {
+    let (agent, someone, library) = (id(9811), id(9812), id(9813));
+    let asset = id(9814);
+    let empty = Inventory::default();
+    assert_eq!(asset_label(&empty, asset, false), None, "not in the inventory: protected");
+    assert_eq!(asset_label(&empty, asset, true), Some(asset.to_string()), "a god sees the UUID");
+    let blank = aurora_prim::te::BLANK_TEXTURE;
+    assert_eq!(asset_label(&empty, blank, false), Some(blank.to_string()), "a built-in texture");
+    // the eight cases of AGENTS.md: the label is the item's name, never the UUID
+    let cases: [(&str, Uuid, bool, u32, u32); 8] = [
+        ("own item", agent, false, FULL, 0),
+        ("group-owned", agent, true, FULL, COPY),
+        ("someone else's", someone, false, FULL, COPY | TRANSFER),
+        ("Library", library, false, FULL, COPY | TRANSFER),
+        ("no copy", agent, false, MODIFY | TRANSFER, 0),
+        ("no transfer", agent, false, COPY | MODIFY, 0),
+        ("no modify", agent, false, COPY | TRANSFER, 0),
+        ("full permissions", agent, false, FULL, FULL),
+    ];
+    for (case, owner, group_owned, owner_mask, everyone_mask) in cases {
+        let mut inv = Inventory {
+            owner: agent,
+            ..Default::default()
+        };
+        inv.items.insert(
+            id(9815),
+            InvItem {
+                id: id(9815),
+                name: "Brick wall".into(),
+                asset_id: asset,
+                owner,
+                group_owned,
+                owner_mask,
+                everyone_mask,
+                ..Default::default()
+            },
+        );
+        assert_eq!(asset_label(&inv, asset, false).as_deref(), Some("Brick wall"), "{case}");
+    }
 }
 
 #[test]
@@ -1083,8 +1388,13 @@ fn the_agent_holds_the_owner_mask_of_its_items_and_the_everyone_mask_of_others()
     assert_eq!(agent_mask(&item(agent, false), agent), FULL, "its own item");
     assert_eq!(agent_mask(&item(library, false), agent), COPY, "a Library item");
     assert_eq!(agent_mask(&item(agent, true), agent), COPY, "group owned");
-    assert_eq!(agent_mask(&item(Uuid::nil(), false), agent), FULL, "built here, no owner yet");
-    assert_eq!(agent_mask(&item(library, false), Uuid::nil()), FULL, "before the login");
+    assert_eq!(agent_mask(&item(Uuid::nil(), false), agent), COPY, "no owner");
+    assert_eq!(agent_mask(&item(library, false), Uuid::nil()), COPY, "before the login");
+    assert_eq!(
+        agent_mask(&item(Uuid::nil(), false), Uuid::nil()),
+        COPY,
+        "no owner, before the login"
+    );
     let inv = Inventory {
         owner: agent,
         ..Default::default()
@@ -1212,6 +1522,50 @@ fn the_agent_holds_the_everyone_mask_of_contents_in_someone_elses_object() {
     assert_eq!(task_agent_mask(&item(agent, false), agent), FULL, "its own object's contents");
     assert_eq!(task_agent_mask(&item(friend, false), agent), COPY, "an object it may only modify");
     assert_eq!(task_agent_mask(&item(agent, true), agent), COPY, "group owned");
+    assert_eq!(task_agent_mask(&item(Uuid::nil(), false), agent), COPY, "no owner");
+    assert_eq!(task_agent_mask(&item(friend, false), Uuid::nil()), COPY, "before the login");
+}
+
+/// The cases of AGENTS.md's permission rules, and an item with no owner,
+/// on both readings: LLPermissions::allowOperationBy
+/// (indra/llinventory/llpermissions.cpp) gives the owner mask to the owner
+/// only, and the everyone mask to anyone else, a missing owner included.
+#[test]
+fn the_rights_rule_follows_allow_operation_by_for_every_kind_of_item() {
+    let (agent, other, library, group) = (id(9931), id(9932), id(9933), id(9934));
+    // (case, owner, group owned, owner mask, everyone mask, expected)
+    let cases = [
+        ("the agent's own item", agent, false, FULL, 0, FULL),
+        ("a group-owned item", group, true, FULL, COPY, COPY),
+        ("someone else's item", other, false, FULL, TRANSFER, TRANSFER),
+        ("a Library item", library, false, FULL, COPY | TRANSFER, COPY | TRANSFER),
+        ("no copy", agent, false, MODIFY | TRANSFER, 0, MODIFY | TRANSFER),
+        ("no transfer", agent, false, COPY | MODIFY, 0, COPY | MODIFY),
+        ("no modify", agent, false, COPY | TRANSFER, 0, COPY | TRANSFER),
+        ("full permissions", agent, false, FULL, FULL, FULL),
+        ("no owner", Uuid::nil(), false, FULL, COPY, COPY),
+        ("no owner, nothing for everyone", Uuid::nil(), false, FULL, 0, 0),
+    ];
+    for (case, owner, group_owned, owner_mask, everyone_mask, expected) in cases {
+        let inv_item = InvItem {
+            owner,
+            group_id: if group_owned { group } else { Uuid::nil() },
+            group_owned,
+            owner_mask,
+            everyone_mask,
+            ..Default::default()
+        };
+        assert_eq!(agent_mask(&inv_item, agent), expected, "{case}");
+        let task_item = aurora_net::build::TaskItem {
+            owner_id: owner,
+            group_id: inv_item.group_id,
+            group_owned,
+            owner_mask,
+            everyone_mask,
+            ..Default::default()
+        };
+        assert_eq!(task_agent_mask(&task_item, agent), expected, "{case}, in an object's contents");
+    }
 }
 
 #[test]
@@ -1482,7 +1836,7 @@ fn contents_previews_open_textures_copyable_sounds_and_animations_of_modifiable_
 }
 
 #[test]
-fn task_asset_group_rules_keep_script_membership_and_notecard_manipulation_distinct() {
+fn task_script_and_notecard_group_rules_both_ask_object_manipulation() {
     let (agent, other) = (id(9961), id(9962));
     let mut script = aurora_net::build::TaskItem {
         owner_id: other,
@@ -1498,19 +1852,107 @@ fn task_asset_group_rules_keep_script_membership_and_notecard_manipulation_disti
         group_mask: COPY,
         ..Default::default()
     };
-    assert_eq!(task_script_mask(&script, agent, false), TRANSFER);
-    assert_eq!(task_script_mask(&script, agent, true), TRANSFER | COPY);
+    assert_eq!(task_script_mask(&script, agent, false, false), TRANSFER);
+    assert_eq!(task_script_mask(&script, agent, true, false), TRANSFER);
+    script.group_id = id(9963);
+    assert_eq!(task_script_mask(&script, agent, true, false), TRANSFER | COPY);
     assert_eq!(task_notecard_mask(&note, agent, false, false), TRANSFER);
     assert_eq!(task_notecard_mask(&note, agent, true, false), TRANSFER | COPY);
     script.group_owned = true;
     note.group_owned = true;
-    assert_eq!(task_script_mask(&script, agent, true), FULL);
+    assert_eq!(task_script_mask(&script, agent, true, false), TRANSFER | COPY);
+    assert_eq!(task_script_mask(&script, agent, true, true), FULL);
     assert_eq!(task_notecard_mask(&note, agent, true, false), TRANSFER | COPY);
     assert_eq!(task_notecard_mask(&note, agent, true, true), FULL);
+    script.group_owned = false;
+    note.group_owned = false;
     script.owner_id = agent;
     note.owner = agent;
-    assert_eq!(task_script_mask(&script, agent, false), FULL);
+    assert_eq!(task_script_mask(&script, agent, false, false), FULL);
     assert_eq!(task_notecard_mask(&note, agent, false, false), FULL);
+}
+
+/// LLAgent::allowOperation(op, item, GP_OBJECT_MANIPULATE), the rule of
+/// LLLiveLSLEditor::loadAsset and LLTaskInvFVBridge::isItemRenameable, for
+/// every kind of owner and mask.
+#[test]
+fn task_script_rights_follow_allow_operation() {
+    let (agent, other, group, library) = (id(9971), id(9972), id(9973), id(9974));
+    let item = |owner_id: Uuid, group_owned: bool, owner_mask: u32, group_mask: u32, everyone_mask: u32| aurora_net::build::TaskItem {
+        owner_id: if group_owned { group } else { owner_id },
+        group_id: group,
+        group_owned,
+        owner_mask,
+        group_mask,
+        everyone_mask,
+        ..Default::default()
+    };
+    // (case, item, member, manipulate, rights)
+    let cases = [
+        ("own, full", item(agent, false, FULL, 0, 0), false, false, FULL),
+        (
+            "own, no copy",
+            item(agent, false, MODIFY | TRANSFER, 0, 0),
+            false,
+            false,
+            MODIFY | TRANSFER,
+        ),
+        (
+            "own, no modify",
+            item(agent, false, COPY | TRANSFER, 0, 0),
+            false,
+            false,
+            COPY | TRANSFER,
+        ),
+        (
+            "own, no transfer",
+            item(agent, false, COPY | MODIFY, 0, 0),
+            false,
+            false,
+            COPY | MODIFY,
+        ),
+        ("group owned, power", item(other, true, FULL, COPY, 0), true, true, FULL),
+        (
+            "group owned, member without power",
+            item(other, true, FULL, COPY, TRANSFER),
+            true,
+            false,
+            COPY | TRANSFER,
+        ),
+        (
+            "group owned, not member",
+            item(other, true, FULL, COPY, TRANSFER),
+            false,
+            false,
+            TRANSFER,
+        ),
+        ("someone else's", item(other, false, FULL, COPY, TRANSFER), false, false, TRANSFER),
+        (
+            "someone else's, group member",
+            item(other, false, FULL, MODIFY, 0),
+            true,
+            false,
+            MODIFY,
+        ),
+        (
+            "someone else's, power is not ownership",
+            item(other, false, FULL, 0, COPY),
+            true,
+            true,
+            COPY,
+        ),
+        (
+            "Library",
+            item(library, false, FULL, 0, COPY | TRANSFER),
+            false,
+            false,
+            COPY | TRANSFER,
+        ),
+        ("nobody's", item(Uuid::nil(), false, FULL, FULL, FULL), true, true, 0),
+    ];
+    for (case, item, member, manipulate, rights) in cases {
+        assert_eq!(task_script_mask(&item, agent, member, manipulate), rights, "{case}");
+    }
 }
 
 #[test]
@@ -1597,7 +2039,7 @@ mod outgoing_offers {
 
     fn start(inv: &mut Inventory, item: Uuid) -> Result<NetCommand, Feedback> {
         let bucket = offer(inv, item, &HashSet::new()).expect("transferable synthetic original");
-        inv.begin_offer(Some(id(41)), id(42), item, bucket)
+        inv.begin_offer(Some(id(41)), id(42), item, bucket, None)
     }
 
     fn prepare() -> (Inventory, Uuid, crossbeam_channel::Sender<InventoryOfferStatus>) {
@@ -1736,8 +2178,9 @@ mod outgoing_offers {
         let mut receipts = Vec::new();
         for recipient in [id(42), id(43)] {
             let bucket = offer(&inv, item, &HashSet::new()).expect("copyable object");
-            let NetCommand::OfferInventory { receipt, .. } =
-                inv.begin_offer(Some(id(41)), recipient, item, bucket).expect("independent offer")
+            let NetCommand::OfferInventory { receipt, .. } = inv
+                .begin_offer(Some(id(41)), recipient, item, bucket, None)
+                .expect("independent offer")
             else {
                 panic!("expected an offer");
             };

@@ -1,14 +1,21 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llmanip.cpp, newview/llmanip.h, newview/llmaniprotate.cpp,
-//   newview/llmaniprotate.h, newview/llmanipscale.cpp, newview/llmanipscale.h,
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llmanip.cpp, newview/llmanip.h,
+//   newview/llmaniprotate.cpp, newview/llmaniprotate.h,
+//   newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h, llui/llui.cpp,
 //   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, pivot point controls) and Kitty
+//     Barnett (RLVa:KB, duplicate check)
+//   [Alchemy] newview/llselectmgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -28,7 +35,7 @@
 
 #[cfg(test)]
 use super::bounds_of;
-use super::draw::{Painter3d, axis_color, fade};
+use super::draw::{GRIDLINE, Painter3d, axis_color, fade, manip_grey};
 use super::geom::{Cam, nearest_on_line, ray_plane, round_to, seg_distance, subdivision_level};
 use super::object_snap::{self, Constraint};
 use super::{Bounds, BuildSettings, EditMode, Grid, Mods, PrimLimits, selection_bounds};
@@ -38,7 +45,7 @@ use crate::world::objects::ObjKey;
 use aurora_net::RegionHandle;
 use aurora_net::build::{BuildCmd, TransformUpdate};
 use egui::{Pos2, Stroke};
-use glam::{EulerRot, Quat, Vec3};
+use glam::{Quat, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -285,6 +292,9 @@ pub struct Drag {
     edge_pan_blocked: bool,
     started: bool,
     linked: bool,
+    /// A shift-drag copy refused for want of copy rights: the first root,
+    /// for the build tool's NoCopyPermsNoObject notice (`take_copy_refused`).
+    copy_refused: Option<ObjKey>,
     /// The region's prim size limits when the drag began.
     limits: PrimLimits,
     // translate
@@ -484,6 +494,11 @@ impl Manip {
         pan
     }
 
+    /// The root a shift-drag copy was refused for (no copy rights), once.
+    pub fn take_copy_refused(&mut self) -> Option<ObjKey> {
+        self.drag.as_mut().and_then(|d| d.copy_refused.take())
+    }
+
     pub fn cancel(&mut self) {
         self.drag = None;
         self.hover = None;
@@ -620,6 +635,7 @@ impl Manip {
             edge_pan_blocked: false,
             started: false,
             linked,
+            copy_refused: None,
             limits: world.prim_limits(),
             axis: Vec3::X,
             normal: Vec3::Z,
@@ -769,28 +785,28 @@ impl Manip {
             EditMode::Stretch | EditMode::Face | EditMode::Align => self.draw_scale(p, s, &f, drag),
         }
         // position / rotation / size readout (LLManip::renderXYZ)
+        // what we wear reads relative to its attachment point, body or HUD,
+        // as the Object tab does (getPositionEdit / getRotationEdit)
+        let primary = sel.first().and_then(|k| world.objects.index_of(k));
+        let worn = primary.and_then(|i| super::worn_edit_values(world, i));
         let values = match mode {
-            EditMode::Move => {
-                let off = sel.first().and_then(|k| world.region_offset(k.region)).unwrap_or(Vec3::ZERO);
-                if cam.hud.is_some() {
-                    sel.first()
-                        .and_then(|k| world.objects.index_of(k))
-                        .and_then(|i| world.objects.get(i))
-                        .map_or(Vec3::ZERO, |o| o.position)
-                        .to_array()
-                } else {
+            EditMode::Move => match worn {
+                // LLManipTranslate::renderText: an attachment shows the
+                // first object's getPositionEdit, not the pivot
+                Some((position, _)) => position.to_array(),
+                None => {
+                    let off = sel.first().and_then(|k| world.region_offset(k.region)).unwrap_or(Vec3::ZERO);
                     (f.pivot - off).to_array()
                 }
-            }
+            },
             EditMode::Rotate => {
-                let r = sel
-                    .first()
-                    .and_then(|k| world.objects.index_of(k))
-                    .and_then(|i| Scene::object_transform(world, i, now, 0))
-                    .map(|(_, r, _)| r);
-                let (z, y, x) = r.unwrap_or(Quat::IDENTITY).to_euler(EulerRot::ZYX);
-                let deg = |v: f32| (v.to_degrees() / 0.05).round() * 0.05;
-                [deg(x), deg(y), deg(z)]
+                let r = match worn {
+                    Some((_, rotation)) => Some(rotation),
+                    None => primary.and_then(|i| Scene::object_transform(world, i, now, 0)).map(|(_, r, _)| r),
+                };
+                // LLManipRotate::render: getRotationEdit, then
+                // LLQuaternion::getEulerAngles (#4890)
+                super::geom::euler_degrees_readout(r.unwrap_or(Quat::IDENTITY))
             }
             EditMode::Stretch | EditMode::Face | EditMode::Align => (f.bounds.half * 2.0).to_array(),
         };
@@ -879,7 +895,7 @@ impl Manip {
             let (shaft, head, width) = if selected {
                 (pal.violet_light, pal.violet_light, STROKE_PX.1 * k)
             } else {
-                (fade(pal.ink, 0.85), axis_color(&pal, i), STROKE_PX.0 * k)
+                (fade(GRIDLINE, 0.85), axis_color(&pal, i), STROKE_PX.0 * k)
             };
             let a = g * unit(i);
             let sc = self.arrow_scale[i].max(1.0);
@@ -911,7 +927,7 @@ impl Manip {
         let off_unit = dist_axis.rem_euclid(smallest);
         let n = ((0.5 * guide / smallest).floor() as i32).clamp(1, 400);
         let (so, sa) = (d.snap_offset, d.snap_axis);
-        let white = p.pal.ink;
+        let white = GRIDLINE;
         for side in [1.0f32, -1.0] {
             let base = center + sa * so * side;
             let ext = guide * 0.5 + off_unit;
@@ -999,13 +1015,17 @@ impl Manip {
             if let (Some(sc), Some(edge)) = (cam.project(c), cam.project(c + cam.up * r)) {
                 let rp = sc.distance(edge);
                 let free = self.hover == Some(Part::Free);
-                p.painter.circle_filled(sc, rp, fade(pal.ink, if free { 0.14 } else { 0.07 }));
+                // a neutral grey whatever the theme (#5214), Firestorm's 0.7
+                // (LLManipRotate::render). An Aurora difference: Firestorm's
+                // sphere is a constant 0.3 alpha; here it is fainter at rest
+                // and takes 0.3 under the cursor, which shows the pick.
+                p.painter.circle_filled(sc, rp, manip_grey(0.7, if free { 0.3 } else { 0.15 }));
                 // on the circle the roll is picked on, clear of the three rings
                 let wpx = (w / r * rp).max(2.0);
                 let (col, width, k) = if self.hover == Some(Part::Roll) {
-                    (pal.violet_light, stroke.1, self.ring_scale[3])
+                    (manip_grey(0.8, 0.8), stroke.1, self.ring_scale[3])
                 } else {
-                    (fade(pal.muted, 0.75), stroke.0, 1.0)
+                    (manip_grey(0.7, 0.6), stroke.0, 1.0)
                 };
                 p.painter
                     .circle_stroke(sc, (rp + wpx) * k, Stroke::new(width + 2.0, fade(pal.navy, 0.3)));
@@ -1028,7 +1048,9 @@ impl Manip {
                     let t = k as f32 / N as f32 * std::f32::consts::TAU;
                     c + (u * t.cos() + v * t.sin()) * rr
                 };
-                let color = if hl { pal.violet_light } else { axis_color(&pal, i) };
+                // a ring keeps its axis color when hovered or dragged, as in
+                // Firestorm: brighter, wider and larger (#5214)
+                let color = if hl { axis_color(&pal, i) } else { fade(axis_color(&pal, i), 0.8) };
                 let width = if hl { stroke.1 + 0.5 } else { stroke.0 };
                 let back = if active.is_some() { 0.3 } else { 0.35 };
                 for k in 0..N {
@@ -1051,7 +1073,7 @@ impl Manip {
             let a = d.axis;
             let (ax1, ax2) = snap_axes(a, d.grid.rotation);
             let opacity = s.grid_opacity;
-            let white = pal.ink;
+            let white = GRIDLINE;
             const N: usize = 96;
             for k in 0..N {
                 let t0 = k as f32 / N as f32 * std::f32::consts::TAU;
@@ -1112,8 +1134,8 @@ impl Manip {
                         corner(v)
                     };
                     let q = [mk(-1.0, -1.0), mk(1.0, -1.0), mk(1.0, 1.0), mk(-1.0, 1.0)];
-                    p.tri_plain(q[0], q[1], q[2], fade(pal.ink, 0.06));
-                    p.tri_plain(q[0], q[2], q[3], fade(pal.ink, 0.06));
+                    p.tri_plain(q[0], q[1], q[2], fade(GRIDLINE, 0.06));
+                    p.tri_plain(q[0], q[2], q[3], fade(GRIDLINE, 0.06));
                 }
             }
             p.flush();
@@ -1130,7 +1152,7 @@ impl Manip {
             // guideline from the fixed point through the handle
             let handle = handle_pos(&d.bounds, d.part);
             let dir = (handle - d.anchor).normalize_or_zero();
-            p.line(d.anchor - dir * 256.0, d.anchor + dir * 256.0, fade(pal.ink, 0.5), 1.0);
+            p.line(d.anchor - dir * 256.0, d.anchor + dir * 256.0, fade(GRIDLINE, 0.5), 1.0);
             if s.snap
                 && let Some((start, line_dir, unit_m, value_scale)) = d.scale_line
             {
@@ -1158,8 +1180,8 @@ impl Manip {
             }
             let hl = self.hover == Some(part) || active == Some(part);
             let (fill, outline) = match part {
-                Part::Corner(_) | Part::Face(..) if hl => (pal.violet_light, Stroke::new(2.5 * f.size, pal.ink)),
-                Part::Corner(_) => (fade(pal.ink, 0.9), Stroke::new(2.0 * f.size, fade(pal.navy, 0.5))),
+                Part::Corner(_) | Part::Face(..) if hl => (pal.violet_light, Stroke::new(2.5 * f.size, GRIDLINE)),
+                Part::Corner(_) => (fade(GRIDLINE, 0.9), Stroke::new(2.0 * f.size, fade(pal.navy, 0.5))),
                 Part::Face(i, _) => (axis_color(&pal, i), Stroke::new(2.0 * f.size, fade(pal.navy, 0.5))),
                 _ => continue,
             };
@@ -1696,6 +1718,7 @@ fn drag_update(
             if d.linked {
                 // Firestorm refuses to copy individual parts, once a drag
                 // (mWarningNoDragCopy): UISndInvalidOp
+                log::info!("build: shift-drag copy refused in Edit linked");
                 world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
             } else if d
                 .movers
@@ -1704,35 +1727,57 @@ fn drag_update(
             {
                 // LLSelectMgr::selectDuplicate: no copy of an attachment,
                 // UISndInvalidOp
+                log::info!("build: shift-drag copy refused: not an object in the world");
                 world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
             } else {
-                let mut by_region: HashMap<RegionHandle, Vec<u32>> = HashMap::new();
-                for m in d.movers.iter().filter(|m| super::copyable_object(world, m.idx)) {
-                    by_region.entry(m.key.region).or_default().push(m.key.local_id);
-                }
                 let group_id = world.group_for_rez(s.rez_under_land_group);
-                let copies: Vec<BuildCmd> = by_region
-                    .into_iter()
-                    .map(|(handle, local_ids)| BuildCmd::Duplicate {
-                        handle,
-                        local_ids,
-                        offset: Vec3::ZERO,
-                        flags: 0,
-                        group_id,
-                    })
-                    .collect();
-                // selectDuplicate under rlvCanDeleteOrReturn: refused before
-                // anything is sent (the send boundary's rule), UISndInvalidOp;
-                // the move itself goes on, as in the Legacy Viewer
-                if copies.iter().all(|c| world.rlva_allows_build(c)) {
+                let duplicates = |copyable_only: bool| -> Vec<BuildCmd> {
+                    let mut by_region: HashMap<RegionHandle, Vec<u32>> = HashMap::new();
+                    for m in d.movers.iter().filter(|m| !copyable_only || super::copyable_object(world, m.idx)) {
+                        by_region.entry(m.key.region).or_default().push(m.key.local_id);
+                    }
+                    by_region
+                        .into_iter()
+                        .map(|(handle, local_ids)| BuildCmd::Duplicate {
+                            handle,
+                            local_ids,
+                            offset: Vec3::ZERO,
+                            flags: 0,
+                            group_id,
+                        })
+                        .collect()
+                };
+                let copies = duplicates(true);
+                log::info!(
+                    "build: shift-drag copy of {} of {} objects",
+                    copies
+                        .iter()
+                        .map(|c| match c {
+                            BuildCmd::Duplicate { local_ids, .. } => local_ids.len(),
+                            _ => 0,
+                        })
+                        .sum::<usize>(),
+                    d.movers.len(),
+                );
+                // Firestorm and Alchemy's selectDuplicate: under
+                // rlvCanDeleteOrReturn the whole selection is refused
+                // before anything is sent (the send boundary's rule),
+                // UISndInvalidOp. The move itself goes on, as in the
+                // reference viewers.
+                if !duplicates(false).iter().all(|c| world.rlva_allows_build(c)) {
+                    world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
+                } else if copies.is_empty() {
+                    // !canDuplicate (no selected root we may copy): the
+                    // NoCopyPermsNoObject notice names the first root, and
+                    // the move goes on (#5499: the copy was dropped silently)
+                    d.copy_refused = d.movers.first().map(|m| m.key);
+                } else {
                     for c in copies {
                         if let BuildCmd::Duplicate { handle, local_ids, .. } = &c {
                             world.objects.expect_local_duplicates(*handle, local_ids, Vec3::ZERO, false, None);
                         }
                         out.push(c);
                     }
-                } else {
-                    world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
                 }
             }
         }
@@ -2249,7 +2294,7 @@ fn draw_plane_grid(p: &mut Painter3d, s: &BuildSettings, f: &Frame, d: &Drag, i:
                 if alpha > 0.01 {
                     let p0 = piv + b * off_b + a * t;
                     let p1 = piv + b * off_b + a * t1;
-                    p.line(p0, p1, fade(p.pal.ink, alpha * 0.6), 1.0);
+                    p.line(p0, p1, fade(GRIDLINE, alpha * 0.6), 1.0);
                 }
                 t = t1;
             }
@@ -2263,7 +2308,7 @@ fn draw_plane_grid(p: &mut Painter3d, s: &BuildSettings, f: &Frame, d: &Drag, i:
 fn draw_scale_ruler(p: &mut Painter3d, s: &BuildSettings, start: Vec3, dir: Vec3, unit_m: f32, value_scale: f32, in_snap: bool) {
     let cam = p.cam;
     let opacity = s.grid_opacity;
-    let white = p.pal.ink;
+    let white = GRIDLINE;
     let side = dir.cross(cam.at).try_normalize().unwrap_or(cam.up);
     let side = if side.dot(cam.up) < 0.0 { -side } else { side };
     let off = cam.meters_for_pixels(start, SNAP_GUIDE_SCREEN_OFFSET * cam.width);
@@ -2303,6 +2348,7 @@ mod object_snap_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::EulerRot;
 
     #[test]
     fn shift_arrow_drag_copies_once_with_the_current_rez_group() {
@@ -2446,6 +2492,153 @@ mod tests {
                 assert!(matches!(out.last(), Some(BuildCmd::Transform { updates, .. })
                     if updates[0].local_id == key.local_id && updates[0].position.unwrap().abs_diff_eq(after, 1e-5)));
             }
+        }
+    }
+
+    /// #5499: a shift-drag of an object we may not copy sent nothing and
+    /// said nothing. LLSelectMgr::selectDuplicate (!canDuplicate) shows
+    /// NoCopyPermsNoObject for the first root, and the move goes on.
+    #[test]
+    fn shift_arrow_drag_without_copy_rights_reports_the_root_and_still_moves() {
+        use crate::ui::context::flags::OBJECT_COPY;
+
+        let mut world = hud_world();
+        for event in crate::demo::face_selection_events(false) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(99622)).unwrap();
+        let key = world.objects.get(idx).unwrap().key;
+        let root = super::super::root_of(&world, idx);
+        let settings = BuildSettings {
+            snap: false,
+            actual_root: false,
+            ..Default::default()
+        };
+        for copyable in [false, true] {
+            let flags = &mut world.objects.get_mut(root).unwrap().update_flags;
+            *flags = if copyable { *flags | OBJECT_COPY } else { *flags & !OBJECT_COPY };
+            let now = Instant::now();
+            let pivot = bounds_of(&world, &[key], false, now).unwrap().center;
+            let eye = pivot + Vec3::new(4.0, -6.0, 3.0);
+            let fov = 60f32.to_radians();
+            let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 1280.0 / 720.0, 0.01);
+            let cam = Cam::new(
+                eye,
+                pivot,
+                projection * glam::camera::rh::view::look_at_mat4(eye, pivot, Vec3::Z),
+                fov,
+                1280.0,
+                720.0,
+                1.0,
+            );
+            let start = cam.project_px(pivot + Vec3::X * cam.meters_for_pixels(pivot, 45.0)).unwrap();
+            let cursor = cam.project_px(pivot + Vec3::X * cam.meters_for_pixels(pivot, 85.0)).unwrap();
+            let before = world.objects.get(idx).unwrap().position;
+            world.ui_sounds.clear();
+            let mut manip = Manip::default();
+            assert!(manip.try_grab(&mut world, &settings, &cam, &[key], false, EditMode::Move, start, now));
+            let shift = Mods {
+                shift: true,
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            for _ in 0..2 {
+                manip.update(
+                    &mut world,
+                    &settings,
+                    &cam,
+                    &[key],
+                    false,
+                    EditMode::Move,
+                    cursor,
+                    false,
+                    shift,
+                    now,
+                    &mut out,
+                    None,
+                );
+            }
+            let copies = out.iter().filter(|c| matches!(c, BuildCmd::Duplicate { .. })).count();
+            let refused = manip.take_copy_refused();
+            if copyable {
+                assert_eq!((copies, refused), (1, None));
+            } else {
+                assert_eq!((copies, refused), (0, Some(key)), "the root is reported, nothing is sent");
+                assert_eq!(manip.take_copy_refused(), None, "the notice is given once a drag");
+            }
+            assert!(
+                !world.ui_sounds.contains(&crate::ui_sound::UiSound::InvalidOp),
+                "no copy rights is a notice, not UISndInvalidOp: {:?}",
+                world.ui_sounds
+            );
+            let after = world.objects.get(idx).unwrap().position;
+            assert!(after.distance(before) > 1e-4, "the original still moves (copyable: {copyable})");
+            manip.release(&mut world, &settings, false, &mut out);
+        }
+    }
+
+    /// The demo simulator's ObjectDuplicate: the copy is made where the
+    /// simulator holds the original, not where the drag has moved it.
+    #[test]
+    fn demo_duplicate_copies_at_the_simulators_placement_with_new_ids() {
+        use aurora_net::NetEvent;
+        use uuid::Uuid;
+
+        let mut world = hud_world();
+        for event in crate::demo::face_selection_events(false) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(99622)).unwrap();
+        let root = world.objects.get(idx).unwrap();
+        let (key, full_id, placed) = (root.key, root.full_id, root.position);
+        let children = world.objects.children_of(&key).len();
+        let mut sim = super::super::demo_sim::DemoSim::default();
+        sim.reply(
+            &world,
+            &BuildCmd::Select {
+                handle: key.region,
+                local_ids: vec![key.local_id],
+            },
+        );
+        // a Link forgets the root's undo history, not where it stands
+        sim.reply(
+            &world,
+            &BuildCmd::Link {
+                handle: key.region,
+                local_ids: vec![key.local_id],
+            },
+        );
+        // a prim just made with the Create tool still carries the flag
+        let original = world.objects.get_mut(idx).unwrap();
+        original.position += Vec3::X * 2.0;
+        original.update_flags |= crate::build::FLAGS_CREATE_SELECTED;
+        for flags in [0, crate::build::FLAGS_CREATE_SELECTED] {
+            let events = sim.reply(
+                &world,
+                &BuildCmd::Duplicate {
+                    handle: key.region,
+                    local_ids: vec![key.local_id],
+                    offset: Vec3::ZERO,
+                    flags,
+                    group_id: Uuid::nil(),
+                },
+            );
+            let [NetEvent::ObjectUpdates { handle, objects }] = &events[..] else {
+                panic!("one ObjectUpdates: {events:?}");
+            };
+            assert_eq!(*handle, key.region);
+            assert_eq!(objects.len(), 1 + children);
+            let copy = &objects[0];
+            assert!(copy.local_id != key.local_id && copy.full_id != full_id);
+            assert!(copy.position.abs_diff_eq(placed, 1e-5), "{:?} != {placed:?}", copy.position);
+            assert!(objects[1..].iter().all(|part| part.parent_id == copy.local_id));
+            // a shift-drag's copy (flags 0) arrives unselected, a Ctrl+D one selected
+            assert_eq!(copy.update_flags & crate::build::FLAGS_CREATE_SELECTED, flags);
+            assert!(
+                objects[1..]
+                    .iter()
+                    .all(|part| part.update_flags & crate::build::FLAGS_CREATE_SELECTED == 0)
+            );
         }
     }
 
@@ -3522,9 +3715,10 @@ mod tests {
         manip.release(&mut world, &settings, true, &mut out);
         let mut build = super::super::BuildTool::default();
         build.click_select(&mut world, &settings, Some(child), false);
+        // typed relative to the HUD point, as its root is (getPositionEdit)
         let typed = Vec3::new(0.0, 0.1, 0.1);
         build.set_transform(&mut world, &settings, Some(typed), None, None, true);
-        assert!(world.objects.get(child).unwrap().position.abs_diff_eq(typed, 1e-5));
+        assert!(super::super::worn_edit_values(&world, child).unwrap().0.abs_diff_eq(typed, 1e-5));
     }
 
     #[test]
