@@ -856,6 +856,12 @@ pub struct Refusals {
     /// of its own: a full-size texture, tried before the others in a
     /// frame, it would keep them waiting on its refusals while they fit.
     water_copy: Backoff,
+    /// The shadow atlas and the reflection probes asked again after a
+    /// refusal, each with a wait of its own: they are tried first in a
+    /// frame, and one that stays refused would keep the other and the
+    /// extras waiting while they fit.
+    shadow_atlas: Backoff,
+    probes: Backoff,
     /// When a render target or a required target was last refused
     /// ([`Self::required_quiet`]).
     required_refused: Option<Instant>,
@@ -946,6 +952,28 @@ impl Refusals {
     /// its own wait: the other extras are not kept waiting by it.
     pub fn water_copy(&mut self, refused: bool, now: Instant) -> bool {
         extra_outcome(&mut self.water_copy, refused, now)
+    }
+
+    /// The shadow atlas may be asked for again (`Self::shadow_atlas`).
+    pub fn shadow_atlas_ready(&self, now: Instant) -> bool {
+        self.shadow_atlas.ready(now)
+    }
+
+    /// The outcome of the shadow atlas, as [`Self::extra`]'s but on its
+    /// own wait.
+    pub fn shadow_atlas(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.shadow_atlas, refused, now)
+    }
+
+    /// The reflection probes may be asked for again (`Self::probes`).
+    pub fn probes_ready(&self, now: Instant) -> bool {
+        self.probes.ready(now)
+    }
+
+    /// The outcome of the reflection probes, as [`Self::extra`]'s but on
+    /// their own wait.
+    pub fn probes(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.probes, refused, now)
     }
 }
 
@@ -1391,6 +1419,26 @@ pub(crate) mod tests {
         // made: no wait left
         assert!(!r.water_copy(false, t0 + s(6)));
         assert!(r.water_copy_ready(t0 + s(6)));
+    }
+
+    #[test]
+    fn the_atlas_and_the_probes_each_wait_on_their_own() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        // the atlas refused: only it waits
+        assert!(r.shadow_atlas(true, t0), "said the first time");
+        assert!(!r.shadow_atlas_ready(t0 + s(1)));
+        assert!(r.probes_ready(t0 + s(1)));
+        assert!(r.extras_ready(t0 + s(1)));
+        // the probes refused: the extras still do not wait
+        assert!(r.probes(true, t0 + s(1)));
+        assert!(!r.probes_ready(t0 + s(2)));
+        assert!(r.shadow_atlas_ready(t0 + s(2)));
+        assert!(r.extras_ready(t0 + s(2)));
+        // an extra made does not end the wait of either
+        assert!(!r.extra(false, t0 + s(2)));
+        assert!(!r.probes_ready(t0 + s(2)));
     }
 
     #[test]
