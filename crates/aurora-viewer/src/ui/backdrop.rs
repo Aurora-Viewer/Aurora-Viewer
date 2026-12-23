@@ -24,15 +24,6 @@ pub struct Backdrop {
 }
 
 impl Backdrop {
-    /// A picture already here: the place a teleport leads to
-    /// (`teleport_moment.rs`).
-    pub fn of(picture: egui::TextureHandle) -> Backdrop {
-        Backdrop {
-            tex: Some(picture),
-            rx: None,
-        }
-    }
-
     /// Load the image saved by the previous session (background thread).
     pub fn load_saved(&mut self) {
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -108,16 +99,11 @@ impl Backdrop {
         };
         let a = alpha.clamp(0.0, 1.0);
         painter.image(t.id(), rect, uv, super::widgets::PICTURE_TINT.gamma_multiply(a));
-        painter.rect_filled(rect, 0.0, shade(p, a));
+        // darken a little so the loading text stays readable
+        let n = p.navy;
+        painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(n.r(), n.g(), n.b(), (110.0 * a) as u8));
         true
     }
-}
-
-/// What darkens the picture a little, so that the text over it stays
-/// readable.
-pub fn shade(p: &Palette, alpha: f32) -> Color32 {
-    let n = p.navy;
-    Color32::from_rgba_unmultiplied(n.r(), n.g(), n.b(), (110.0 * alpha) as u8)
 }
 
 /// Reduce to `WIDTH` (area average) and blur (box passes).

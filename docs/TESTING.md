@@ -10065,8 +10065,8 @@ Viewer's upload window.
   the plaza invites us, the spark leaves them. `two`: another offer at 1000
   takes its place, the first stays under the bell. `look`: the region and who
   is there show as if the pointer were on the picture. The others answer at
-  1100: `accept` goes to another region (the picture fills the screen, then
-  the teleport screen comes over it, then the welcome with a pulse),
+  1100: `accept` goes to another region (the line closes, the usual teleport
+  screen, then the welcome with a pulse),
   `local` stays in the region (no teleport screen), `fail` and `cancel` give
   the view back without a welcome, `later`, and `decline`
   (the question shows, answered 120 frames later). `look` moves a pointer round the

@@ -519,22 +519,9 @@ struct TpOverlay {
     leaving: Option<ui::loading::BannerText>,
     /// When the region may show and how the bar finishes.
     mode: teleport_screen::Mode,
-    /// Its own backdrop and the seconds before it shows, from the offer
-    /// accepted in the middle of the view (`ui::teleport_moment`).
-    picture: Option<egui::TextureHandle>,
-    wait: f32,
 }
 
 impl TpOverlay {
-    /// How much of it shows as it comes: a quick fade.
-    fn fade_in(&self) -> f32 {
-        if self.loading_end {
-            1.0
-        } else {
-            ((self.start.elapsed().as_secs_f32() - self.wait) / 0.25).clamp(0.0, 1.0)
-        }
-    }
-
     fn new(dest: String, loading_end: bool) -> TpOverlay {
         TpOverlay {
             start: Instant::now(),
@@ -549,8 +536,6 @@ impl TpOverlay {
             } else {
                 teleport_screen::Mode::for_next_teleport()
             },
-            picture: None,
-            wait: 0.0,
         }
     }
 }
@@ -10645,12 +10630,7 @@ impl App {
             self.want_scene_capture = true;
         }
         let dest = self.tp_dest.take().unwrap_or_default();
-        let mut overlay = TpOverlay::new(dest, false);
-        if let Some(through) = self.teleport_moment.through() {
-            overlay.wait = through.wait;
-            overlay.picture = through.picture.and_then(|id| self.ui_images.get(&id).cloned());
-        }
-        self.tp_overlay = Some(overlay);
+        self.tp_overlay = Some(TpOverlay::new(dest, false));
         self.was_teleporting = true;
     }
 
@@ -25181,8 +25161,13 @@ impl App {
                 let mut tp_cancel_pressed = false;
                 if let Some(o) = self.tp_overlay.as_mut() {
                     // quick fade in, fade out at the end
+                    let fade_in = if o.loading_end {
+                        1.0
+                    } else {
+                        o.start.elapsed().as_secs_f32() / 0.25
+                    };
                     let fade_out = o.end.map_or(1.0, |e| 1.0 - e.elapsed().as_secs_f32() / ui::loading::FADE_SECONDS);
-                    let alpha = o.fade_in().min(fade_out).clamp(0.0, 1.0);
+                    let alpha = fade_in.min(fade_out).clamp(0.0, 1.0);
                     let title = if o.loading_end {
                         aurora_i18n::tr!("common-loading-world")
                     } else {
@@ -25217,12 +25202,11 @@ impl App {
                         && o.end.is_none()
                         && self.world.teleporting
                         && self.world.tp_cancel.offered(self.settings.always_show_tp_cancel);
-                    let place = o.picture.clone().map(ui::backdrop::Backdrop::of);
                     tp_cancel_pressed = ui::loading::teleport_overlay(
                         &ctx,
                         &p,
                         self.logo.as_ref(),
-                        place.as_ref().or(self.settings.loading_backdrop.then_some(&self.backdrop)),
+                        self.settings.loading_backdrop.then_some(&self.backdrop),
                         title,
                         &text.name,
                         &text.stage,

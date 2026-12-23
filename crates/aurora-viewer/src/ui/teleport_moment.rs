@@ -10,9 +10,9 @@
 //! An offer that asks to change the content rating keeps its toast, which
 //! explains it (`teleport_invites::Rating`).
 //!
-//! Accepted, the picture grows until it fills the screen, and is the
-//! backdrop of the teleport screen until the place itself shows. Then a
-//! short welcome says where we are and how far our friend is. All of it is
+//! Accepted, the line closes and the teleport is one like any other, with
+//! the usual teleport screen. Once we are there, a short welcome says where
+//! we are and how far our friend is. All of it is
 //! drawn on this viewer only: nothing is sent but the answer, and the
 //! lookups of the place that its profile would make.
 
@@ -37,8 +37,6 @@ const HEIGHT: f32 = 160.0;
 /// The icon that stands for a picture.
 const ICON: f32 = 116.0;
 const CORNER: f32 = 4.0;
-/// Seconds the picture takes to fill the screen.
-const GROW: f64 = 1.15;
 /// The place's name is waited for this long before the line opens.
 const PATIENCE: f64 = 1.5;
 /// The welcome stays this long.
@@ -102,33 +100,14 @@ pub enum Press {
 #[derive(Clone, Debug)]
 struct Going {
     offer: Offer,
-    at: f64,
-    /// Where its picture grows from.
-    frame: Rect,
-    /// The picture fills the view, or is on its way to.
-    pictured: bool,
-    /// It gives the view back since.
-    fade: Option<f64>,
-    /// The teleport is over, whatever became of it.
-    over: bool,
 }
 
 /// What the teleport screen does now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     None,
-    /// Drawn, not yet over the whole view.
-    Coming,
     Covers,
     Leaves,
-}
-
-/// What the teleport screen takes over from the moment.
-pub struct Through {
-    /// The picture of the place, its backdrop.
-    pub picture: Option<Uuid>,
-    /// Seconds before it shows.
-    pub wait: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -228,45 +207,21 @@ impl TeleportMomentUi {
         Some((going.offer.dest.clone(), going.offer.remote))
     }
 
-    /// What the teleport screen that opens now takes over.
-    pub fn through(&self) -> Option<Through> {
-        let going = self.going.as_ref().filter(|g| !g.over)?;
-        let wait = if going.pictured { GROW } else { 0.45 };
-        Some(Through {
-            picture: going.offer.picture.filter(|_| going.pictured),
-            wait: (going.at + wait - self.now).max(0.0) as f32,
-        })
-    }
-
     /// We stay where we are: refused, cancelled or failed.
     pub fn stay(&mut self) {
-        let now = self.now;
-        if let Some(going) = &mut self.going {
-            going.over = true;
-            going.fade.get_or_insert(now);
-        }
+        self.going = None;
     }
 
     /// Follow the teleport of the accepted offer. Returns it once, when we
     /// are there and the place shows.
     pub fn travel(&mut self, teleporting: bool, failed: bool, screen: Screen) -> Option<Offer> {
-        let now = self.now;
-        let going = self.going.as_mut().filter(|g| !g.over)?;
-        if screen == Screen::Covers {
-            // the teleport screen has the picture now
-            going.pictured = false;
-        }
         if failed {
             self.stay();
+        }
+        if teleporting || screen == Screen::Covers {
             return None;
         }
-        let grown = !going.pictured || now >= going.at + GROW;
-        if teleporting || !grown || matches!(screen, Screen::Coming | Screen::Covers) {
-            return None;
-        }
-        going.over = true;
-        going.fade = Some(now);
-        Some(going.offer.clone())
+        self.going.take().map(|going| going.offer)
     }
 
     /// We are at `place`, where `from` invited us.
@@ -332,9 +287,6 @@ impl TeleportMomentUi {
         self.glow = None;
         self.pulse = None;
         self.welcome = None;
-        if let Some(going) = &mut self.going {
-            going.pictured = false;
-        }
     }
 
     /// Open the line for `offer`, change to a newer one, or close it.
@@ -427,12 +379,6 @@ impl TeleportMomentUi {
         let dt = (now - self.now).clamp(0.0, 0.1) as f32;
         self.now = now;
         self.pulse = self.pulse.filter(|at| now < at + f64::from(aurora_render::ui_pulse::LASTS));
-        if self.going.as_ref().is_some_and(|g| {
-            let left = if env.motion { f64::from(super::loading::FADE_SECONDS) } else { 0.0 };
-            g.over && (!g.pictured || g.fade.is_some_and(|at| now >= at + left))
-        }) {
-            self.going = None;
-        }
         // its sender is looked for before the spark leaves (`see`, a frame
         // later), and the name of the place is waited for a little
         let looked = std::mem::replace(&mut self.sought, offer.map(|o| o.from));
@@ -573,14 +519,13 @@ impl TeleportMomentUi {
                         );
                         let look = ui.interact(frame, ui.scope_id().with("place"), egui::Sense::hover());
                         self.details(ui, &over, p, &offer, (look.hovered() || self.look) && up > 0.9, frame, line, still);
-                        self.words(ui, &over, p, env, &offer, since, line, screen, frame, still, out);
+                        self.words(ui, &over, p, env, &offer, since, line, screen, still, out);
                     } else if let (Some(welcome), Some(stage)) = (self.welcome.clone(), stage) {
                         let mut over = over.clone();
                         over.multiply_opacity(fade);
                         self.greet(ui, &over, p, env, &welcome, stage.open, line, screen, still);
                     }
                 }
-                self.grow(&over, p, env, screen, still);
             });
     }
 
@@ -638,7 +583,6 @@ impl TeleportMomentUi {
         since: f64,
         line: Pos2,
         screen: Rect,
-        frame: Rect,
         still: bool,
         out: &mut Vec<Action>,
     ) {
@@ -710,18 +654,8 @@ impl TeleportMomentUi {
         match pressed {
             0 => {
                 out.push(Action::Answer(offer.id, Response::Accept));
-                let pictured = offer.picture.is_some_and(|id| env.images.contains_key(&id));
-                if !pictured {
-                    self.gone = Some((offer.clone(), now));
-                }
-                self.going = Some(Going {
-                    offer: offer.clone(),
-                    at: if still { now - GROW } else { now },
-                    frame,
-                    pictured,
-                    fade: None,
-                    over: false,
-                });
+                self.gone = Some((offer.clone(), now));
+                self.going = Some(Going { offer: offer.clone() });
             }
             1 => {
                 self.later.insert(offer.id);
@@ -803,31 +737,6 @@ impl TeleportMomentUi {
             let middle = pos2(line.x, bottom + 22.0 + (1.0 - a) * 8.0);
             who(ui, &faded(a), p, env.pics.get(&welcome.from), near, middle);
         }
-    }
-
-    /// The picture of the place we go to, from its frame to the whole view,
-    /// until the teleport screen takes it over or the place shows.
-    fn grow(&self, over: &egui::Painter, p: &Palette, env: &Env<'_>, screen: Rect, still: bool) {
-        let Some(going) = self.going.as_ref().filter(|g| g.pictured) else {
-            return;
-        };
-        let Some(texture) = going.offer.picture.and_then(|id| env.images.get(&id)) else {
-            return;
-        };
-        let t = ease_in_out(progress(self.now, going.at, GROW));
-        let left = match going.fade {
-            Some(at) if !still => 1.0 - progress(self.now, at, super::loading::FADE_SECONDS.into()),
-            Some(_) => 0.0,
-            None => 1.0,
-        };
-        let rect = Rect::from_min_max(going.frame.min.lerp(screen.min, t), going.frame.max.lerp(screen.max, t));
-        // at its end it is what `backdrop::Backdrop` draws
-        let uv = filled(texture.size(), rect.size());
-        let corner = CORNER * (1.0 - t);
-        over.add(
-            egui::epaint::RectShape::filled(rect, corner, super::widgets::PICTURE_TINT.gamma_multiply(left)).with_texture(texture.id(), uv),
-        );
-        over.rect_filled(rect, corner, super::backdrop::shade(p, t * left));
     }
 }
 
@@ -1010,17 +919,10 @@ mod tests {
         }
     }
 
-    fn going(pictured: bool) -> TeleportMomentUi {
+    fn going() -> TeleportMomentUi {
         TeleportMomentUi {
             now: 10.0,
-            going: Some(Going {
-                offer: to(1),
-                at: 10.0,
-                frame: screen(),
-                pictured,
-                fade: None,
-                over: false,
-            }),
+            going: Some(Going { offer: to(1) }),
             ..Default::default()
         }
     }
@@ -1101,42 +1003,26 @@ mod tests {
     }
 
     #[test]
-    fn the_teleport_screen_takes_the_picture_once_it_fills_the_view() {
-        let mut ui = going(true);
+    fn we_are_welcomed_once_when_the_teleport_screen_gives_the_view_back() {
+        let mut ui = going();
         assert_eq!(ui.departing(1), Some(("Bay (1, 2, 3)".to_owned(), true)));
         assert_eq!(ui.departing(2), None, "answered from the bell");
-        ui.now = 10.15;
-        let through = ui.through().unwrap();
-        assert_eq!(through.picture, to(1).picture);
-        assert!((through.wait - 1.0).abs() < 1e-3);
-        assert!(ui.travel(true, false, Screen::Coming).is_none());
-        assert!(ui.going.as_ref().unwrap().pictured);
         assert!(ui.travel(true, false, Screen::Covers).is_none());
-        assert!(!ui.going.as_ref().unwrap().pictured);
-        // there: once, when the screen gives the view back
         assert!(ui.travel(false, false, Screen::Covers).is_none());
         assert!(ui.travel(false, false, Screen::Leaves).is_some());
         assert!(ui.travel(false, false, Screen::Leaves).is_none());
-    }
-
-    #[test]
-    fn a_teleport_in_the_same_region_waits_for_the_picture_to_be_whole() {
-        let mut ui = going(true);
-        ui.now = 10.4;
-        assert!(ui.travel(false, false, Screen::None).is_none());
-        ui.now = 10.0 + GROW;
-        assert!(ui.travel(false, false, Screen::None).is_some());
+        // in the same region there is no such screen
+        assert!(going().travel(false, false, Screen::None).is_some());
     }
 
     #[test]
     fn a_teleport_that_fails_or_is_cancelled_welcomes_no_one() {
-        let mut ui = going(true);
+        let mut ui = going();
         assert!(ui.travel(false, true, Screen::None).is_none());
-        ui.now = 20.0;
         assert!(ui.travel(false, false, Screen::None).is_none());
-        let mut ui = going(false);
+        let mut ui = going();
         ui.stay();
-        assert!(ui.through().is_none() && ui.travel(false, false, Screen::Leaves).is_none());
+        assert!(ui.travel(false, false, Screen::Leaves).is_none());
     }
 
     #[test]

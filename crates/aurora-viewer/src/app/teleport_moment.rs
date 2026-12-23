@@ -1,6 +1,6 @@
 //! The teleport offer in the middle of the view (`ui::teleport_moment`), from
-//! the app: when it may show, what its answers do, how the teleport screen
-//! takes its picture over, and its demo (AURORA_DEMO_TELEPORT_OFFER).
+//! the app: when it may show, what its answers do, the welcome after the
+//! teleport, and its demo (AURORA_DEMO_TELEPORT_OFFER).
 
 use super::App;
 use crate::theme::Palette;
@@ -65,8 +65,7 @@ impl App {
         let screen = match &self.tp_overlay {
             None => Screen::None,
             Some(o) if o.end.is_some() => Screen::Leaves,
-            Some(o) if o.fade_in() >= 1.0 => Screen::Covers,
-            Some(_) => Screen::Coming,
+            Some(_) => Screen::Covers,
         };
         let there = self.teleport_moment.travel(self.world.teleporting, self.world.tp_failed, screen);
         if let Some(offer) = there
@@ -77,8 +76,8 @@ impl App {
     }
 
     /// Ask for the teleport of an accepted offer. Accepted in the middle of
-    /// the view, its teleport screen shows from the start, over the picture,
-    /// when it leads to another region.
+    /// the view, it goes like one from the map: the teleport screen names the
+    /// place, and shows from the start when it leads to another region.
     pub(super) fn accept_teleport_offer(&mut self, notification: u64, command: NetCommand) {
         let departing = self.teleport_moment.departing(notification);
         let (dest, show) = departing.unwrap_or_default();
