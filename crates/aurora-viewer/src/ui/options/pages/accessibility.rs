@@ -127,6 +127,13 @@ pub fn page(cx: &mut Cx) {
             &["inventory.show_hover_tooltips", "inventory.thumbnail_tooltips"],
         );
     });
+    cx.group(tr!("ui-options-previews"), |cx| {
+        cx.toggle(
+            tr!("ui-options-preview-camera-buttons"),
+            tr!("ui-options-preview-camera-buttons-help"),
+            &field!(preview_camera_buttons),
+        );
+    });
     cx.group(tr!("ui-options-motion"), |cx| {
         cx.toggle(
             tr!("ui-options-reduce-motion"),

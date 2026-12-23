@@ -144,7 +144,7 @@ impl Player {
 }
 
 /// Copy editable metadata without cloning thousands of motion keys per frame.
-pub fn metadata(animation: &Animation) -> Animation {
+pub fn metadata<J>(animation: &Animation<J>) -> Animation {
     Animation {
         base_priority: animation.base_priority,
         duration: animation.duration,

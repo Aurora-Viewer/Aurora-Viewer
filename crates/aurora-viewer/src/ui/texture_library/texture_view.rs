@@ -501,7 +501,7 @@ pub(crate) fn picture(
                 }
             };
             if display.actual_size {
-                egui::ScrollArea::both()
+                crate::ui::scroll_area::ScrollArea::both()
                     .id_salt("texture_canvas")
                     .auto_shrink([false; 2])
                     .max_width(available.x)

@@ -1121,7 +1121,6 @@ import-suffix-games = Standard silników gier
 import-suffix-words = Sufiksy opisowe
 import-show-payment = Pokazuj opłaty za przesyłanie
 import-preview-weights = Wagi skórki
-import-preview-joints = Stawy
 import-preview-overrides = Importowane pozycje stawów
 import-explode-hulls = Rozsuń powłoki
 import-local-free = Darmowy lokalny podgląd
@@ -1374,7 +1373,6 @@ inventory-tile-small = Małe
 inventory-tile-medium = Średnie
 inventory-tile-large = Duże
 inventory-folder-empty = Folder jest pusty.
-inventory-column-modified = Zmodyfikowano
 inventory-pill-link = Link
 inventory-pill-protected = Zablokowane
 inventory-take-off = Zdejmij
@@ -4854,7 +4852,6 @@ media-plugins-page-waiting = Pobieranie wtyczek multimedialnych: { $percent }%
 media-plugins-page-failed = Nie udało się jeszcze pobrać wtyczek multimedialnych (Ustawienia › Dźwięk i głos › Media)
 media-plugins-page-offer = Strony WWW i media wymagają obsługi WWW i mediów przeglądarki Aurora (ok. { $size } MB).
 media-plugins-consent-title = Pobrać obsługę WWW i mediów?
-media-plugins-consent = Strony WWW (profile, wyszukiwarka, przeglądarka internetowa) i media na obiektach wymagają obsługi WWW i mediów przeglądarki Aurora: ok. { $size } MB, pobierane raz z GitHub i przechowywane na tym komputerze.
 media-plugins-consent-later = Nie teraz
 media-plugins-consent-later-hint = Można ją pobrać później w Ustawienia › Dźwięk i głos › Media albo tam, gdzie miałaby się pojawić strona WWW lub media.
 common-inventory = Szafa
@@ -6381,7 +6378,6 @@ ui-options-private-edit-beam = Ukryj promień edycji
 ui-options-private-edit-beam-help = Całkowicie ukrywa promień podczas edycji lub chwytania obiektów, zarówno na twoim ekranie, jak i u innych. Nie zmienia wskazówek celu ani promieni przy przekazywaniu lub upuszczaniu.
 ui-options-private-look-at-help = Inni widzą, że awatar patrzy prosto przed siebie, a nie tam, gdzie naprawdę patrzy
 ui-options-private-local-look-at = Nie wysyłaj żadnego celu, nawet do mnie
-ui-options-private-local-look-at-help = Głowa i oczy awatara patrzą prosto przed siebie zamiast w stronę tego, na co się patrzy, także we własnym widoku. Razem z ustawieniem powyżej nic nie jest wysyłane
 ui-options-limit-look-at-distance = Ogranicz odległość od głowy
 ui-options-head-follows-mouse = Głowa podąża za myszą
 ui-options-head-vertical-range = Zakres pionowy
@@ -6698,7 +6694,6 @@ ui-options-network = Sieć
 ui-options-maximum-bandwidth = Maksymalna przepustowość
 ui-options-maximum-bandwidth-hint = Ile mogą wysyłać symulatory. Obiekty, awatary i to, co mają na sobie, docierają szybciej przy większej wartości; przy utracie pakietów przeglądarka sama prosi o mniej.
 ui-options-download-connections = Połączenia pobierania
-ui-options-download-connections-hint = Ile tekstur i meszy pobiera się jednocześnie. „Automatycznie” dopasowuje się do połączenia; „Ograniczone” pomaga, gdy sieć zrywa się podczas wczytywania regionu. Przy karcie sieciowej znanej z gubienia łącza przy wielu pobraniach pozostają zawsze ograniczone. Działa od następnego uruchomienia.
 ui-options-download-connections-detected = Na tym komputerze pobieranie pozostaje ograniczone: wykryto { $adapter }.
 ui-options-download-connections-blocked = Niedostępne na tym komputerze: { $adapter } traci połączenie, gdy jednocześnie trwa zbyt wiele pobrań.
 ui-options-download-connections-automatic = Automatycznie
@@ -11395,8 +11390,6 @@ search-aurora-remind = Przypomnij mi
 ui-context-do-not-show-again = Nie pokazuj ponownie
 ui-options-confirm-teleports = Potwierdzaj teleporty
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Pytaj przed teleportacją do landmarka, wpisu historii lub linku teleportu
-ui-options-confirm-inventory-delete = Potwierdzaj usuwanie przedmiotów z szafy
-ui-options-confirm-inventory-delete-help = Pyta przed przeniesieniem przedmiotów do Kosza. Trwałe usuwanie z Kosza zawsze wymaga potwierdzenia.
 ui-options-warn-hypergrid-suitcase = Ostrzegaj o pozostawionych założonych przedmiotach
 ui-options-warn-hypergrid-suitcase-help = Przed teleportacją przez Hypergrid wymienia założone przedmioty, których nie ma w folderze Moja walizka: drugi świat nie może ich wczytać
 ui-hypergrid-suitcase-title = Część założonych rzeczy zostaje tutaj
@@ -14367,10 +14360,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Nieprawidłowy lub zduplikowany identyfikator obiektu na żywo.
 blender-live-connection = Połączenie
 blender-live-objects = Obiekty
-blender-live-plugins = Wtyczki
-blender-shape-send = Dodaj szkielet z moim kształtem
 import-preview-bend = Testowe zgięcie (°)
-blender-shape-apply = Zastosuj mój kształt do wybranego szkieletu
 blender-shape-missing = Najpierw należy wczytać założony kształt i jego uprawnienia w szafie.
 blender-shape-no-modify = Tego kształtu nie można modyfikować w Second Life. Przeniesienie jest niedostępne.
 blender-shape-sending = Przenoszenie kształtu…
@@ -14378,9 +14368,7 @@ blender-shape-changed = Założony kształt lub jego prawo modyfikacji się zmie
 blender-shape-failed = Przeniesienie kształtu nie powiodło się: { $error }
 blender-shape-invalid = Ten kształt nie zawiera prawidłowej, użytecznej definicji awatara.
 blender-shape-too-large = Ten kształt przekracza limit przenoszenia 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Szukaj Blendera
-blender-live-choose-blender = Zainstaluj w Blenderze…
 blender-live-choose-executable = Wybierz plik wykonywalny Blendera, aby zainstalować wtyczkę
 blender-live-choosing = Wybierz plik wykonywalny Blendera…
 blender-live-checking = Sprawdzanie wybranego Blendera…
@@ -14405,7 +14393,6 @@ blender-live-invalid-executable = Wybierz plik wykonywalny Blendera (blender.exe
 blender-live-installer-timeout = Blender nie zakończył pracy na czas. Ponów operację. Podczas instalacji poprzednie pliki są zachowywane w kopii zapasowej.
 blender-live-installer-no-report = Blender nie mógł zakończyć tej operacji. Sprawdź, czy ten plik wykonywalny uruchamia się normalnie, a następnie spróbuj ponownie.
 blender-live-empty = Brak obiektów w tym podglądzie.
-blender-live-visible = Pokazuj ten obiekt na moim awatarze
 blender-live-upload = Importuj
 blender-live-restore = Przywróć usunięte obiekty
 blender-live-upload-frozen = Zrzut LiveMesh. Dalsze edycje na żywo nie zmieniają tej wersji roboczej. Aby uzyskać nowy zrzut, użyj ponownie Importuj.
@@ -14432,7 +14419,6 @@ blender-live-invalid-color = Pusta powierzchnia lub nieprawidłowy kolor materia
 blender-live-invalid-weights = Wierzchołek bez wag, nieprawidłowa normalna lub nieprawidłowy indeks stawu.
 blender-live-invalid-revision = Numery rewizji muszą rosnąć w ramach połączenia.
 blender-live-port = Port
-blender-live-addon-outdated = Wtyczka Blendera jest nieaktualna i nie może się połączyć. Zaktualizuj ją w karcie Wtyczki, a następnie uruchom ponownie Blendera.
 blender-live-stopped = Podgląd wyłączony
 blender-live-start = Włącz podgląd
 blender-live-stop = Zatrzymaj i usuń
@@ -14449,7 +14435,6 @@ blender-live-counts =
         [many] { $triangles } trójkątów
        *[other] { $triangles } trójkąta
     }
-blender-live-revision = Rewizja { $revision }
 blender-live-error = Podgląd: { $error }
 blender-live-no-avatar = Awatar nie jest jeszcze dostępny. Wyślij ponownie, gdy się pojawi.
 blender-live-instructions = W Blenderze zainstaluj Aurora LiveMesh, zaznacz mesze, a następnie otwórz Sidebar › Aurora › Connect to Aurora.
@@ -14513,23 +14498,6 @@ blender-live-invalid-link = Nieprawidłowe powiązanie rodzic-dziecko obiektu na
 blender-object-root = { $name } (główny)
 blender-object-child = { $name } — scalony z { $root }
 blender-object-child-frame = Pozycja i obrót względem primu głównego: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } obiekt
-        [few] { $objects } obiekty
-        [many] { $objects } obiektów
-       *[other] { $objects } obiektu
-    } · { $prims ->
-        [one] { $prims } prim
-        [few] { $prims } primy
-        [many] { $prims } primów
-       *[other] { $prims } primu
-    } · { $triangles ->
-        [one] { $triangles } trójkąt
-        [few] { $triangles } trójkąty
-        [many] { $triangles } trójkątów
-       *[other] { $triangles } trójkąta
-    }
 blender-object-linkset = { $name } — główny #1 · primy: { $prims }
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Zbiorcze uprawnienia

@@ -147,15 +147,52 @@ fn lock_path(install: &Path) -> Result<PathBuf> {
 }
 
 fn lock(install: &Path) -> Result<Locked> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path(install)?)?;
+    let path = lock_path(install)?;
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
     file.try_lock().context("another updater owns this installation")?;
+    hide(&path);
     Ok(Locked(file))
 }
+
+/// The lock of an installation an update already ran in, when no update
+/// runs there now. Never creates the file: an installation never updated
+/// gets nothing beside it.
+fn lock_existing(install: &Path) -> Option<Locked> {
+    let path = lock_path(install).ok()?;
+    let file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
+    file.try_lock().ok()?;
+    hide(&path);
+    Some(Locked(file))
+}
+
+/// Windows shows a name that starts with a dot, which Linux and macOS hide:
+/// the lock beside the viewer's folder (on a Desktop, often) gets the hidden
+/// attribute. Older versions left it visible: it is hidden the next time it
+/// is taken. The transaction folder is not hidden: it holds the executable
+/// the helper runs, and a program started from a hidden folder looks
+/// suspicious to some antivirus programs.
+#[cfg(windows)]
+fn hide(path: &Path) {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, SetFileAttributesW};
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let attributes = metadata.file_attributes();
+    if attributes & FILE_ATTRIBUTE_HIDDEN != 0 {
+        return;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    // NORMAL is valid alone only
+    let attributes = (attributes & !FILE_ATTRIBUTE_NORMAL) | FILE_ATTRIBUTE_HIDDEN;
+    // SAFETY: `wide` is a NUL-terminated path that outlives the call.
+    if unsafe { SetFileAttributesW(wide.as_ptr(), attributes) } == 0 {
+        log::warn!("update lock not hidden: {}", std::io::Error::last_os_error());
+    }
+}
+
+#[cfg(not(windows))]
+fn hide(_: &Path) {}
 
 pub(crate) fn plain_dir(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
@@ -364,7 +401,7 @@ impl Workspace {
     pub fn new(install: &Path) -> Result<Self> {
         validate_install(install)?;
         let install = install.canonicalize()?;
-        let lock = lock(&install)?;
+        let lock = lock_for_update(&install)?;
         sweep_finished(&install);
         let token = uuid::Uuid::new_v4().to_string();
         let root = install
@@ -478,20 +515,111 @@ fn cleanup_work(work: &Path, install: &Path, token: &str) -> Result<()> {
     };
     validate_work(work, &plan)?;
     validate_tree(work)?;
-    fs::remove_dir_all(work)?;
+    remove_transaction(work)
+}
+
+/// What tells a transaction's folder apart, removed last and in this order:
+/// the files that say it is over ([`finished`]), then its plan, which alone
+/// names it once they are gone ([`abandoned`]).
+const KEPT_LAST: [&str; 3] = [FAILURE, "committed", "plan.json"];
+
+/// Removes a transaction's folder, what tells it apart last: a removal that
+/// stops halfway leaves it, and the next attempt removes the rest. The
+/// helper goes first: Windows refuses to delete it while its process ends
+/// or an antivirus reads it. `remove_dir_all` alone deleted in name order,
+/// `committed` before it reached a helper still running, and the folder
+/// stayed beside the installation for good. Blocking (the empty folder is
+/// retried): every caller runs on a thread of its own.
+fn remove_transaction(work: &Path) -> Result<()> {
+    remove_file_if_there(&work.join(HELPER))?;
+    for entry in fs::read_dir(work)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if KEPT_LAST.iter().any(|m| name == *m) {
+            continue;
+        }
+        // `validate_tree` refused links and reparse points
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    for name in KEPT_LAST {
+        remove_file_if_there(&work.join(name))?;
+    }
+    remove_empty_dir(work)?;
     Ok(())
 }
 
-/// A finished transaction: failed (`failure.txt`) or committed. Its folder
-/// holds a whole copy of the viewer, the failed one included, and nothing
-/// resumes it. One whose `backup` is still there is never removed: the
-/// restoration failed and that backup is the previous installation.
-fn finished(work: &Path) -> bool {
-    (work.join(FAILURE).exists() || work.join("committed").exists()) && !work.join("backup").exists()
+/// The emptied folder, which nothing tells apart any more: a handle open on
+/// it without sharing its deletion (an Explorer window, an antivirus) is
+/// usually gone within a second, so its removal is tried for that long.
+fn remove_empty_dir(work: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::remove_dir(work) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
 }
 
-/// The folders earlier updates left beside the installation, removed under
-/// the installation lock the caller holds.
+fn remove_file_if_there(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// A finished transaction: committed, or failed (`failure.txt`) with the
+/// previous installation put back. Its folder holds a whole copy of the
+/// viewer, the failed one included, and nothing resumes it. A committed
+/// one's `backup` is the version it replaced, which `apply` could not
+/// remove (an antivirus reading it): the new version runs, it goes too. A
+/// failed one whose `backup` is still there is never removed: the
+/// restoration failed and that backup is the previous installation.
+fn finished(work: &Path) -> bool {
+    work.join("committed").exists() || (work.join(FAILURE).exists() && !work.join("backup").exists())
+}
+
+/// A transaction an older version left half removed: its markers went
+/// before the helper, which still ran ([`remove_transaction`] says why),
+/// and nothing ever saw it finished again. Its plan names this
+/// installation, no `backup` holds a previous installation, and no helper
+/// runs from it any more: its copy is gone, or Windows lets it be removed
+/// now, which it refuses while the helper's process runs. The caller holds
+/// the installation's lock: no update of this installation is being
+/// prepared, and none hands off before the caller lets it go.
+fn abandoned(work: &Path, install: &Path, token: &str) -> bool {
+    let Some(plan) = fs::read(work.join("plan.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Plan>(&bytes).ok())
+    else {
+        return false;
+    };
+    if plan.token != token
+        || plan.install != install
+        || work.join("backup").exists()
+        || validate_work(work, &plan).is_err()
+        || validate_tree(work).is_err()
+    {
+        return false;
+    }
+    let helper = work.join(HELPER);
+    match fs::symlink_metadata(&helper) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        // Linux and macOS delete a running program: no proof there, and
+        // their removal never stopped at the helper
+        Ok(_) => cfg!(windows) && fs::remove_file(&helper).is_ok(),
+    }
+}
+
+/// The folders earlier updates left beside the installation, finished or
+/// [`abandoned`], removed under the installation lock the caller holds.
 fn sweep_finished(install: &Path) {
     let Some(Ok(entries)) = install.parent().map(fs::read_dir) else {
         return;
@@ -503,12 +631,43 @@ fn sweep_finished(install: &Path) {
         };
         let work = entry.path();
         if uuid::Uuid::parse_str(token).is_ok()
-            && finished(&work)
+            && (finished(&work) || abandoned(&work, install, token))
             && let Err(e) = cleanup_work(&work, install, token)
         {
             log::warn!("update: an earlier update's folder is left ({e:#})");
         }
     }
+}
+
+/// Held by this process's sweep at start ([`sweep_leftovers`]) for as long
+/// as it holds the installation's lock: an update prepared meanwhile waits
+/// for it ([`lock_for_update`]) instead of finding the lock taken.
+static SWEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The installation's lock for an update being prepared: this process's
+/// sweep at start is waited for, another updater is refused at once.
+fn lock_for_update(install: &Path) -> Result<Locked> {
+    let _sweep = SWEEPING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    lock(install)
+}
+
+/// Removes what earlier updates left beside this installation, at a normal
+/// start: a folder the new viewer could not remove in time (its helper
+/// still ending, an antivirus reading a file) waited for the next update
+/// before. Only where an update already ran (its lock file is there: none
+/// is made) and none runs now. Blocking: call it on a thread of its own.
+pub fn sweep_leftovers(install: &Path) {
+    if validate_install(install).is_err() {
+        return;
+    }
+    let Ok(install) = install.canonicalize() else {
+        return;
+    };
+    let _sweeping = SWEEPING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(_lock) = lock_existing(&install) else {
+        return;
+    };
+    sweep_finished(&install);
 }
 
 /// Why the update that restored this viewer failed, when it did; its
@@ -1038,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn only_finished_updates_without_a_backup_are_swept() {
+    fn finished_updates_are_swept_and_a_failed_ones_backup_stays() {
         let root = std::env::temp_dir().join(format!("aurora-sweep-test-{}", uuid::Uuid::new_v4()));
         let install = root.join("Aurora Viewer");
         fs::create_dir_all(&install).expect("install");
@@ -1057,11 +1216,13 @@ mod tests {
         };
         let failed = work(&[FAILURE]);
         let committed = work(&["committed"]);
+        // the replaced version, which an antivirus kept from going at once
+        let replaced = work(&["committed", "backup"]);
         let unrestored = work(&[FAILURE, "backup"]);
         let running = work(&["plan.json"]);
         let canonical = install.canonicalize().expect("canonical");
         sweep_finished(&canonical);
-        assert!(!failed.exists() && !committed.exists());
+        assert!(!failed.exists() && !committed.exists() && !replaced.exists());
         assert!(unrestored.join("backup").exists(), "the previous installation stays");
         assert!(running.exists(), "a transaction in progress stays");
         fs::remove_dir_all(&root).expect("cleanup");
@@ -1106,6 +1267,180 @@ mod tests {
         };
         fs::write(work.join("plan.json"), serde_json::to_vec(&plan).expect("plan")).expect("plan file");
         (root, work)
+    }
+
+    /// The token in a transaction folder's name.
+    fn token_of(work: &Path) -> String {
+        let name = work.file_name().and_then(|n| n.to_str()).expect("name");
+        name.strip_prefix(".aurora-update-").expect("transaction").to_owned()
+    }
+
+    /// A file open the way a running program or an antivirus holds it:
+    /// Windows refuses to delete it until it is closed.
+    #[cfg(windows)]
+    fn held(path: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ alone, without FILE_SHARE_DELETE
+        OpenOptions::new().read(true).share_mode(1).open(path).expect("held")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_removal_the_helper_stops_keeps_the_folder_finished_for_the_next_one() {
+        let (root, work) = transaction("1.2.3");
+        let install = root.join("Aurora Viewer");
+        for name in [HELPER, "committed", "first-frame", "launching"] {
+            fs::write(work.join(name), b"x").expect("transaction file");
+        }
+        fs::create_dir(work.join("prepared")).expect("prepared");
+        // the helper's process still ending
+        let helper = held(&work.join(HELPER));
+        assert!(cleanup_work(&work, &install, &token_of(&work)).is_err());
+        assert!(
+            work.join("committed").exists() && work.join("plan.json").exists(),
+            "nothing removed while the helper is held"
+        );
+        drop(helper);
+        sweep_finished(&install);
+        assert!(!work.exists(), "the next sweep finishes it");
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_an_older_version_left_half_removed_goes_once_its_helper_has_ended() {
+        let (root, work) = transaction("1.2.3");
+        let install = root.join("Aurora Viewer");
+        // what `remove_dir_all` left: the markers gone, the helper and the rest kept
+        for name in [HELPER, "launching", "splash-shown", "start-progress"] {
+            fs::write(work.join(name), b"x").expect("transaction file");
+        }
+        fs::create_dir(work.join("prepared")).expect("prepared");
+        let helper = held(&work.join(HELPER));
+        sweep_finished(&install);
+        assert!(
+            work.join(HELPER).exists() && work.join("plan.json").exists(),
+            "its helper may still run"
+        );
+        drop(helper);
+        sweep_finished(&install);
+        assert!(!work.exists());
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn a_folder_without_markers_goes_only_when_its_plan_names_this_installation_and_no_backup() {
+        // its helper already gone
+        let (root, work) = transaction("1.2.3");
+        let install = root.join("Aurora Viewer");
+        fs::create_dir(work.join("backup")).expect("backup");
+        sweep_finished(&install);
+        assert!(work.join("backup").exists(), "a previous installation stays");
+        fs::remove_dir(work.join("backup")).expect("no backup");
+        let other = root.join("Another Viewer");
+        fs::create_dir_all(&other).expect("another installation");
+        sweep_finished(&other);
+        assert!(work.exists(), "another installation's transaction stays");
+        sweep_finished(&install);
+        assert!(!work.exists(), "this installation's goes");
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn the_sweep_at_start_makes_no_lock_and_leaves_a_running_update_alone() {
+        let (root, work) = transaction("1.2.3");
+        let install = root.join("Aurora Viewer");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(install.join(EXE), fs::Permissions::from_mode(0o755)).expect("executable");
+        }
+        fs::write(work.join("committed"), b"ok").expect("committed");
+        let lock_file = lock_path(&install).expect("lock path");
+        sweep_leftovers(&install);
+        assert!(!lock_file.exists(), "never updated here: nothing made beside the folder");
+        assert!(work.exists());
+        // an update running holds the lock
+        let update = lock(&install).expect("free");
+        sweep_leftovers(&install);
+        assert!(work.exists(), "left to the running update");
+        drop(update);
+        sweep_leftovers(&install);
+        assert!(!work.exists());
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn an_update_prepared_during_the_sweep_at_start_waits_for_it() {
+        let (root, _work) = transaction("1.2.3");
+        let install = root.join("Aurora Viewer");
+        let (started, sweep_started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let sweep = {
+            let install = install.clone();
+            std::thread::spawn(move || {
+                let _sweeping = SWEEPING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let held = lock(&install).expect("free");
+                started.send(()).expect("started");
+                released.recv().expect("released");
+                drop(held);
+            })
+        };
+        sweep_started.recv().expect("sweep started");
+        assert!(lock(&install).is_err(), "another updater is refused at once");
+        let (done, update_done) = std::sync::mpsc::channel();
+        let update = {
+            let install = install.clone();
+            std::thread::spawn(move || done.send(lock_for_update(&install).is_ok()).expect("done"))
+        };
+        assert!(
+            update_done.recv_timeout(Duration::from_millis(100)).is_err(),
+            "the update waits for the sweep"
+        );
+        release.send(()).expect("release");
+        assert_eq!(update_done.recv_timeout(Duration::from_secs(10)), Ok(true), "then takes the lock");
+        sweep.join().expect("sweep");
+        update.join().expect("update");
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_half_removed_folder_keeps_its_plan_while_a_file_is_held() {
+        let (root, work) = transaction("1.2.3");
+        let install = root.join("Aurora Viewer");
+        // no marker, no helper: only its plan names it
+        for name in ["launching", "splash-shown", "start-progress"] {
+            fs::write(work.join(name), b"x").expect("transaction file");
+        }
+        // an antivirus reading one of them
+        let read = held(&work.join("start-progress"));
+        sweep_finished(&install);
+        assert!(work.join("plan.json").exists(), "still named by its plan");
+        drop(read);
+        sweep_finished(&install);
+        assert!(!work.exists());
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_lock_beside_the_installation_is_hidden() {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+        let (root, _work) = transaction("1.2.3");
+        let install = root.join("Aurora Viewer");
+        let path = lock_path(&install).expect("lock path");
+        let hidden = || fs::metadata(&path).expect("lock").file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0;
+        // an older version's lock, left visible
+        fs::write(&path, b"").expect("old lock");
+        assert!(!hidden());
+        drop(lock(&install).expect("free"));
+        assert!(hidden());
+        // a hidden lock opens again: no truncation, which Windows refuses on it
+        drop(lock(&install).expect("free again"));
+        assert!(hidden());
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 
     #[test]

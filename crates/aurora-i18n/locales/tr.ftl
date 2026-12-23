@@ -1102,7 +1102,6 @@ import-suffix-games = Oyun motoru standardı
 import-suffix-words = Açıklayıcı son ekler
 import-show-payment = Karşıya yükleme ödemelerini göster
 import-preview-weights = Skin ağırlıkları
-import-preview-joints = Eklemler
 import-preview-overrides = İçeri aktarılan eklem konumları
 import-explode-hulls = Gövdeleri ayır
 import-local-free = Yerel önizlemeyi serbest bırak
@@ -1349,7 +1348,6 @@ inventory-tile-small = Küçük
 inventory-tile-medium = Orta
 inventory-tile-large = Büyük
 inventory-folder-empty = Klasör boş.
-inventory-column-modified = Değiştirildi
 inventory-pill-link = Bağlantı
 inventory-pill-protected = Kilitli
 inventory-take-off = Çıkar
@@ -4768,7 +4766,6 @@ media-plugins-page-waiting = Medya eklentileri indiriliyor: %{ $percent }
 media-plugins-page-failed = Medya eklentileri henüz indirilemedi (Tercihler › Ses ve sesli sohbet › Medya)
 media-plugins-page-offer = Web sayfaları ve medya için Aurora'nın web ve medya desteği gerekir (yaklaşık { $size } MB).
 media-plugins-consent-title = Web ve medya desteği indirilsin mi?
-media-plugins-consent = Web sayfaları (profiller, arama, web tarayıcısı) ve nesnelerdeki medya için Aurora'nın web ve medya desteği gerekir: yaklaşık { $size } MB, GitHub'dan bir kez indirilir ve bu bilgisayarda saklanır.
 media-plugins-consent-later = Şimdi Değil
 media-plugins-consent-later-hint = Daha sonra Tercihler › Ses ve sesli sohbet › Medya bölümünden veya bir web sayfasının ya da medyanın görüneceği yerden indirebilirsiniz.
 common-inventory = Envanter
@@ -6275,7 +6272,6 @@ ui-options-private-edit-beam = Düzenleme ışınını gizle
 ui-options-private-edit-beam-help = Nesneleri düzenlerken veya tutarken ışını hem kendi ekranınızda hem de başkaları için tamamen gizler. Seçim hedefi ipuçlarını ve verme/bırakma ışınlarını etkilemez.
 ui-options-private-look-at-help = Başkaları sizi baktığınız yer yerine dümdüz ileri bakarken görür
 ui-options-private-local-look-at = Hiç hedef gönderme, bana bile
-ui-options-private-local-look-at-help = Avatarınızın başı ve gözleri, kendi görünümünüzde de, baktığınız şeye doğru değil dümdüz ileri bakar. Yukarıdaki ayarla birlikte hiçbir şey gönderilmez
 ui-options-limit-look-at-distance = Baştan uzaklığı sınırla
 ui-options-head-follows-mouse = Baş fareyi takip eder
 ui-options-head-vertical-range = Dikey aralık
@@ -6590,7 +6586,6 @@ ui-options-network = Ağ
 ui-options-maximum-bandwidth = En fazla bant genişliği
 ui-options-maximum-bandwidth-hint = Simülatörlerin gönderebileceği miktar. Daha fazlasıyla nesneler, avatarlar ve giydikleri daha hızlı gelir; paketler kaybolurken kendiliğinden daha azı istenir.
 ui-options-download-connections = İndirme bağlantıları
-ui-options-download-connections-hint = Aynı anda kaç doku ve örgünün indirileceği. Otomatik bağlantıyı izler; Sınırlı, bir bölge yüklenirken ağ koptuğunda işe yarar. Çok sayıda indirmede bağlantısını kaybettiği bilinen bir ağ bağdaştırıcısıyla her zaman sınırlı kalırlar. Bir sonraki başlatmada uygulanır.
 ui-options-download-connections-detected = Bu bilgisayarda indirmeler sınırlı kalır: { $adapter } bulundu.
 ui-options-download-connections-blocked = Bu bilgisayarda kullanılamaz: { $adapter }, aynı anda çok fazla indirme çalıştığında bağlantısını kaybeder.
 ui-options-download-connections-automatic = Otomatik
@@ -11166,8 +11161,6 @@ search-aurora-remind = Bana hatırlat
 ui-context-do-not-show-again = Bir daha gösterme
 ui-options-confirm-teleports = Işınlanmaları onayla
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Bir yer imine, geçmiş kaydına veya ışınlama bağlantısına ışınlanmadan önce sor
-ui-options-confirm-inventory-delete = Envanter öğelerini silmeyi onayla
-ui-options-confirm-inventory-delete-help = Öğeleri Çöp'e taşımadan önce sor. Çöp'ten kalıcı silme her zaman sorar.
 ui-options-warn-hypergrid-suitcase = Geride kalan giyili öğeler hakkında uyar
 ui-options-warn-hypergrid-suitcase-help = Bir Hypergrid ışınlanmasından önce My Suitcase içinde olmayan giyili öğeleri adlandırır: diğer grid bunları yükleyemez
 ui-hypergrid-suitcase-title = Giydiklerinizin bir kısmı burada kalıyor
@@ -14046,10 +14039,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Geçersiz veya yinelenen canlı nesne tanımlayıcısı.
 blender-live-connection = Bağlantı
 blender-live-objects = Nesneler
-blender-live-plugins = Eklentiler
-blender-shape-send = Şeklimle bir iskelet ekle
 import-preview-bend = Test bükümü (°)
-blender-shape-apply = Şeklimi seçili iskelete uygula
 blender-shape-missing = Önce giyilen şekil ve envanter hakları yüklenmelidir.
 blender-shape-no-modify = Bu şekil Second Life'ta değiştirilemez. Aktarım kullanılamıyor.
 blender-shape-sending = Şekil aktarılıyor…
@@ -14057,9 +14047,7 @@ blender-shape-changed = Giyilen şekil veya değiştirme hakları değişti. Akt
 blender-shape-failed = Şekil aktarımı başarısız oldu: { $error }
 blender-shape-invalid = Bu şekil geçerli, kullanılabilir bir avatar tanımlamasını içermemektedir.
 blender-shape-too-large = Bu şekil 8 MiB aktarım sınırını aşıyor.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Blender'ı Ara
-blender-live-choose-blender = Blender'a Kur…
 blender-live-choose-executable = Eklentiyi kurmak için Blender çalıştırılabilir dosyasını seçin
 blender-live-choosing = Blender çalıştırılabilir dosyasını seçin…
 blender-live-checking = Seçilen Blender denetleniyor…
@@ -14084,7 +14072,6 @@ blender-live-invalid-executable = Blender çalıştırılabilir dosyasını seç
 blender-live-installer-timeout = Blender zamanında bitmedi. İşlemi tekrar deneyin. Önceki dosyalar kurulum sırasında yedeklenir.
 blender-live-installer-no-report = Blender bu işlemi tamamlayamadı. Bu çalıştırılabilir dosyanın normal başladığını denetleyin, ardından tekrar deneyin.
 blender-live-empty = Bu önizlemede nesne yok.
-blender-live-visible = Bu nesneyi avatarımda göster
 blender-live-upload = İçeri Aktar
 blender-live-restore = Kaldırılan nesneleri geri getir
 blender-live-upload-frozen = LiveMesh anlık kopyası. Sonraki canlı düzenlemeler bu taslağı değiştirmez. Yeni bir anlık kopya için yeniden İçeri Aktar'ı kullanın.
@@ -14111,7 +14098,6 @@ blender-live-invalid-color = Boş yüzey veya geçersiz malzeme rengi.
 blender-live-invalid-weights = Ağırlıksız köşe, geçersiz normal veya geçersiz eklem dizini.
 blender-live-invalid-revision = Revizyonlar bir bağlantı içinde artmalıdır.
 blender-live-port = Port
-blender-live-addon-outdated = Blender eklentisi güncel değil ve bağlanamıyor. Eklentiler sekmesinden güncelleyin, ardından Blender'ı yeniden başlatın.
 blender-live-stopped = Önizleme devre dışı
 blender-live-start = Önizlemeyi etkinleştir
 blender-live-stop = Durdur ve kaldır
@@ -14124,7 +14110,6 @@ blender-live-counts =
         [one] { $triangles } üçgen
        *[other] { $triangles } üçgen
     }
-blender-live-revision = Revizyon { $revision }
 blender-live-error = Önizleme: { $error }
 blender-live-no-avatar = Avatarınız henüz kullanılamıyor. Göründükten sonra tekrar gönderin.
 blender-live-instructions = Blender'da Aurora LiveMesh'i kurun, örgülerinizi seçin, ardından Sidebar › Aurora › Connect to Aurora'yı açın.
@@ -14188,17 +14173,6 @@ blender-live-invalid-link = Geçersiz canlı nesne üst öğe ilişkisi.
 blender-object-root = { $name } (kök)
 blender-object-child = { $name } — şuna bağlı: { $root }
 blender-object-child-frame = Köke göre konum ve dönüş: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } nesne
-       *[other] { $objects } nesne
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prim
-    } · { $triangles ->
-        [one] { $triangles } üçgen
-       *[other] { $triangles } üçgen
-    }
 blender-object-linkset = { $name } — kök #1 · { $prims } prim
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Toplu izinler
