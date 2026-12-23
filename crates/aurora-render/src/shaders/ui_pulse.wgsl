@@ -1,5 +1,5 @@
 // The pulses of the gifts (ui_pulse.rs): for each, a band of light goes
-// down the resident's body, then spreads from their feet over the world,
+// down the resident's body, then spreads a few metres around their feet,
 // uncovering the grid things rez in (object.wgsl) as it passes.
 // Drawn over the finished view from the scene's depth, under the interface.
 
@@ -30,7 +30,7 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 
 // how long it takes down the body, then over the world
 const DOWN: f32 = 0.95;
-const OUT: f32 = 9.0;
+const OUT: f32 = 4.5;
 
 fn hash(p: vec3<f32>) -> f32 {
     return fract(sin(dot(p, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -73,7 +73,7 @@ fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec3<f32> {
         let grid = first * lines(s, 0.0625) * exp(-above / 0.75) * 0.8;
         light += (band + grid) * front * beside * there;
     }
-    // then over the world
+    // then around them
     let t = (time - DOWN * 0.88) / OUT;
     if t > 0.0 && t < 1.0 {
         let reach = l.screen.w * (1.0 - pow(1.0 - t, 1.5));
@@ -82,7 +82,7 @@ fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec3<f32> {
             let tone = mix(first, second, smoothstep(0.0, 0.8, t));
             let faint = pow(1.0 - t, 1.1);
             // its edge: a soft line of light
-            let wide = mix(0.3, 1.1, smoothstep(0.0, 0.7, t));
+            let wide = mix(0.14, 0.4, smoothstep(0.0, 0.7, t));
             let edge = smoothstep(-0.2 * wide, 0.05 * wide, behind) * exp(-max(behind, 0.0) / wide);
             light += mix(tone, vec3<f32>(1.0), 0.35 * exp(-max(behind, 0.0) / (wide * 0.25))) * edge * 0.6 * faint;
             // the grid it uncovers, whose tiles light up one by one, each a
@@ -92,11 +92,11 @@ fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec3<f32> {
             let tile = floor((s.p - s.n * 0.01) / 0.25);
             let middle = (tile + 0.5) * 0.25 - l.feet.xyz;
             let chance = hash(tile);
-            let since = reach - length(middle) - (chance - 0.5) * 1.6;
+            let since = reach - length(middle) - (chance - 0.5) * 0.7;
             let small = 1.0 - smoothstep(0.1, 0.3, max(s.fw.x, max(s.fw.y, s.fw.z)) / 0.25);
-            let lit = smoothstep(0.0, 0.15, since) * exp(-max(since, 0.0) / 0.9) * (0.1 + 0.9 * chance * chance * chance);
+            let lit = smoothstep(0.0, 0.15, since) * exp(-max(since, 0.0) / 0.6) * (0.1 + 0.9 * chance * chance * chance);
             light += tone * lit * small * 0.9 * faint;
-            let trail = smoothstep(-0.05, 0.1, behind) * exp(-max(behind, 0.0) / mix(1.6, 3.4, t));
+            let trail = smoothstep(-0.05, 0.1, behind) * exp(-max(behind, 0.0) / mix(0.8, 1.5, t));
             let shimmer = 0.75 + 0.25 * sin(time * 5.0 + chance * 6.2831853);
             let grid = max(lines(s, 0.25) * shimmer, lines(s, 1.0));
             light += mix(tone, vec3<f32>(1.0), 0.25 * exp(-max(behind, 0.0) / 0.5)) * grid * trail * 0.85 * faint;
