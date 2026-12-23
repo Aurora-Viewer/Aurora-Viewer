@@ -71,6 +71,8 @@ pub fn show(dir: &Path, record: super::Record, summary: super::summary::Summary)
         },
     };
     event_loop.run_app(&mut app)?;
+    // a link clicked just before the window closed still opens
+    crate::open_path::wait_for_links(Duration::from_secs(2));
     if let Some(error) = app.error {
         anyhow::bail!(error);
     }

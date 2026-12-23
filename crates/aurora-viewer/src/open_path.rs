@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer sources (indra/):
 //   [Second Life viewer] llwindow/llwindow.cpp, llwindow/llwindowwin32.cpp,
-//   llwindow/llwindowsdl.cpp, llwindow/llwindowmacosx.cpp
+//   llwindow/llwindowsdl.cpp, llwindow/llwindowmacosx.cpp, newview/llweb.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Richard Nelson (EXT-3258, asynchronous browser launch in
@@ -33,6 +33,8 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// Starts `command` without waiting for it.
 pub fn spawn(command: &mut Command) -> std::io::Result<()> {
@@ -68,14 +70,40 @@ pub fn open(path: &Path) -> std::io::Result<()> {
 /// Hands a web link to the system's browser, without waiting for it. Only
 /// an http(s) link leaves (LLWindow's gURLProtocolWhitelist, narrowed as
 /// `link_trust::refused_scheme`): anything else could start a local program.
+/// It leaves escaped, whatever a script wrote in it ([`escaped`]).
 pub fn open_url(url: &str) {
     let url = url.trim();
     if let Some(scheme) = crate::link_trust::refused_scheme(url) {
         log::warn!("open: link not handed to the system, the {scheme} scheme is not a web page");
         return;
     }
-    if let Err(e) = launch_url(url) {
+    let Some(url) = escaped(url) else {
+        log::warn!("open: link not handed to the system, it is not a valid address");
+        return;
+    };
+    if let Err(e) = launch_url(&url) {
         log::warn!("open: the system browser could not be started ({e})");
+    }
+}
+
+/// The address as a browser reads it, its spaces, quotes and non-ASCII
+/// characters escaped, or none when it is not an address. The Second Life
+/// viewer escapes the link too before it leaves (LLWeb::loadURLExternal,
+/// LLWeb::escapeURL, indra/newview/llweb.cpp).
+fn escaped(url: &str) -> Option<String> {
+    reqwest::Url::parse(url).ok().map(String::from)
+}
+
+/// The links whose hand-over to the system has not ended ([`launch_url`] on
+/// Windows; the other systems start a program, which outlives the viewer).
+static HANDING_OVER: AtomicUsize = AtomicUsize::new(0);
+
+/// Waits, `limit` at most, for the links just clicked to reach the system:
+/// before a process that ends with its window (the crash window).
+pub fn wait_for_links(limit: Duration) {
+    let end = Instant::now() + limit;
+    while HANDING_OVER.load(Ordering::Acquire) > 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -86,7 +114,8 @@ pub fn open_url(url: &str) {
 #[cfg(windows)]
 fn launch_url(url: &str) -> std::io::Result<()> {
     let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-    std::thread::Builder::new().name("aurora-open-url".into()).spawn(move || {
+    HANDING_OVER.fetch_add(1, Ordering::AcqRel);
+    let started = std::thread::Builder::new().name("aurora-open-url".into()).spawn(move || {
         use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
         use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -116,7 +145,12 @@ fn launch_url(url: &str) -> std::io::Result<()> {
             // SAFETY: pairs the successful CoInitializeEx above.
             unsafe { CoUninitialize() };
         }
-    })?;
+        HANDING_OVER.fetch_sub(1, Ordering::AcqRel);
+    });
+    if let Err(e) = started {
+        HANDING_OVER.fetch_sub(1, Ordering::AcqRel);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -282,6 +316,24 @@ mod url_tests {
         }
         for url in ["https://example.org/", "HTTP://example.org/x", " https://example.org/ "] {
             assert!(crate::link_trust::refused_scheme(url.trim()).is_none(), "{url}");
+        }
+    }
+
+    /// A link a script wrote badly leaves as one well-formed address, or
+    /// not at all.
+    #[test]
+    fn links_leave_escaped() {
+        for (url, sent) in [
+            ("https://example.org/a b?q=c d", "https://example.org/a%20b?q=c%20d"),
+            ("https://example.org/\"x\"?q=\"y\"", "https://example.org/%22x%22?q=%22y%22"),
+            ("https://example.org/é?q=日", "https://example.org/%C3%A9?q=%E6%97%A5"),
+            // what is escaped already is not escaped again
+            ("https://example.org/a%20b?q=%22#top", "https://example.org/a%20b?q=%22#top"),
+        ] {
+            assert_eq!(super::escaped(url).as_deref(), Some(sent), "{url}");
+        }
+        for url in ["https://", "http://exa mple.org/", "https://example.org:port/"] {
+            assert_eq!(super::escaped(url), None, "{url}");
         }
     }
 
