@@ -17,7 +17,7 @@ impl TextureStreamer {
         self.reserve_legacy_bump(renderer, source, mode)
     }
 
-    fn reserve_legacy_bump(&mut self, table: &mut impl SlotTable, source: Uuid, mode: u8) -> Option<Uuid> {
+    pub(super) fn reserve_legacy_bump(&mut self, table: &mut impl SlotTable, source: Uuid, mode: u8) -> Option<Uuid> {
         if !(1..=17).contains(&mode) || source.is_nil() {
             return None;
         }
@@ -326,6 +326,9 @@ mod tests {
         }
         fn free(&mut self, slot: u32) {
             self.free.push(slot);
+        }
+        fn show_loading(&mut self, _: u32) -> bool {
+            true
         }
         fn show_missing(&mut self, _: u32) -> bool {
             true

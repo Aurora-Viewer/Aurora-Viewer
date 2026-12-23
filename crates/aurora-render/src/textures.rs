@@ -1214,6 +1214,46 @@ impl PageStore {
         Some(slot)
     }
 
+    /// The slot shows its reserved slot again (the loading placeholder, the
+    /// flat normal of a derived normal), whatever it showed, and gives back
+    /// the layer it had, as `free` does. It stays its owner's, whose next
+    /// texels replace it. False for a reserved slot or a free one.
+    fn show_loading(&mut self, slot: u32) -> bool {
+        if slot < RESERVED {
+            return false;
+        }
+        let Some(back) = self.slots.get(slot as usize).and_then(Option::as_ref).map(|s| s.origin) else {
+            return false;
+        };
+        let Some((key, page, layer)) = self
+            .slots
+            .get(back as usize)
+            .and_then(Option::as_ref)
+            .map(|s| (s.key, s.page, s.layer))
+        else {
+            return false;
+        };
+        let stamp = self.stamp();
+        let shown = Slot {
+            key,
+            page,
+            layer,
+            shared: true,
+            revision: AtomicU64::new(stamp),
+            placed: stamp,
+            origin: back,
+        };
+        let Some(old) = self.slots.get_mut(slot as usize).and_then(|s| s.replace(shown)) else {
+            return false;
+        };
+        if !old.shared {
+            self.release(old.page, old.layer);
+            self.bytes = self.bytes.saturating_sub(old.key.layer_bytes());
+        }
+        self.set_loc(slot, pack(page, layer));
+        true
+    }
+
     /// A slot still showing the loading placeholder shows the missing grey
     /// ([`MISSING`]) instead; its first texels, if they ever come, replace
     /// it as they replace the placeholder. False for any other slot.
@@ -2060,6 +2100,13 @@ impl TextureTable {
     /// A streamed derived normal, flat until ready, without allocating texels.
     pub fn create_normal_placeholder(&mut self) -> Option<u32> {
         self.store.create_shared(FLAT_NORMAL)
+    }
+
+    /// What the slot shows must not be seen any more: it shows the loading
+    /// placeholder (a derived normal's, the flat normal) until its next
+    /// texels. Costs no GPU work.
+    pub fn show_loading(&mut self, slot: u32) -> bool {
+        self.store.show_loading(slot)
     }
 
     /// A texture that will not come: its slot, while it still shows the
@@ -3036,6 +3083,40 @@ mod tests {
         assert_eq!(store.loc[waiting as usize], WHITE_LOC);
         assert_eq!(store.create_placeholder(), Some(waiting));
         assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
+    }
+
+    #[test]
+    fn a_slot_shown_as_loading_gives_its_layer_back_and_keeps_its_owner() {
+        let mut store = bare_store(64, page_capacity(64, true));
+        for (slot, layer) in [(PLACEHOLDER, 4), (FLAT_NORMAL, 1), (MISSING, 6)] {
+            if let Some(Some(s)) = store.slots.get_mut(slot as usize) {
+                s.layer = layer;
+            }
+            store.set_loc(slot, pack(0, layer));
+        }
+        let key = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        let bytes = store.bytes;
+        for back in [PLACEHOLDER, FLAT_NORMAL] {
+            let slot = store.create_shared(back).expect("slot");
+            if let Some(Some(s)) = store.slots.get_mut(slot as usize) {
+                (s.key, s.layer, s.shared) = (key, 20, false);
+            }
+            store.set_loc(slot, pack(0, 20));
+            store.bytes += key.layer_bytes();
+            let (live, before) = (store.live, store.stamp());
+            assert!(store.show_loading(slot));
+            assert_eq!(store.loc[slot as usize], store.loc[back as usize]);
+            assert_eq!((store.bytes, store.live), (bytes, live));
+            let s = store.slots[slot as usize].as_ref().expect("still its owner's");
+            assert!(s.shared && s.origin == back);
+            assert!(s.revision.load(Ordering::Relaxed) > before, "its readers see a change");
+        }
+        // one that never came can come from the next grid
+        let gone = store.create_placeholder().expect("slot");
+        assert!(store.show_missing(gone) && store.show_loading(gone));
+        assert_eq!(store.loc[gone as usize], store.loc[PLACEHOLDER as usize]);
+        assert_eq!(store.bytes, bytes);
+        assert!(!store.show_loading(PLACEHOLDER) && !store.show_loading(63));
     }
 
     #[test]

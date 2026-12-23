@@ -368,6 +368,22 @@ pub fn hash_password(password: &str, truncate16: bool) -> String {
     format!("$1${:x}", md5::compute(p.as_bytes()))
 }
 
+/// Where the login request of `login_uri` goes, as the HTTP client reads the
+/// address: the scheme and the host in lower case, no default port, `/` for
+/// an empty path, no fragment (never sent). Everything else counts as typed,
+/// the final `/` of a path and the case of a query included: two addresses
+/// written the same here reach the same server and page, and only those. An
+/// address the client cannot read stays as typed.
+pub fn login_target(login_uri: &str) -> String {
+    match reqwest::Url::parse(login_uri.trim()) {
+        Ok(mut url) => {
+            url.set_fragment(None);
+            url.into()
+        }
+        Err(_) => login_uri.trim().to_owned(),
+    }
+}
+
 /// The password form the login sends to this grid (what a remembered
 /// password keeps).
 pub fn login_hash(login_uri: &str, password: &str) -> String {

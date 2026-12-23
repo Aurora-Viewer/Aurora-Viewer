@@ -3141,6 +3141,7 @@ impl Scene {
         for face in self.left_faces.drain(..) {
             renderer.free_mesh(face);
         }
+        self.textures.clear_grid_left(renderer);
         // Three kinds of results share the budget, each with a part of it so
         // that none starves the others, and each at least one a frame:
         // geometry whose staging chunk became copyable (the first half),

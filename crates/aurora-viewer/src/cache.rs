@@ -70,11 +70,7 @@ pub fn grid_store(root: &Path, choice: &crate::settings::GridChoice, login_uri: 
     if crate::login_accounts::second_life(choice, login_uri) {
         return root.to_path_buf();
     }
-    // (the case counts in a path, not in the scheme and the host)
-    let address = login_uri.trim().trim_end_matches('/');
-    let host = address.find("://").map_or(0, |i| i + 3);
-    let path = address[host..].find('/').map_or(address.len(), |i| host + i);
-    let address = address[..path].to_lowercase() + &address[path..];
+    let address = aurora_net::login::login_target(login_uri);
     let name: String = Sha256::digest(address.as_bytes())[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -1121,9 +1117,17 @@ mod tests {
             assert_eq!(grid_store(root, &Custom, same), osgrid, "{same}");
         }
         let at = |address| grid_store(root, &Custom, address);
-        assert_eq!(at("http://Example.org/Grid"), at("http://example.org/Grid/"));
-        assert_ne!(at("http://example.org/Grid"), at("http://example.org/grid"));
-        assert_eq!(at("Example.org"), at("example.org"));
+        assert_eq!(at("http://Example.org/Grid"), at("http://example.org:80/Grid"));
+        // whatever the login request tells apart can be another grid
+        for (one, other) in [
+            ("http://example.org/Grid", "http://example.org/grid"),
+            ("http://example.org/Grid", "http://example.org/Grid/"),
+            ("http://example.org?grid=A", "http://example.org?grid=a"),
+            ("http://example.org/?grid=A", "http://example.org/"),
+            ("http://example.org:8002", "http://example.org:8003"),
+        ] {
+            assert_ne!(at(one), at(other), "{one} {other}");
+        }
 
         let id = uuid::Uuid::from_u128(7);
         assert_ne!(path(root, "sound", &id, "ogg"), path(&osgrid, "sound", &id, "ogg"));

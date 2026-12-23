@@ -4333,6 +4333,8 @@ impl App {
             // (the windows' own copies too: a held one is never asked again)
             let images = self.ui_image_cache.take_all();
             self.drop_ui_images(images);
+            // (it can outlive the picture it was made from)
+            self.land_ui.band = None;
         }
         self.net.login(req);
     }

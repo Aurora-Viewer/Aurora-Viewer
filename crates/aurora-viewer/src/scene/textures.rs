@@ -1615,6 +1615,8 @@ trait SlotTable {
         self.placeholder()
     }
     fn free(&mut self, slot: u32);
+    /// The slot shows its placeholder again, whatever it showed.
+    fn show_loading(&mut self, slot: u32) -> bool;
     /// The slot, while it shows the placeholder, shows the missing grey.
     fn show_missing(&mut self, slot: u32) -> bool;
     /// A slot holding these texels, None when refused.
@@ -1649,6 +1651,10 @@ impl SlotTable for Renderer {
 
     fn free(&mut self, slot: u32) {
         self.free_texture(slot);
+    }
+
+    fn show_loading(&mut self, slot: u32) -> bool {
+        self.textures.show_loading(slot)
     }
 
     fn show_missing(&mut self, slot: u32) -> bool {
@@ -1916,6 +1922,10 @@ pub struct TextureStreamer {
     /// stayed white for as long as it was used, until the next login
     /// (#2822).
     slotless_ids: Vec<Uuid>,
+    /// The textures whose slot still shows pixels of the grid left
+    /// (`change_grid`, without the renderer at hand), until
+    /// `clear_grid_left`.
+    grid_left: Vec<Uuid>,
     reslotted: Vec<Uuid>,
     last_reslot: Instant,
     /// Textures that just became unavailable (`is_unavailable`): `upload`
@@ -2401,6 +2411,7 @@ impl TextureStreamer {
             slotless: 0,
             slotless_unreported: 0,
             slotless_ids: Vec::new(),
+            grid_left: Vec::new(),
             reslotted: Vec::new(),
             last_reslot: Instant::now(),
             unavailable: Vec::new(),
@@ -2876,7 +2887,9 @@ impl TextureStreamer {
     /// the grid left, and the same id can be another texture there. Each
     /// texture is forgotten as `refresh` does, but its files stay in the
     /// store of its grid, and it is read again from the new one, once
-    /// something uses it. The derived normal maps follow their source.
+    /// something uses it. Its slot does not keep its texels meanwhile, as a
+    /// refresh does: the new grid may never give any (`clear_grid_left`).
+    /// The derived normal maps are made again from their source.
     pub fn change_grid(&mut self, cache_dir: PathBuf, jobs: &Jobs) {
         let _ = std::fs::create_dir_all(cache_dir.join("tex"));
         // the files still to remove are those of the grid left
@@ -2898,8 +2911,19 @@ impl TextureStreamer {
         self.waiting_reads.clear();
         // (judged from the other grid's pixels)
         self.foliage_by_id.clear();
+        // (missing there, not here)
+        self.unavailable.clear();
+        self.reset_legacy_bumps();
         for (id, e) in self.entries.iter_mut() {
+            self.grid_left.push(*id);
+            e.decoded = None;
+            e.gpu_size = (0, 0);
+            e.alpha = AlphaKind::Opaque;
             if self.legacy_bump_entries.contains_key(id) {
+                // (one on its way was made from the grid left)
+                e.epoch = e.epoch.wrapping_add(1);
+                e.gone = false;
+                Self::settle(&mut self.todo, &mut self.counts, *id, e);
                 continue;
             }
             if e.fetching && e.fetch_key != 0 && !e.cancelled {
@@ -2920,6 +2944,34 @@ impl TextureStreamer {
             self.ui_previews.invalidate(id);
             self.ui_ready.remove(id);
             Self::settle(&mut self.todo, &mut self.counts, *id, e);
+        }
+    }
+
+    /// The slots of the textures held at a change of grid show their
+    /// placeholder until the new grid's texels come, however late, or for
+    /// good if it has none: never the pixels of the grid left. Before
+    /// anything of the frame is uploaded or drawn.
+    pub fn clear_grid_left(&mut self, renderer: &mut Renderer) {
+        self.clear_grid_left_in(renderer);
+    }
+
+    fn clear_grid_left_in(&mut self, table: &mut impl SlotTable) {
+        for id in std::mem::take(&mut self.grid_left) {
+            if let Some(mask) = self.pick_masks.remove(&id) {
+                self.trash.push(mask.bits);
+            }
+            // (evicted since, it gave its slot back)
+            let Some(slot) = self.entries.get(&id).map(|e| e.slot).filter(|s| *s != NO_SLOT) else {
+                continue;
+            };
+            table.show_loading(slot);
+            set_slot_alpha(
+                &mut self.alpha_by_slot,
+                &mut self.generation,
+                &mut self.alpha_changes,
+                slot,
+                AlphaKind::Opaque,
+            );
         }
     }
 
@@ -2955,6 +3007,8 @@ impl TextureStreamer {
         self.slotless = 0;
         self.slotless_unreported = 0;
         self.slotless_ids.clear();
+        // (their new slots show the placeholder)
+        self.grid_left.clear();
         // (the scene builds everything again on the new renderer)
         self.reslotted.clear();
         // Old jobs still hold the previous device's staging pool. Never
@@ -9321,6 +9375,7 @@ mod tests {
         left: Vec<u32>,
         freed: Vec<u32>,
         missing: Vec<u32>,
+        loading: Vec<u32>,
         /// `create` refuses every texture; this says whether video memory
         /// was short (else refused for good: size, table full).
         memory_short: bool,
@@ -9343,6 +9398,12 @@ mod tests {
         fn free(&mut self, slot: u32) {
             self.freed.push(slot);
             self.left.push(slot);
+        }
+
+        fn show_loading(&mut self, slot: u32) -> bool {
+            self.own_texels.retain(|s| *s != slot);
+            self.loading.push(slot);
+            true
         }
 
         fn show_missing(&mut self, slot: u32) -> bool {
@@ -11396,6 +11457,49 @@ mod tests {
         assert!(b.s.forgotten.is_empty());
         assert!(b.files(id).iter().all(|f| f.exists()));
         assert!(b.s.cache_dir().starts_with(&next));
+    }
+
+    /// The slot is handed out again for the same id: it must not show the
+    /// other grid's pixels, whether or not this one ever gives any.
+    #[test]
+    fn another_grid_never_shows_the_pixels_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let mut table = Slots {
+            left: vec![42, 41, 40],
+            ..Default::default()
+        };
+        let ids = [0x7e60, 0x7e61].map(Uuid::from_u128);
+        let slots = ids.map(|id| b.s.acquire_in(&mut table, id, TexSource::Asset));
+        let normal = b.s.reserve_legacy_bump(&mut table, ids[0], 9).expect("normal");
+        let normal_slot = b.s.entries[&normal].slot;
+        for id in [ids[0], ids[1], normal] {
+            let e = b.s.entries.get_mut(&id).expect("entry");
+            (e.decoded, e.gpu_size, e.alpha) = (Some(0), (64, 64), AlphaKind::Blend);
+            table.own_texels.push(e.slot);
+        }
+        let epoch = b.s.entries[&normal].epoch;
+        // the first is let go by the logout, the second stays in use
+        b.s.release(&ids[0]);
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert_ne!(b.s.entries[&normal].epoch, epoch, "a normal on its way is of the grid left");
+        b.s.clear_grid_left_in(&mut table);
+        table.loading.sort_unstable();
+        let mut all = [slots[0], slots[1], normal_slot];
+        all.sort_unstable();
+        assert_eq!(table.loading, all);
+        assert!(table.own_texels.is_empty());
+        assert_eq!(
+            b.s.acquire_in(&mut table, ids[0], TexSource::Asset),
+            slots[0],
+            "the same slot, shown as loading"
+        );
+        for id in [ids[0], ids[1], normal] {
+            let e = &b.s.entries[&id];
+            assert_eq!((e.decoded, e.gpu_size, e.alpha), (None, (0, 0), AlphaKind::Opaque));
+        }
+        // once only: what this grid uploads stays
+        b.s.clear_grid_left_in(&mut table);
+        assert_eq!(table.loading.len(), 3);
     }
 
     #[test]
