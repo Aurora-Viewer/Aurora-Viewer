@@ -895,12 +895,13 @@ impl Editors {
                             }
                         }
                         e.errors = output.warnings;
-                        if let Some(pending) = e.saving.as_ref() {
+                        if let Some(pending) = e.saving.as_mut() {
                             let running = if e.run_intent_revision == pending.run_intent_revision {
                                 pending.running
                             } else {
                                 e.requested_running.unwrap_or(e.running.unwrap_or(pending.running))
                             };
+                            pending.running = running;
                             actions.push(Action::Save {
                                 request: pending.request,
                                 target: e.target,
@@ -915,10 +916,12 @@ impl Editors {
                     }
                     Err(reason) => {
                         let pending = e.saving.take();
-                        if let Some(pending) = pending
-                            && e.run_intent_revision == pending.run_intent_revision
-                        {
-                            e.resume_running = pending.running;
+                        if let Some(pending) = pending {
+                            e.resume_running = if e.run_intent_revision == pending.run_intent_revision {
+                                pending.running
+                            } else {
+                                e.requested_running.unwrap_or(e.running.unwrap_or(pending.running))
+                            };
                         }
                         e.close_after_save = false;
                         e.compile_failed = true;
@@ -2112,6 +2115,7 @@ print(\"bye\")"
         editors.running(target, true, Some(CompileTarget::Mono));
         editors.documents[0].experience.selected = Some(Uuid::nil());
         editors.documents[0].processor_settings.preprocessor = true;
+        editors.demo_external(target);
         editors.documents[0].source = "default { state_entry() {} }".into();
         assert!(editors.documents[0].save().is_none());
 
@@ -2124,8 +2128,8 @@ print(\"bye\")"
             ..Default::default()
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let mut upload_running = None;
-        while std::time::Instant::now() < deadline && upload_running.is_none() {
+        let mut upload = None;
+        while std::time::Instant::now() < deadline && upload.is_none() {
             let mut actions = Vec::new();
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 actions = editors.show(
@@ -2136,19 +2140,33 @@ print(\"bye\")"
                 );
             });
             output.textures_delta.clear();
-            upload_running = actions.into_iter().find_map(|action| match action {
-                Action::Save { options, .. } => Some(options.running),
+            upload = actions.into_iter().find_map(|action| match action {
+                Action::Save { request, options, .. } => Some((request, options.running)),
                 _ => None,
             });
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(
-            upload_running,
+            upload.as_ref().map(|(_, running)| *running),
             Some(false),
             "the newer Stop must override the pending Run; status: {}, errors: {:?}",
             editors.documents[0].status,
             editors.documents[0].errors
         );
+        let (request, _) = upload.expect("preprocessed upload");
+        assert!(editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(88),
+                compiled: true,
+                checked: true,
+                errors: vec![],
+            }),
+        ));
+        let compiled = editors.take_compiled();
+        assert_eq!(compiled.len(), 1);
+        assert!(!compiled[0].running, "external completion must report the dispatched Stop");
     }
 
     #[test]
@@ -2375,6 +2393,73 @@ print(\"bye\")"
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(upload_running, Some(true), "a preprocessing error must preserve the run intent");
+    }
+
+    #[test]
+    fn a_run_during_failed_preprocessing_is_kept_for_recovery() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(90),
+            item: Uuid::from_u128(80),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Main".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, false, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        let mut settings = settings::ScriptSettings {
+            preprocessor: true,
+            ..Default::default()
+        };
+        editors.documents[0].processor_settings = settings.clone();
+        editors.documents[0].source = "#error test".into();
+        assert!(editors.documents[0].save().is_none());
+        editors.request_running(target, true);
+
+        let ctx = egui::Context::default();
+        let palette = crate::theme::Theme::default().palette();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while editors.documents[0].processing.is_some() && std::time::Instant::now() < deadline {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(
+                    !editors
+                        .show(
+                            ui.ctx(),
+                            &palette,
+                            &mut settings,
+                            &mut crate::ui::color_picker::Preferences::default()
+                        )
+                        .iter()
+                        .any(|action| matches!(action, Action::Save { .. }))
+                );
+            });
+            output.textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(editors.documents[0].compile_failed);
+        assert!(editors.documents[0].resume_running);
+
+        editors.documents[0].source = "default { state_entry() {} }".into();
+        assert!(editors.documents[0].save().is_none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut upload_running = None;
+        while std::time::Instant::now() < deadline && upload_running.is_none() {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                actions = editors.show(
+                    ui.ctx(),
+                    &palette,
+                    &mut settings,
+                    &mut crate::ui::color_picker::Preferences::default(),
+                );
+            });
+            output.textures_delta.clear();
+            upload_running = actions.into_iter().find_map(|action| match action {
+                Action::Save { options, .. } => Some(options.running),
+                _ => None,
+            });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(upload_running, Some(true), "recovery must retain the newer Run request");
     }
 
     #[test]
