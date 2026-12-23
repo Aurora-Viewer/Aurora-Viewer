@@ -1,12 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcharacter/llcharacter.cpp, llcharacter/llcharacter.h,
+//   [Firestorm] llcharacter/llcharacter.cpp, llcharacter/llcharacter.h,
 //   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h,
 //   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Cinder Roxley (FS:CR, archetype XML save dialog)
+//   [Second Life viewer] newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -354,7 +357,8 @@ mod tests {
 
     #[test]
     fn appearance_xml_writes_the_worn_items_whatever_their_permissions() {
-        use crate::world::inventory::actions::{COPY, FULL, MODIFY, TRANSFER, appearance_xml_export_allowed};
+        use crate::world::inventory::actions::{COPY, FULL, MODIFY, TRANSFER, appearance_xml_export_allowed, library};
+        use crate::world::inventory::{FetchState, Folder};
         let mut world = world();
         crate::world::appearance::seed_demo(&mut world.inventory, world.agent_id);
         crate::world::appearance::seed_demo_wearables(&mut world.inventory, world.agent_id);
@@ -364,7 +368,23 @@ mod tests {
         assert!(params.len() > 50);
         // world()'s own look, not the defaults: the male shape
         assert_eq!(params.get("80").map(String::as_str), Some("1.000"));
-        let (other, library) = (Uuid::from_u128(99), Uuid::from_u128(98));
+        let (other, lib_owner) = (Uuid::from_u128(99), Uuid::from_u128(98));
+        // The Library as the login gives it: its owner, and a folder of its own.
+        let lib_folder = Uuid::from_u128(97);
+        world.inventory.lib_owner = lib_owner;
+        world.inventory.folders.insert(
+            lib_folder,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: lib_folder,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: true,
+            },
+        );
         for (what, owner, group_owned, owner_mask, editor_button) in [
             ("full permissions", world.agent_id, false, FULL, true),
             ("no copy", world.agent_id, false, MODIFY | TRANSFER, true),
@@ -372,15 +392,19 @@ mod tests {
             ("no modify", world.agent_id, false, COPY | TRANSFER, false),
             ("someone else's", other, false, FULL, false),
             ("group owned", world.agent_id, true, FULL, false),
-            ("a Library item", library, false, FULL, false),
+            ("a Library item", lib_owner, false, FULL, false),
         ] {
             let item = world.inventory.items.get_mut(&shape).expect("shape item");
             item.owner = owner;
             item.group_owned = group_owned;
             item.owner_mask = owner_mask;
             item.everyone_mask = COPY;
+            if owner == lib_owner {
+                item.parent = lib_folder;
+            }
             // The editors' button keeps its own rule; this export has none.
             assert_eq!(appearance_xml_export_allowed(item, world.agent_id), editor_button, "{what}");
+            assert_eq!(library(&world.inventory, shape), owner == lib_owner, "{what}: in the Library");
             let snapshot = Snapshot::own(&world).expect("snapshot");
             assert_eq!(shape_params(&snapshot), params, "{what}: every shape parameter");
             assert_eq!(snapshot.bytes().expect("export"), whole, "{what}: the same file, bones included");
