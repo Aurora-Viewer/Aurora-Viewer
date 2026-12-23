@@ -774,6 +774,7 @@ fn autotune_writes_again_once_the_steps_give_up_on_a_heavy_distance() {
         waiting: 0,
         gpu_ms: Some(if dd >= 128.0 { 120.0 } else { 8.0 }),
         shadow_ms: Some(if dd >= 128.0 { 60.0 } else { 2.0 }),
+        fresh: true,
     };
     let mut backs = 0;
     let mut t = Duration::ZERO;
