@@ -449,7 +449,8 @@ struct GtaoU {
     temporal: [f32; 4],
     /// A mat3x3 (columns padded to four).
     normal_view: [[f32; 4]; 3],
-    /// Least weight and clip where the point moved on its own.
+    /// Least weight and clip where the point moved on its own, then
+    /// [`surface_gate`].
     own: [f32; 4],
     /// A tile of a photo: its part of the photo (left, top, width, height,
     /// in fractions of it), and 1 in `context.x` when the samples past it
@@ -505,6 +506,15 @@ fn uniforms(
     }
 }
 
+/// 1 where a pixel whose history is shorter than the still's takes its
+/// frame's occlusion with its surface around (gtao.wgsl `history_lack`): on
+/// a frame that reads a history. One without keeps its own look (a photo;
+/// it takes [`NO_HISTORY_SLICES`] times the slices), as does `AURORA_RT_AB`'s
+/// `around` taken out.
+fn surface_gate(history: bool, off: bool) -> f32 {
+    if history && !off { 1.0 } else { 0.0 }
+}
+
 /// The current frame's least weight in the accumulation: the long history
 /// only where the prepass writes the motion (with the mesh normals).
 fn min_weight(motion: bool) -> f32 {
@@ -522,6 +532,14 @@ pub(crate) fn normal_view(view: Mat4) -> glam::Mat3 {
 /// through `view` to the clip space of the previous frame (`prev_view_proj`).
 pub(crate) fn reprojection(view: Mat4, prev_view_proj: Mat4) -> Mat4 {
     prev_view_proj * view.inverse() * Mat4::from_scale(glam::Vec3::new(1.0, 1.0, -1.0))
+}
+
+/// The same for the frame before, from the two cameras as the motion is told
+/// from them (renderer.rs `MotionCamera`): neither view's rounded translation
+/// is in it, which high above the ground put the history a pixel from its
+/// place at each frame of a camera that moves.
+pub(crate) fn reprojection_from(now: &crate::renderer::MotionCamera, before: &crate::renderer::MotionCamera) -> Mat4 {
+    (before.clip_from(now.eye) * now.view_from(now.eye).inverse() * glam::DMat4::from_scale(glam::DVec3::new(1.0, 1.0, -1.0))).as_mat4()
 }
 
 /// Size of the targets for a window of `w` x `h`.
@@ -569,10 +587,11 @@ impl Lit {
     }
 
     /// The matrix that takes the pass's view space, seen through `view`, to
-    /// the frame read; `previous` is the frame before's camera.
+    /// the frame read; `previous` is that matrix for the frame before
+    /// ([`reprojection_from`]).
     pub(crate) fn reprojection(self, view: Mat4, previous: Mat4) -> Mat4 {
         match self {
-            Lit::Previous => reprojection(view, previous),
+            Lit::Previous => previous,
             Lit::Kept(clip_from_world) => reprojection(view, clip_from_world),
             // (no point lands in it: gtao.wgsl `previous_radiance`)
             Lit::None => Mat4::ZERO,
@@ -1222,6 +1241,7 @@ impl Gtao {
         t.accumulate = next.map(|(target, _)| target);
         let temporal = next.map(|(_, history)| (frame.index, history));
         let mut u = uniforms(proj, reproj, intensity, t.size, t.quality, temporal, normals);
+        u.own[2] = surface_gate(matches!(temporal, Some((_, true))), crate::rt_shadows::ab_around_off());
         if let Some(part) = photo {
             u.photo = part;
         }
@@ -1497,6 +1517,103 @@ mod tests {
         assert_eq!(slices(None), 3.0);
         assert_eq!(slices(Some((3, true))), 3.0);
         assert_eq!(slices(Some((3, false))), 3.0 * NO_HISTORY_SLICES as f32);
+    }
+
+    // While the view turns, a point's history holds ten frames at most (its
+    // weight where it moves), each with the noise of the pixel the point
+    // was on, where a still pixel's holds thirty of a noise made to even out
+    // over them; a point a nearer limb just uncovered holds none. The
+    // occlusion on a body's skin showed its grain for as long as the view
+    // turned, most beside its arms (2026-12-20, grid; the demo's mesh body
+    // under `AURORA_DEMO_CAMERA=drift`, `AURORA_RT_AB`'s `around`). The
+    // frame's occlusion is taken there with its surface around, each texel
+    // weighing what the history lacks of the still's.
+    #[test]
+    fn a_history_shorter_than_the_stills_takes_its_surface_around_gpu() {
+        let shader = include_str!("shaders/gtao.wgsl").replace("\r\n", "\n");
+        let function = |name| crate::blend_tests::shader_function(&shader, name, &[]);
+        let rule = format!(
+            "{}fn rule(v: vec4<f32>) -> f32 {{ return history_lack(v.x, v.y, v.z); }}",
+            function("history_lack"),
+        );
+        // (frames the history holds, the frame's least weight there, the
+        // still's): still and full; the view turning; the point moving on
+        // its own; just uncovered; nine frames after; and the depth's
+        // normals, whose still weighs what the turning does
+        let still = TEMPORAL_MIN_WEIGHT;
+        let cases = [
+            [100.0, still, still, 0.0],
+            [100.0, TEMPORAL_MOVING_WEIGHT, still, 0.0],
+            [100.0, TEMPORAL_OWN_WEIGHT, still, 0.0],
+            [0.0, still, still, 0.0],
+            [9.0, still, still, 0.0],
+            [100.0, TEMPORAL_MOVING_WEIGHT, TEMPORAL_DEPTH_MIN_WEIGHT, 0.0],
+        ];
+        let temporal = function("temporal");
+        assert_eq!(
+            temporal
+                .matches("let lack = history_lack(count, floor_w, g.temporal.z) * g.own.z;")
+                .count(),
+            1
+        );
+        // nothing read where the history lacks nothing: a still view costs
+        // and looks as before
+        assert!(temporal.contains("if (lack > 0.0) {\n        fresh = surface_occlusion(px, cur, zc, tilt, lack);"));
+        assert!(temporal.contains("let alpha = max(1.0 / (count + 1.0), floor_w);"));
+        assert!(temporal.contains("mix(hist, fresh, alpha)") && !temporal.contains("mix(hist, cur, alpha)"));
+        // the surface around: the pixel's depth, within its slope over the
+        // texels between
+        let surface = function("surface_occlusion");
+        assert!(surface.contains("abs(depth0(q) - zc) > 0.01 * zc + slope * f32(SURFACE_STRIDE)"));
+        // only on a frame that reads a history: one without keeps its look
+        assert_eq!(
+            [surface_gate(true, false), surface_gate(false, false), surface_gate(true, true)],
+            [1.0, 0.0, 0.0]
+        );
+        let Some(lack) = crate::blend_tests::evaluate(&rule, &cases) else {
+            return;
+        };
+        for (got, want) in lack.iter().zip([0.0, 0.7, 0.85, 0.97, 0.7, 0.0]) {
+            assert!((got - want).abs() < 1e-5, "{lack:?}");
+        }
+    }
+
+    // What a pixel takes of its surface around lies at its depth within the
+    // surface's slope, told by the smaller step to its two neighbours on
+    // each axis. A strip one texel wide has what lies behind it on both
+    // sides, the sky or a wall: that step is no slope, and with it the
+    // strip took the sky's occlusion, or the wall's, for as long as it
+    // moved. The history's own test keeps its slope as it was.
+    #[test]
+    fn a_strip_one_texel_wide_has_no_slope_across_it_gpu() {
+        let shader = include_str!("shaders/gtao.wgsl").replace("\r\n", "\n");
+        let function = |name| crate::blend_tests::shader_function(&shader, name, &[]);
+        let temporal = function("temporal");
+        assert_eq!(temporal.matches("tilt = surface_slope(steps);").count(), 1);
+        assert!(temporal.contains("let slope = 1.5 * (gx + gy);"));
+        let rule = format!(
+            "{}fn rule(v: vec4<f32>) -> f32 {{ return surface_slope(v); }}",
+            function("surface_slope"),
+        );
+        // how far the neighbours lie from the pixel's depth (left, right,
+        // up, down): a plane tilted across; tilted both ways; a depth edge
+        // on its left; a strip before the sky; before a wall 5 m behind; the
+        // bottom of a groove; and an edge beside a level surface
+        let cases = [
+            [-0.02, 0.02, 0.0, 0.0],
+            [-0.02, 0.021, 0.01, -0.011],
+            [5.0, -0.02, 0.0, 0.0],
+            [99_999.0, 99_999.0, -0.001, 0.001],
+            [5.0, 5.0, 0.0, 0.0],
+            [-0.3, -0.2, 0.01, -0.01],
+            [5.0, 0.0, 0.0, 0.0],
+        ];
+        let Some(slope) = crate::blend_tests::evaluate(&rule, &cases) else {
+            return;
+        };
+        for (got, want) in slope.iter().zip([0.03, 0.045, 0.03, 0.0015, 0.0, 0.015, 0.0]) {
+            assert!((got - want).abs() < 1e-6, "{slope:?}");
+        }
     }
 
     #[test]
