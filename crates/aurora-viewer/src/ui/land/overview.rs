@@ -1,11 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llfloaterbuyland.cpp, newview/llfloaterbuyland.h,
-//   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
-//   llinventory/llparcel.cpp, llinventory/llparcel.h,
-//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//   newview/llfloaterland.cpp, newview/llfloaterreporter.cpp,
+//   newview/llfloaterreporter.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, teleport to landing
+//     point)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -531,7 +534,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     match size {
         Size::Compact => {
             let mut child = inside(ui, body);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("about_land_overview")
                 .auto_shrink([false, false])
                 .show(&mut child, |ui| {
@@ -1168,7 +1171,7 @@ fn details_card(
 ) {
     card(ui, p, rect, false);
     let mut outer = inside(ui, rect.shrink2(vec2(PAD, 12.0)));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("about_land_details")
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
@@ -1756,8 +1759,8 @@ mod tests {
 
     #[test]
     fn small_texts() {
-        assert_eq!(stream_host("http://flux.exemple.org:8000/"), "flux.exemple.org:8000");
-        assert_eq!(stream_host("flux.exemple.org"), "flux.exemple.org");
+        assert_eq!(stream_host("http://radio.demo.invalid:8000/"), "radio.demo.invalid:8000");
+        assert_eq!(stream_host("radio.demo.invalid"), "radio.demo.invalid");
         // 2025-03-12 18:00 UTC = 11:00 PDT
         assert_eq!(
             day(1_741_802_400),

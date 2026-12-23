@@ -11,7 +11,9 @@
 //! `.mesh` files of the folder that have a skin), each with its texture.
 //! With `pbr=1`, one object in twelve, a prim, wears a PBR material (the `.mat` files of
 //! its `mat` subfolder); the textures they name are served from the `tex`
-//! subfolder when it holds them.
+//! subfolder when it holds them, else another one in their place. The default
+//! textures of the sky and the water are served from `tex` too, but never
+//! replaced: a 404 when it does not hold them.
 //! Every asset is downloaded from the local asset server
 //! (demo_asset_server.rs, on this machine only), which answers each request
 //! after `net` milliseconds (200 by default), the bodies sharing `bw`
@@ -35,6 +37,7 @@
 use super::{HANDLE, height, prim, shape, te};
 use crate::scene::Scene;
 use crate::world::World;
+use crate::world::eep;
 use aurora_net::NetEvent;
 use aurora_prim::ExtraParams;
 use aurora_prim::params::*;
@@ -92,6 +95,31 @@ fn parse_id(id: &Uuid) -> Option<(u32, u32)> {
     (n & !(u32::MAX as u128) == run).then_some(((n >> 24) as u32 & 0xFF, n as u32 & 0xFF_FFFF))
 }
 
+/// The default textures of the sky and the water: asked for by the same route
+/// as the textures a material names.
+const ENVIRONMENT: [Uuid; 6] = [
+    eep::DEFAULT_CLOUD_ID,
+    eep::DEFAULT_MOON_ID,
+    eep::DEFAULT_WATER_NORMAL,
+    eep::DEFAULT_RAINBOW_ID,
+    eep::DEFAULT_HALO_ID,
+    eep::DEFAULT_BLOOM_ID,
+];
+
+/// The file served for a texture `id` that is not one of the run's: `own`,
+/// its file in the folder, when there is one, else one of `others`, chosen by
+/// its id, for a texture a material names. The sky's and the water's defaults
+/// get no other file: the disk cache every demo shares would keep it under
+/// their id (striped water in all the later demos), while a 404 leaves the
+/// demo its built-in waves, clouds and moon.
+fn named_texture(id: &Uuid, own: Option<PathBuf>, others: &[PathBuf]) -> Option<PathBuf> {
+    if own.is_some() || ENVIRONMENT.contains(id) {
+        return own;
+    }
+    let i = id.as_u128().checked_rem(others.len() as u128)?;
+    others.get(i as usize).cloned()
+}
+
 /// The files the server hands out.
 struct Files {
     textures: Vec<PathBuf>,
@@ -99,7 +127,8 @@ struct Files {
     rigged: Vec<PathBuf>,
     anims: Vec<PathBuf>,
     materials: Vec<PathBuf>,
-    /// The folder's `tex`: the textures a material names, by their id.
+    /// The folder's `tex`: the textures a material names and the defaults of
+    /// the sky and the water, by their id.
     tex_dir: PathBuf,
 }
 
@@ -278,18 +307,15 @@ impl ArrivalDemo {
             Arc::new(move |kind, id| {
                 let files = files.get()?;
                 let Some((k, i)) = parse_id(id) else {
-                    // a texture a material names: its file in the folder,
-                    // else one of the others (chosen by its id)
+                    // a texture a material names, or one of the sky or the
+                    // water
                     if kind != "texture" {
                         return None;
                     }
-                    let path = files.tex_dir.join(format!("{id}.j2c"));
+                    let own = files.tex_dir.join(format!("{id}.j2c"));
+                    let path = named_texture(id, super::source::usable(&own).then_some(own), &files.textures)?;
                     served.requests[0].fetch_add(1, Ordering::Relaxed);
-                    return Some(if super::source::usable(&path) {
-                        path
-                    } else {
-                        files.textures[(id.as_u128() % files.textures.len() as u128) as usize].clone()
-                    });
+                    return Some(path);
                 };
                 let (list, slot) = match (kind, k) {
                     ("texture", KIND_TEXTURE) => (&files.textures, 0),
@@ -636,6 +662,36 @@ mod tests {
         assert_eq!(parse_id(&id(KIND_MESH, 41)), Some((KIND_MESH, 41)));
         assert_eq!(parse_id(&id(KIND_TEXTURE, 0xFF_FFFF)), Some((KIND_TEXTURE, 0xFF_FFFF)));
         assert_eq!(parse_id(&Uuid::from_u128(5)), None);
+    }
+
+    #[test]
+    fn the_sky_and_the_water_only_get_their_own_file() {
+        let others = [PathBuf::from("a.j2c"), PathBuf::from("b.j2c")];
+        for id in ENVIRONMENT {
+            assert_eq!(named_texture(&id, None, &others), None, "{id}");
+            let own = PathBuf::from(format!("{id}.j2c"));
+            assert_eq!(named_texture(&id, Some(own.clone()), &others), Some(own));
+        }
+    }
+
+    #[test]
+    fn a_material_texture_gets_its_file_or_another() {
+        let others = [PathBuf::from("a.j2c"), PathBuf::from("b.j2c")];
+        // (chosen by its id: the same one at each request)
+        assert_eq!(named_texture(&Uuid::from_u128(6), None, &others), Some(others[0].clone()));
+        assert_eq!(named_texture(&Uuid::from_u128(7), None, &others), Some(others[1].clone()));
+        let own = PathBuf::from("own.j2c");
+        assert_eq!(named_texture(&Uuid::from_u128(7), Some(own.clone()), &others), Some(own));
+        assert_eq!(named_texture(&Uuid::from_u128(7), None, &[]), None);
+    }
+
+    #[test]
+    fn every_default_texture_of_the_environment_is_listed() {
+        let (sky, water) = (eep::SkyFrame::default(), eep::WaterFrame::default());
+        let of_the_sky = [sky.cloud_id, sky.sun_id, sky.moon_id, sky.rainbow_id, sky.halo_id];
+        for id in of_the_sky.into_iter().chain([water.normal_map]) {
+            assert!(id.is_nil() || ENVIRONMENT.contains(&id), "{id}");
+        }
     }
 
     #[test]

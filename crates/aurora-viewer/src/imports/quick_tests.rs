@@ -122,7 +122,7 @@ fn paid_files_ask_their_price_once_and_go_up_alone() {
         })
     );
     assert!(!f.imports.busy(), "nothing sent before the answer");
-    assert!(!f.imports.window_open(Choice::Texture), "no list");
+    assert!(!f.imports.open, "no list");
     f.answer(Answer::Upload(None));
     assert!(f.imports.busy());
     let mut sent = f.sent();
@@ -228,7 +228,7 @@ fn what_cannot_go_up_as_it_is_opens_its_window() {
     let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
     f.pick(Choice::Texture, vec![texture("a.png", 16), broken]);
     assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Texture));
+    assert!(f.imports.open);
     assert!(!f.imports.busy());
     // a sound longer than the grid takes, to cut in the window
     let mut f = fixture(10);
@@ -239,7 +239,7 @@ fn what_cannot_go_up_as_it_is_opens_its_window() {
     }));
     f.pick(Choice::Sound, vec![Entry::new("long.wav".into(), Ok(long), Default::default())]);
     assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Sound));
+    assert!(f.imports.open);
     // a sound that fits asks its price
     let mut f = fixture(10);
     let short = Source::Sound(Arc::new(aurora_assets::import_sound::Sound {
@@ -329,7 +329,7 @@ fn a_balance_too_low_is_refused_before_anything_is_sent() {
     f.answer(Answer::Upload(None));
     assert!(!f.imports.busy());
     assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Texture), "the window says why");
+    assert!(f.imports.open, "the window says why");
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn the_quick_import_ends_once_its_files_are_uploaded() {
     }
     f.frame();
     assert!(f.imports.quick.is_none());
-    assert!(!f.imports.window_open(Choice::Texture));
+    assert!(!f.imports.open);
 }
 
 // With the image preview (`Preferences::quick_preview`, off by default).
@@ -385,7 +385,7 @@ fn picked_images_open_their_preview_when_the_settings_ask_for_it() {
     f.imports.quick_preview_step(-1);
     assert_eq!(f.imports.quick_preview().map(|(_, shown)| shown), Some(picked[0]));
     assert!(!f.imports.busy(), "nothing sent before the answer");
-    assert!(!f.imports.window_open(Choice::Texture), "no list");
+    assert!(!f.imports.open, "no list");
     f.answer(Answer::Upload(None));
     assert!(f.imports.busy(), "sent");
     let listed = f.imports.entries.iter().find(|entry| entry.id == listed_id).expect("listed");
@@ -577,6 +577,137 @@ fn the_image_preview_can_be_dragged_around() {
     assert!((back.min - after.min).length() < 1.0, "back under the cursor: {back:?} {after:?}");
 }
 
+/// The toolbar's typed button picks without the window (its picker owned by
+/// its type, as the window's typed buttons): closing the window cancels only
+/// the window's own pickers, and answers its paid confirmation Not now.
+#[test]
+fn closing_the_import_window_leaves_a_quick_import_chooser_open() {
+    for quick in [true, false] {
+        let mut f = fixture(10);
+        let request = Uuid::new_v4();
+        let cancellation = crate::imports::file_picker::Cancellation::default();
+        f.imports.pending_files = Some(request);
+        f.imports.pending_picker = Some(crate::imports::file_picker::Pending {
+            owner: Some(Choice::Texture),
+            cancellation: cancellation.clone(),
+        });
+        if quick {
+            f.imports.quick = Some(Quick {
+                choice: Choice::Texture,
+                request,
+                ids: None,
+                ask: None,
+                sent: false,
+                shown: 0,
+            });
+        }
+        f.imports.confirm = true;
+        f.imports.window_closed();
+        assert_eq!(cancellation.cancelled(), !quick, "quick import: {quick}");
+        assert_eq!(f.imports.pending_files.is_some(), quick);
+        assert!(!f.imports.confirm);
+    }
+}
+
+#[test]
+fn a_file_the_preview_cannot_read_again_opens_the_window() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16), texture("b.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 2 }));
+    f.frame();
+    assert!(f.ask().is_some(), "the question stays while its files are good");
+    let generation = f.imports.entries[0].preview_generation;
+    let changed = stored::Unread::Changed(vec!["a.png".into()]);
+    f.imports
+        .tx
+        .send(Worker::Unreadable(picked[0], generation, changed.clone()))
+        .expect("reply");
+    f.frame();
+    assert!(f.imports.quick.is_none(), "no question without a price");
+    assert!(f.imports.open);
+    assert_eq!(f.imports.entries.len(), 2, "both stay in the list");
+    assert_eq!(f.imports.message, changed.to_string());
+}
+
+#[test]
+fn the_footer_forgets_a_file_taken_out_with_the_question() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    let generation = f.imports.entries[0].preview_generation;
+    let changed = stored::Unread::Changed(vec!["a.png".into()]);
+    f.imports.unreadable(picked[0], generation, changed.clone());
+    assert_eq!(f.imports.message, changed.to_string());
+    f.answer(Answer::Cancel);
+    f.frame();
+    assert!(f.imports.entries.is_empty());
+    assert!(f.imports.message.is_empty() && f.imports.message_preview.is_none());
+}
+
+#[test]
+fn an_upload_stopped_by_a_file_before_it_is_paid_for_opens_the_window() {
+    let root = std::env::temp_dir().join(format!("aurora-import-quick-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("folder");
+    for held in [false, true] {
+        let mut f = fixture(10);
+        let paths: Vec<_> = (0..3u8)
+            .map(|index| {
+                let path = root.join(format!("{index}.png"));
+                image::RgbImage::from_pixel(16, 16, image::Rgb([index, 0, 0]))
+                    .save(&path)
+                    .expect("image");
+                path
+            })
+            .collect();
+        let prefs = Preferences::default();
+        let budget = stored::Budget::of(1);
+        let entries = files::load_paths_within(
+            paths.clone(),
+            Choice::Texture,
+            prefs.texture(),
+            30,
+            &prefs,
+            false,
+            [true; 5],
+            budget,
+        );
+        assert!(matches!(entries[2].source, Some(Source::Stored(..))));
+        let picked = f.pick(Choice::Texture, entries);
+        f.answer(Answer::Upload(None));
+        let error = if held {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !matches!(f.imports.check, stored::Check::Running(_)) {
+                assert!(std::time::Instant::now() < deadline, "the files are looked at");
+                f.imports.poll(&f.ctx, &f.jobs, &f.world, &f.inventory);
+            }
+            let stored::Check::Running(request) = f.imports.check else {
+                unreachable!()
+            };
+            let error = stored::Unread::Held(vec![paths[2].clone()]);
+            f.imports.checked(request, vec![(picked[2], error.clone())]);
+            error
+        } else {
+            std::fs::remove_file(&paths[2]).expect("remove");
+            stored::Unread::Changed(vec![paths[2].clone()])
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while f.imports.quick.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the window opens");
+            f.frame();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(f.imports.open, "held: {held}");
+        assert_eq!(f.imports.message, error.to_string());
+        assert_eq!(f.imports.spent, 0);
+        let listed: Vec<_> = f.imports.entries.iter().map(|entry| entry.id).collect();
+        assert_eq!(listed, picked, "all stay in the list");
+        let failed = matches!(f.imports.entries[2].status, Status::Error(_));
+        assert_eq!(failed, !held, "a held file can go up once it is free");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn an_unreadable_file_leaves_the_queue_with_the_batch_it_came_in() {
     let mut f = fixture(0);
@@ -610,22 +741,18 @@ fn an_unreadable_file_being_reloaded_stays_when_a_batch_is_retired() {
 }
 
 #[test]
-fn the_last_payment_stays_until_new_files_for_upload_arrive() {
-    let mut f = fixture(0);
-    let load = |f: &mut Fixture, choice: Choice, entries: Vec<Entry>| {
-        let request = Uuid::new_v4();
-        f.imports.pending_files = Some(request);
-        f.imports.pending_file_choice = Some(choice);
-        f.imports.tx.send(Worker::Loaded(request, entries)).expect("loaded");
-        f.frame();
-    };
-    f.imports.spent = 22;
-    // local previews may load during an upload: they are not its next files
-    load(&mut f, Choice::Local, vec![texture("local.png", 16)]);
-    assert_eq!(f.imports.spent, 22);
-    // a picker closed with nothing chosen
-    load(&mut f, Choice::Bulk, Vec::new());
-    assert_eq!(f.imports.spent, 22);
-    load(&mut f, Choice::Bulk, vec![texture("next.png", 16)]);
-    assert_eq!(f.imports.spent, 0);
+fn an_unreadable_checked_file_is_unchecked_and_lets_the_batch_be_priced() {
+    let mut f = fixture(10);
+    let mut unreadable = Entry::new("notes.txt".into(), Err("unsupported".into()), Default::default());
+    // checked by hand before it was read, or by an older queue
+    unreadable.selected = true;
+    f.imports.choice = Choice::Bulk;
+    f.imports.entries = vec![texture("a.png", 16), unreadable];
+    f.frame();
+    assert!(!f.imports.entries[1].selected, "nothing to upload: it cannot stay checked");
+    assert!(f.imports.entries[0].selected);
+    assert!(
+        f.imports.total(&f.prices).is_some(),
+        "the unreadable file does not hold the batch back"
+    );
 }

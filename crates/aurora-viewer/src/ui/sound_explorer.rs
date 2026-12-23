@@ -3,6 +3,7 @@
 //   newview/NACLfloaterexploresounds.cpp
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Tankmaster Finesmith (port from the NaCl viewer)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -220,7 +221,7 @@ impl SoundExplorer {
                 }
             });
             let height = (ui.available_height() - 110.0).max(50.0);
-            let out = egui::ScrollArea::vertical()
+            let out = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("sound_rows")
                 .max_height(height)
                 .auto_shrink([false, false])

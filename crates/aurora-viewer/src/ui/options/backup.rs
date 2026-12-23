@@ -3,6 +3,7 @@
 //   newview/skins/default/xui/en/panel_preferences_backup.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Zi Ree (FS:Zi, settings backup)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -115,14 +116,11 @@ pub(super) fn restore_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, 
         st.undo = None;
         // the settings swap here, as the undo of a reset does
         if parts.settings {
-            match pending.backup.settings(s) {
-                Some(restored) => {
-                    *s = restored;
-                    for page in Page::ALL {
-                        st.after_reset(page, s, r);
-                    }
+            parts.settings = pending.backup.restore_settings(s);
+            if parts.settings {
+                for page in Page::ALL {
+                    st.after_reset(page, s, r);
                 }
-                None => parts.settings = false,
             }
         }
         r.restored = Some(Restored {

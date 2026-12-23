@@ -471,6 +471,56 @@ pub struct MipLevel<'a> {
     pub data: &'a [u8],
 }
 
+/// The streamer can give up its large RGBA levels after a successful
+/// placement. Keep the small ones for UI previews and foliage detection.
+enum RgbaChain<'a> {
+    Borrowed(&'a [MipLevel<'a>]),
+    Streamed(&'a mut [(u32, u32, Vec<u8>)], u32),
+}
+
+impl RgbaChain<'_> {
+    fn key(&self, max_dim: u32) -> Option<PageKey> {
+        match self {
+            Self::Borrowed(mips) => page_key(mips, max_dim),
+            Self::Streamed(mips, _) => chain_key(
+                TexelFormat::Rgba8,
+                mips.iter().map(|(w, h, data)| rgba_level(*w, *h, data)),
+                max_dim,
+            ),
+        }
+    }
+
+    fn record(self, writes: &mut GpuWrites, texture: &wgpu::Texture, slot: u32, layer: u32, count: u32) {
+        let dst = |mip, width, height| TexelDst {
+            mip,
+            x: 0,
+            y: 0,
+            layer,
+            width,
+            height,
+        };
+        match self {
+            Self::Borrowed(levels) => {
+                for (i, m) in levels.iter().take(count as usize).enumerate() {
+                    writes.write_slot_texture(texture, dst(i as u32, m.width, m.height), m.data, slot);
+                }
+            }
+            Self::Streamed(levels, keep_side) => {
+                let last = levels.len().saturating_sub(1);
+                for (i, (w, h, data)) in levels.iter_mut().take(count as usize).enumerate() {
+                    let dst = dst(i as u32, *w, *h);
+                    // A chain without a small level uses its last for foliage.
+                    if (*w).max(*h) > keep_side && i != last {
+                        writes.take_slot_texture(texture, dst, data, slot);
+                    } else {
+                        writes.write_slot_texture(texture, dst, data, slot);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What makes textures share a page: level-0 size, mip count and texel
 /// format (RGBA8, or BC7 for the streamed textures that compress well).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -505,6 +555,10 @@ fn level_dim(size: u32, level: u32) -> u32 {
     size.checked_shr(level).unwrap_or(0).max(1)
 }
 
+fn rgba_level(w: u32, h: u32, data: &[u8]) -> (u32, u32, bool) {
+    (w, h, u64::from(w) * u64::from(h) <= (data.len() / 4) as u64)
+}
+
 /// Page key of a mip chain: level 0 must be valid and fit the device; only
 /// the levels that form a chain from it are kept (each half the previous,
 /// data long enough), as the standalone textures did. A short level 0 is
@@ -512,8 +566,7 @@ fn level_dim(size: u32, level: u32) -> u32 {
 fn page_key(mips: &[MipLevel], max_dim: u32) -> Option<PageKey> {
     chain_key(
         TexelFormat::Rgba8,
-        mips.iter()
-            .map(|m| (m.width, m.height, m.data.len() >= m.width as usize * m.height as usize * 4)),
+        mips.iter().map(|m| rgba_level(m.width, m.height, m.data)),
         max_dim,
     )
 }
@@ -572,10 +625,10 @@ fn wants_spare(free: u32, spare: u32, queued: u32) -> bool {
     spare_left == 0 && queued > (free + spare).saturating_sub(1)
 }
 
-/// Layers of a new page of a size whose pages already hold `allocated`
-/// bytes.
-fn page_layers(layer_bytes: u64, allocated: u64, max_layers: u32) -> u32 {
-    let target = (allocated / 2).clamp(PAGE_FIRST_BYTES, PAGE_MAX_BYTES);
+/// Grow with demand while there is room. When video memory runs out, a
+/// 32 MB page may never fit again even though the next few layers would.
+fn page_layers(layer_bytes: u64, allocated: u64, max_layers: u32, growth_limit: u64) -> u32 {
+    let target = (allocated / 2).clamp(PAGE_FIRST_BYTES, PAGE_MAX_BYTES).min(growth_limit);
     (target / layer_bytes.max(1)).clamp(1, max_layers.max(1) as u64) as u32
 }
 
@@ -731,11 +784,13 @@ struct PageStore {
     /// Memory pressure: compaction takes any page that fits in the others
     /// (`compaction_pick`).
     eager: bool,
+    /// During recovery, the streamer's page budget after scenery reserve.
+    recovery_target: Option<u64>,
     warned_full: bool,
     /// A page could not be made (video memory full): when to try again.
     page_backoff: crate::gpu_alloc::Backoff,
-    /// The last `replace` / `replace_staged` was refused for want of a page
-    /// video memory could not hold (not for its size or format).
+    page_failures: u64,
+    /// A page lacked video memory or a free binding. Both are retryable.
     refused_for_memory: bool,
     /// Pages created so far, by whom and in how long (AURORA_PROFILE).
     made: PagesMade,
@@ -800,8 +855,10 @@ impl PageStore {
             dropped: false,
             freed: false,
             eager: false,
+            recovery_target: None,
             warned_full: false,
             page_backoff: Default::default(),
+            page_failures: 0,
             refused_for_memory: false,
             made: PagesMade::default(),
             work: Default::default(),
@@ -857,6 +914,21 @@ impl PageStore {
         !self.free_pages.is_empty() || (self.pages.len() as u32) < self.page_capacity
     }
 
+    /// Keep recovery pages small until half the bindings are in use.
+    /// Then let common sizes grow up to their share of the remaining
+    /// bytes. A first page is still needed for reductions to free memory.
+    fn page_growth_limit(&self) -> u64 {
+        let Some(target) = self.recovery_target else {
+            return PAGE_MAX_BYTES;
+        };
+        let free = self.page_capacity - (self.pages.len() - self.free_pages.len()) as u32;
+        if free > self.page_capacity / 2 {
+            PAGE_FIRST_BYTES
+        } else {
+            PAGE_FIRST_BYTES.max(target.saturating_sub(self.page_bytes) / u64::from(free.max(1)))
+        }
+    }
+
     /// Layers of the next page of a size, from what its pages already hold
     /// (the spare one included).
     fn next_page_layers(&self, key: PageKey) -> u32 {
@@ -864,8 +936,9 @@ impl PageStore {
             .by_key
             .get(&key)
             .map_or(0, |ids| ids.iter().filter_map(|&p| self.page(p)).map(|p| p.layers.len as u64).sum());
-        let allocated = (layers + self.spare_layers(key) as u64) * key.layer_bytes();
-        page_layers(key.layer_bytes(), allocated, self.max_layers)
+        let layer_bytes = key.layer_bytes();
+        let allocated = (layers + self.spare_layers(key) as u64) * layer_bytes;
+        page_layers(layer_bytes, allocated, self.max_layers, self.page_growth_limit())
     }
 
     /// Free layers in the pages of a size.
@@ -925,6 +998,7 @@ impl PageStore {
     /// page thread's own tries, one per `REQUEST_TIMEOUT` while a shortage
     /// lasts, would otherwise push it back for good. Logged once per wait.
     fn page_failed(&mut self, key: PageKey, layers: u32, error: &str, now: Instant) {
+        self.page_failures = self.page_failures.saturating_add(1);
         if !self.page_backoff.waiting() {
             log::warn!(
                 "texture page {}×{} ({} MB) not made ({error}): video memory is full, the textures that need it wait",
@@ -942,6 +1016,9 @@ impl PageStore {
         // (no room in the table: nothing is made, rather than a page made
         // in video memory then dropped, at each texture that asks again)
         if !self.has_page_room() {
+            // Compaction or eviction may release a binding later. Keep
+            // this upload retryable without reporting a driver failure.
+            self.refused_for_memory = true;
             if !std::mem::replace(&mut self.warned_full, true) {
                 log::warn!("texture pages: all {} page slots in use", self.page_capacity);
             }
@@ -980,15 +1057,11 @@ impl PageStore {
         };
         let index = match self.free_pages.pop() {
             Some(Reverse(i)) => i,
-            None if (self.pages.len() as u32) < self.page_capacity => {
+            None => {
+                // has_page_room checked above, before making the page.
+                debug_assert!((self.pages.len() as u32) < self.page_capacity);
                 self.pages.push(None);
                 (self.pages.len() - 1) as u32
-            }
-            None => {
-                if !std::mem::replace(&mut self.warned_full, true) {
-                    log::warn!("texture pages: all {} page slots in use", self.page_capacity);
-                }
-                return None;
             }
         };
         let (layers, texture, view) = match (spare, made) {
@@ -1057,24 +1130,13 @@ impl PageStore {
     }
 
     fn upload(&self, writes: &mut GpuWrites, slot: u32, page: u32, layer: u32, mips: &[MipLevel], count: u32) {
-        let Some(p) = self.page(page) else {
-            return;
-        };
-        // `page_key` checked every level kept: sizes and data lengths
-        for (i, m) in mips.iter().take(count as usize).enumerate() {
-            let dst = TexelDst {
-                mip: i as u32,
-                x: 0,
-                y: 0,
-                layer,
-                width: m.width,
-                height: m.height,
-            };
-            writes.write_slot_texture(&p.texture, dst, m.data, slot);
+        if let Some(p) = self.page(page) {
+            RgbaChain::Borrowed(mips).record(writes, &p.texture, slot, layer, count);
         }
     }
 
     fn create(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, mips: &[MipLevel]) -> Option<u32> {
+        self.refused_for_memory = false;
         let key = page_key(mips, self.max_dim)?;
         let slot = match self.free_slots.pop() {
             Some(Reverse(s)) => s,
@@ -1188,14 +1250,21 @@ impl PageStore {
     }
 
     fn replace(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, slot: u32, mips: &[MipLevel]) -> bool {
+        self.replace_rgba(device, writes, slot, RgbaChain::Borrowed(mips))
+    }
+
+    fn replace_rgba(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, slot: u32, mips: RgbaChain<'_>) -> bool {
         self.refused_for_memory = false;
-        let Some(key) = page_key(mips, self.max_dim) else {
+        let Some(key) = mips.key(self.max_dim) else {
             return false;
         };
         let Some((page, layer, back)) = self.target(device, slot, key) else {
             return false;
         };
-        self.upload(writes, slot, page, layer, mips, key.mips);
+        let Some(p) = self.page(page) else {
+            return false;
+        };
+        mips.record(writes, &p.texture, slot, layer, key.mips);
         self.touch(slot);
         if let Some(back) = back
             && let Some(Some(s)) = self.slots.get(slot as usize)
@@ -1405,58 +1474,84 @@ impl PageStore {
         self.set_loc(slot, WHITE_LOC);
     }
 
-    /// Drop the `levels` finest levels of `slot` to give memory back: the
-    /// levels it keeps are copied on the GPU to a layer of the smaller size
-    /// (nothing is decoded again, the texels already there are the ones a
-    /// lower resolution shows), then the old layer is freed. As for
-    /// compaction, the copies go to the upload encoder, submitted before
-    /// the frame that sees the new location. False when the slot has no
-    /// layer of its own, too few levels, or no page could be had.
+    /// Immediate path for the GPU round-trip tests of the store alone.
+    #[cfg(test)]
     fn shrink(&mut self, device: &wgpu::Device, uploads: &mut UploadQueue, slot: u32, levels: u32) -> bool {
-        if slot < RESERVED {
-            return false;
-        }
-        let Some((key, page, layer, placed, origin)) = self
+        let Some(source) = self
             .slots
             .get(slot as usize)
             .and_then(Option::as_ref)
-            .filter(|s| !s.shared)
-            .map(|s| (s.key, s.page, s.layer, s.placed, s.origin))
+            .filter(|s| slot >= RESERVED && !s.shared)
         else {
             return false;
         };
-        let Some(small) = shrunk_key(key, levels) else {
+        let revision = source.revision.load(Ordering::Relaxed);
+        let Some(target) = shrunk_key(source.key, levels) else {
             return false;
         };
-        let Some((dst, dst_layer)) = self.place(device, small, slot) else {
+        let Some(destination) = self.place(device, target, slot) else {
             return false;
         };
+        self.finish_shrink(
+            device,
+            uploads,
+            slot,
+            PendingShrink {
+                levels,
+                revision,
+                destination,
+            },
+        );
+        true
+    }
+
+    /// The destination layer is already reserved. A newer upload can
+    /// supersede the copy before the frame is submitted, even in place.
+    fn finish_shrink(&mut self, device: &wgpu::Device, uploads: &mut UploadQueue, slot: u32, request: PendingShrink) {
+        let PendingShrink {
+            levels,
+            revision,
+            destination: (dst, dst_layer),
+        } = request;
+        let Some(source) = self
+            .slots
+            .get(slot as usize)
+            .and_then(Option::as_ref)
+            .filter(|s| s.revision.load(Ordering::Relaxed) == revision)
+        else {
+            self.release(dst, dst_layer);
+            return;
+        };
+        let (key, page, layer, placed, origin) = (source.key, source.page, source.layer, source.placed, source.origin);
+        let (Some(s), Some(d)) = (self.page(page), self.page(dst)) else {
+            self.release(dst, dst_layer);
+            return;
+        };
+        let small = d.key;
         let encoder = uploads.encoder(device);
-        if let (Some(s), Some(d)) = (self.page(page), self.page(dst)) {
-            for level in 0..small.mips {
-                let (width, height) = small
-                    .format
-                    .copy_extent(level_dim(small.width, level), level_dim(small.height, level));
-                encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &s.texture,
-                        mip_level: level + levels,
-                        origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &d.texture,
-                        mip_level: level,
-                        origin: wgpu::Origin3d { x: 0, y: 0, z: dst_layer },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
+        for level in 0..small.mips {
+            let (width, height) = small
+                .format
+                .copy_extent(level_dim(small.width, level), level_dim(small.height, level));
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &s.texture,
+                    mip_level: level + levels,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &d.texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: dst_layer },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
         // (copied from the old layer: a lost write into it is lost in this
         // one too, so the slot keeps its `placed`)
@@ -1474,7 +1569,6 @@ impl PageStore {
         self.set_loc(slot, pack(dst, dst_layer));
         // (the last layer of a page drops it; the encoder keeps it alive)
         self.release(page, layer);
-        true
     }
 
     /// Empty one sparse page into the other pages of its size (GPU copies of
@@ -1551,6 +1645,27 @@ impl PageStore {
     }
 }
 
+/// A deferred copy belongs to the texels at the time of the request.
+/// A same-size replacement or slot reuse gets a new revision, while
+/// a failed replacement and a move during compaction keep the old one.
+struct PendingShrink {
+    levels: u32,
+    revision: u64,
+    destination: (u32, u32),
+}
+
+/// Whether the caller can account for a reduction on the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum ShrinkResult {
+    /// A layer is reserved for this frame's copy. Levels dropped.
+    Applied(u32),
+    /// No layer available. Retry only while this revision still qualifies.
+    Wait(u64),
+    /// No reduction possible or already scheduled for this revision.
+    Invalid,
+}
+
 pub struct TextureTable {
     pub layout: wgpu::BindGroupLayout,
     /// its entries (the stochastic transparency's sample mask shader is
@@ -1579,9 +1694,8 @@ pub struct TextureTable {
     /// Pages the streamed uploads wait for.
     requests: PageRequests,
     last_destroy: Instant,
-    /// Reductions asked this frame (slot, levels to drop, its size when
-    /// asked), done in `maintain`.
-    shrinks: Vec<(u32, u32, PageKey)>,
+    /// Reserved reductions by slot, copied before compaction in `maintain`.
+    shrinks: HashMap<u32, PendingShrink>,
     /// The last eager compaction emptied a page: more may follow.
     compacting: bool,
 }
@@ -1703,7 +1817,7 @@ impl TextureTable {
             worker: PageWorker::new(device, integrated),
             requests: PageRequests::default(),
             last_destroy: Instant::now(),
-            shrinks: Vec::new(),
+            shrinks: HashMap::new(),
             compacting: false,
         }
     }
@@ -1804,6 +1918,20 @@ impl TextureTable {
         self.store.made
     }
 
+    /// Failed allocations since this table was created, on either thread.
+    /// A streamed upload waits for its page without a refused `replace`,
+    /// so the streamer needs this signal even when the driver reports
+    /// enough memory in its budget. Waiting alone does not count.
+    pub fn page_failures(&self) -> u64 {
+        self.store.page_failures
+    }
+
+    /// Under pressure, limit page growth and ask for pages only once
+    /// there is nowhere to put the next texture. Keep existing spares.
+    pub fn set_recovery_target(&mut self, bytes: Option<u64>) {
+        self.store.recovery_target = bytes;
+    }
+
     /// The video memory work of the textures since the last call (pages
     /// in and out, layers moved, bind group made again), once a frame
     /// (AURORA_PROFILE).
@@ -1844,7 +1972,7 @@ impl TextureTable {
         }
         // this upload takes a layer (of the spare page when the others are
         // full, which then joins the table)
-        if wants_spare(free, spare, queued) {
+        if self.store.recovery_target.is_none() && wants_spare(free, spare, queued) {
             self.ask_for_page(key);
         }
         true
@@ -1962,6 +2090,17 @@ impl TextureTable {
         self.store.replace(device, writes, slot, mips)
     }
 
+    pub(crate) fn replace_streamed(
+        &mut self,
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        slot: u32,
+        mips: &mut [(u32, u32, Vec<u8>)],
+        keep_side: u32,
+    ) -> bool {
+        self.store.replace_rgba(device, writes, slot, RgbaChain::Streamed(mips, keep_side))
+    }
+
     /// Replace the contents of a slot from a staged mip chain (its region
     /// must be ready); the copies go to the frame's upload encoder.
     pub fn replace_staged(&mut self, device: &wgpu::Device, uploads: &mut UploadQueue, slot: u32, staged: &StagedTexture) -> bool {
@@ -1969,8 +2108,8 @@ impl TextureTable {
     }
 
     /// After a refused `replace` / `replace_staged`: when to upload it
-    /// again if video memory was full (its page could not be made), `None`
-    /// if it was refused for good (size, format, table full).
+    /// again if video memory or page bindings ran out, `None` if it was
+    /// refused for good (size, format, invalid slot).
     pub fn retry_after_refusal(&self) -> Option<Instant> {
         retry_after(self.store.refused_for_memory, self.store.page_backoff.next_try(), Instant::now())
     }
@@ -2070,31 +2209,58 @@ impl TextureTable {
         self.store.lost_in_frame(index, lost)
     }
 
-    /// Ask for the `levels` finest levels of a slot to be dropped (memory
-    /// budget): what it keeps is copied on the GPU to a smaller layer, see
-    /// `PageStore::shrink`. Done when the frame is handed to the render
-    /// thread, not here: the layer it leaves is free for others from then
-    /// on, and a texture written to it through the journal later in this
-    /// frame would land before the copy reads it. Returns the levels that
-    /// will be dropped: down to its last level at most, none for a slot
-    /// without texels of its own or already asked this frame.
-    pub fn shrink(&mut self, slot: u32, levels: u32) -> u32 {
-        let Some(key) = self
+    /// Reserve a smaller layer before the streamer counts the reduction.
+    /// The streamer keeps requests waiting for a page and rechecks their
+    /// eligibility. Keep the source layer until `maintain`: journal writes
+    /// recorded later this frame land before the copy reads its texels.
+    pub fn try_shrink(&mut self, device: &wgpu::Device, slot: u32, levels: u32) -> ShrinkResult {
+        let Some(source) = self
             .store
             .slots
             .get(slot as usize)
             .and_then(Option::as_ref)
             .filter(|s| slot >= RESERVED && !s.shared)
-            .map(|s| s.key)
         else {
-            return 0;
+            return ShrinkResult::Invalid;
         };
-        let levels = levels.min(key.mips - 1);
-        if shrunk_key(key, levels).is_none() || self.shrinks.iter().any(|s| s.0 == slot) {
-            return 0;
+        let levels = levels.min(source.key.mips - 1);
+        let Some(target) = shrunk_key(source.key, levels) else {
+            return ShrinkResult::Invalid;
+        };
+        let revision = source.revision.load(Ordering::Relaxed);
+        if let std::collections::hash_map::Entry::Occupied(entry) = self.shrinks.entry(slot) {
+            if entry.get().revision == revision {
+                return ShrinkResult::Invalid;
+            }
+            // The slot was overwritten or reused before the frame ended.
+            let (page, layer) = entry.remove().destination;
+            self.store.release(page, layer);
         }
-        self.shrinks.push((slot, levels, key));
-        levels
+        let destination = if let Some(layer) = self.store.find_layer(target, slot, None) {
+            layer
+        } else {
+            if !self.store.has_page_room() {
+                return ShrinkResult::Wait(revision);
+            }
+            self.receive_pages();
+            if self.store.spare_layers(target) == 0 && self.ask_for_page(target) {
+                return ShrinkResult::Wait(revision);
+            }
+            // A spare, or the inline fallback if the worker has gone.
+            let Some(layer) = self.store.place(device, target, slot) else {
+                return ShrinkResult::Wait(revision);
+            };
+            layer
+        };
+        self.shrinks.insert(
+            slot,
+            PendingShrink {
+                levels,
+                revision,
+                destination,
+            },
+        );
+        ShrinkResult::Applied(levels)
     }
 
     /// Memory pressure on or off: under pressure the pages are compacted
@@ -2125,24 +2291,10 @@ impl TextureTable {
             self.store.work.pages_freed_bytes += dead_page_bytes(&page);
             self.worker.destroy(page);
         }
-        // reductions: those that find a layer in a page of their new size
-        // are only copies; when none has room the page comes from the page
-        // thread, as for the streamed uploads (`prepare_page`), and the
-        // reduction waits for it (on the grid, thousands of textures
-        // lowered at once, their pages created here, made frames of 10 to
-        // 14 ms instead of 6)
-        for (slot, levels, key) in std::mem::take(&mut self.shrinks) {
-            // (a slot freed or given texels of another size since is left
-            // as it is)
-            let Some(small) = shrunk_key(key, levels).filter(|_| self.store.holds(slot, key)) else {
-                continue;
-            };
-            let room = self.store.free_layers(small) + self.store.spare_layers(small) > 0;
-            if !room && self.store.has_page_room() && self.ask_for_page(small) {
-                self.shrinks.push((slot, levels, key));
-                continue;
-            }
-            self.store.shrink(device, uploads, slot, levels);
+        // Every queued reduction already owns a layer. No allocation or
+        // callback can fail between accepting and recording the copy.
+        for (slot, request) in self.shrinks.drain() {
+            self.store.finish_shrink(device, uploads, slot, request);
         }
         let eager = self.store.eager;
         if self.last_compact.elapsed() >= if eager { COMPACT_EAGER_INTERVAL } else { COMPACT_INTERVAL } {
@@ -2225,17 +2377,31 @@ fn safe_texture_page_index(loc: u32, page_count: u32) -> u32 {
 /// grass bed stayed the colour of its blades and came out much brighter
 /// than in the Legacy Viewer.
 pub fn build_mips(width: u32, height: u32, data: Vec<u8>, max_levels: u32) -> Vec<(u32, u32, Vec<u8>)> {
-    box_mips(width, height, data, max_levels, false)
+    box_mips(width, height, data, max_levels, plain_mip)
 }
 
 /// The same chain with each colour averaged by the alpha of its texels (the
 /// empty ones leave no trace): what Aurora did before, kept to compare
 /// (`AURORA_MIP_FILTER=weighted`).
 pub fn build_mips_alpha_weighted(width: u32, height: u32, data: Vec<u8>, max_levels: u32) -> Vec<(u32, u32, Vec<u8>)> {
-    box_mips(width, height, data, max_levels, true)
+    box_mips(width, height, data, max_levels, |w, h, prev, next| {
+        scalar_mip(w, h, prev, next, true)
+    })
 }
 
-fn box_mips(width: u32, height: u32, data: Vec<u8>, max_levels: u32, alpha_weighted: bool) -> Vec<(u32, u32, Vec<u8>)> {
+fn box_mips(
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+    max_levels: u32,
+    filter: impl Fn(u32, u32, &[u8], &mut [u8]),
+) -> Vec<(u32, u32, Vec<u8>)> {
+    // A short final row would be silently skipped by the packed filter.
+    assert_eq!(
+        (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)),
+        Some(data.len()),
+        "mip source must contain exactly width * height RGBA texels"
+    );
     let mut out = Vec::new();
     let (mut w, mut h) = (width, height);
     out.push((w, h, data));
@@ -2246,42 +2412,77 @@ fn box_mips(width: u32, height: u32, data: Vec<u8>, max_levels: u32, alpha_weigh
             break;
         };
         let mut next = vec![0u8; (nw * nh * 4) as usize];
-        for y in 0..nh {
-            for x in 0..nw {
-                let x0 = (x * 2).min(w - 1);
-                let x1 = (x * 2 + 1).min(w - 1);
-                let y0 = (y * 2).min(h - 1);
-                let y1 = (y * 2 + 1).min(h - 1);
-                let idx = |xx: u32, yy: u32| ((yy * w + xx) * 4) as usize;
-                let (a, b, c, d) = (idx(x0, y0), idx(x1, y0), idx(x0, y1), idx(x1, y1));
-                let wa = prev[a + 3] as u32;
-                let wb = prev[b + 3] as u32;
-                let wc = prev[c + 3] as u32;
-                let wd = prev[d + 3] as u32;
-                let wsum = wa + wb + wc + wd;
-                let o = ((y * nw + x) * 4) as usize;
-                for ch in 0..3 {
-                    let plain = (prev[a + ch] as u32 + prev[b + ch] as u32 + prev[c + ch] as u32 + prev[d + ch] as u32 + 2) / 4;
-                    let v = if alpha_weighted {
-                        let weighted = prev[a + ch] as u32 * wa
-                            + prev[b + ch] as u32 * wb
-                            + prev[c + ch] as u32 * wc
-                            + prev[d + ch] as u32 * wd
-                            + wsum / 2;
-                        weighted.checked_div(wsum).unwrap_or(plain)
-                    } else {
-                        plain
-                    };
-                    next[o + ch] = v as u8;
-                }
-                next[o + 3] = ((wsum + 2) / 4) as u8;
-            }
-        }
+        filter(w, h, prev, &mut next);
         out.push((nw, nh, next));
         w = nw;
         h = nh;
     }
     out
+}
+
+/// Average R and B together, then G and A by shifting the two rows one
+/// byte. Each sum has a 16-bit lane to itself (at most 4 × 255 + 2).
+/// Add the two columns before rounding, exactly as in the scalar filter.
+fn average_pair(top: u64, bottom: u64) -> u32 {
+    const EVEN: u64 = 0x00ff_00ff_00ff_00ff;
+    let columns = (top & EVEN) + (bottom & EVEN);
+    let rounded = (columns + (columns >> 32) + 0x0002_0002) >> 2;
+    rounded as u32 & 0x00ff_00ff
+}
+
+fn plain_mip(w: u32, h: u32, prev: &[u8], next: &mut [u8]) {
+    if w < 2 || h < 2 {
+        // A single row or column is sampled twice.
+        scalar_mip(w, h, prev, next, false);
+        return;
+    }
+    // Like the floor division that sizes the level, ignore a trailing
+    // unpaired row or column. Never pair texels across a row boundary.
+    let stride = w as usize * 4;
+    for (rows, out) in prev.chunks_exact(2 * stride).zip(next.chunks_exact_mut((w / 2) as usize * 4)) {
+        let (top, bottom) = rows.split_at(stride);
+        let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        for ((a, b), pixel) in pairs.zip(out.as_chunks_mut::<4>().0) {
+            let (a, b) = (u64::from_le_bytes(*a), u64::from_le_bytes(*b));
+            *pixel = (average_pair(a, b) | (average_pair(a >> 8, b >> 8) << 8)).to_le_bytes();
+        }
+    }
+}
+
+fn scalar_mip(w: u32, h: u32, prev: &[u8], next: &mut [u8], alpha_weighted: bool) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    for y in 0..nh {
+        for x in 0..nw {
+            let x0 = (x * 2).min(w - 1);
+            let x1 = (x * 2 + 1).min(w - 1);
+            let y0 = (y * 2).min(h - 1);
+            let y1 = (y * 2 + 1).min(h - 1);
+            let idx = |xx: u32, yy: u32| ((yy * w + xx) * 4) as usize;
+            let (a, b, c, d) = (idx(x0, y0), idx(x1, y0), idx(x0, y1), idx(x1, y1));
+            let wa = prev[a + 3] as u32;
+            let wb = prev[b + 3] as u32;
+            let wc = prev[c + 3] as u32;
+            let wd = prev[d + 3] as u32;
+            let wsum = wa + wb + wc + wd;
+            let o = ((y * nw + x) * 4) as usize;
+            for ch in 0..3 {
+                let plain = (prev[a + ch] as u32 + prev[b + ch] as u32 + prev[c + ch] as u32 + prev[d + ch] as u32 + 2) / 4;
+                let v = if alpha_weighted {
+                    let weighted = prev[a + ch] as u32 * wa
+                        + prev[b + ch] as u32 * wb
+                        + prev[c + ch] as u32 * wc
+                        + prev[d + ch] as u32 * wd
+                        + wsum / 2;
+                    weighted.checked_div(wsum).unwrap_or(plain)
+                } else {
+                    plain
+                };
+                next[o + ch] = v as u8;
+            }
+            next[o + 3] = ((wsum + 2) / 4) as u8;
+        }
+    }
 }
 
 /// Alpha of the cutoff an alpha-tested face draws with when nothing else
@@ -2360,7 +2561,7 @@ pub fn preserve_alpha_coverage(mips: &mut [(u32, u32, Vec<u8>)], cutoff: u8) {
 
 /// When a texture refused by `replace` is uploaded again: at the pages'
 /// next try if video memory refused its page, `now` when no try is waiting
-/// any more; `None` when it was refused for good (size, format, table).
+/// or the bindings ran out. `None` for permanent refusals.
 fn retry_after(refused_for_memory: bool, next_try: Option<Instant>, now: Instant) -> Option<Instant> {
     refused_for_memory.then(|| next_try.unwrap_or(now))
 }
@@ -2392,7 +2593,7 @@ mod tests {
     fn only_a_texture_refused_for_memory_is_uploaded_again() {
         let now = Instant::now();
         let later = now + std::time::Duration::from_secs(4);
-        // refused for its size or format, or the table full: for good
+        // refused for its size or format, or an invalid slot: for good
         assert_eq!(retry_after(false, Some(later), now), None);
         assert_eq!(retry_after(false, None, now), None);
         // its page refused: at the pages' next try, or now if none waits
@@ -2410,6 +2611,87 @@ mod tests {
         assert_eq!(plain[1].2, vec![120, 132, 60, 128]);
         let weighted = build_mips_alpha_weighted(2, 2, px, 16);
         assert_eq!(weighted[1].2, vec![200, 220, 100, 128]);
+    }
+
+    fn scalar_plain_mips(w: u32, h: u32, pixels: Vec<u8>, levels: u32) -> Vec<(u32, u32, Vec<u8>)> {
+        box_mips(w, h, pixels, levels, |w, h, prev, next| scalar_mip(w, h, prev, next, false))
+    }
+
+    fn varied_rgba(w: u32, h: u32) -> Vec<u8> {
+        let mut state = 17u32;
+        (0..w * h * 4)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    #[should_panic(expected = "mip source must contain exactly width * height RGBA texels")]
+    fn truncated_rgba_cannot_silently_leave_a_black_mip_row() {
+        let _ = build_mips(4, 4, vec![255; 4 * 4 * 4 - 1], 2);
+    }
+
+    #[test]
+    fn plain_mips_match_the_scalar_filter_byte_for_byte() {
+        for (w, h) in [(1, 1), (1, 23), (36, 1), (2, 2), (3, 5), (17, 16), (12, 31), (65, 33), (512, 256)] {
+            let pixels = varied_rgba(w, h);
+            for levels in [0, 1, 2, 16] {
+                let expected = scalar_plain_mips(w, h, pixels.clone(), levels);
+                assert_eq!(build_mips(w, h, pixels.clone(), levels), expected, "{w}x{h}, {levels} levels");
+            }
+        }
+        // Maximum sums, empty channels between them, and a half rounded up.
+        for pixel in [[255; 4], [255, 0, 255, 0], [0, 255, 0, 255]] {
+            let mips = build_mips(2, 2, pixel.repeat(4), 2);
+            assert_eq!(mips[1].2, pixel);
+        }
+        let mips = build_mips(2, 2, vec![0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 2);
+        assert_eq!(mips[1].2, [0, 0, 1, 1]);
+    }
+
+    /// Alternate the two filters on the same input. Exclude preparing level
+    /// zero and freeing the chain from both measurements.
+    #[test]
+    #[ignore = "manual timing of texture preparation"]
+    fn benchmark_plain_texture_mips() {
+        for side in [256, 1024, 2048] {
+            let pixels = varied_rgba(side, side);
+            assert_eq!(
+                build_mips(side, side, pixels.clone(), 16),
+                scalar_plain_mips(side, side, pixels.clone(), 16)
+            );
+            let measure = |packed| {
+                let input = pixels.clone();
+                let start = Instant::now();
+                let chain = if packed {
+                    build_mips(side, side, input, 16)
+                } else {
+                    scalar_plain_mips(side, side, input, 16)
+                };
+                std::hint::black_box(&chain);
+                start.elapsed().as_secs_f64() * 1000.0
+            };
+            let mut scalar = [0.0; 21];
+            let mut packed = [0.0; 21];
+            for (i, (s, p)) in scalar.iter_mut().zip(&mut packed).enumerate() {
+                if i.is_multiple_of(2) {
+                    *s = measure(false);
+                    *p = measure(true);
+                } else {
+                    *p = measure(true);
+                    *s = measure(false);
+                }
+            }
+            scalar.sort_unstable_by(f64::total_cmp);
+            packed.sort_unstable_by(f64::total_cmp);
+            let (before, after) = (scalar[scalar.len() / 2], packed[packed.len() / 2]);
+            println!(
+                "{side}x{side} median of 21 chains: scalar {before:.3} ms, packed {after:.3} ms ({:.2}x)",
+                before / after
+            );
+        }
     }
 
     #[test]
@@ -2531,6 +2813,21 @@ mod tests {
                 data: &data[..(width * height * 4) as usize],
             })
             .collect()
+    }
+
+    #[test]
+    fn streamed_rgba_accepts_the_same_levels_as_borrowed_rgba() {
+        let mut levels = build_mips(512, 16, vec![127; 512 * 16 * 4], 16);
+        for at in (0..levels.len()).rev() {
+            let expected = page_key(&mip_levels(&levels), 1024);
+            assert_eq!(RgbaChain::Streamed(&mut levels, 256).key(1024), expected);
+            levels[at].2.pop();
+        }
+        let original = levels.clone();
+        assert_eq!(RgbaChain::Streamed(&mut levels, 256).key(1024), None);
+        assert_eq!(levels, original);
+        let mut bad = vec![(u32::MAX, u32::MAX, Vec::new())];
+        assert_eq!(RgbaChain::Streamed(&mut bad, 256).key(1024), None);
     }
 
     #[test]
@@ -2840,7 +3137,7 @@ mod tests {
         let mut allocated = 0;
         (0..pages)
             .map(|_| {
-                let layers = page_layers(layer_bytes, allocated, 2048);
+                let layers = page_layers(layer_bytes, allocated, 2048, PAGE_MAX_BYTES);
                 allocated += layers as u64 * layer_bytes;
                 layers
             })
@@ -2931,16 +3228,69 @@ mod tests {
         // the free layers of a new page stay under a third of the size's memory
         let mut allocated = 0u64;
         for _ in 0..40 {
-            let page = page_layers(small, allocated, 2048) as u64 * small;
+            let page = page_layers(small, allocated, 2048, PAGE_MAX_BYTES) as u64 * small;
             allocated += page;
             assert!(page <= PAGE_FIRST_BYTES.max(allocated / 3 + small), "{page} of {allocated}");
         }
         // tiny textures are bounded by the layer limit, huge ones get one
-        assert_eq!(page_layers(4, 0, 2048), 2048);
-        assert_eq!(page_layers(4, 0, 256), 256);
-        assert_eq!(page_layers(small, 1 << 40, 2048), (PAGE_MAX_BYTES / small) as u32);
-        assert_eq!(page_layers(small, 1 << 40, 1024), 1024);
-        assert_eq!(page_layers(100 << 20, 1 << 30, 2048), 1);
+        assert_eq!(page_layers(4, 0, 2048, PAGE_MAX_BYTES), 2048);
+        assert_eq!(page_layers(4, 0, 256, PAGE_MAX_BYTES), 256);
+        assert_eq!(page_layers(small, 1 << 40, 2048, PAGE_MAX_BYTES), (PAGE_MAX_BYTES / small) as u32);
+        assert_eq!(page_layers(small, 1 << 40, 1024, PAGE_MAX_BYTES), 1024);
+        assert_eq!(page_layers(100 << 20, 1 << 30, 2048, PAGE_MAX_BYTES), 1);
+    }
+
+    #[test]
+    fn small_pages_ignore_earlier_growth_but_still_fit_one_whole_layer() {
+        let layer = PageKey::of_chain(TexelFormat::Rgba8, 256, 256, 9).layer_bytes();
+        let allocated = 64 << 20;
+        let first = page_layers(layer, 0, MAX_LAYERS, PAGE_MAX_BYTES);
+        assert!(page_layers(layer, allocated, MAX_LAYERS, PAGE_MAX_BYTES) > first);
+        assert_eq!(page_layers(layer, allocated, MAX_LAYERS, PAGE_FIRST_BYTES), first);
+        assert_eq!(page_layers(4, allocated, 256, PAGE_FIRST_BYTES), 256);
+        assert_eq!(page_layers(4 << 20, allocated, MAX_LAYERS, PAGE_FIRST_BYTES), 1);
+    }
+
+    #[test]
+    fn recovery_pages_budget_both_binding_slots_and_bytes() {
+        let mut store = bare_store(512, 64);
+        store.pages.resize_with(2, || None); // two reserved bindings
+        store.page_bytes = 2 * PAGE_FIRST_BYTES;
+        let target = 256 << 20;
+        store.recovery_target = Some(target);
+        let layer = PageKey::of_chain(TexelFormat::Rgba8, 256, 256, 9).layer_bytes();
+        let mut layers = 0;
+        while layers < 373 {
+            assert!(store.has_page_room());
+            let growth = store.page_growth_limit();
+            if store.pages.len() < 32 {
+                assert_eq!(growth, PAGE_FIRST_BYTES);
+            }
+            let count = page_layers(layer, layers * layer, MAX_LAYERS, growth) as u64;
+            layers += count;
+            store.pages.push(None);
+            store.page_bytes += count * layer;
+        }
+        assert!(store.has_page_room());
+        assert!(store.page_bytes <= target);
+        store.recovery_target = Some(store.page_bytes + PAGE_FIRST_BYTES);
+        assert_eq!(store.page_growth_limit(), PAGE_FIRST_BYTES);
+        store.recovery_target = Some(target);
+        for i in 2..store.pages.len() {
+            store.free_pages.push(Reverse(i as u32));
+        }
+        assert_eq!(store.page_growth_limit(), PAGE_FIRST_BYTES);
+    }
+
+    #[test]
+    fn every_failed_page_counts_even_while_an_earlier_failure_delays_the_next_try() {
+        let mut store = bare_store(64, 64);
+        let key = PageKey::of_chain(TexelFormat::Rgba8, 256, 256, 9);
+        let now = Instant::now();
+        assert_eq!(store.page_failures, 0);
+        store.page_failed(key, 96, "out of device memory", now);
+        store.page_failed(key, 6, "out of device memory", now);
+        assert_eq!(store.page_failures, 2);
     }
 
     #[test]
@@ -3234,6 +3584,45 @@ mod tests {
             out.push(level);
         }
         out
+    }
+
+    /// The read-back helper has a 256 byte pitch. Use a tall texture so
+    /// that the largest levels can move while every row fits that pitch.
+    #[test]
+    #[ignore]
+    fn streamed_rgba_keeps_preview_levels_and_round_trips_every_alpha() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let mut store = PageStore::new(4096, 64, device.limits().max_texture_array_layers.min(MAX_LAYERS), 4096);
+        let mut writes = GpuWrites::default();
+        let white = [MipLevel {
+            width: 1,
+            height: 1,
+            data: &[255; 4],
+        }];
+        for _ in 0..RESERVED {
+            store.create(&device, &mut writes, &white).expect("reserved slot");
+        }
+        let slot = store.create_placeholder().expect("placeholder");
+        for (index, side) in [256, 1024].into_iter().enumerate() {
+            let mut levels = build_mips(64, 2048, texels(index as u32, 64, 2048, 0), 16);
+            let expected: Vec<_> = levels.iter().map(|(_, _, px)| px.clone()).collect();
+            assert!(store.replace_rgba(&device, &mut writes, slot, RgbaChain::Streamed(&mut levels, side)));
+            for ((w, h, data), original) in levels.iter().zip(&expected) {
+                if (*w).max(*h) > side {
+                    assert!(data.is_empty());
+                } else {
+                    assert_eq!(data, original);
+                }
+            }
+            writes.replay(&mut QueueSink(&queue));
+            assert_eq!(read_back(&device, &queue, &store, slot), expected);
+        }
     }
 
     /// GPU round trip: textures created, upgraded (in place and to another
@@ -3846,6 +4235,10 @@ mod tests {
         }];
         let made = full.made.inline;
         assert!(full.create(&device, &mut writes, &other).is_none());
+        assert!(full.refused_for_memory);
+        assert_eq!(full.page_failures, 0);
+        assert!(full.create(&device, &mut writes, &one).is_some());
+        assert!(!full.refused_for_memory);
         assert_eq!(full.made.inline, made, "no page made");
         writes.clear();
     }
@@ -4064,6 +4457,134 @@ mod tests {
         assert!(!table.prepare_page(extra, (TexelFormat::Rgba8, 32, 32, 6), 0));
     }
 
+    fn page_table_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return None;
+        };
+        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
+        Some(
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }))
+            .expect("GPU device"),
+        )
+    }
+
+    #[test]
+    fn deferred_shrinks_follow_the_original_texels_across_uploads_and_slot_reuse() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = page_table_device() else { return };
+        let mut writes = GpuWrites::default();
+        let mut uploads = UploadQueue::new(&device, true);
+        let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
+        let chain = build_mips(64, 64, texels(0, 64, 64, 0), 7);
+        let mips = mip_levels(&chain);
+        let small = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        table.create(&device, &mut writes, &mips[2..]).expect("small page");
+        let free = table.store.free_layers(small);
+        let [direct, staged, reused, refused] = std::array::from_fn(|_| {
+            let slot = table.create(&device, &mut writes, &mips).expect("slot");
+            assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Applied(2));
+            assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Invalid);
+            slot
+        });
+        assert_eq!(table.shrinks.len(), 4);
+        assert_eq!(table.store.free_layers(small), free - 4);
+
+        assert!(table.replace(&device, &mut writes, direct, &mips));
+        let upload = StagedTexture::with_format(uploads.pool(), TexelFormat::Rgba8, &chain).unwrap();
+        uploads.prepare();
+        assert!(table.replace_staged(&device, &mut uploads, staged, &upload));
+        table.free(reused);
+        assert_eq!(table.create(&device, &mut writes, &mips), Some(reused));
+        assert!(!table.replace(&device, &mut writes, refused, &[]));
+
+        // Only the failed replacement still needs its reserved layer.
+        table.maintain(&device, &mut writes, &mut uploads, false);
+        assert!(table.shrinks.is_empty());
+        assert_eq!(table.store.free_layers(small), free - 1);
+        for slot in [direct, staged, reused] {
+            assert_eq!(table.size_of(slot), Some((64, 64)));
+        }
+        assert_eq!(table.size_of(refused), Some((16, 16)));
+    }
+
+    #[test]
+    fn a_shrink_waits_for_a_free_binding_and_an_actual_layer() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = page_table_device() else { return };
+        let mut writes = GpuWrites::default();
+        let mut uploads = UploadQueue::new(&device, true);
+        // Two reserved pages, the source size and one other size.
+        let mut table = TextureTable::new(&device, &mut writes, SLOTS, 4, 8);
+        let chain = build_mips(64, 64, texels(0, 64, 64, 0), 7);
+        let mips = mip_levels(&chain);
+        let slot = table.create(&device, &mut writes, &mips).unwrap();
+        let protected = table.create(&device, &mut writes, &mips).unwrap();
+        let other = table.create(&device, &mut writes, &mips[1..]).unwrap();
+        let revision = table.revision_of(slot).unwrap();
+        assert!(!table.store.has_page_room());
+        assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Wait(revision));
+        assert!(table.requests.asked.is_empty());
+        assert!(!table.settling());
+
+        table.free(other);
+        // Hold the worker's reply back. Both textures keep their levels.
+        let small = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        table.requests.asked.insert(small, (Instant::now(), false));
+        for id in [slot, protected] {
+            assert_eq!(table.try_shrink(&device, id, 2), ShrinkResult::Wait(table.revision_of(id).unwrap()));
+        }
+        // A different size takes the last binding before the reply.
+        // Even a ready spare cannot commit the reduction by itself.
+        let blocker = table.create(&device, &mut writes, &mips[1..]).unwrap();
+        let (texture, view) = make_page(&device, small, 2, false).unwrap();
+        table
+            .worker
+            .reply_tx
+            .send(PageReply::Made(MadePage {
+                key: small,
+                layers: 2,
+                texture,
+                view,
+                ms: 0.0,
+            }))
+            .unwrap();
+        table.maintain(&device, &mut writes, &mut uploads, false);
+        assert!(table.shrinks.is_empty());
+        assert_eq!(table.store.spare_layers(small), 2);
+        assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Wait(revision));
+        assert_eq!(table.store.expired_spares(Instant::now() + SPARE_TTL).len(), 1);
+        table.free(blocker);
+
+        // Even the inline fallback can fail. The wait stays with the
+        // caller, which can withdraw permission while the page is missing.
+        table.worker.tx = None;
+        table.store.page_backoff.failed(Instant::now());
+        let pages = table.pages_made().inline;
+        for _ in 0..3 {
+            assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Wait(revision));
+            assert_eq!(table.pages_made().inline, pages);
+            assert_eq!(table.revision_of(slot), Some(revision));
+            assert_eq!(table.size_of(slot), Some((64, 64)));
+            assert!(!table.settling());
+        }
+        table.store.page_backoff.succeeded();
+        assert_eq!(table.try_shrink(&device, slot, 2), ShrinkResult::Applied(2));
+        assert_eq!(table.size_of(slot), Some((64, 64)), "source held through the frame");
+        table.maintain(&device, &mut writes, &mut uploads, false);
+        assert_eq!(table.size_of(slot), Some((16, 16)));
+        assert_eq!(table.size_of(protected), Some((64, 64)));
+        assert_ne!(table.revision_of(slot), Some(revision));
+        assert!(!table.settling());
+    }
+
     /// #4612, #4683: a page the page thread is late with (the driver slow
     /// to allocate it, video memory full) is waited for, never made by the
     /// main thread, which froze the window on the same allocation; after a
@@ -4074,20 +4595,7 @@ mod tests {
     #[test]
     fn a_late_or_failed_page_is_never_made_by_the_main_thread() {
         let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skipped");
-            return;
-        };
-        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
-            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
-        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: features,
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .expect("GPU device");
+        let Some((device, _queue)) = page_table_device() else { return };
         let mut writes = GpuWrites::default();
         let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
         let (inline, pages) = (table.pages_made().inline, table.pages());
@@ -4100,6 +4608,7 @@ mod tests {
         for _ in 0..3 {
             assert!(!table.prepare_page(slot, chain, 0), "a late page is waited for");
         }
+        assert_eq!(table.page_failures(), 0);
         assert_eq!((table.pages_made().inline, table.pages()), (inline, pages));
         // the page thread answers that video memory could not hold it
         table
@@ -4117,6 +4626,7 @@ mod tests {
             assert!(!table.prepare_page(slot, chain, 0), "the upload waits after a failure");
         }
         assert!(table.requests.failed.contains_key(&key));
+        assert_eq!(table.page_failures(), 1);
         assert!(!table.requests.asked.contains_key(&key));
         assert_eq!((table.pages_made().inline, table.pages()), (inline, pages));
         // the caller's own tries wait (`page_backoff`), but the upload is
@@ -4136,6 +4646,8 @@ mod tests {
             .expect("reply");
         assert!(!table.prepare_page(slot, chain, 0));
         assert_eq!(table.store.page_backoff.next_try(), deadline);
+        assert_eq!(table.page_failures(), 2);
+        table.set_recovery_target(Some(256 << 20));
         // a little later (video memory free again): the page thread is asked
         // again, makes the page, and the upload goes
         table.requests.failed.insert(key, long_ago);
@@ -4144,6 +4656,11 @@ mod tests {
             assert!(t0.elapsed() < Duration::from_secs(5), "no page from the page thread");
             std::thread::sleep(Duration::from_millis(1));
         }
+        // Even a long queue takes the available page without asking for a
+        // second one until normal growth resumes.
+        assert!(table.prepare_page(slot, chain, 1024));
+        assert!(!table.requests.asked.contains_key(&key));
+        assert_eq!(table.page_failures(), 2);
         let levels: Vec<Vec<u8>> = (0..7).map(|l| texels(0, 64, 64, l)).collect();
         let mips: Vec<MipLevel> = levels
             .iter()
@@ -4160,6 +4677,10 @@ mod tests {
         // a page the page thread made says nothing of whether the caller's
         // own new page fits: its wait goes on
         assert!(table.store.page_backoff.waiting());
+        table.set_recovery_target(None);
+        let other = table.create_placeholder().expect("another slot");
+        assert!(table.prepare_page(other, chain, 1024));
+        assert!(table.requests.asked.contains_key(&key));
     }
 
     /// A page thread that is gone makes no page: a late one is then made by
@@ -4167,20 +4688,7 @@ mod tests {
     #[test]
     fn a_late_page_is_made_by_the_caller_once_the_page_thread_is_gone() {
         let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skipped");
-            return;
-        };
-        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
-            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
-        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: features,
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .expect("GPU device");
+        let Some((device, _queue)) = page_table_device() else { return };
         let mut writes = GpuWrites::default();
         let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
         let (inline, pages) = (table.pages_made().inline, table.pages());
