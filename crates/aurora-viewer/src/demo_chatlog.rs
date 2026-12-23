@@ -315,9 +315,12 @@ pub fn restore_senders() -> bool {
     std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders" || value == "restore:senders:history")
 }
 
-/// `restore:senders:history`: the group's History window opens as well.
-pub fn restore_senders_history() -> bool {
+/// `restore:senders:history`: whether to open the group's History window as
+/// well. True once.
+pub fn restore_senders_history_due() -> bool {
+    static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders:history")
+        && !OPENED.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The group member of `restore:senders`, seen nowhere else in the demo: no

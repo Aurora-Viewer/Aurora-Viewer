@@ -13079,6 +13079,13 @@ impl App {
                 if let Some(event) = crate::demo::chatlog::restore_senders_event(self.frame_count, self.world.agent_id) {
                     self.world.apply(event);
                 }
+                // restore:senders:history: its History window, once the group
+                // has the name its file is under
+                if self.world.groups.group(&crate::demo::DEMO_GROUP2).is_some() && crate::demo::chatlog::restore_senders_history_due() {
+                    let (title, source) = self.world.transcript_of(Some(crate::demo::DEMO_GROUP2));
+                    ui::widgets::place_floater(&self.egui_ctx, "chat_history", egui::pos2(680.0, 44.0), egui::vec2(560.0, 560.0));
+                    self.open_history(None, title, source);
+                }
             }
             // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due
             if self.demo
@@ -27409,11 +27416,6 @@ impl ApplicationHandler for App {
                     self.panels.chat = false;
                     let (title, source) = self.world.transcript_of(Some(chatlog::PEER));
                     self.open_history(Some(chatlog::PEER), title, source);
-                }
-                if chatlog::restore_senders_history() {
-                    let (title, source) = self.world.transcript_of(Some(crate::demo::DEMO_GROUP2));
-                    ui::widgets::place_floater(&self.egui_ctx, "chat_history", egui::pos2(680.0, 44.0), egui::vec2(560.0, 560.0));
-                    self.open_history(None, title, source);
                 }
                 self.chat_ui.selected = Some(if mode == Mode::Restore {
                     crate::demo::DEMO_GROUP2
