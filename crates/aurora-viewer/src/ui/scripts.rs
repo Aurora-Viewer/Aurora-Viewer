@@ -1012,8 +1012,12 @@ impl Editors {
             }
             if focus_host {
                 let source = egui::Id::unique((&id, "source_text"));
-                // the text shown: the preprocessed one is a field of its own
-                ctx.memory_mut(|memory| memory.request_focus(view::visible_id(source, e.tools.processed)));
+                // the text shown (the preprocessed one is a field of its own),
+                // unless something else is being typed in: a failed save
+                // brings its tab forward at any time
+                if ctx.memory(|memory| memory.focused()).is_none() {
+                    ctx.memory_mut(|memory| memory.request_focus(view::visible_id(source, e.tools.processed)));
+                }
                 focus::activate(ctx, source);
             }
             let mut open = true;
@@ -1441,6 +1445,25 @@ mod tests {
         settle(&ctx, &mut editors);
         assert_eq!(editors.documents.len(), 1);
         assert!(editors.documents[0].close_prompt && editors.documents[0].dirty());
+    }
+
+    #[test]
+    fn a_failed_save_brings_its_tab_forward_without_taking_the_keyboard() {
+        let ctx = egui::Context::default();
+        let (mut editors, targets) = grouped_scripts(&ctx);
+        editors.documents[0].source.push_str("// draft");
+        let Some(Action::Save { request, .. }) = editors.documents[0].save() else {
+            panic!("save action")
+        };
+        click_label(&ctx, &mut editors, "Script 1");
+        settle(&ctx, &mut editors);
+        // a line of chat being typed
+        let chat = egui::Id::unique("chat line");
+        ctx.memory_mut(|memory| memory.request_focus(chat));
+        editors.saved(request, targets[0], &Err("offline".into()));
+        let _ = frame(&ctx, &mut editors, vec![]);
+        assert!(editors.tab_hosts.view(targets[0].item).unwrap().active());
+        assert_ne!(ctx.memory(|memory| memory.focused()), Some(source_id(targets[0])));
     }
 
     #[test]
