@@ -115,7 +115,8 @@ pub(super) fn tab(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
                 ok,
             );
             if (block.clicked() || enter) && ok {
-                // as typed (LLPanelBlockedList::callbackBlockByName): the
+                // as typed (LLPanelBlockedList::callbackBlockByName, Second
+                // Life viewer, indra/newview/llpanelblockedlist.cpp): the
                 // whole name has to match
                 c.actions.push(PeopleAction::BlockByName(std::mem::take(&mut st.block_name)));
                 ui.close();

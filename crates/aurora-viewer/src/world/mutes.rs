@@ -482,10 +482,12 @@ fn parse_line(line: &str) -> Option<Mute> {
     let (id, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let id = Uuid::parse_str(id).unwrap_or(Uuid::nil());
     // One space comes before the name (saveToFile, and the server's file: it
-    // matches our copy by its CRC); any other belongs to the name. The Second
-    // Life viewer's scanf skips them all, and so loses the start of a block by
-    // name that begins with a space, which then matches nothing and cannot be
-    // removed from the server's list.
+    // matches our copy by its CRC); any other belongs to the name. The scanf
+    // of LLMuteList::loadFromFile (Second Life viewer,
+    // indra/newview/llmutelist.cpp; the same in Firestorm and Alchemy) skips
+    // them all, so an entry that begins with a space is read back under
+    // another name than the one blocked, and unblocking it asks the server to
+    // remove that other name.
     let (name, flags) = match rest.split_once('|') {
         Some((n, f)) => (n, f.trim().parse::<u32>().unwrap_or(0)),
         None => (rest.trim_end(), 0),

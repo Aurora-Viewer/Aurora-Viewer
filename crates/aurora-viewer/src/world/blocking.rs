@@ -196,7 +196,11 @@ impl World {
     /// such line; the signs on the avatar (the "..." bubble, the name tag,
     /// the radar's badge) stay as there.
     pub fn nearby_typing_hidden(&self, avatar: &Uuid) -> bool {
-        self.mutes.text_muted(avatar, &self.legacy_name(avatar).unwrap_or_default())
+        let name = self.legacy_name(avatar).unwrap_or_default();
+        self.mutes.text_muted(avatar, &name)
+            // the simulator's chat gives the "Resident" last name, so a
+            // block by name on it hides that chat
+            || (!name.is_empty() && !name.contains(' ') && self.mutes.text_muted(avatar, &format!("{name} Resident")))
     }
 
     /// Script dialogs, permission requests and URLs from a blocked object
@@ -268,9 +272,9 @@ impl World {
 
     /// Block some properties only (`flags`: flag::TEXT_CHAT, VOICE_CHAT...).
     pub fn block_flags(&mut self, id: Uuid, name: &str, kind: MuteType, flags: u32) -> Result<(), String> {
-        // LLMuteList::add keeps every other name as it is given: a block by
-        // name only matches the whole name, a final " Resident" and spaces
-        // at its ends included
+        // LLMuteList::add (Second Life viewer, indra/newview/llmutelist.cpp)
+        // keeps every other name as it is given: a block by name only matches
+        // the whole name, a final " Resident" and spaces at its ends included
         let name = if kind == MuteType::Agent {
             clean_name(name)
         } else {
@@ -905,6 +909,16 @@ mod tests {
         assert!(!w.nearby_typing_hidden(&bob));
         w.social.names.insert(bob, "Bob Smith".into());
         assert!(w.nearby_typing_hidden(&bob));
+        // a resident without a last name, blocked under the name their chat
+        // gives: neither the chat nor the typing shows
+        let ann = Uuid::from_u128(3);
+        w.social.names.insert(ann, crate::world::social::format_name("ann", "Resident"));
+        assert!(!w.nearby_typing_hidden(&ann));
+        w.block(Uuid::nil(), "ann Resident", MuteType::ByName).expect("blocked");
+        assert!(w.nearby_typing_hidden(&ann));
+        let mut words = said_by(ann, ann);
+        words.from_name = "ann Resident".into();
+        assert!(w.chat_blocked(&words));
     }
 
     /// LLMuteList::add: a block by name keeps the name as typed, since it

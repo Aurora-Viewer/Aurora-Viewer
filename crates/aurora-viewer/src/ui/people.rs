@@ -1192,7 +1192,8 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let ok = !st.block_name.trim().is_empty();
         if (widgets::flat_button(ui, p, aurora_i18n::tr!("ui-people-block-by-name")).clicked() || enter) && ok {
-            // as typed (LLPanelBlockedList::callbackBlockByName): the
+            // as typed (LLPanelBlockedList::callbackBlockByName, Second
+            // Life viewer, indra/newview/llpanelblockedlist.cpp): the
             // whole name has to match
             actions.push(PeopleAction::BlockByName(std::mem::take(&mut st.block_name)));
         }
