@@ -400,6 +400,8 @@ try {
             @('AMD Radeon RX 9070 XT (Vulkan, driver AMD proprietary driver 26.10.2 (LLPC), memory 16304 MB dedicated)', 'AMD RX 9000'),
             @('AMD Radeon RX 580 Series', 'AMD RX 500'),
             @('AMD Radeon(TM) Graphics (Vulkan)', 'AMD integrated'),
+            @('AMD Radeon (TM) Graphics (Vulkan, driver AMD proprietary driver 25.8.1 (AMD proprietary shader compiler), memory 2816 MB dedicated + 14542 MB shared)', 'AMD integrated'),
+            @('Intel (R) Arc (TM) A770 Graphics (Vulkan)', 'Intel Arc'),
             @('AMD Radeon 780M Graphics', 'AMD integrated'),
             @('Intel(R) Iris(R) Xe Graphics', 'Intel integrated'),
             @('Intel(R) Arc(TM) A770 Graphics', 'Intel Arc'),
