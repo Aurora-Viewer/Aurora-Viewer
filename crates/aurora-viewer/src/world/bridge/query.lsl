@@ -1,10 +1,10 @@
-// Aurora LSL Bridge query and posing-consent services v1.44: the Legacy Viewer's getZOffsets
+// Aurora LSL Bridge query and posing-consent services v1.46: the Legacy Viewer's getZOffsets
 // and getScriptInfo equivalents (fsradar.cpp, fs_resources/EBEDD1D2-*.lsltxt,
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.45";
+string VERSION = "1.46";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -15,15 +15,19 @@ integer gPoseListener;
 // Posing consent is asked as any posing HUD asks it: a dialog to the resident,
 // answered with its buttons or with "stop" in local chat, whatever viewer they
 // use. Nothing goes to another viewer (Second Life's shared experience policy).
+// "Yes, always" is kept by the poser's viewer, on their computer: at the next
+// meeting it has us hold the permission again, so that "stop" is heard.
 integer POSE_DIALOG_CHANNEL;
 integer STOP_CHANNEL = 2525;
 integer gStopListener;
 list gAsked;
 list gGranted;
 string gYes;
+string gAlways;
 string gNo;
 string gStop;
 string gGrantedText;
+string gAlwaysText;
 string gStopped;
 integer gPaired;
 float gNextHello;
@@ -43,6 +47,10 @@ forgetPose(key resident) {
     if (at >= 0) gAsked = llDeleteSubList(gAsked, at, at + 1);
     at = llListFindList(gGranted, [resident]);
     if (at >= 0) gGranted = llDeleteSubList(gGranted, at, at + 1);
+}
+grant(key resident, key nonce) {
+    if (llGetListLength(gGranted) >= 64) gGranted = llDeleteSubList(gGranted, 0, 1);
+    gGranted += [resident, nonce];
 }
 // Listen only while someone is asked or has accepted.
 poseListeners() {
@@ -85,6 +93,8 @@ initialize() {
 query(key request, string kind, string targets) {
     if (kind == "pose") {
         // ask: the consent dialog, its texts in base64 in the poser's language;
+        // hold: a permission already given (saved, or lost by a reset), with a
+        // notice to the resident unless it is empty;
         // forget: the request or the consent ended on the viewer's side.
         list fields = llParseStringKeepNulls(targets, [","], []);
         string action = llList2String(fields, 0);
@@ -92,19 +102,27 @@ query(key request, string kind, string targets) {
         key target = llList2Key(fields, 2);
         integer count = llGetListLength(fields);
         if (!validKey(nonce) || !validKey(target) || target == gOwner
-            || !((action == "ask" && count == 9) || (action == "forget" && count == 3))) {
+            || !((action == "ask" && count == 11) || (action == "hold" && count == 6) || (action == "forget" && count == 3))) {
             llHTTPResponse(request, 400, "invalid"); return;
         }
         forgetPose(target);
         if (action == "ask") {
             gYes = llBase64ToString(llList2String(fields, 4));
-            gNo = llBase64ToString(llList2String(fields, 5));
-            gGrantedText = llBase64ToString(llList2String(fields, 6));
-            gStop = llBase64ToString(llList2String(fields, 7));
-            gStopped = llBase64ToString(llList2String(fields, 8));
+            gAlways = llBase64ToString(llList2String(fields, 5));
+            gNo = llBase64ToString(llList2String(fields, 6));
+            gGrantedText = llBase64ToString(llList2String(fields, 7));
+            gAlwaysText = llBase64ToString(llList2String(fields, 8));
+            gStop = llBase64ToString(llList2String(fields, 9));
+            gStopped = llBase64ToString(llList2String(fields, 10));
             if (llGetListLength(gAsked) >= 64) gAsked = llDeleteSubList(gAsked, 0, 1);
             gAsked += [target, nonce];
-            llDialog(target, llBase64ToString(llList2String(fields, 3)), [gYes, gNo], POSE_DIALOG_CHANNEL);
+            llDialog(target, llBase64ToString(llList2String(fields, 3)), [gYes, gAlways, gNo], POSE_DIALOG_CHANNEL);
+        } else if (action == "hold") {
+            gStop = llBase64ToString(llList2String(fields, 4));
+            gStopped = llBase64ToString(llList2String(fields, 5));
+            grant(target, nonce);
+            string notice = llBase64ToString(llList2String(fields, 3));
+            if (notice != "") llDialog(target, notice, [gStop], POSE_DIALOG_CHANNEL);
         }
         poseListeners();
         llHTTPResponse(request, 200, "[]");
@@ -187,24 +205,26 @@ default {
             // from their avatar's key, which no object can speak as.
             if (!llGetAttached() || !gPaired) return;
             integer at = llListFindList(gAsked, [sender]);
-            if (channel == POSE_DIALOG_CHANNEL && at >= 0 && (message == gYes || message == gNo)) {
+            if (channel == POSE_DIALOG_CHANNEL && at >= 0 && (message == gYes || message == gAlways || message == gNo)) {
                 key asked = llList2Key(gAsked, at + 1);
                 gAsked = llDeleteSubList(gAsked, at, at + 1);
                 string answer = "refuse";
-                if (message == gYes) {
-                    answer = "accept";
-                    if (llGetListLength(gGranted) >= 64) gGranted = llDeleteSubList(gGranted, 0, 1);
-                    gGranted += [sender, asked];
+                string how = gGrantedText;
+                if (message == gYes) answer = "accept";
+                else if (message == gAlways) {
+                    answer = "always";
+                    how = gAlwaysText;
                 }
+                if (answer != "refuse") grant(sender, asked);
                 poseListeners();
                 llOwnerSay("<auroraPose>" + (string)asked + "|" + answer + "|" + (string)sender + "</auroraPose>");
-                if (answer == "accept") {
+                if (answer != "refuse") {
                     // How to stop, with a Stop button for when chat is out of
                     // range, and the same in an IM, kept in their history.
                     // llInstantMessage sleeps the script 2 s: last, after the
                     // viewer has its answer.
-                    llDialog(sender, gGrantedText, [gStop], POSE_DIALOG_CHANNEL);
-                    llInstantMessage(sender, gGrantedText);
+                    llDialog(sender, how, [gStop], POSE_DIALOG_CHANNEL);
+                    llInstantMessage(sender, how);
                 }
                 return;
             }
@@ -238,7 +258,7 @@ default {
             if (!gPaired) { llHTTPResponse(request, 403, "unpaired"); return; }
             // llGetHTTPHeader cannot read custom headers: authenticate the
             // bounded body, query|token|kind|targets, read in place.
-            if (llStringLength(body) > 1600 || llGetSubString(body, 0, 42) != "query|" + (string)gToken + "|") {
+            if (llStringLength(body) > 2000 || llGetSubString(body, 0, 42) != "query|" + (string)gToken + "|") {
                 llHTTPResponse(request, 403, "denied"); return;
             }
             body = llDeleteSubString(body, 0, 42);

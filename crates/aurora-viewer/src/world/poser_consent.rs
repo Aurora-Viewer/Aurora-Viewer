@@ -7,16 +7,26 @@
 //! data of our own in shared places"). The pose itself is drawn on our
 //! screen only (`ik_edit::poser`). A consent holds while both stay in the
 //! region: it ends when either leaves, when they stop it, or when we cancel.
+//!
+//! "Yes, always" outlives the region: the permission is kept on this computer
+//! (`saved`) until they stop it or we remove it. Firestorm and Alchemy never
+//! pose another resident (FSFloaterPoser::havePermissionToAnimateOtherAvatar
+//! says no), so the rules here are Aurora's own:
+//! - it can be used only once our bridge confirmed that it holds it again
+//!   (`PoseAction::Hold`), so that their Stop is heard from the first second;
+//! - the first time it is used at a meeting, the bridge tells them so, with a
+//!   Stop button (`in_use`); a meeting ends after [`MEETING`] apart;
+//! - their Stop deletes it for good, posed or not.
 use super::World;
 use aurora_net::{
     NetCommand,
     bridge::{
         Endpoint,
-        query::{POSE_STOP_CHANNEL, PoseDialog, PoseKind, Query},
+        query::{POSE_STOP_CHANNEL, PoseAction, PoseDialog, PoseHold, PoseKind, Query},
     },
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -24,6 +34,17 @@ use uuid::Uuid;
 const TIMEOUT: Duration = Duration::from_secs(60);
 const COOLDOWN: Duration = Duration::from_secs(600);
 const LIMIT: usize = 64;
+/// Apart for longer than this, two residents meet again: the next use of a
+/// saved permission is told to its owner anew. A teleport together, or a walk
+/// out of sight, is the same meeting.
+const MEETING: Duration = Duration::from_secs(600);
+/// Before a consent our bridge did not take is handed to it again.
+const HOLD_RETRY: Duration = Duration::from_secs(5);
+/// The consents handed to the bridge at once: its script answers one query
+/// after the other.
+const HOLDS: usize = 4;
+
+pub mod saved;
 #[derive(Clone, Copy)]
 pub struct Request {
     pub id: Uuid,
@@ -35,24 +56,68 @@ pub enum Status {
     Ask,
     Pending,
     Accepted,
+    /// They answered "Yes, always", now or at an earlier meeting.
+    Always,
+    /// The same, not usable yet: our bridge has not confirmed that it would
+    /// hear their Stop.
+    AlwaysWaiting,
     Refused,
     NoAnswer,
 }
-/// What our bridge is told to do: show a resident the dialog, or forget
-/// what it asked them (cancelled, timed out, ended).
+impl Status {
+    /// They accepted, and may be posed once near enough.
+    pub fn ready(self) -> bool {
+        matches!(self, Self::Accepted | Self::Always)
+    }
+}
+/// What our bridge is told to do: show a resident the dialog, tell them that
+/// their saved permission is in use, or forget what it asked them
+/// (cancelled, timed out, ended).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Out {
     Ask { request: Uuid, peer: Uuid },
+    Tell { request: Uuid, peer: Uuid },
     Forget { request: Uuid, peer: Uuid },
+}
+/// A consent in force in this region.
+#[derive(Clone, Copy)]
+struct Grant {
+    /// The request it answers, as our bridge knows it.
+    id: Uuid,
+    /// "Yes, always".
+    always: bool,
+    /// It served since they came: its end is worth a notice.
+    used: bool,
+}
+/// A consent handed to our bridge, until it answers.
+#[derive(Clone, Copy)]
+struct Holding {
+    peer: Uuid,
+    id: Uuid,
+    /// It carries the notice of its use.
+    tells: bool,
 }
 #[derive(Default)]
 pub struct State {
     agent: Uuid,
     region: Option<u64>,
     outgoing: HashMap<Uuid, Request>,
-    accepted: HashMap<Uuid, Uuid>,
+    accepted: HashMap<Uuid, Grant>,
     refused: HashMap<Uuid, (Instant, bool)>,
     out: VecDeque<Out>,
+    /// Who answered "Yes, always", on this account.
+    pub saved: saved::Permissions,
+    /// The session of our bridge's script the consents below are held in (its
+    /// token): another one has forgotten them.
+    bridge: Option<Uuid>,
+    held: HashSet<Uuid>,
+    /// By the id of the bridge query.
+    holding: HashMap<Uuid, Holding>,
+    /// Not handed to the bridge again before then.
+    retry: HashMap<Uuid, Instant>,
+    /// Who knows that their saved permission serves at this meeting, and when
+    /// they were last here.
+    told: HashMap<Uuid, Instant>,
     pub notice: Option<&'static str>,
 }
 #[cfg(test)]
@@ -99,30 +164,71 @@ pub fn name(world: &World, peer: Uuid) -> String {
 pub fn dialog() -> PoseDialog {
     use aurora_i18n::tr;
     let channel = POSE_STOP_CHANNEL.to_string();
-    PoseDialog::new(
-        &tr!("poser-consent-dialog-question", channel = channel.clone()),
-        tr!("poser-consent-dialog-yes"),
-        tr!("poser-consent-dialog-no"),
-        &tr!("poser-consent-dialog-granted", channel = channel),
-        tr!("poser-consent-dialog-stop"),
-        tr!("poser-consent-dialog-stopped"),
-    )
+    let always = tr!("poser-consent-dialog-always").to_string();
+    PoseDialog {
+        question: tr!("poser-consent-dialog-ask", channel = channel.clone(), always = always.clone()).to_string(),
+        yes: tr!("poser-consent-dialog-yes").to_string(),
+        always,
+        no: tr!("poser-consent-dialog-no").to_string(),
+        granted: tr!("poser-consent-dialog-granted", channel = channel.clone()).to_string(),
+        always_granted: tr!("poser-consent-dialog-always-granted", channel = channel).to_string(),
+        stop: tr!("poser-consent-dialog-stop").to_string(),
+        stopped: tr!("poser-consent-dialog-stopped").to_string(),
+    }
+    .clipped()
+}
+/// The texts of a consent our bridge holds again; `tells`: with the notice
+/// that their saved permission is in use.
+fn hold(tells: bool) -> PoseHold {
+    use aurora_i18n::tr;
+    PoseHold {
+        notice: if tells {
+            tr!("poser-consent-dialog-again", channel = POSE_STOP_CHANNEL.to_string()).to_string()
+        } else {
+            String::new()
+        },
+        stop: tr!("poser-consent-dialog-stop").to_string(),
+        stopped: tr!("poser-consent-dialog-stopped").to_string(),
+    }
+    .clipped()
 }
 impl State {
     pub fn sync(&mut self, world: &World, now: Instant) {
         // a region change ends every consent; the bridge forgets them too
+        // (the saved ones are handed to it again in the new region)
         if self.agent != world.agent_id || self.region != world.main_region || world.teleporting {
+            let told = if self.agent == world.agent_id {
+                std::mem::take(&mut self.told)
+            } else {
+                HashMap::new()
+            };
             *self = Self {
                 agent: world.agent_id,
                 region: world.main_region,
+                saved: std::mem::take(&mut self.saved),
+                told,
                 ..Default::default()
             };
         }
-        let departed: Vec<_> = self.accepted.keys().copied().filter(|p| !present(world, *p)).collect();
-        for p in departed {
+        let departed: Vec<_> = self
+            .accepted
+            .iter()
+            .filter(|(p, _)| !present(world, **p))
+            .map(|(p, grant)| (*p, *grant))
+            .collect();
+        for (p, grant) in departed {
             self.cancel(p);
-            self.notice = Some("poser-consent-ended");
+            // a saved permission that did not serve ends nothing they see
+            if grant.used || !grant.always {
+                self.notice = Some("poser-consent-ended");
+            }
         }
+        self.told.retain(|p, seen| {
+            if present(world, *p) {
+                *seen = now;
+            }
+            now.duration_since(*seen) < MEETING
+        });
         let expired: Vec<_> = self
             .outgoing
             .values()
@@ -158,10 +264,12 @@ impl State {
         true
     }
     pub fn status(&self, peer: Uuid) -> Status {
-        if self.accepted.contains_key(&peer) {
-            Status::Accepted
+        if let Some(grant) = self.accepted.get(&peer) {
+            if grant.always { Status::Always } else { Status::Accepted }
         } else if self.outgoing.contains_key(&peer) {
             Status::Pending
+        } else if self.saved.contains(peer) {
+            Status::AlwaysWaiting
         } else if let Some((_, timeout)) = self.refused.get(&peer) {
             if *timeout { Status::NoAnswer } else { Status::Refused }
         } else {
@@ -185,8 +293,37 @@ impl State {
                 self.send(Out::Forget { request: r.id, peer });
             }
         }
-        if let Some(id) = self.accepted.remove(&peer) {
+        let granted = self.accepted.remove(&peer).map(|grant| grant.id);
+        // handed to the bridge, not confirmed yet
+        let on_its_way = self.holding.values().find(|h| h.peer == peer).map(|h| h.id);
+        self.holding.retain(|_, h| h.peer != peer);
+        self.held.remove(&peer);
+        self.retry.remove(&peer);
+        self.out.retain(|o| !matches!(o, Out::Tell { peer: told, .. } if *told == peer));
+        if let Some(id) = granted.or(on_its_way) {
             self.send(Out::Forget { request: id, peer });
+        }
+    }
+    /// The saved permission of `peer` removed by us, and what it allowed
+    /// now ended.
+    pub fn forget_always(&mut self, peer: Uuid) {
+        if self.saved.remove(peer) {
+            log::info!("poser: a saved posing permission was removed");
+        }
+        self.told.remove(&peer);
+        self.cancel(peer);
+    }
+    /// The residents posed or turned to the camera now: those whose saved
+    /// permission serves for the first time at this meeting are told.
+    pub fn in_use(&mut self, peers: impl IntoIterator<Item = Uuid>, now: Instant) {
+        for peer in peers {
+            let Some(grant) = self.accepted.get_mut(&peer) else { continue };
+            grant.used = true;
+            let (id, always) = (grant.id, grant.always);
+            let ready = self.retry.get(&peer).is_none_or(|at| now >= *at);
+            if always && ready && self.told.insert(peer, now).is_none() {
+                self.send(Out::Tell { request: id, peer });
+            }
         }
     }
     /// Called only after the worn bridge root and its owner/region were
@@ -205,11 +342,14 @@ impl State {
         let (Ok(id), Some(kind), Ok(peer)) = (Uuid::parse_str(fields[0]), PoseKind::parse(fields[1]), Uuid::parse_str(fields[2])) else {
             return;
         };
-        if id.is_nil() || !present(world, peer) {
+        if id.is_nil() {
             return;
         }
         match kind {
-            PoseKind::Accept | PoseKind::Refuse => {
+            PoseKind::Accept | PoseKind::Always | PoseKind::Refuse => {
+                if !present(world, peer) {
+                    return;
+                }
                 let Some(r) = self
                     .outgoing
                     .get(&peer)
@@ -219,36 +359,145 @@ impl State {
                     return;
                 };
                 self.outgoing.remove(&peer);
-                if kind == PoseKind::Accept {
-                    self.accepted.insert(peer, r.id);
-                } else {
+                if kind == PoseKind::Refuse {
                     self.refused.insert(peer, (now, false));
+                    return;
+                }
+                let always = kind == PoseKind::Always;
+                self.accepted.insert(
+                    peer,
+                    Grant {
+                        id: r.id,
+                        always,
+                        used: false,
+                    },
+                );
+                // the bridge holds what it just heard, and told them how to
+                // stop it
+                self.held.insert(peer);
+                if always {
+                    self.told.insert(peer, now);
+                    self.saved.add(saved::Person {
+                        id: peer,
+                        name: name(world, peer),
+                        since: chrono::Utc::now().timestamp(),
+                    });
                 }
             }
             PoseKind::Withdraw => {
-                if self.accepted.get(&peer) == Some(&id) {
+                // Only the resident's own Stop gets here. It ends a saved
+                // permission whichever request it was held for, and wherever
+                // they stand: when in doubt, they are asked again.
+                let saved = self.saved.remove(peer);
+                if saved || self.accepted.get(&peer).is_some_and(|grant| grant.id == id) {
                     self.accepted.remove(&peer);
+                    self.held.remove(&peer);
+                    self.holding.retain(|_, h| h.peer != peer);
+                    self.told.remove(&peer);
                     self.notice = Some("poser-consent-ended");
                 }
             }
         }
     }
-    pub fn commands(&mut self, endpoint: Option<Endpoint>) -> Vec<NetCommand> {
-        let Some(endpoint) = endpoint else { return Vec::new() };
-        self.out
-            .drain(..)
-            .map(|out| {
-                let (request, target, ask) = match out {
-                    Out::Ask { request, peer } => (request, peer, Some(dialog())),
-                    Out::Forget { request, peer } => (request, peer, None),
-                };
-                NetCommand::BridgeQuery {
-                    request: Uuid::new_v4(),
-                    endpoint: endpoint.clone(),
-                    query: Query::Pose { request, target, ask },
-                }
+    /// The consents our bridge should hold and does not: the saved ones of
+    /// the residents in this region, and any its script forgot (it was
+    /// reset, or the bridge worn again). As (resident, request).
+    fn missing(&self, world: &World, now: Instant) -> Vec<(Uuid, Uuid)> {
+        let handed: HashSet<Uuid> = self.holding.values().map(|h| h.peer).collect();
+        self.accepted
+            .iter()
+            .map(|(peer, grant)| (*peer, Some(grant.id)))
+            .chain(
+                self.saved
+                    .people()
+                    .iter()
+                    .filter(|p| !self.accepted.contains_key(&p.id))
+                    .map(|p| (p.id, None)),
+            )
+            .filter(|(peer, _)| {
+                !self.held.contains(peer)
+                    && !handed.contains(peer)
+                    && !self.outgoing.contains_key(peer)
+                    && self.retry.get(peer).is_none_or(|at| now >= *at)
+                    && present(world, *peer)
             })
+            .take(HOLDS.saturating_sub(handed.len()))
+            .map(|(peer, id)| (peer, id.unwrap_or_else(Uuid::new_v4)))
             .collect()
+    }
+    /// What our bridge is asked to do now; its answers come back through
+    /// [`Self::reply`].
+    pub fn commands(&mut self, world: &World, endpoint: Option<Endpoint>, now: Instant) -> Vec<NetCommand> {
+        let Some(endpoint) = endpoint else { return Vec::new() };
+        if self.bridge != Some(endpoint.token) {
+            self.bridge = Some(endpoint.token);
+            self.held.clear();
+            self.holding.clear();
+            self.retry.clear();
+        }
+        let mut commands = Vec::new();
+        let mut query = |request, target, action| {
+            let id = Uuid::new_v4();
+            commands.push(NetCommand::BridgeQuery {
+                request: id,
+                endpoint: endpoint.clone(),
+                query: Query::Pose { request, target, action },
+            });
+            id
+        };
+        for out in std::mem::take(&mut self.out) {
+            match out {
+                Out::Ask { request, peer } => {
+                    query(request, peer, PoseAction::Ask(Box::new(dialog())));
+                }
+                Out::Forget { request, peer } => {
+                    query(request, peer, PoseAction::Forget);
+                }
+                Out::Tell { request, peer } => {
+                    let sent = query(request, peer, PoseAction::Hold(hold(true)));
+                    let tells = Holding {
+                        peer,
+                        id: request,
+                        tells: true,
+                    };
+                    self.holding.insert(sent, tells);
+                }
+            }
+        }
+        for (peer, id) in self.missing(world, now) {
+            let sent = query(id, peer, PoseAction::Hold(hold(false)));
+            self.holding.insert(sent, Holding { peer, id, tells: false });
+        }
+        commands
+    }
+    /// Our bridge answered the query `request`: false when it is not one of
+    /// the consents handed to it. From here on it hears the resident's Stop,
+    /// so their saved permission can serve.
+    pub fn reply(&mut self, request: Uuid, taken: bool, now: Instant) -> bool {
+        let Some(Holding { peer, id, tells }) = self.holding.remove(&request) else {
+            return false;
+        };
+        if !taken {
+            self.held.remove(&peer);
+            self.retry.insert(peer, now + HOLD_RETRY);
+            if tells {
+                // told again, no sooner than the retry
+                self.told.remove(&peer);
+            }
+            return true;
+        }
+        self.held.insert(peer);
+        if !self.accepted.contains_key(&peer) && self.saved.contains(peer) {
+            self.accepted.insert(
+                peer,
+                Grant {
+                    id,
+                    always: true,
+                    used: false,
+                },
+            );
+        }
+        true
     }
     /// Offline fixture only; callers gate this on the application's demo mode.
     /// The compact demo's stand-in for the peer: a request to `peer` older
@@ -259,6 +508,32 @@ impl State {
             let id = r.id;
             self.receive(world, &format!("<auroraPose>{id}|accept|{peer}</auroraPose>"), now);
         }
+    }
+    /// The demo's stand-in for the worn bridge: it takes every consent handed
+    /// to it. The notices it would show are returned.
+    pub fn demo_bridge(&mut self, world: &World, now: Instant) -> Vec<(Uuid, String)> {
+        let endpoint = Endpoint {
+            url: String::new(),
+            token: Uuid::from_u128(0x727),
+        };
+        let mut notices = Vec::new();
+        for command in self.commands(world, Some(endpoint), now) {
+            let NetCommand::BridgeQuery {
+                request,
+                query: Query::Pose { target, action, .. },
+                ..
+            } = command
+            else {
+                continue;
+            };
+            if let PoseAction::Hold(hold) = action
+                && !hold.notice.is_empty()
+            {
+                notices.push((target, hold.notice));
+            }
+            self.reply(request, true, now);
+        }
+        notices
     }
     pub fn demo(&mut self, world: &World, peer: Uuid, mode: &str, frame: u64) {
         let now = Instant::now();
@@ -276,7 +551,8 @@ impl State {
             }
             return;
         }
-        if frame == 450 {
+        // consent-saved: she said "Yes, always" at an earlier meeting
+        if frame == 450 && mode != "consent-saved" {
             self.request(world, peer, now);
         }
         if frame == 480 {
@@ -287,14 +563,18 @@ impl State {
                 self.sync(world, now);
             } else if let Some(r) = self.outgoing.get(&peer) {
                 let id = r.id;
-                let kind = if mode == "consent-refuse" { "refuse" } else { "accept" };
+                let kind = match mode {
+                    "consent-refuse" => "refuse",
+                    "consent-always" => "always",
+                    _ => "accept",
+                };
                 self.receive(world, &format!("<auroraPose>{id}|{kind}|{peer}</auroraPose>"), now);
             }
         }
         // consent-withdraw: she presses Stop, or types stop in nearby chat
         if frame == 560
             && mode == "consent-withdraw"
-            && let Some(id) = self.accepted.get(&peer).copied()
+            && let Some(id) = self.accepted.get(&peer).map(|grant| grant.id)
         {
             self.receive(world, &format!("<auroraPose>{id}|withdraw|{peer}</auroraPose>"), now);
         }
