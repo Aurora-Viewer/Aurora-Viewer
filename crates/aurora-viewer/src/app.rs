@@ -12979,6 +12979,9 @@ impl App {
         self.poll_ao();
         self.sync_static_eyes();
         self.world.omnifilter_frame(self.settings.omnifilter, Instant::now());
+        // every frame, not in the social poll: a changed limit applies to
+        // the next block at once
+        self.world.mutes.set_limit(self.settings.mute_list_limit);
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
