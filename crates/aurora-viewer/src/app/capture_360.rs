@@ -284,7 +284,10 @@ impl App {
         }
         // a limit of RLVa's that came since holds the live camera at the eyes:
         // the faces left would still be taken from the shoulder
-        if self.capture_360.shoulder && self.camera.shoulder_refused() && matches!(self.capture_360.stage, Some(Stage::Faces { .. })) {
+        if self.capture_360.shoulder
+            && self.camera.shoulder_refused(&self.world.rlva)
+            && matches!(self.capture_360.stage, Some(Stage::Faces { .. }))
+        {
             self.capture_360_fail(renderer, "RLVa no longer allows the view it started from");
         }
         self.capture_360_take_answers(renderer);

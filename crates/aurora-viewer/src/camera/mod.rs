@@ -468,9 +468,8 @@ pub struct Camera {
     shoulder: bool,
     /// On the way from the shoulder to the eyes (`anim`).
     leaving_shoulder: bool,
-    /// RLVa holds the camera nearer than the shoulder view can be, as of
-    /// the last frame.
-    shoulder_refused: bool,
+    /// How far from the head the shoulder view can be, as of the last frame.
+    shoulder_reach: f32,
     /// Final camera position and point looked at (render space).
     pub position: Vec3,
     pub target: Vec3,
@@ -635,7 +634,7 @@ impl Default for Camera {
             last_mode: CameraMode::ThirdPerson,
             shoulder: false,
             leaving_shoulder: false,
-            shoulder_refused: false,
+            shoulder_reach: 0.0,
             position: Vec3::new(120.0, 128.0, 30.0),
             target: Vec3::new(128.0, 128.0, 28.0),
             fov_y: DEFAULT_FOV,
@@ -803,8 +802,8 @@ impl Camera {
     /// RLVa holds the camera nearer to the avatar than the shoulder view
     /// can be (`@setcam_avdistmax`): what started from that view may not go
     /// on from there (the 360° capture).
-    pub fn shoulder_refused(&self) -> bool {
-        self.shoulder_refused
+    pub fn shoulder_refused(&self, rlva: &crate::world::rlva::Rlva) -> bool {
+        rlva.enabled() && rlva.camera_limit("setcam_avdistmax", f32::INFINITY, false) < self.shoulder_reach
     }
 
     /// LLAgentCamera::cameraMouselook: visibility changes only once the
@@ -2773,7 +2772,6 @@ impl Camera {
         }
         self.rlva_at_min = false;
         self.rlva_at_max = false;
-        self.shoulder_refused = false;
         self.leaving_shoulder &= self.anim.is_some();
         self.rlva_boom = None;
         self.boom_direction = None;
@@ -2800,11 +2798,12 @@ impl Camera {
         // plus the head's distance from the root (the triangle inequality):
         // never closer than the camera can get at any pitch, so the shoulder
         // view never stays past the limit (stricter, never looser)
-        let reach = Vec3::new(s.ots_distance, s.ots_side, s.ots_height).length() + self.posed_head(f).distance(self.avatar.root);
-        self.shoulder_refused = world.rlva.camera_limit("setcam_avdistmax", f32::INFINITY, false) < reach;
-        if self.shoulder_refused && self.mouselook() && (self.shoulder || self.leaving_shoulder) {
+        self.shoulder_reach = Vec3::new(s.ots_distance, s.ots_side, s.ots_height).length() + self.posed_head(f).distance(self.avatar.root);
+        if self.shoulder_refused(&world.rlva) && self.mouselook() && (self.shoulder || self.leaving_shoulder) {
             // at once: a camera still gliding from the shoulder to the eyes
-            // would be past the limit until it is there
+            // would be past the limit until it is there, and so would a move
+            // that starts this frame from where it was (a seat taken)
+            self.position = self.posed_head(f);
             self.shoulder = false;
             self.leaving_shoulder = false;
             self.anim = None;
@@ -7766,15 +7765,43 @@ mod tests {
             for _ in 0..frames {
                 camera.update(&mut world, &s, &frame(1.0 / 60.0));
             }
-            assert!(!camera.shoulder_refused());
+            assert!(!camera.shoulder_refused(&world.rlva));
             rlva_command(&mut world, "@setcam_avdistmax:1=n");
             camera.update(&mut world, &s, &frame(1.0 / 60.0));
             let head = camera.posed_head(&frame(0.0));
             let case = (settled, forced, frames);
-            assert!(camera.shoulder_refused() && camera.first_person_view(), "{case:?}");
+            assert!(camera.shoulder_refused(&world.rlva) && camera.first_person_view(), "{case:?}");
             assert!(
                 camera.position.distance(head) <= 1.0,
                 "{case:?}: {:?} from {head:?}",
+                camera.position
+            );
+        }
+    }
+
+    /// Sitting down in the frame the limit comes: the move to the seat's view
+    /// starts from the head, not from the shoulder.
+    #[test]
+    fn a_seat_taken_with_an_rlva_limit_does_not_glide_from_the_shoulder() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        let mut world = hover_world(true);
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        rlva_command(&mut world, "@setcam_avdistmax:1=n");
+        // (the seat as taken this very frame)
+        camera.seat = None;
+        for n in 0..40 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            let head = camera.posed_head(&frame(1.0 / 60.0));
+            assert!(
+                camera.position.distance(head) <= 1.0,
+                "frame {n}: {:?} from {head:?}",
                 camera.position
             );
         }
