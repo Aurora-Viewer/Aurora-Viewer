@@ -1578,7 +1578,8 @@ pub(crate) fn mesh_order_name() -> &'static str {
     }
 }
 
-/// Both ordering algorithms preserve the Second Life viewer's triangle order.
+/// Both ordering algorithms preserve the Second Life viewer's triangle order
+/// (the adaptive one can leave a face in the order of its asset).
 /// Only the asset-order comparison bypasses sorting and skin localization.
 pub fn legacy_triangle_order() -> bool {
     mesh_order() != MeshOrder::Asset

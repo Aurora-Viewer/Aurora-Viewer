@@ -163,6 +163,16 @@ impl Load {
             ..Load::default()
         }
     }
+
+    /// The same on a system that gives no reading: there is one place once
+    /// the scene is calm.
+    #[cfg(test)]
+    pub(super) fn with_one_place() -> Self {
+        Load {
+            last: Some((Instant::now(), None)),
+            ..Load::without_readings()
+        }
+    }
 }
 
 #[cfg(test)]

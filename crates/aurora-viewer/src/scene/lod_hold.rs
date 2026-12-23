@@ -278,9 +278,12 @@ impl Scene {
             overdue,
             limit: self.lod_hold.limit(now),
         };
+        // (the repairs under way take their part of the room: the version
+        // that starts all the same is a single overdue one)
+        let single = room <= self.meshes.generated_builds();
         let levels = self.meshes.dispatch_local(&self.jobs, &self.avatar_lib.rig, room, Some(pace));
         if levels > 0 {
-            if room == 0 {
+            if single {
                 self.lod_hold.load.started_overdue(now);
             }
             if crate::frame_profile::collecting() {
@@ -515,17 +518,22 @@ mod tests {
     /// A calm scene whose computer has no room for a batch, over the frames
     /// of 17 ms of a clock of its own: the lighter versions start one after
     /// the other, the oldest request first, and never all at once. A single
-    /// worker takes one every two seconds.
+    /// worker takes one every two seconds, and a repair under way that takes
+    /// the only place does not change the pace.
     #[test]
     fn the_lighter_versions_of_a_calm_scene_start_one_by_one() {
         let (asset, _) = crate::demo::lod_repair::asset(true).unwrap();
         let header = aurora_assets::parse_mesh_header(&asset).unwrap();
         let asset = Arc::new(asset);
-        for (threads, every) in [(3, 2.), (4, 0.5)] {
+        for (threads, repair, every) in [(3, false, 2.), (4, false, 0.5), (4, true, 0.5)] {
             let mut scene = scene();
             (scene.jobs, scene.job_rx) = super::super::jobs::Jobs::with_parallelism(threads);
             assert_eq!(scene.jobs.workers(), threads - 2);
             scene.lod_hold.load = load::Load::without_readings();
+            if repair {
+                scene.lod_hold.load = load::Load::with_one_place();
+                scene.meshes.test_generated_build();
+            }
             scene.lod_lighten = true;
             // (errors large enough for this mesh to lose triangles)
             scene.meshes.budgets = [0.02, 0.01, 0.002, 0.0005, 0.001, 0.002];
@@ -568,7 +576,7 @@ mod tests {
             assert_eq!(starts.iter().map(|s| s.0).collect::<Vec<_>>(), ids);
             for (i, &(_, at)) in starts.iter().enumerate() {
                 let expected = QUIET.as_secs_f32() + i as f32 * every;
-                assert!((expected..expected + 0.1).contains(&at), "{threads} threads: {starts:?}");
+                assert!((expected..expected + 0.1).contains(&at), "{threads} threads, {repair}: {starts:?}");
             }
         }
     }

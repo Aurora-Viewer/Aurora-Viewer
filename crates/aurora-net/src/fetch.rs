@@ -316,13 +316,14 @@ pub fn body_extent(status: u16, range: Option<ByteRange>, content_range: Option<
     (offset, complete)
 }
 
-/// Size of the whole resource a successful answer states: the body of a
-/// 200, the total of a 206's `Content-Range`.
-fn stated_size(status: u16, content_range: Option<ContentRange>, body_len: u64) -> Option<u64> {
+/// Size of the whole resource a successful answer states: the total of a
+/// 206's `Content-Range`, the `Content-Length` of a 200 that came whole. A
+/// 200 without one may have been cut where its connection closed.
+fn stated_size(status: u16, content_range: Option<ContentRange>, content_length: Option<u64>, body_len: u64) -> Option<u64> {
     if status == 206 {
         content_range.and_then(|c| c.total)
     } else {
-        Some(body_len)
+        content_length.filter(|&len| len == body_len)
     }
 }
 
@@ -1120,6 +1121,11 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
         .and_then(parse_content_range);
+    let content_length = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     // Keep the bounded reader out of ordinary streaming, including the
     // space for its future. Only direct exports can retain a set of whole
     // downloads through verification. A size refusal is final, a broken
@@ -1145,7 +1151,7 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
                 key: req.key,
                 status,
                 complete,
-                total: stated_size(status, content_range, body.len() as u64),
+                total: stated_size(status, content_range, content_length, body.len() as u64),
                 offset,
                 data: Ok(body),
                 cancelled: false,
@@ -1750,10 +1756,13 @@ mod tests {
 
     #[test]
     fn the_size_of_a_resource_is_the_one_stated() {
-        assert_eq!(stated_size(200, None, 3000), Some(3000));
-        assert_eq!(stated_size(206, parse_content_range("bytes 0-99/500"), 100), Some(500));
+        assert_eq!(stated_size(200, None, Some(3000), 3000), Some(3000));
+        // (cut, or of a length nobody told)
+        assert_eq!(stated_size(200, None, Some(3000), 2000), None);
+        assert_eq!(stated_size(200, None, None, 3000), None);
+        assert_eq!(stated_size(206, parse_content_range("bytes 0-99/500"), Some(100), 100), Some(500));
         for unknown in [None, parse_content_range("bytes 0-99/*")] {
-            assert_eq!(stated_size(206, unknown, 100), None);
+            assert_eq!(stated_size(206, unknown, Some(100), 100), None);
         }
     }
 

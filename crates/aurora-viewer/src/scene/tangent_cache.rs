@@ -456,7 +456,9 @@ fn file_path(dir: &Path, key: &Key) -> PathBuf {
 }
 
 /// Capture against the original triangle order, then leave the result
-/// sorted for this draw. Baseline and adaptive sorting give the same order.
+/// sorted for this draw. Baseline and adaptive sorting give the same order,
+/// or the adaptive one leaves the face as it is: a record that the other
+/// made then replays the sorted order.
 /// The optional asset-order comparison can ignore a saved permutation.
 fn capture(face: &MeshFace, key: &Key, welded: &mut Welded) -> Vec<u8> {
     let corners = face.indices.len();
