@@ -1,7 +1,7 @@
 //! AURORA_DEMO_TELEPORT_OFFER=1: a teleport offer in the middle of the view
 //! (`ui::teleport_moment`), turned on for the run without saving it. Someone
 //! away invites us to a place with a picture at `FIRST_AT`. `plain`: the
-//! picture never comes. `wide`: it is twice as wide as high, not square. `near`: a resident of the plaza invites us, the spark
+//! picture never comes. `wide`: it is twice as wide as high, shown cropped to a square. `near`: a resident of the plaza invites us, the spark
 //! leaves them. `two`: another offer comes while the first is open. `look`:
 //! the details show as if the pointer were on the picture. `accept` (to
 //! another region), `local` (in this one), `fail`, `cancel`, `later` and

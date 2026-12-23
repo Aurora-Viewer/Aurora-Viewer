@@ -36,9 +36,7 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// The picture of the place is this high and as wide as its own shape makes
-/// it: most are square, the sizes a snapshot is saved in for the inventory
-/// (panel_snapshot_inventory.xml), some twice as wide.
+/// The side of the picture, always a square: the middle of one that is not.
 const HEIGHT: f32 = super::moment::PICTURE;
 /// The icon that stands for a picture.
 const ICON: f32 = 80.0;
@@ -503,10 +501,7 @@ impl TeleportMomentUi {
             return out;
         }
         if env.motion {
-            let frame = self
-                .shown
-                .as_ref()
-                .map_or(standing(line, 1.0), |(offer, _)| frame_of(offer, env, line));
+            let frame = standing(line);
             // (the demo's pointer goes round the picture)
             let round = self.look.then(|| frame.center() + Vec2::angled(now as f32 * 0.9) * 46.0);
             self.glint.follow(frame, round.or_else(|| live_pointer(ctx)), dt);
@@ -529,10 +524,7 @@ impl TeleportMomentUi {
     fn draw(&mut self, ctx: &egui::Context, p: &Palette, icons: &Icons, env: &Env<'_>, screen: Rect, line: Pos2, out: &mut Vec<Action>) {
         let now = self.now;
         let still = !env.motion;
-        let frame = self
-            .shown
-            .as_ref()
-            .map_or(standing(line, 1.0), |(offer, _)| frame_of(offer, env, line));
+        let frame = standing(line);
         let corner = self.shown.as_ref().map_or(CORNER, |(offer, _)| corner(offer));
         let unit = super::moment::unit(screen);
         let half = HALF_LINE.min(screen.width() * 0.42);
@@ -598,7 +590,7 @@ impl TeleportMomentUi {
                         if down < 1.0 {
                             let mut above = above.clone();
                             above.multiply_opacity(1.0 - down * 0.4);
-                            let frame = frame_of(offer, env, line);
+                            let frame = standing(line);
                             self.place(&above, p, icons, env, offer, frame.translate(vec2(0.0, down * sink)), 1.0);
                         }
                     }
@@ -720,11 +712,7 @@ impl TeleportMomentUi {
             let from = aurora_i18n::tr!("ui-teleport-moment-invites", name = offer.name.clone());
             who(ui, &faded(a), p, env.pics.get(&offer.from), &from, middle)
         };
-        let link = if offer.request {
-            frame_of(offer, env, line)
-        } else {
-            link.expand(4.0)
-        };
+        let link = if offer.request { standing(line) } else { link.expand(4.0) };
         let link = ui
             .interact(link, ui.scope_id().with("inviter"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -893,10 +881,9 @@ impl TeleportMomentUi {
     }
 }
 
-/// A frame standing on the line for a picture of that shape.
-fn standing(line: Pos2, aspect: f32) -> Rect {
-    let size = vec2(HEIGHT * aspect.clamp(0.75, 2.0), HEIGHT);
-    Rect::from_center_size(line - vec2(0.0, GAP + HEIGHT * 0.5), size)
+/// The frame of the picture, standing on the line.
+fn standing(line: Pos2) -> Rect {
+    Rect::from_center_size(line - vec2(0.0, GAP + HEIGHT * 0.5), Vec2::splat(HEIGHT))
 }
 
 /// What stands on the line: the picture of the place, or of who asks to come.
@@ -910,12 +897,6 @@ fn picture_of<'a>(offer: &Offer, env: &Env<'a>) -> Option<&'a egui::TextureHandl
 /// A person's picture is round, a place's is not.
 fn corner(offer: &Offer) -> f32 {
     if offer.request { HEIGHT * 0.5 } else { CORNER }
-}
-
-/// Where the picture of `offer` stands; a square until it is here.
-fn frame_of(offer: &Offer, env: &Env<'_>, line: Pos2) -> Rect {
-    let texture = picture_of(offer, env).filter(|_| !offer.request);
-    standing(line, texture.map_or(1.0, |t| t.size()[0] as f32 / t.size()[1].max(1) as f32))
 }
 
 /// The part of a picture of `size` that fills `frame`.
@@ -1332,16 +1313,16 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_takes_the_shape_of_the_picture() {
-        assert_eq!(standing(LINE, 1.0).size(), vec2(HEIGHT, HEIGHT));
-        assert_eq!(standing(LINE, 2.0).size(), vec2(HEIGHT * 2.0, HEIGHT));
-        // (whatever it is, it stands on the line, and stays a picture)
-        for aspect in [0.01, 0.75, 1.0, 40.0] {
-            let frame = standing(LINE, aspect);
-            assert!((frame.bottom() - (LINE.y - GAP)).abs() < 1e-3 && frame.width() <= HEIGHT * 2.0 && frame.width() >= HEIGHT * 0.75);
-        }
-        let size = [512, 512];
-        assert_eq!(filled(size, standing(LINE, 1.0).size()).size(), vec2(1.0, 1.0));
+    fn a_picture_of_any_shape_fills_a_square() {
+        let frame = standing(LINE);
+        assert_eq!(frame.size(), vec2(HEIGHT, HEIGHT));
+        assert!((frame.bottom() - (LINE.y - GAP)).abs() < 1e-3);
+        assert_eq!(filled([512, 512], frame.size()), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
+        // (its middle, neither squeezed nor stretched)
+        let wide = filled([512, 256], frame.size());
+        assert_eq!((wide.center(), wide.size()), (pos2(0.5, 0.5), vec2(0.5, 1.0)));
+        let high = filled([256, 512], frame.size());
+        assert_eq!((high.center(), high.size()), (pos2(0.5, 0.5), vec2(1.0, 0.5)));
     }
 
     /// Invited, they get an offer from us; declined, nothing is sent.
