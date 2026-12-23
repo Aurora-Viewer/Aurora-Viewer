@@ -593,3 +593,31 @@ fn the_mark_of_a_demos_profile_never_waits_for_itself() {
     let modified = rx.recv_timeout(std::time::Duration::from_secs(60));
     assert_eq!(modified, Ok(false), "no answer: locked twice");
 }
+
+/// `AURORA_CAPTURE` holds the window before the demo's profile is selected,
+/// and `AURORA_NOVSYNC` comes after it: neither changes whose values it has.
+#[test]
+fn a_demos_profile_keeps_its_values_between_other_variables() {
+    let shadows_off = |s: &mut Settings| (s.shadows, s.shadow_quality) = (false, 0);
+    let mut own = mine();
+    shadows_off(&mut own);
+    let mut same_name = own.clone();
+    let name = "My photo profile";
+    same_name.graphics_saved.insert(name.into(), saved::Saved::capture(&own));
+    same_name.graphics_saved_active = Some(name.into());
+    for mut s in [own, same_name] {
+        s.hold_over(|s| s.window_maximized = !s.window_maximized);
+        s.hold_over(|s| {
+            saved::demo(s);
+            shadows_off(s);
+        });
+        let mut photo = s.graphics_saved[name].clone();
+        assert!(photo.shadows && !saved::modified(&s), "as the demo made it");
+        s.draw_distance += 32.0;
+        photo.quality.draw_distance += 32.0;
+        assert!(saved::modified(&s) && saved::save_selected(&mut s));
+        assert!(s.graphics_saved[name] == photo);
+        s.hold_over(|s| s.vsync = !s.vsync);
+        assert!(!saved::modified(&s) && s.own_profile() == photo, "after Save too");
+    }
+}

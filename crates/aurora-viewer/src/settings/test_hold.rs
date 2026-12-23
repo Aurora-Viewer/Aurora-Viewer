@@ -208,15 +208,22 @@ impl TestHold {
     fn watch_profile(&self, s: &Settings, user: &Value, applied: &Value, before: Option<&Before>) {
         let Some(name) = saved::selected(s) else { return };
         let theirs = [vec![PROFILE.to_owned()], vec!["graphics_saved".to_owned(), name.to_owned()]];
-        let given = |path: &Path| before.is_none_or(|(held, live)| held.contains_key(path) || at(live, path) != at(applied, path));
-        if !given(&theirs[0]) || theirs.iter().all(|path| at(user, path) == at(applied, path)) {
+        let now = |path: &Path| before.is_none_or(|(_, live)| at(live, path) != at(applied, path));
+        let held_before = |path: &Path| before.is_some_and(|(held, _)| held.contains_key(path));
+        // selected by these variables, or by the ones before
+        let new = theirs.iter().any(now) && theirs.iter().any(|path| at(user, path) != at(applied, path));
+        if !new && !held_before(&theirs[0]) {
             return;
         }
         let Some(profile) = with_profile(s, name) else { return };
         let mut watched = BTreeMap::new();
         differences(&profile, applied, &mut Vec::new(), &mut watched);
         let mut held = self.lock();
-        for path in watched.into_keys().filter(given).chain([vec![PROFILE.to_owned()]]) {
+        for path in watched
+            .into_keys()
+            .filter(|path| new || now(path) || held_before(path))
+            .chain([vec![PROFILE.to_owned()]])
+        {
             let (user, applied) = (at(user, &path).cloned(), at(applied, &path).cloned());
             held.entry(path).or_insert(Held { user, applied });
         }
