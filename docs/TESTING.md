@@ -14012,7 +14012,7 @@ In `showcase-hd`, the selected outfit has a 1024 px striped portrait loaded from
 texture disk cache, as after login. Reopen the showcase or select the outfit again:
 the card keeps its thumbnail and the large pane shows the striped portrait.
 
-**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-shot|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-run-wait|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|folders-deep|folders-deep-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|old-style|old-style-outfits|json-import|json-partial|xml|xml-unavailable`**
+**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-old-style|portrait-shot|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-run-wait|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|folders-deep|folders-deep-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|old-style|old-style-outfits|json-import|json-partial|xml|xml-unavailable`**
 — opens Appearance with four synthetic outfits:
 
 - `xml`: opens Appearance’s gear menu at frame 650, showing Export my
@@ -14071,11 +14071,13 @@ gallery's double-click continues to open the outfit's contents.
   and a hover Wear, and Copy outfit list. Make the window narrower: under
   820 points the rail becomes a menu over the grid, under 600 the preview
   gives way to the selection card under the grid.
-- `portrait`, `portrait-not-worn`, `portrait-shot`, `portrait-bust`,
-  `portrait-face`, `portrait-profile`, `photo-mode`: the showcase, then at
+- `portrait`, `portrait-not-worn`, `portrait-old-style`, `portrait-shot`,
+  `portrait-bust`, `portrait-face`, `portrait-profile`, `photo-mode`: the showcase, then at
   frame 600 the outfit's auto portrait (Fider #447) of the outfit worn (in
   that framing or angle), of one not worn, or the square photo mode;
-  `portrait-shot` also takes the photo at frame 900. The window: the live preview framed on
+  `portrait-old-style` opens it on "Old style look" (see `old-style`) and
+  wears it at frame 750: Take the photo is then available, with no offer to
+  wear it left; `portrait-shot` also takes the photo at frame 900. The window: the live preview framed on
   the avatar (thirds, corners, "Framed automatically"), Framing / Pose /
   Angle / Backdrop / Light, Hide the other avatars, Keep these settings,
   Cancel / Take the photo, then Retake / Use this photo, and the link to the

@@ -240,6 +240,23 @@ fn cof_targets(inv: &crate::world::inventory::Inventory) -> Vec<Uuid> {
     targets
 }
 
+/// Whether `outfit` is the one worn, followed from its own wear (`done`:
+/// `OwnWear::done`, no attachment link still under way). An outfit folder
+/// has its base link; an old-style outfit gets none (updateCOF links the
+/// base outfit for an outfit folder only): it is worn while the Current
+/// Outfit is as its own answered wear left it (`old_style_worn`). For the
+/// batch portraits and the auto portrait's window.
+pub(super) fn wear_shows(
+    inv: &crate::world::inventory::Inventory,
+    record: &mut Option<(Uuid, Vec<Uuid>)>,
+    outfit: Uuid,
+    done: bool,
+) -> bool {
+    model::base(inv) == Some(outfit)
+        || (crate::world::outfit_folders::old_style_outfit(inv, outfit)
+            && old_style_worn(record, outfit, &wearables(inv, outfit), cof_targets(inv), done))
+}
+
 /// Whether the old-style `outfit` is still worn as its own wear left it,
 /// once that wear is `done` (its own answer without an error, and no other
 /// outfit change answered since: `OwnWear::done`). The first answer
@@ -269,12 +286,13 @@ fn old_style_worn(record: &mut Option<(Uuid, Vec<Uuid>)>, outfit: Uuid, wearable
     }
 }
 
-/// The batch's own wear, as the answers of outfit changes come back. Every
+/// The own wear of the batch, or of the auto portrait's window, as the
+/// answers of outfit changes come back. Every
 /// change of the Current Outfit made through the Appearance window, the
 /// inventory or RLVa is one request answered by `NetEvent::OutfitUpdated`,
 /// one at a time (`AppearanceUi::pending`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct OwnWear {
+pub(super) struct OwnWear {
     /// The request of the batch's last wear; none before it is sent, or
     /// when the demo answered it at once.
     request: Option<Uuid>,
@@ -291,7 +309,7 @@ struct OwnWear {
 impl OwnWear {
     /// The wear sent as `request`; none and not `refused` when the demo
     /// answered it before `pending` was read.
-    fn sent(request: Option<Uuid>, refused: bool) -> Self {
+    pub(super) fn sent(request: Option<Uuid>, refused: bool) -> Self {
         Self {
             request,
             answered: request.is_none() && !refused,
@@ -300,7 +318,7 @@ impl OwnWear {
     }
 
     /// An outfit change's answer, `ok` without an error.
-    fn answer(&mut self, request: Uuid, ok: bool) {
+    pub(super) fn answer(&mut self, request: Uuid, ok: bool) {
         if self.request == Some(request) {
             self.answered = ok;
         } else if self.request.is_some() || self.answered {
@@ -313,7 +331,7 @@ impl OwnWear {
 
     /// The Current Outfit is as the batch's own wear left it (its attachment
     /// links aside, which `old_style_worn`'s caller waits for).
-    fn done(&self) -> bool {
+    pub(super) fn done(&self) -> bool {
         self.answered && !self.superseded
     }
 }
@@ -738,20 +756,11 @@ impl App {
                 let inv = &self.world.inventory;
                 let items = wearables(inv, outfit);
                 let on = worn_shown(&self.world);
-                // an old-style outfit gets no base link (updateCOF links the
-                // base outfit for an outfit folder only): it is worn while the
-                // Current Outfit is as its own answered wear left it
-                let worn_base = model::base(inv) == Some(outfit)
-                    || (crate::world::outfit_folders::old_style_outfit(inv, outfit)
-                        && self.outfit_batch.as_mut().is_some_and(|b| {
-                            old_style_worn(
-                                &mut b.old_style_worn,
-                                outfit,
-                                &items,
-                                cof_targets(inv),
-                                wore && b.wear.done() && !self.world.attachment_inventory.linking(),
-                            )
-                        }));
+                let linking = self.world.attachment_inventory.linking();
+                let worn_base = self.outfit_batch.as_mut().is_some_and(|b| {
+                    let done = wore && b.wear.done() && !linking;
+                    wear_shows(inv, &mut b.old_style_worn, outfit, done)
+                });
                 let signals = Signals {
                     pending: self.appearance_ui.pending.is_some(),
                     worn_base,
@@ -949,7 +958,6 @@ impl App {
         }
         let cof = self.world.appearance_cof_version(&self.world.agent_id);
         log::info!("outfit batch: wearing {outfit}");
-        self.appearance_ui.message.clear();
         let before = (!again).then(|| worn_shown(&self.world));
         if let Some(b) = &mut self.outfit_batch {
             b.old_style_worn = None;
@@ -958,26 +966,20 @@ impl App {
                 b.before = before;
             }
         }
-        self.appearance_ui.rlva_refused = false;
-        self.apply_appearance_action(model::Action::Wear(outfit, false));
-        let request = self.appearance_ui.pending.map(|(id, _)| id);
-        // RLVa refuses with no message; the demo answers at once with none
-        let refused = request.is_none() && (!self.appearance_ui.message.is_empty() || self.appearance_ui.rlva_refused);
+        let wear = self.outfit_wear_followed(outfit);
         if let Some(b) = &mut self.outfit_batch {
             b.last_wear = Some(now);
-            // the demo answers a wear at once, before `pending` is read
-            b.wear = OwnWear::sent(request, refused);
+            b.wear = wear;
         }
         // the demo answers a wear at once: an old-style outfit, which gets
         // no base link, is worn when its items are linked without an error
         let inv = &self.world.inventory;
         let linking = self.world.attachment_inventory.linking();
-        let answered = crate::world::outfit_folders::old_style_outfit(inv, outfit)
-            && self.outfit_batch.as_mut().is_some_and(|b| {
-                let done = b.wear.done() && !linking;
-                old_style_worn(&mut b.old_style_worn, outfit, &wearables(inv, outfit), cof_targets(inv), done)
-            });
-        if answered || self.appearance_ui.pending.is_some() || model::base(&self.world.inventory) == Some(outfit) {
+        let worn = self.outfit_batch.as_mut().is_some_and(|b| {
+            let done = b.wear.done() && !linking;
+            wear_shows(inv, &mut b.old_style_worn, outfit, done)
+        });
+        if worn || self.appearance_ui.pending.is_some() {
             return Some(loading(true, true, cof));
         }
         // refused before anything was sent
@@ -986,6 +988,19 @@ impl App {
         } else {
             State::Failed(self.appearance_ui.message.clone())
         })
+    }
+
+    /// `outfit` worn, its request followed for its answer; only while no
+    /// other outfit change is pending.
+    pub(super) fn outfit_wear_followed(&mut self, outfit: Uuid) -> OwnWear {
+        self.appearance_ui.message.clear();
+        self.appearance_ui.rlva_refused = false;
+        self.apply_appearance_action(model::Action::Wear(outfit, false));
+        let request = self.appearance_ui.pending.map(|(id, _)| id);
+        // RLVa refuses with no message; the demo answers at once with none,
+        // before `pending` is read
+        let refused = request.is_none() && (!self.appearance_ui.message.is_empty() || self.appearance_ui.rlva_refused);
+        OwnWear::sent(request, refused)
     }
 
     fn outfit_batch_restore(&mut self, since: Instant, step: Restore) {

@@ -5061,6 +5061,7 @@ impl App {
                 // that edits saved outfits only moves nothing)
                 if !std::mem::take(&mut self.appearance_ui.pending_keeps_worn) {
                     self.outfit_batch_answered(request, result.is_ok());
+                    self.outfit_portrait_answered(request, result.is_ok());
                 }
                 match result {
                     Ok(contents) => {

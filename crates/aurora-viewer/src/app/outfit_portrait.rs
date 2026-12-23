@@ -15,13 +15,17 @@
 //! Closing restores the camera, the isolation and the light.
 //!
 //! An outfit that is not worn is never put on behind the user's back: the
-//! window offers to wear it, then to put the previous outfit back.
+//! window offers to wear it, then to put the previous outfit back. That wear
+//! is followed to its answer (`Session::wear`), as the batch does with its
+//! own: an old-style outfit has no base link to tell it is worn, and a wear
+//! refused, or replaced by another outfit's, is offered again.
 //!
 //! The batch portraits (`app::outfit_batch`) drive a session of their own,
 //! without this window: they turn it from one outfit to the next, take its
 //! photo and save it, and end it once the batch stops.
 
 use super::App;
+use super::outfit_batch::{OwnWear, wear_shows};
 use super::snapshot::Purpose;
 use crate::snapshot::isolate::{Isolation, Mode};
 use crate::snapshot::portrait::{self, Backdrop, Lighting, PortraitSettings};
@@ -97,6 +101,14 @@ pub(super) struct Session {
     hd_confirm: Option<i32>,
     /// Worn from here: the outfit worn before (None: none was known).
     previous: Option<Option<Uuid>>,
+    /// The window's last wear, followed through the answers of outfit
+    /// changes, and what it left an old-style outfit as (`wear_shows`).
+    wear: OwnWear,
+    old_style_worn: Option<(Uuid, Vec<Uuid>)>,
+    /// The outfit is the one worn (`outfit_portrait_look`).
+    worn: bool,
+    /// Its wear from here is still on its way.
+    wearing: bool,
     /// The photo part is over (camera, isolation and light restored): the
     /// window asks whether to put the previous outfit back.
     over: bool,
@@ -108,6 +120,16 @@ pub(super) struct Session {
     open: bool,
     /// Driven by the batch portraits: no window of its own.
     batch: bool,
+}
+
+/// Whether the outfit's wear from the window is still on its way: a change
+/// is `pending` or an attachment being `linking`, or an outfit folder's
+/// answered wear (`done`) has yet to show its base link. Otherwise it was
+/// refused, or another outfit was worn since, and it is offered again. An
+/// `old_style` outfit shows as its answer comes, so nothing is left to wait
+/// for after it.
+fn still_wearing(pending: bool, linking: bool, done: bool, old_style: bool) -> bool {
+    pending || linking || (done && !old_style)
 }
 
 impl App {
@@ -167,6 +189,10 @@ impl App {
             shot: None,
             hd_confirm: None,
             previous: None,
+            wear: OwnWear::default(),
+            old_style_worn: None,
+            worn: false,
+            wearing: false,
             over: false,
             saved: false,
             vf_pose: false,
@@ -505,11 +531,32 @@ impl App {
         self.end_outfit_portrait_photo();
     }
 
+    /// The answer of an outfit change, `ok` without an error: the window's
+    /// own wear answered, or replaced by another change (`OwnWear`).
+    pub(super) fn outfit_portrait_answered(&mut self, request: Uuid, ok: bool) {
+        if let Some(s) = &mut self.outfit_portrait {
+            s.wear.answer(request, ok);
+        }
+    }
+
+    /// Whether the session's outfit is worn, or on its way, for the view.
+    fn outfit_portrait_look(&mut self) {
+        let pending = self.appearance_ui.pending.is_some();
+        let linking = self.world.attachment_inventory.linking();
+        let inv = &self.world.inventory;
+        let Some(s) = &mut self.outfit_portrait else {
+            return;
+        };
+        let done = s.wear.done();
+        s.worn = wear_shows(inv, &mut s.old_style_worn, s.outfit, done && !linking);
+        let old_style = crate::world::outfit_folders::old_style_outfit(inv, s.outfit);
+        s.wearing = !s.worn && s.previous.is_some() && still_wearing(pending, linking, done, old_style);
+    }
+
     fn outfit_portrait_view(&self) -> Option<window::View<'_>> {
         let s = self.outfit_portrait.as_ref()?;
         let inv = &self.world.inventory;
         let name = inv.folders.get(&s.outfit).map_or("", |f| f.info.name.as_str());
-        let base = crate::world::appearance::base(inv);
         let image = crate::world::appearance::outfit_image(inv, s.outfit);
         let hd = window::HdView {
             offer: self.outfit_hd_offer(s.settings.hd_side.side()),
@@ -522,7 +569,8 @@ impl App {
             preview: s.preview.as_ref(),
             shot: s.shot.as_ref().map(|shot| &shot.texture),
             current: self.ui_images.get(&image).filter(|_| !image.is_nil()),
-            worn: base == Some(s.outfit),
+            worn: s.worn,
+            wearing: s.wearing,
             previous: s
                 .previous
                 .map(|p| p.and_then(|id| inv.folders.get(&id)).map(|f| f.info.name.as_str())),
@@ -547,6 +595,7 @@ impl App {
         }
         let mut settings = s.settings;
         let mut open = s.open;
+        self.outfit_portrait_look();
         let actions = match self.outfit_portrait_view() {
             Some(view) => window::window(ctx, p, &mut settings, &view, &mut open),
             None => return,
@@ -570,6 +619,7 @@ impl App {
         let Some(mut settings) = self.outfit_portrait.as_ref().map(|s| s.settings) else {
             return;
         };
+        self.outfit_portrait_look();
         let actions = match self.outfit_portrait_view() {
             Some(view) => window::photo_mode(ctx, p, &mut settings, &view),
             None => return,
@@ -607,13 +657,19 @@ impl App {
                     self.end_outfit_portrait_photo();
                 }
             }
+            // (another outfit change still under way: this one would not go)
+            window::Action::Wear if self.appearance_ui.pending.is_some() => {}
             window::Action::Wear => {
                 if s.previous.is_none() {
                     s.previous = Some(crate::world::appearance::base(&self.world.inventory));
                 }
                 s.reframe = Some(Instant::now() + REFRAME);
                 log::info!("outfit portrait: wearing {outfit} for the photo");
-                self.apply_appearance_action(crate::world::appearance::Action::Wear(outfit, false));
+                s.old_style_worn = None;
+                let wear = self.outfit_wear_followed(outfit);
+                if let Some(s) = &mut self.outfit_portrait {
+                    s.wear = wear;
+                }
             }
             window::Action::PutBack => {
                 if let Some(Some(previous)) = s.previous {
@@ -627,12 +683,15 @@ impl App {
                 // the same outfit in the square photo mode, the choices kept
                 let settings = s.settings;
                 let previous = s.previous;
+                let (wear, record) = (s.wear, s.old_style_worn.take());
                 self.end_outfit_portrait_photo();
                 self.outfit_portrait = None;
                 self.settings.outfit_portrait = settings;
                 self.open_outfit_portrait(outfit, Kind::Viewfinder);
                 if let Some(s) = &mut self.outfit_portrait {
                     s.previous = previous;
+                    s.wear = wear;
+                    s.old_style_worn = record;
                 }
             }
             window::Action::Reframe => {
@@ -718,7 +777,7 @@ impl App {
     }
 }
 
-/// `AURORA_DEMO_APPEARANCE=portrait|portrait-not-worn|portrait-shot|photo-mode`,
+/// `AURORA_DEMO_APPEARANCE=portrait|portrait-not-worn|portrait-old-style|portrait-shot|photo-mode`,
 /// and the HD picture's `portrait-hd|portrait-hd-poor|photo-mode-hd`.
 fn demo_mode() -> Option<&'static str> {
     static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -733,7 +792,8 @@ fn demo_mode() -> Option<&'static str> {
 impl App {
     /// The demo's steps (`AURORA_DEMO_APPEARANCE`): over the showcase, at
     /// frame 600 the auto portrait of the outfit worn (`portrait`), of one
-    /// not worn (`portrait-not-worn`), the square photo mode
+    /// not worn (`portrait-not-worn`), of an old-style one worn from the
+    /// window at frame 750 (`portrait-old-style`), the square photo mode
     /// (`photo-mode`); `portrait-shot` takes the photo at frame 900. The HD
     /// picture's: chosen at 1024 with a fictional L$ 500 balance
     /// (`portrait-hd`, `photo-mode-hd`), or a L$ 5 one that cannot pay the
@@ -749,7 +809,11 @@ impl App {
         let worn = crate::world::appearance::base(&self.world.inventory).unwrap_or(Uuid::from_u128(702));
         match self.frame_count {
             600 => {
+                if mode == "portrait-old-style" {
+                    crate::world::outfit_folders::seed_demo_old_style(&mut self.world.inventory, self.world.agent_id);
+                }
                 let (outfit, kind) = match mode {
+                    "portrait-old-style" => (crate::world::outfit_folders::DEMO_OLD_STYLE, Kind::Studio),
                     "portrait-not-worn" => (
                         [703, 704, 702]
                             .map(Uuid::from_u128)
@@ -783,8 +847,81 @@ impl App {
                     _ => {}
                 }
             }
+            750 if mode == "portrait-old-style" => self.outfit_portrait_action(window::Action::Wear),
             900 if mode == "portrait-shot" => self.outfit_portrait_shoot(),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::inventory::Inventory;
+    use crate::world::outfit_folders::{DEMO_OLD_STYLE, seed_demo_old_style};
+
+    /// The Current Outfit's links are now to these items.
+    fn link(inv: &mut Inventory, targets: &[Uuid]) {
+        let cof = crate::world::appearance::cof(inv).expect("Current Outfit");
+        let agent = inv.owner;
+        let items = targets
+            .iter()
+            .enumerate()
+            .map(|(n, target)| {
+                let mut it = inv.items[target].clone();
+                it.id = Uuid::from_u128(0x6875_0000 + n as u128);
+                it.parent = cof;
+                it.asset_id = *target;
+                it.asset_type = 24;
+                it
+            })
+            .collect();
+        inv.apply(vec![aurora_net::inventory::FolderContents {
+            folder_id: cof,
+            owner_id: agent,
+            version: inv.folders[&cof].info.version + 1,
+            folders: Vec::new(),
+            items,
+        }]);
+    }
+
+    #[test]
+    fn an_old_style_outfit_worn_from_the_window_is_ready_for_its_photo() {
+        let mut inv = Inventory::default();
+        crate::world::appearance::seed_demo(&mut inv, Uuid::from_u128(1));
+        seed_demo_old_style(&mut inv, Uuid::from_u128(1));
+        let own = inv.folders[&DEMO_OLD_STYLE].items.clone();
+        let other = Uuid::from_u128(716);
+        let request = Uuid::from_u128(20);
+        let mut record = None;
+        let mut wear = OwnWear::sent(Some(request), false);
+        // on its way: not worn yet, and not offered again
+        assert!(!wear_shows(&inv, &mut record, DEMO_OLD_STYLE, wear.done()));
+        assert!(still_wearing(true, false, wear.done(), true));
+        // answered: worn, though no base link says so
+        link(&mut inv, &own);
+        wear.answer(request, true);
+        assert_ne!(crate::world::appearance::base(&inv), Some(DEMO_OLD_STYLE));
+        assert!(wear_shows(&inv, &mut record, DEMO_OLD_STYLE, wear.done()));
+        // another outfit worn since: no photo of it, and the wear offered again
+        link(&mut inv, &[own[0], other]);
+        wear.answer(Uuid::from_u128(21), true);
+        assert!(!wear_shows(&inv, &mut record, DEMO_OLD_STYLE, wear.done()));
+        assert!(!still_wearing(false, false, wear.done(), true));
+    }
+
+    #[test]
+    fn a_refused_wear_is_offered_again() {
+        for old_style in [false, true] {
+            let refused = OwnWear::sent(None, true);
+            assert!(!still_wearing(false, false, refused.done(), old_style));
+            let mut failed = OwnWear::sent(Some(Uuid::from_u128(20)), false);
+            failed.answer(Uuid::from_u128(20), false);
+            assert!(!still_wearing(false, false, failed.done(), old_style));
+            // an attachment of it still being linked
+            assert!(still_wearing(false, true, false, old_style));
+        }
+        // an outfit folder's base link can follow the answer
+        assert!(still_wearing(false, false, true, false));
     }
 }
