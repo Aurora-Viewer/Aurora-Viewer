@@ -93,7 +93,7 @@ pub struct Skin {
     pub theme: Theme,
     pub layout: Layout,
     pub icons: Icons,
-    stamp: Option<SystemTime>,
+    stamp: Vec<FileStamp>,
     last_check: Instant,
 }
 
@@ -185,22 +185,31 @@ pub fn recovery_theme() -> Theme {
         .unwrap_or_default()
 }
 
-/// Latest modification time of any file in the skin (for hot reload).
-fn stamp(dir: &Path) -> Option<SystemTime> {
-    let mut latest: Option<SystemTime> = None;
-    let mut visit = |p: &Path| {
-        if let Ok(m) = std::fs::metadata(p).and_then(|m| m.modified()) {
-            latest = Some(latest.map_or(m, |l: SystemTime| l.max(m)));
-        }
-    };
-    visit(&dir.join("theme.json"));
-    visit(&dir.join("layout.json"));
-    if let Ok(rd) = std::fs::read_dir(dir.join("icons")) {
-        for e in rd.flatten() {
-            visit(&e.path());
-        }
-    }
-    latest
+/// A file of a skin with its time and size (for hot reload).
+type FileStamp = (PathBuf, Option<SystemTime>, u64);
+
+/// Every file, not the newest time alone: an icon removed, or one copied in
+/// with its older time, leaves the newest as it was.
+fn stamp(dir: &Path) -> Vec<FileStamp> {
+    let icons = std::fs::read_dir(dir.join("icons")).into_iter().flatten().flatten();
+    let mut files: Vec<FileStamp> = [dir.join("theme.json"), dir.join("layout.json")]
+        .into_iter()
+        .chain(icons.map(|icon| icon.path()))
+        .filter_map(|path| {
+            let meta = std::fs::metadata(&path).ok()?;
+            Some((path, meta.modified().ok(), meta.len()))
+        })
+        .collect();
+    // (the system lists a folder in any order)
+    files.sort();
+    files
+}
+
+/// Whether the skin read from `dir` (None: the built-in one) when its files
+/// were `seen` is to be read again: a file changed, or another folder of
+/// `dirs` is the one to read now, the first to appear included.
+fn outdated(dir: Option<&Path>, seen: &[FileStamp], dirs: &[PathBuf]) -> bool {
+    choose(dirs).as_deref() != dir || dir.map(stamp).unwrap_or_default() != *seen
 }
 
 fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
@@ -233,6 +242,8 @@ impl Skin {
             );
             Some(d)
         });
+        // (before the files are read: one saved meanwhile is read again)
+        let stamp = dir.as_deref().map(stamp).unwrap_or_default();
         let theme = dir.as_ref().map(|d| read_json::<Theme>(&d.join("theme.json"))).unwrap_or_default();
         let layout = dir
             .as_ref()
@@ -246,7 +257,7 @@ impl Skin {
         );
         Skin {
             name: name.to_owned(),
-            stamp: dir.as_deref().and_then(stamp),
+            stamp,
             dir,
             theme,
             layout,
@@ -261,11 +272,7 @@ impl Skin {
             return false;
         }
         self.last_check = Instant::now();
-        let Some(dir) = &self.dir else {
-            return false;
-        };
-        // (another folder is chosen once the user customises their template)
-        if choose(&skin_dirs(&self.name)).as_ref() != Some(dir) || stamp(dir) != self.stamp {
+        if outdated(self.dir.as_deref(), &self.stamp, &skin_dirs(&self.name)) {
             *self = Skin::load(ctx, &self.name.clone(), font_scale);
             return true;
         }
@@ -365,6 +372,37 @@ mod tests {
         std::fs::remove_file(icon).unwrap();
         std::fs::write(user.join("theme.json"), "{}").unwrap();
         assert_eq!(choose(&dirs).as_ref(), Some(&user));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_skin_is_read_again_when_any_of_its_files_changes() {
+        let root = std::env::temp_dir().join(format!("aurora-skin-{}", uuid::Uuid::new_v4()));
+        let dirs = [root.join("user"), root.join("shipped")];
+        let dir = dirs[0].as_path();
+        let icon = |name: &str| dir.join("icons").join(name);
+        let write = |path: &Path, text: &str, seconds: u64| {
+            std::fs::write(path, text).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+        };
+        // no folder at all, then the first one
+        assert!(!outdated(None, &[], &dirs));
+        std::fs::create_dir_all(dir.join("icons")).unwrap();
+        assert!(outdated(None, &[], &dirs));
+        // the newest file, dated in the future, never hides the others
+        write(&dir.join("theme.json"), "{}", 9_000_000_000);
+        write(&icon("a.png"), "a", 2_000);
+        let seen = stamp(dir);
+        assert!(!outdated(Some(dir), &seen, &dirs));
+        write(&icon("a.png"), "b", 3_000);
+        assert!(outdated(Some(dir), &seen, &dirs), "an icon saved");
+        let seen = stamp(dir);
+        write(&icon("b.png"), "b", 1_000);
+        assert!(outdated(Some(dir), &seen, &dirs), "an older icon copied in");
+        let seen = stamp(dir);
+        std::fs::remove_file(icon("a.png")).unwrap();
+        assert!(outdated(Some(dir), &seen, &dirs), "an icon removed");
         std::fs::remove_dir_all(root).unwrap();
     }
 

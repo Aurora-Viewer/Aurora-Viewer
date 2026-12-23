@@ -54,8 +54,9 @@ static PROMOTED: AtomicU64 = AtomicU64::new(0);
 static VALIDATED: parking_lot::Mutex<Option<HashMap<&'static str, Arc<str>>>> = parking_lot::Mutex::new(None);
 /// A module was made from the baked copy because a checkout file could not
 /// be read, or a reload could not read one ([`read_again`]): the next
-/// complete look of `watch` then asks for a reload, once. Cleared too when a
-/// reload validates.
+/// complete look of `watch` then asks for a reload, once. That look alone
+/// clears it: a reload that validates in one backend says nothing of another
+/// (a VR eye, a second view) that could not read its files.
 static FELL_BACK: AtomicBool = AtomicBool::new(false);
 /// Reloads in a row that could not read a file ([`read_again`]).
 static UNREADABLE: AtomicU64 = AtomicU64::new(0);
@@ -330,7 +331,6 @@ pub(crate) fn promote(candidate: &Candidate, generation: u64) {
     }
     *validated = Some(candidate.texts.clone());
     FROM_CHECKOUT.store(true, Ordering::Relaxed);
-    FELL_BACK.store(false, Ordering::Relaxed);
 }
 
 /// Has naga parse and validate a module made from the candidate (`label`
