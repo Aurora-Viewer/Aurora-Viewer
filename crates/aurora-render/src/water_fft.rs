@@ -6,8 +6,9 @@
 //! diamonds; the long swell (water_sea.rs) stays a single refracted train
 //! on top of it.
 //!
-//! The FFTs run on the CPU every frame (one scoped thread per map) and their maps are uploaded
-//! to the bathymetry texture: the shaders and the CPU's samplers (buoyancy,
+//! The FFTs run on the CPU every frame (a cascade to a thread, on threads
+//! made once: `sea_pool`) and their maps are uploaded to the bathymetry
+//! texture: the shaders and the CPU's samplers (buoyancy,
 //! contacts, boats) read the very same maps, with no readback from the GPU.
 //!
 //! Each map texel holds, per cascade, the horizontal displacement and the
@@ -184,8 +185,9 @@ pub fn omega(len: f32) -> f64 {
 /// modulo `OCEAN_LOOP` and the phase kept in f64 (hours of time). The turns
 /// are taken off with a floor rather than `%`: on an Apple M4 `fmod` takes
 /// 12 ns on a performance core and 27 on an efficiency core, the floor 2 to
-/// 3, and the sea's waves called it some 200 000 times a frame (more than
-/// half a core in Instruments' Time Profiler).
+/// 3, and the sea's waves called it once per wave and field, 131 000 times
+/// a frame and 197 000 near a lake (more than half a core in Instruments'
+/// Time Profiler).
 fn loop_phase(omega: f64, time: f64) -> f32 {
     let turns = omega * time.rem_euclid(OCEAN_LOOP) / std::f64::consts::TAU;
     ((turns - turns.floor()) * std::f64::consts::TAU) as f32
@@ -791,8 +793,8 @@ fn cascade_fields(h0: &[C], c: usize, time: f64, chop: f32, scale: f32, out: &mu
 }
 
 /// The sea's threads, made once: one fewer than the cascades, the caller
-/// working one out itself (12 to 16 threads were started and ended for each
-/// frame's maps). `None` when they could not be made: the cascades are then
+/// working one out itself (8 threads, 12 near a lake, were started and ended
+/// for each frame's maps). `None` when they could not be made: the cascades are then
 /// worked out one after another.
 fn sea_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
