@@ -840,6 +840,42 @@ fn a_held_auto_scroll_goes_on_over_a_claiming_widget() {
     b.button(egui::PointerButton::Middle, false);
 }
 
+/// The auto-scroll's speed is read with the context's lock taken once. Taken
+/// again inside, it hangs as soon as another thread waits to write, which
+/// froze the viewer on any scroll area (#6806).
+#[test]
+fn the_auto_scroll_speed_is_read_while_another_thread_writes() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (done, finished) = std::sync::mpsc::channel();
+    // on its own thread: a deadlock fails the test instead of hanging it
+    std::thread::spawn(move || {
+        let ctx = egui::Context::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = std::thread::spawn({
+            let (ctx, stop) = (ctx.clone(), stop.clone());
+            move || {
+                while !stop.load(Ordering::Relaxed) {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("bench writer"), 0_u8));
+                }
+            }
+        });
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for _ in 0..200_000 {
+                autoscroll_velocity(ui, egui::Id::unique("list"), &Bar::default());
+            }
+        });
+        crate::ui::login::test_output(output);
+        stop.store(true, Ordering::Relaxed);
+        if writer.join().is_ok() {
+            let _ = done.send(());
+        }
+    });
+    let finished = finished.recv_timeout(std::time::Duration::from_secs(60));
+    assert!(finished.is_ok(), "deadlock on the context's lock");
+}
+
 /// A page glide that reaches the bottom of a list stuck to its bottom
 /// (Script Debug, chat) while rows arrive leaves it stuck to the new
 /// bottom: it follows the next rows.

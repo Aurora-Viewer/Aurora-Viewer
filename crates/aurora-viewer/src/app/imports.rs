@@ -439,6 +439,10 @@ impl App {
                 .filter(|a| self.ao_runtime.plays(&a.id))
                 .map(|a| a.id)
                 .collect();
+            // the mesh preview's pose menu: its still poses, and our AO's
+            // moves
+            crate::imports::mesh::preview::keep_still_poses(&mut self.scene.anims, &self.scene.avatar_lib.rig);
+            self.imports.ao_moves = self.import_ao_moves();
             for entry in &mut self.imports.entries {
                 if active_before.contains(&entry.id)
                     && let Some(Source::Mesh(draft)) = &entry.source
@@ -624,6 +628,7 @@ impl App {
                         }
                     }
                 }
+                Action::OpenAo => crate::ui::widgets::open_floater(&self.egui_ctx, "ao", &mut self.panels.ao),
                 Action::AnimationModel(id) => {
                     let own = self.settings.imports.animation_own_avatar;
                     if self
@@ -737,6 +742,7 @@ impl App {
                 Action::StageLocal(id) => {
                     self.imports
                         .stage_local_entry(id, &self.world, &self.settings.inventory, &self.settings.imports);
+                    self.imports.release_pixels(&self.scene.jobs);
                 }
                 Action::AskLive(source) => self.imports.want_live(source),
                 Action::MapFile(id, slot) => self.imports.map_file(id, slot, &self.scene.jobs, ctx),
@@ -811,7 +817,7 @@ impl App {
                     && (!e.preview_pending || e.preview_job_generation != e.preview_generation)
                     && e.preview_error.is_none()
                     && (e.texture_target == 0 || e.local)
-                    && matches!(e.source, Some(Source::Texture(_)))
+                    && matches!(e.source, Some(Source::Texture(_) | Source::Stored(..)))
             })
             .map(|e| e.id)
             .collect();
@@ -828,30 +834,14 @@ impl App {
                     && (!e.preview_pending || e.preview_job_generation != e.preview_generation)
                     && e.preview_error.is_none()
                     && (matches!(e.source, Some(Source::Material { .. } | Source::Mesh(_) | Source::Animation { .. }))
-                        || (e.texture_target != 0 && matches!(e.source, Some(Source::Texture(_)))))
+                        || (e.texture_target != 0 && matches!(e.source, Some(Source::Texture(_) | Source::Stored(..)))))
             })
             .map(|e| e.id)
             .collect();
         for id in models {
             self.imports.request_model(id, &self.scene.jobs, ctx, self.scene.avatar_lib.clone());
         }
-        let locals: Vec<_> = self
-            .imports
-            .entries
-            .iter()
-            .filter(|e| {
-                // Local images/materials must be selectable before their
-                // first application. Mesh resources still load on demand.
-                (e.local_published
-                    || e.local_restore_active
-                    || (e.local && matches!(e.source, Some(Source::Texture(_) | Source::Material { .. }))))
-                    && e.source.is_some()
-                    && !e.local_pending
-                    && (!e.local_published || e.local_generation != e.preview_generation)
-                    && e.local_failed_generation != Some(e.preview_generation)
-            })
-            .map(|e| e.id)
-            .collect();
+        let locals: Vec<_> = self.imports.entries.iter().filter(|e| e.wants_local()).map(|e| e.id).collect();
         for id in locals {
             self.publish_local_import(id, ctx);
         }
@@ -1379,7 +1369,7 @@ impl App {
                 continue;
             };
             if entry.preview_generation != prepared.generation {
-                entry.local_pending = false;
+                entry.local_outdated(prepared.generation);
                 self.scene.jobs.discard(prepared);
                 continue;
             }
