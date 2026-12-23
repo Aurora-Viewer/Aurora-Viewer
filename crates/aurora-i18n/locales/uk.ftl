@@ -1122,7 +1122,6 @@ import-suffix-games = Стандарт ігрових рушіїв
 import-suffix-words = Описові суфікси
 import-show-payment = Показувати плату за вивантаження
 import-preview-weights = Ваги шкіри
-import-preview-joints = Суглоби
 import-preview-overrides = Імпортовані позиції суглобів
 import-explode-hulls = Розсунути оболонки
 import-local-free = Безплатний локальний попередній перегляд
@@ -1375,7 +1374,6 @@ inventory-tile-small = Малі
 inventory-tile-medium = Середні
 inventory-tile-large = Великі
 inventory-folder-empty = Папка порожня.
-inventory-column-modified = Змінено
 inventory-pill-link = Посилання
 inventory-pill-protected = Заблоковано
 inventory-take-off = Зняти
@@ -4854,7 +4852,6 @@ media-plugins-page-waiting = Завантаження медіаплагінів
 media-plugins-page-failed = Медіаплагіни ще не вдалося завантажити («Налаштування › Звук і голос › Медіа»)
 media-plugins-page-offer = Вебсторінкам і медіа потрібна підтримка вебу й медіа Aurora (близько { $size } МБ).
 media-plugins-consent-title = Завантажити підтримку вебу й медіа?
-media-plugins-consent = Вебсторінкам (профілі, пошук, вебпереглядач) і медіа на об'єктах потрібна підтримка вебу й медіа Aurora: близько { $size } МБ, які завантажуються один раз із GitHub і зберігаються на цьому комп'ютері.
 media-plugins-consent-later = Не зараз
 media-plugins-consent-later-hint = Ви можете завантажити її пізніше в «Налаштування › Звук і голос › Медіа» або там, де мала б з'явитися вебсторінка чи медіа.
 common-inventory = Інвентар
@@ -6692,7 +6689,6 @@ ui-options-network = Мережа
 ui-options-maximum-bandwidth = Максимальна пропускна здатність
 ui-options-maximum-bandwidth-hint = Скільки можуть надсилати симулятори. З більшим значенням об'єкти, аватари та їхній одяг надходять швидше; коли пакети губляться, переглядач сам просить менше.
 ui-options-download-connections = З'єднання для завантаження
-ui-options-download-connections-hint = Скільки текстур і мешів завантажується одночасно. «Автоматично» підлаштовується під з'єднання; «Обмежено» допомагає, коли мережа обривається під час завантаження регіону. Якщо відомо, що мережевий адаптер втрачає зв'язок за великої кількості завантажень, їх завжди обмежено. Застосовується під час наступного запуску.
 ui-options-download-connections-detected = На цьому комп'ютері завантаження обмежено: знайдено { $adapter }.
 ui-options-download-connections-blocked = Недоступно на цьому комп'ютері: { $adapter } втрачає з'єднання, коли одночасно виконується забагато завантажень.
 ui-options-download-connections-automatic = Автоматично
@@ -11389,8 +11385,6 @@ search-aurora-remind = Нагадати мені
 ui-context-do-not-show-again = Більше не показувати
 ui-options-confirm-teleports = Підтверджувати телепорти
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Питати перед телепортом до закладки, запису історії або за телепорт-посиланням
-ui-options-confirm-inventory-delete = Підтверджувати видалення предметів інвентарю
-ui-options-confirm-inventory-delete-help = Питати перед переміщенням предметів до Кошика. Остаточне видалення з Кошика завжди потребує підтвердження.
 ui-options-warn-hypergrid-suitcase = Попереджати про вдягнені предмети, що залишаться тут
 ui-options-warn-hypergrid-suitcase-help = Перед телепортом через Hypergrid показує вдягнені предмети, яких немає в My Suitcase: інший грід не зможе їх завантажити
 ui-hypergrid-suitcase-title = Частина того, що ви вдягнули, залишиться тут
@@ -14340,10 +14334,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Недійсний або повторюваний ідентифікатор живого об'єкта.
 blender-live-connection = З'єднання
 blender-live-objects = Об'єкти
-blender-live-plugins = Плагіни
-blender-shape-send = Додати скелет з моєю фігурою
 import-preview-bend = Тестовий згин (°)
-blender-shape-apply = Застосувати мою фігуру до вибраного скелета
 blender-shape-missing = Спочатку мають завантажитися вдягнута фігура та її дозволи в інвентарі.
 blender-shape-no-modify = Цю фігуру не можна змінювати в Second Life. Передавання недоступне.
 blender-shape-sending = Передавання фігури…
@@ -14351,9 +14342,7 @@ blender-shape-changed = Вдягнута фігура або її дозвіл �
 blender-shape-failed = Не вдалося передати фігуру: { $error }
 blender-shape-invalid = Ця фігура не містить дійсного придатного визначення аватара.
 blender-shape-too-large = Ця фігура перевищує ліміт передавання 8 МіБ.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Шукати Blender
-blender-live-choose-blender = Встановити в Blender…
 blender-live-choose-executable = Виберіть виконуваний файл Blender, щоб установити плагін
 blender-live-choosing = Виберіть виконуваний файл Blender…
 blender-live-checking = Перевірка вибраного Blender…
@@ -14378,7 +14367,6 @@ blender-live-invalid-executable = Виберіть виконуваний фай
 blender-live-installer-timeout = Blender не завершив роботу вчасно. Повторіть операцію. Під час установлення попередні файли зберігаються в резервній копії.
 blender-live-installer-no-report = Blender не зміг виконати цю операцію. Перевірте, чи цей виконуваний файл запускається нормально, і спробуйте ще раз.
 blender-live-empty = У цьому попередньому перегляді немає об'єктів.
-blender-live-visible = Показувати цей об'єкт на моєму аватарі
 blender-live-upload = Імпортувати
 blender-live-restore = Відновити вилучені об'єкти
 blender-live-upload-frozen = Знімок LiveMesh. Подальші живі зміни не впливають на цю чернетку. Щоб отримати новий знімок, знову натисніть «Імпортувати».
@@ -14405,7 +14393,6 @@ blender-live-invalid-color = Порожня поверхня або недійс
 blender-live-invalid-weights = Вершина без ваги, недійсна нормаль або недійсний індекс суглоба.
 blender-live-invalid-revision = У межах одного з'єднання ревізії мають зростати.
 blender-live-port = Порт
-blender-live-addon-outdated = Плагін Blender застарів і не може під'єднатися. Оновіть його на вкладці «Плагіни», а потім перезапустіть Blender.
 blender-live-stopped = Попередній перегляд вимкнено
 blender-live-start = Увімкнути попередній перегляд
 blender-live-stop = Зупинити й вилучити
@@ -14422,7 +14409,6 @@ blender-live-counts =
         [many] { $triangles } трикутників
        *[other] { $triangles } трикутника
     }
-blender-live-revision = Ревізія { $revision }
 blender-live-error = Попередній перегляд: { $error }
 blender-live-no-avatar = Ваш аватар ще недоступний. Надішліть знову, коли він з'явиться.
 blender-live-instructions = У Blender установіть Aurora LiveMesh, виберіть свої меші, а потім відкрийте Sidebar › Aurora › Connect to Aurora.
@@ -14486,23 +14472,6 @@ blender-live-invalid-link = Недійсна ієрархія живих об'є
 blender-object-root = { $name } (корінь)
 blender-object-child = { $name } — зв'язано з { $root }
 blender-object-child-frame = Положення й обертання відносно кореня: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } об'єкт
-        [few] { $objects } об'єкти
-        [many] { $objects } об'єктів
-       *[other] { $objects } об'єкта
-    } · { $prims ->
-        [one] { $prims } прим
-        [few] { $prims } прими
-        [many] { $prims } примів
-       *[other] { $prims } прима
-    } · { $triangles ->
-        [one] { $triangles } трикутник
-        [few] { $triangles } трикутники
-        [many] { $triangles } трикутників
-       *[other] { $triangles } трикутника
-    }
 blender-object-linkset = { $name } — корінь #1 · примів: { $prims }
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Масова зміна дозволів

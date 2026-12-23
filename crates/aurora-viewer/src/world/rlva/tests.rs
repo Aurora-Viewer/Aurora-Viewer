@@ -4159,6 +4159,82 @@ fn locked_attachment_prevents_script_rename() {
     )));
 }
 
+/// LLTaskInvFVBridge::isItemRemovable refuses the contents of a locked
+/// attachment (gRlvAttachmentLocks.isLockedAttachment, before permModify):
+/// a delete confirmed after the lock came, from Build › Contents
+/// (`contents_delete::delete_now`) or the Open window (`delete_open_now`),
+/// sends nothing and keeps the item listed, whatever the object's rights.
+#[test]
+fn rlva_locked_attachment_refuses_a_confirmed_contents_delete() {
+    use crate::build::BuildTool;
+    use crate::build::ui::contents_delete::{CantModify, delete_now, delete_open_now};
+    use crate::interaction::{Action, Contents, Target};
+    use aurora_net::build::{BuildCmd, TaskItem};
+
+    let (mut world, _, _) = build_escape_world();
+    let chest = worn_attachment(&mut world, 9101, 1);
+    let worn = world
+        .objects
+        .iter()
+        .find(|(_, o)| o.attachment_item_id() == Some(chest))
+        .map(|(i, _)| i)
+        .expect("worn attachment");
+    let (object, key) = {
+        let o = world.objects.get(worn).unwrap();
+        (o.full_id, o.key)
+    };
+    let item_id = Uuid::from_u128(9103);
+    let mut tool = BuildTool::default();
+    tool.contents.objects.entry(object).or_default().items.push(TaskItem {
+        item_id,
+        name: "Inside".into(),
+        ..Default::default()
+    });
+    let mut open = Contents {
+        target: Target {
+            action: Action::Open,
+            clicked: key,
+            clicked_id: object,
+            key,
+            object,
+            root: object,
+            menu: false,
+        },
+        result: Some(Ok(vec![aurora_net::inventory::InvItem {
+            id: item_id,
+            parent: object,
+            name: "Inside".into(),
+            ..Default::default()
+        }])),
+        opened: std::time::Instant::now(),
+    };
+    // Object permissions must not obscure the RLVa restriction.
+    world.god_level = 1;
+    assert!(tool.contents_removable(&world, worn));
+    command(&mut world.rlva, A, "@remattach:chest=n");
+    assert!(world.rlva_locked_attachment(worn));
+
+    assert_eq!(delete_now(&mut tool, &world, object, &[item_id]), Err(CantModify));
+    assert_eq!(
+        delete_open_now(&mut tool, &world, Some(&mut open), object, &[item_id]),
+        Err(CantModify)
+    );
+    let removes = |tool: &BuildTool| {
+        tool.out
+            .iter()
+            .filter(|command| matches!(command, NetCommand::Build(BuildCmd::RemoveTaskInventory { .. })))
+            .count()
+    };
+    assert_eq!(removes(&tool), 0, "a locked attachment keeps its contents");
+    assert_eq!(tool.contents.objects[&object].items.len(), 1);
+    assert_eq!(open.result.as_ref().unwrap().as_ref().unwrap().len(), 1);
+
+    command(&mut world.rlva, A, "@remattach:chest=y");
+    assert_eq!(delete_open_now(&mut tool, &world, Some(&mut open), object, &[item_id]), Ok(true));
+    assert_eq!(removes(&tool), 1);
+    assert!(open.result.as_ref().unwrap().as_ref().unwrap().is_empty());
+}
+
 /// LLTaskInvFVBridge::isItemRemovable / isItemMovable, LLPanelContents::getState
 /// and willObjectAcceptInventory: the contents of an attachment that cannot be
 /// taken off, and of the seat under @unsit or @sittp, stay as they are; the
