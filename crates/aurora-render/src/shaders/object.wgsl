@@ -2025,13 +2025,13 @@ struct WetDerivs {
     dz: f32,
 };
 
-fn avatar_wet_on(m_in: Material, in: VsOut, wd: WetDerivs) -> Material {
+fn avatar_wet_on(m_in: Material, in: VsOut, wet_d: WetDerivs) -> Material {
     var m = m_in;
-    let drx = wd.drx;
-    let dry = wd.dry;
-    let dwx = wd.dwx;
-    let dwy = wd.dwy;
-    let dz = wd.dz;
+    let drx = wet_d.drx;
+    let dry = wet_d.dry;
+    let dwx = wet_d.dwx;
+    let dwy = wet_d.dwy;
+    let dz = wet_d.dz;
     let rec = records[in.record];
     var live = 0.0;
     // in the air (1) or under the water (0)
