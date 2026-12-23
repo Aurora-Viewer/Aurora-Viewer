@@ -31,7 +31,7 @@ pub fn build(record: &super::Record, dir: &Path) -> Summary {
 
 /// A session the watcher did not see end (it stopped with the viewer)
 /// followed this soon by a start of Windows went down with the system.
-const RESTART_WINDOW: u64 = 180;
+pub(super) const RESTART_WINDOW: u64 = 180;
 
 /// A freeze the window came out of this soon before the end (s) is named in
 /// the Window row; an older one is past history. The real reports that
@@ -264,6 +264,10 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             rows.push(("Startup step", step));
         }
     }
+    // What Windows recorded of the end (crash/windows_end.rs): how a boot
+    // that ended under the session stopped, the fault of a fast fail no
+    // handler of the viewer saw, the hang Windows ended it for.
+    rows.extend(super::windows_end::rows(&text(super::windows_end::FILE)));
     if !record.os.is_empty() {
         rows.push(("System", label(&record.os, 120)));
     }
@@ -2032,6 +2036,32 @@ mod tests {
             assert!(body.contains("Display 4101 at 2026-11-04T10:00:00+00:00"), "{body}");
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn windows_end_records_are_published_as_fixed_rows() {
+        let (dir, record) = session();
+        std::fs::write(
+            dir.join(super::super::windows_end::FILE),
+            "restart 60 bugcheck 116\nfault c0000409 nvoglv64.dll 32.0.15.6094 1a2b3c -1\nfastfail 7\nJane Doe at C:\\Users\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        for expected in [
+            "| Windows restart | Windows started again 60 s after the last sign of life; its records give bugcheck 0x116 (VIDEO_TDR_FAILURE) |",
+            "| Windows error record | 0xC0000409 in nvoglv64.dll 32.0.15.6094 at +0x1a2b3c, fast fail code 7 (fatal application exit), recorded 1 s before the end |",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in\n{body}");
+        }
+        assert!(!body.contains("Jane"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+        // none without the file
+        let (dir, record) = session();
+        let body = build_at(&record, &dir, None).body;
+        for row in ["| Windows restart |", "| Windows error record |", "| Windows hang record |"] {
+            assert!(!body.contains(row), "{body}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn session() -> (std::path::PathBuf, super::super::Record) {
