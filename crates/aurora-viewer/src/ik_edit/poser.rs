@@ -947,5 +947,12 @@ fn load_animation(rig: &Rig, session: &mut data::Session, animation: aurora_asse
     // a joint kept in a selective load keeps its lock, unless the file now
     // drives its chain (`Pose::forget_locks`)
     current.forget_locks(rig, &released);
+    // what is still off was given nothing by the file: its stored place is
+    // neither retargeted nor a reason to bend the joints above it
+    let stored = current.clone();
+    for bone in (0..rig.len()).filter(|b| !stored.enabled[*b]) {
+        current.positions[bone] = session.base.positions[bone];
+    }
     current.keep_offsets(rig, &session.base);
+    current.keep_switched_off(&stored);
 }

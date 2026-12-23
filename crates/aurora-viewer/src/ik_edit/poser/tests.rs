@@ -165,6 +165,53 @@ fn a_loaded_animation_leaves_off_the_joints_it_gives_no_value() {
         assert_eq!(joints.map(|b| session.pose.enabled[b]), [true, positions, false], "{mode:?}");
     }
 }
+/// A file that moves a wrist bends its arm, but never a joint switched off
+/// above it, and a switched-off joint the file does not name keeps the place
+/// it was moved to.
+#[test]
+fn a_loaded_translation_leaves_the_stored_pose_of_switched_off_joints() {
+    use aurora_assets::anim::{JointMotion, PosKey};
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (wrist, elbow, shoulder) = (rig.names["mWristLeft"], rig.names["mElbowLeft"], rig.names["mShoulderLeft"]);
+    let other = rig.names["mWristRight"];
+    let mut animation = clip::document::Document::new().meta;
+    animation.joints.push(JointMotion {
+        joint_name: "mWristLeft".to_owned(),
+        priority: -1,
+        rot_keys: Vec::new(),
+        pos_keys: vec![PosKey {
+            time: 0.0,
+            position: rig.local_pos[wrist] + Vec3::new(0.05, -0.12, -0.05),
+        }],
+    });
+    let load = |off: &[usize]| {
+        let mut session = data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
+        Arc::make_mut(&mut session.pose).positions[other] += Vec3::new(0.0, 0.0, -0.1);
+        session.set_joints_enabled(off.iter().copied(), false);
+        let before = session.pose.clone();
+        super::load_animation(rig, &mut session, animation.clone(), document::LoadMode::All);
+        assert!(session.pose.valid(rig));
+        (before, session.pose)
+    };
+    let (before, all_on) = load(&[]);
+    assert!(!near(before.rotations[elbow], all_on.rotations[elbow]), "the arm reaches for it");
+    for off in [elbow, shoulder] {
+        let (before, after) = load(&[off, other]);
+        for bone in [off, other] {
+            assert_eq!(before.rotations[bone], after.rotations[bone]);
+            assert_eq!(before.positions[bone], after.positions[bone]);
+            assert!(!after.enabled[bone]);
+        }
+        let right = rig.names["mElbowRight"];
+        assert!(near(before.rotations[right], after.rotations[right]), "nothing to reach for");
+        assert!(
+            after.positions[wrist].abs_diff_eq(before.positions[wrist], 1e-5),
+            "the wrist keeps its shaped offset"
+        );
+    }
+}
 /// A saved or exported pose bakes the pins, but a joint switched off above
 /// a pinned one keeps its stored pose; the joints that are on keep the solve.
 #[test]

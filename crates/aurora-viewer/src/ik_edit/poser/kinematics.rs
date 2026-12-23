@@ -65,6 +65,11 @@ fn poser_root(rig: &Rig, bone: usize, enabled: &[bool]) -> usize {
     }
     let root = ik::default_root(rig, bone);
     let root = if spine(&rig.canonical_names[root]) { parent } else { root };
+    below_switched_off(rig, bone, root, enabled)
+}
+/// The highest joint of the chain from `bone` up to `root` that has no joint
+/// switched off between itself and `bone`.
+fn below_switched_off(rig: &Rig, bone: usize, root: usize, enabled: &[bool]) -> usize {
     let mut start = bone;
     let mut at = rig.parent[bone];
     while start != root
@@ -275,17 +280,19 @@ impl SubjectPose {
             positions: self.positions.clone(),
         };
         let mode = if rig.parent[bone].is_none() { Mode::Direct } else { Mode::Ik };
-        if !solve(
-            rig,
-            &mut pose,
-            &self.scales,
-            bone,
-            position,
-            None,
-            ik::default_root(rig, bone),
-            mode,
-        ) {
+        // the chain stops below a joint switched off, as in `move_joint`: the
+        // file's place is then only approached, and a joint right under one
+        // keeps its offset
+        let root = below_switched_off(rig, bone, ik::default_root(rig, bone), &self.enabled);
+        if mode == Mode::Ik && root == bone {
             return false;
+        }
+        if !solve(rig, &mut pose, &self.scales, bone, position, None, root, mode) {
+            return false;
+        }
+        for joint in (0..self.enabled.len()).filter(|b| !self.enabled[*b]) {
+            pose.rotations[joint] = self.rotations[joint];
+            pose.positions[joint] = self.positions[joint];
         }
         self.rotations = pose.rotations;
         self.positions = pose.positions;
