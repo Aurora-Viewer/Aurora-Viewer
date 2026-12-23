@@ -612,6 +612,55 @@ fn both_profile_styles_keep_the_draft_through_retry_and_only_save_on_another_cli
     }
 }
 
+/// The server's list comes back without the pick being edited, and the next
+/// one's details are not here yet: the draft, the delete question and the
+/// image picker of the first pick go with it, in both styles, instead of
+/// staying up over the second.
+#[test]
+fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
+    use aurora_net::profile::PickInfo;
+    let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    for classic in [false, true] {
+        for left in [vec![(second, "Workshop".to_owned())], Vec::new()] {
+            let mut f = PhotoFixture::new(classic, false);
+            f.world.agent_id = f.id;
+            let pick = PickInfo {
+                id: first,
+                creator: f.id,
+                parcel: Uuid::from_u128(3),
+                name: "Beach".into(),
+                ..Default::default()
+            };
+            f.world
+                .profiles
+                .merge_picks(f.id, vec![(first, "Beach".into()), (second, "Workshop".into())]);
+            f.world.profiles.picks.insert(first, pick.clone());
+            f.world.profiles.parcels.insert(pick.parcel, Default::default());
+            let w = &mut f.profiles.windows[0];
+            w.tab = TAB_PICKS;
+            w.editing = true;
+            w.pick_sel = Some(first);
+            w.follow_pick(&pick);
+            w.pick_edit.as_mut().unwrap().0.name = "Sunny beach".into();
+            w.confirm_delete = true;
+            f.profiles.open_picker(super::super::PictureSlot::Pick(f.id), pick.snapshot);
+            f.frame_actions(Vec::new());
+            let w = &f.profiles.windows[0];
+            assert!(w.confirm_delete && w.pick_edit.as_ref().is_some_and(|(e, _)| e.name == "Sunny beach"));
+            assert!(f.profiles.picker.open, "still listed: nothing changes");
+
+            let next = left.first().map(|(id, _)| *id);
+            f.world.profiles.merge_picks(f.id, left);
+            f.frame_actions(Vec::new());
+            let w = &f.profiles.windows[0];
+            assert_eq!(w.pick_sel, next, "classic {classic}");
+            assert!(w.pick_edit.is_none(), "classic {classic}: the draft of the pick that left");
+            assert!(!w.confirm_delete, "classic {classic}: a question about the pick that left");
+            assert!(!f.profiles.picker.open, "classic {classic}: a picker for the pick that left");
+        }
+    }
+}
+
 #[test]
 fn an_inventory_texture_dropped_on_our_profile_picture_changes_it_at_once() {
     let mut f = PhotoFixture::new(false, false);

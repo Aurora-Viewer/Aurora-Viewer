@@ -479,6 +479,22 @@ impl Window {
         }
     }
 
+    /// The selection stays on its pick while `items` lists it, else moves to
+    /// the first one: the server's list can leave the selected pick out
+    /// (deleted from another viewer). The draft and the delete question were
+    /// that pick's and go with it, whether or not the next one's details are
+    /// here to replace them.
+    fn keep_listed_pick(&mut self, items: &[(Uuid, String)]) {
+        let sel = listed_pick_sel(self.pick_sel, items);
+        if sel != self.pick_sel {
+            self.pick_sel = sel;
+            self.confirm_delete = false;
+        }
+        if self.pick_edit.as_ref().is_some_and(|(e, _)| Some(e.id) != sel) {
+            self.pick_edit = None;
+        }
+    }
+
     /// A content edit of a pick whose parcel is not known yet is held, also
     /// once the confirmation timed out: `PickInfoUpdate` with a nil
     /// `ParcelID` makes the simulator take the agent's current parcel (#2016,
@@ -2337,6 +2353,7 @@ fn picks_tab(
     // this frame, so the selection stays on it (#4685).
     let draft = w.pick_edit.as_ref().map(|(e, _)| e).filter(|e| e.id.is_nil());
     let items = pick_items(&pr.picks, draft);
+    w.keep_listed_pick(&items);
     if items.is_empty() {
         ui.add_space(120.0);
         ui.vertical_centered(|ui| {
@@ -2349,7 +2366,6 @@ fn picks_tab(
         });
         return;
     }
-    w.pick_sel = listed_pick_sel(w.pick_sel, &items);
     let height = ui.available_height() - 12.0;
     ui.horizontal_top(|ui| {
         let before = w.pick_sel;
