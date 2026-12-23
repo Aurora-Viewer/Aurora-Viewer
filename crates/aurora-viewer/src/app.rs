@@ -4353,7 +4353,7 @@ impl App {
         // the login screen and Preferences say "L$" again, not the last grid's money
         aurora_i18n::set_currency("");
         // Capture the layout before replacing account-specific UI state.
-        self.chat_ui.remember_layout(&mut self.settings);
+        self.remember_chat_windows();
         self.settings.show_camera_controls = self.panels.camera_controls;
         self.settings.show_movement_controls = self.panels.movement_controls;
         self.settings.save();
@@ -8758,6 +8758,19 @@ impl App {
         event_loop.exit();
     }
 
+    /// Keeps the nearby chat's and Contacts' own windows as they are now.
+    fn remember_chat_windows(&mut self) {
+        self.chat_ui.remember_layout(&mut self.settings);
+        // a window outside closed while the interface is not drawn: its
+        // code, which records it, has not run yet
+        let closing = |id: &str| ui::widgets::close_waits(&self.egui_ctx, id);
+        if closing(&ui::chat::popout::floater_id(None)) && self.settings.nearby_chat_window == crate::settings::NearbyChatWindow::Detached {
+            self.settings.nearby_chat_window = crate::settings::NearbyChatWindow::Hidden;
+        }
+        let contacts = self.panels.contacts && !closing("contacts");
+        self.settings.contacts.remember_window(contacts);
+    }
+
     /// Hide as soon as Quit is confirmed. A hidden native window may lose its
     /// reported geometry, so capture it before hiding either recovery window.
     fn hide_windows_for_exit(&mut self) {
@@ -8765,6 +8778,11 @@ impl App {
             return;
         }
         self.exit_windows_hidden = true;
+        // opened or closed by a shortcut or their own windows while the
+        // interface was not drawn (after a logout, `back_to_login` did it)
+        if self.in_world() {
+            self.remember_chat_windows();
+        }
         if let Some(window) = self.current_window.upgrade() {
             if forced_window_size().is_none() && window.fullscreen().is_none() {
                 self.settings.window_maximized = window.is_maximized();
@@ -9576,7 +9594,7 @@ impl App {
         // a new call shows its conversation (started, accepted, answered by text)
         let call = self.world.calls.active.as_ref().map(|c| c.initial_session);
         if call.is_some() && call != self.call_shown {
-            ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
+            self.chat_ui.open_unasked(&self.egui_ctx, &mut self.panels.chat);
         }
         self.call_shown = call;
         // the microphone a call wants when it connects or ends (toggle mode)
@@ -22813,7 +22831,7 @@ impl App {
                 {
                     match choice {
                         ui::chat::ButtonMenu::Open => {
-                            ui::widgets::open_floater(ui.ctx(), "conversations", &mut self.panels.chat);
+                            self.chat_ui.open_asked(ui.ctx(), &mut self.panels.chat);
                         }
                         ui::chat::ButtonMenu::CloseAll => {
                             self.chat_ui.request_close_all(&mut self.world, self.settings.confirm_close_all_ims)
@@ -23228,7 +23246,7 @@ impl App {
                 ui::chat::conversation_options::publish(conversation_options);
                 // FSOpenIMContainerOnOfflineMessage
                 if std::mem::take(&mut self.world.social.offline_ims) && conversation_options.open_on_offline {
-                    crate::ui::notifications::open_conversations(&ctx, &mut open);
+                    self.chat_ui.open_unasked(&ctx, &mut open);
                 }
                 self.chat_ui.flash_unread = self.settings.flash_unread_conversations;
                 self.chat_ui.unread_mark = self
@@ -23258,15 +23276,30 @@ impl App {
                             self.world.social.focus_im = group;
                             ui::chat::demo_place_window(&ctx, group, egui::pos2(40.0, 60.0), size);
                         }
-                        crate::demo::Popout::Nearby | crate::demo::Popout::NearbyOut => {
+                        crate::demo::Popout::Nearby | crate::demo::Popout::NearbyOut | crate::demo::Popout::NearbyClosed => {
                             self.world.social.ims.clear();
                             self.world.social.focus_im = None;
                             self.chat_ui.selected = None;
                             self.chat_ui.contacts = false;
-                            if mode == crate::demo::Popout::NearbyOut {
+                            if mode == crate::demo::Popout::NearbyClosed {
+                                // nothing is left for Conversations to show
+                                // (as AURORA_DEMO_CONTACTS=hidden does)
+                                self.settings.show_contacts_tab = false;
+                            }
+                            if mode != crate::demo::Popout::Nearby {
                                 self.chat_ui.demo_pop_out(&ctx, None, egui::pos2(40.0, 60.0), size);
                             }
                         }
+                    }
+                }
+                if self.demo
+                    && matches!(self.frame_count, 760 | 900)
+                    && crate::demo::popout_scenario() == Some(crate::demo::Popout::NearbyClosed)
+                {
+                    if self.frame_count == 760 {
+                        self.chat_ui.demo_close_nearby(&ctx);
+                    } else {
+                        ui::widgets::toggle_floater(&ctx, "conversations", &mut open);
                     }
                 }
                 // the cards under links, their videos played by the media
@@ -25117,7 +25150,7 @@ impl App {
                 crate::frame_profile::step("env_windows", t);
                 self.draw_options(&ctx, &p, &mut a);
                 self.startup_windows.remember(&self.panels, &mut self.settings);
-                self.chat_ui.remember_layout(&mut self.settings);
+                self.remember_chat_windows();
                 self.settings.show_camera_controls = self.panels.camera_controls;
                 self.settings.show_movement_controls = self.panels.movement_controls;
                 self.settings.audio.stream_title_window = self.panels.stream_title;

@@ -148,7 +148,8 @@ impl ChatStyle {
 }
 
 /// Nearby chat belongs to the layout, unlike account-specific IM sessions.
-/// Hidden keeps its detached window available to the nearby-chat button.
+/// Hidden: detached, its window closed or put away; each way to the nearby
+/// chat shows that window again.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum NearbyChatWindow {
     #[default]

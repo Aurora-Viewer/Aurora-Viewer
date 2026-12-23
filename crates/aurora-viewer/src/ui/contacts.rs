@@ -16,7 +16,16 @@
 //   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Ansariel Hiller (friend list name options)
+//     with changes by Ansariel Hiller (friend list name options), Zi Ree
+//     (torn-off window, FIRE-1091) and Kadah Coba (closable, FIRE-935)
+//   [Firestorm] newview/fsfloaterimcontainer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, Catznip, Chat-NearbyChatBar)
+//     and Ansariel Hiller (tabs torn off, FIRE-16587)
+//   [Firestorm] newview/skins/default/xui/en/floater_fs_contacts.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
@@ -105,6 +114,10 @@ pub struct ContactsSettings {
     /// ContactsTornOff: in its own window instead of the first tab of
     /// Conversations.
     pub torn_off: bool,
+    /// That window was closed, still torn off: it stays closed at the next
+    /// start (save_visibility of floater_fs_contacts.xml). A state kept by
+    /// `remember_window`, not an option.
+    pub window_closed: bool,
     /// Former FSContactListShowSearch; retained for saved settings. Search
     /// is always available in both looks (#964).
     pub show_search: bool,
@@ -132,6 +145,7 @@ impl Default for ContactsSettings {
     fn default() -> Self {
         ContactsSettings {
             torn_off: false,
+            window_closed: false,
             show_search: true,
             column_username: false,
             column_display_name: false,
@@ -143,6 +157,18 @@ impl Default for ContactsSettings {
             set_list_icons: true,
             tab: 0,
         }
+    }
+}
+
+impl ContactsSettings {
+    /// Its own window opens with the session.
+    pub fn window_at_start(&self) -> bool {
+        self.torn_off && !self.window_closed
+    }
+
+    /// Keeps whether its own window is `open`, for the next start.
+    pub fn remember_window(&mut self, open: bool) {
+        self.window_closed = self.torn_off && !open;
     }
 }
 
@@ -915,7 +941,8 @@ pub fn dock_back(ctx: &egui::Context, settings: &mut ContactsSettings) {
 }
 
 /// The torn-off Contacts window (floater_fs_contacts.xml, 396 × 390); its
-/// title bar button docks it back into Conversations. It shows what the
+/// title bar button docks it back into Conversations, its cross only closes
+/// it. It shows what the
 /// docked tab shows (#961): People's friends tab in Aurora's look
 /// (`friends`, the same pane state as the docked tab, so the filter,
 /// selection and sheet carry over), the contact list otherwise.
@@ -930,7 +957,6 @@ pub fn window(
     friends: Option<super::people::FriendsPane<'_, '_>>,
     open: &mut bool,
 ) -> (Vec<ContactsAction>, Vec<super::people::PeopleAction>) {
-    let was_open = *open;
     let mut dock = *open && super::chat::docking::title_drop(ctx, p, "contacts");
     let mut people = Vec::new();
     let screen = ctx.content_rect();
@@ -953,11 +979,12 @@ pub fn window(
     .unwrap_or_default();
     if dock {
         actions.push(ContactsAction::ToggleTornOff);
-    } else if was_open && !*open {
-        // Closing a detached pinned tab returns it to its host without
-        // opening that host (#1026).
-        settings.torn_off = false;
     }
+    // Closed, it stays detached (#6938): ContactsTornOff changes only when
+    // Contacts leaves its container or joins it (FSFloaterIMContainer::
+    // removeFloater, addFloater), and FSFloaterContacts::onOpen then opens
+    // it in its own window. This reverses, for closing only, #1026, which
+    // docked it here.
     (actions, people)
 }
 

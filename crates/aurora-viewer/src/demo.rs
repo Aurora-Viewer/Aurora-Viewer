@@ -1745,7 +1745,7 @@ pub fn bubbles_scenario() -> Option<Bubbles> {
     })
 }
 
-/// `AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out` (with `AURORA_DEMO_CONV=aurora…` or
+/// `AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out|nearby-closed` (with `AURORA_DEMO_CONV=aurora…` or
 /// `bubbles…`): conversations in their own windows (#717).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Popout {
@@ -1757,6 +1757,9 @@ pub enum Popout {
     Nearby,
     /// The same nearby chat detached into its own window.
     NearbyOut,
+    /// That window closed at frame 760, then the Conversations button
+    /// pressed at frame 900 (#6938).
+    NearbyClosed,
 }
 
 pub fn popout_scenario() -> Option<Popout> {
@@ -1764,6 +1767,7 @@ pub fn popout_scenario() -> Option<Popout> {
         "option" => Some(Popout::Option),
         "nearby" => Some(Popout::Nearby),
         "nearby-out" => Some(Popout::NearbyOut),
+        "nearby-closed" => Some(Popout::NearbyClosed),
         "" | "0" => None,
         _ => Some(Popout::Hand),
     }
