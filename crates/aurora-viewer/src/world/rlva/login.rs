@@ -38,8 +38,9 @@ type Flags = BTreeMap<String, bool>;
 /// so custom-grid login URLs that differ only there remain distinct keys.
 /// Trailing slashes on a non-empty path are kept: the login client keys
 /// accounts by the stored URI string, so `/cgi-bin/login.cgi` and
-/// `/cgi-bin/login.cgi/` must not collapse. Bare non-URL grid labels are
-/// left trimmed only (no forced lowercasing of the whole string).
+/// `/cgi-bin/login.cgi/` must not collapse. An empty path is written as `/`
+/// so `https://host` and `https://host/` share one key. Bare non-URL grid
+/// labels are left trimmed only (no forced lowercasing of the whole string).
 fn normalize_grid_uri(grid: &str) -> String {
     let grid = grid.trim();
     let Some(scheme_end) = grid.find("://") else {
@@ -62,7 +63,7 @@ fn normalize_grid_uri(grid: &str) -> String {
     } else {
         hostport.to_lowercase()
     };
-    let mut out = String::with_capacity(grid.len());
+    let mut out = String::with_capacity(grid.len() + 1);
     out.push_str(&scheme.to_lowercase());
     out.push_str("://");
     if let Some(user) = userinfo {
@@ -70,7 +71,11 @@ fn normalize_grid_uri(grid: &str) -> String {
         out.push('@');
     }
     out.push_str(&hostport);
-    out.push_str(after);
+    if after.is_empty() {
+        out.push('/');
+    } else {
+        out.push_str(after);
+    }
     out
 }
 
@@ -168,8 +173,9 @@ pub struct State {
 }
 
 impl State {
-    /// Read once before the first frame, alongside ordinary settings. Only
-    /// a small UUID/boolean catalogue is read; no account names or credentials.
+    /// Read once before the first frame, alongside ordinary settings. The
+    /// file holds hashed account keys as well as UUID/boolean entries; no
+    /// account names or credentials.
     pub fn load(path: PathBuf) -> Self {
         let flags = match std::fs::read(&path) {
             Ok(bytes) => {
@@ -351,6 +357,11 @@ mod tests {
             account_key("https://Login.Example.ORG/", login),
             account_key("HTTPS://login.example.org/", login),
             "root path still matches across scheme and host case"
+        );
+        assert_eq!(
+            account_key("https://login.example.org", login),
+            account_key("https://login.example.org/", login),
+            "an empty URL path and a root slash must share one key"
         );
     }
 

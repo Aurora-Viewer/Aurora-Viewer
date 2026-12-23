@@ -2262,7 +2262,8 @@ creator/name-based 2.9.28 compatibility. Name regexes compile once per edit
 and use bounded fancy-regex evaluation for native lookarounds/backreferences.
 `login.rs` persists only next-login flags, keyed by avatar UUID and by a one-way hash of grid and login name. Ordered, coalesced atomic
 writes run on its own worker; shutdown flushes the final snapshot. Demo mode
-uses in-memory state. Global disable clears these flags as well as all locks.
+uses in-memory state. Global disable clears locks; a start with RLVa off
+ignores the next-login flag and keeps it (only a running RLVa changes it).
 Native teleport entry points preflight the common RLVa action guard before
 starting progress UI or demo transitions, including chat shortcuts, history,
 landmarks, map actions and invitation acceptance. History cancels a rejected
