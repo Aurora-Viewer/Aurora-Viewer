@@ -230,9 +230,6 @@ impl Updating {
     }
 }
 
-/// `AURORA_PROBE_SPLIT=off|alt`: a probe starting now draws one pass a
-/// frame (as by default), both together as before, or one second in two
-/// each.
 /// `AURORA_PROBE_REFRESH=<n>`: the paced refresh rate for this launch
 /// (captures a second), without changing the setting. Wider than the
 /// slider (1 to 240) so a profile can compare past both ends.
@@ -273,6 +270,9 @@ fn level_env(value: Option<&str>) -> Option<u8> {
     value?.trim().parse::<u8>().ok().map(|v| v.min(3))
 }
 
+/// `AURORA_PROBE_SPLIT=off|alt`: a probe starting now draws one pass a
+/// frame (as by default), both together as before, or one second in two
+/// each.
 fn split_mode() -> u8 {
     match std::env::var("AURORA_PROBE_SPLIT").as_deref().map(str::trim) {
         Ok("off" | "0") => 0,
@@ -994,13 +994,13 @@ impl ProbeManager {
                 p.slot = old.slot;
                 // a manual probe that moved is drawn again before it shows,
                 // as in the Second Life viewer. An automatic one keeps showing its
-                // capture until the new one replaces it (`refresh`), its
-                // first in line: objects entering a large cell would else
-                // send a wide area to the default probe at each scan. Its
-                // capture time is kept too: cleared, it would look never
-                // captured, and every scan a vehicle crossing shifts the
-                // cell bounds would recapture it at once, past both the
-                // paced refresh and the minimum interval.
+                // capture until a new one replaces it, its recapture waiting its
+                // turn in the paced refresh like any other: objects entering a
+                // large cell would else send a wide area to the default probe at
+                // each scan. Its capture time is kept too: cleared, it would look
+                // never captured, and every scan a vehicle crossing shifts the
+                // cell bounds would recapture it at once, past both the paced
+                // refresh and the minimum interval.
                 p.complete = old.complete && (!moved || p.kind == 0.0);
                 p.last_update = if moved && p.kind != 0.0 { None } else { old.last_update };
                 p.fade = if p.complete { old.fade } else { 0.0 };
