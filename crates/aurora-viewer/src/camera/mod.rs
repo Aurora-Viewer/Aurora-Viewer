@@ -4832,7 +4832,10 @@ mod tests {
             .find(|(_, o)| o.is_avatar() && o.parent_id == 0 && o.full_id != cam.own)
             .map(|(i, _)| i)
             .expect("the demo has standing residents");
-        let distant = Vec3::new(130.0, 130.0, 24.0);
+        // Keep the demo standing height so ground constraints do not lift the
+        // camera; only put them beyond the draw distance in XY.
+        let standing_z = w.objects.get(idx).unwrap().position.z;
+        let distant = Vec3::new(130.0, 130.0, standing_z);
         w.objects.get_mut(idx).unwrap().position = distant;
         assert!(
             agent.distance(distant) > input.draw_distance,
