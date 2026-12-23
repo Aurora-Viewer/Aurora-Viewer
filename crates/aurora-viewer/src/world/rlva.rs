@@ -1187,7 +1187,7 @@ impl Rlva {
             .issued
             .iter()
             .filter(|(id, _)| source.is_none_or(|s| s == **id))
-            .flat_map(|(_, r)| r.iter().map(rule_text))
+            .flat_map(|(_, r)| r.iter().map(|rule| rule_text(rule)))
             .filter(|r| r.contains(filter))
             .collect();
         if rules.is_empty() {
@@ -1231,7 +1231,7 @@ impl Rlva {
         let channel = matches!(behaviour, "sendchannel" | "sendchannel_except")
             .then(|| numeric::stoi(target))
             .flatten();
-        let exception = |rs: &BTreeSet<Rule>| {
+        let exception = |rs: &BTreeSet<Arc<Rule>>| {
             rs.iter().any(|r| {
                 r.behaviour == behaviour
                     && (option_names(&r.option, target) || channel.is_some_and(|c| numeric::stoi(&r.option) == Some(c)))

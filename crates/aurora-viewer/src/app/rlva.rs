@@ -479,7 +479,7 @@ impl App {
         self.demo_rlva_frame = Some(self.frame_count);
         if self.frame_count == 360 {
             self.rlva_demo_switch(false);
-            self.panels.settings = mode != "windows";
+            self.panels.settings = mode.strip_suffix("-released").unwrap_or(&mode) != "windows";
             self.options_ui.page = ui::options::Page::Rlva;
             self.options_ui.tab = 0;
         }
@@ -1550,11 +1550,17 @@ mod tests {
             let closed = closed_windows(&rlva);
             assert_eq!(
                 (
-                    closed.refuses("inventory") && closed.refuses("inventory_dual"),
+                    closed.refuses("inventory"),
+                    closed.refuses("inventory_dual"),
                     closed.refuses("minimap"),
                     closed.refuses("worldmap")
                 ),
-                (command == "@showinv=n", command == "@showminimap=n", command == "@showworldmap=n"),
+                (
+                    command == "@showinv=n",
+                    command == "@showinv=n",
+                    command == "@showminimap=n",
+                    command == "@showworldmap=n"
+                ),
                 "{command}"
             );
             assert!(!closed.refuses("beacons") && !closed.refuses("people") && !closed.refuses("search"));

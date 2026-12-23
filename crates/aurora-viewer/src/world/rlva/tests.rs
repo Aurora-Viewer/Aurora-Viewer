@@ -990,6 +990,21 @@ fn rlva_no_op_updates_keep_the_shared_receipt_revision() {
     assert!(!r.has("fly"));
 }
 
+#[test]
+fn rlva_queued_revisions_and_their_indexes_share_each_rule() {
+    let mut r = enabled();
+    command(&mut r, A, "@fly=n");
+    let queued = r.live.clone();
+    command(&mut r, A, "@jump=n");
+    assert!(!Arc::ptr_eq(&queued, &r.live));
+    let rule = queued.rules[&A].first().unwrap();
+    for store in [&queued, &r.live] {
+        assert!(store.rules[&A].iter().any(|held| Arc::ptr_eq(held, rule)));
+        assert!(Arc::ptr_eq(&store.issued[&A][0], rule));
+        assert!(Arc::ptr_eq(&store.issued_order[0].1, rule));
+    }
+}
+
 fn enabled() -> Rlva {
     let mut r = Rlva::default();
     r.configure(true);
