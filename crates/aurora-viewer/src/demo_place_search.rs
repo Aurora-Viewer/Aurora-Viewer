@@ -5,7 +5,7 @@
 // See NOTICE.md.
 
 //! Demo of the one place search without a grid or a network:
-//! `AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet|earth|quick` serves the
+//! `AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet|earth|map|quick` serves the
 //! made-up Destination Guide of `AURORA_DEMO_DESTINATIONS` (its pictures
 //! drawn here), puts the guide's regions on the world map (at made-up grid
 //! squares, a few with people), gives the planet made-up continents, and
@@ -22,7 +22,10 @@
 //! - `discover`: Destinations, widened, on "neonvale": the best match with
 //!   its Teleport, the other sources, then the guide's cards.
 //! - `place`: Destinations on "lantrn isle", the place previewed.
-//! - `planet`: Destinations on the planet.
+//! - `planet`: Destinations on the planet, with every place ("Planet (All)").
+//! - `earth`, `map`: a category (Nature & Beaches), then "Show on Earth" or
+//!   "Show on map" over its list: its places on the planet, or marked on the
+//!   world map.
 //! - `quick`: the quick place search (Ctrl+J), "amberhld" typed.
 //! - `theme`: Search on Destinations, "ruhiger japanischer Garten" (a quiet
 //!   Japanese garden) read by the dictionary of themes: Saiko Gardens.
@@ -47,6 +50,8 @@ pub enum Mode {
     Planet,
     /// A category's places on the planet ("Show on Earth").
     Earth,
+    /// A category's places on the world map ("Show on map").
+    Map,
     Quick,
     /// Search on Destinations with a sentence read by the themes.
     Theme,
@@ -69,6 +74,7 @@ fn parse(value: &str) -> Option<Mode> {
         "place" => Some(Mode::Place),
         "planet" => Some(Mode::Planet),
         "earth" => Some(Mode::Earth),
+        "map" => Some(Mode::Map),
         "quick" => Some(Mode::Quick),
         "theme" => Some(Mode::Theme),
         "all" => Some(Mode::All),
@@ -84,7 +90,7 @@ pub fn typed(mode: Mode) -> &'static str {
         Mode::Find => "moonfall",
         Mode::Discover => "neonvale",
         Mode::Place => "lantrn isle",
-        Mode::Planet | Mode::Earth => "",
+        Mode::Planet | Mode::Earth | Mode::Map => "",
         Mode::Quick => "amberhld",
         Mode::Theme => "ruhiger japanischer Garten",
         Mode::All => "lantern",
@@ -166,6 +172,7 @@ mod tests {
     fn modes_parse_and_type_their_text() {
         assert_eq!(parse("bar"), Some(Mode::Bar));
         assert_eq!(parse(" planet "), Some(Mode::Planet));
+        assert_eq!(parse("map"), Some(Mode::Map));
         assert_eq!(parse("nope"), None);
         assert_eq!(typed(Mode::Typo), "harbormor");
     }

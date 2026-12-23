@@ -516,7 +516,8 @@ impl PlanetUi {
                 RichText::new(aurora_i18n::tr!("planet-on-map", known = known as i64, total = list.len() as i64))
                     .size(11.5)
                     .color(p.muted),
-            );
+            )
+            .on_hover_text(aurora_i18n::tr!("planet-known-tip"));
         });
     }
 

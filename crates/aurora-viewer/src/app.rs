@@ -9086,6 +9086,7 @@ impl App {
     /// with people), the planet's made-up land, and the part shown.
     fn demo_place_search(&mut self, mode: crate::demo::place_search::Mode) {
         use crate::demo::place_search::{Mode, typed};
+        use ui::destinations::aurora::DemoList;
         for &(name, (gx, gy), access, people) in crate::demo::place_search::regions() {
             self.world.map.sims.insert(
                 (gx, gy),
@@ -9120,25 +9121,38 @@ impl App {
             }
             // Search's Destinations chip opens on the guide and its text:
             // the planet and the preview are set after it
-            Mode::Discover | Mode::Place | Mode::Planet | Mode::Earth if self.unified_search() => {
-                self.destinations_ui.demo_wide = Some(true);
-                self.open_search_destinations(typed(mode));
-                if mode == Mode::Planet {
-                    self.destinations_ui.aurora.show_planet();
+            Mode::Discover | Mode::Place | Mode::Planet | Mode::Earth | Mode::Map => {
+                if self.unified_search() {
+                    self.open_search_destinations(typed(mode));
+                } else {
+                    self.panels.destinations = true;
+                    self.destinations_ui.aurora.discover(typed(mode));
                 }
-                self.destinations_ui.aurora.demo_earth = mode == Mode::Earth;
-                self.destinations_ui.aurora.demo_open = mode == Mode::Place;
-            }
-            Mode::Discover | Mode::Place | Mode::Planet | Mode::Earth => {
-                self.panels.destinations = true;
                 self.destinations_ui.demo_wide = Some(true);
+                let aurora = &mut self.destinations_ui.aurora;
                 match mode {
-                    Mode::Planet => self.destinations_ui.aurora.show_planet(),
-                    Mode::Earth => self.destinations_ui.aurora.demo_earth = true,
-                    _ => self.destinations_ui.aurora.discover(typed(mode)),
+                    Mode::Planet => aurora.show_planet(),
+                    Mode::Earth => aurora.demo_list = Some(DemoList::Earth),
+                    Mode::Map => aurora.demo_list = Some(DemoList::Map),
+                    _ => aurora.demo_open = mode == Mode::Place,
                 }
-                self.destinations_ui.aurora.demo_open = mode == Mode::Place;
             }
+        }
+    }
+
+    /// What a button of Destinations asks of the app, in its own window or
+    /// inside Search.
+    fn destinations_action(&mut self, action: ui::destinations::aurora::Action) {
+        use ui::destinations::aurora::Action;
+        match action {
+            Action::Landmark { favorite } => {
+                // LLFloaterCreateLandmark, in Favorites for the star
+                let folder = favorite
+                    .then(|| ui::places::system_folder(&self.world.inventory, ui::places::model::FOLDER_FAVORITES))
+                    .flatten();
+                self.open_create_landmark(folder);
+            }
+            Action::WorldMap => self.show_world_map(),
         }
     }
 
@@ -24937,7 +24951,7 @@ impl App {
                     },
                 });
                 let mut wide = self.settings.destinations_wide;
-                let landmark = self.destinations_ui.show(
+                let asked = self.destinations_ui.show(
                     &ctx,
                     &p,
                     &mut self.panels.destinations,
@@ -24969,12 +24983,8 @@ impl App {
                 let planet = &mut self.destinations_ui.aurora.planet;
                 planet.set_grid(&grid);
                 planet.serve(&mut self.world.map, &mut self.map_tiles, me, access);
-                if let Some(ui::destinations::aurora::Action::Landmark { favorite }) = landmark {
-                    // LLFloaterCreateLandmark, in Favorites for the star
-                    let folder = favorite
-                        .then(|| ui::places::system_folder(&self.world.inventory, ui::places::model::FOLDER_FAVORITES))
-                        .flatten();
-                    self.open_create_landmark(folder);
+                if let Some(action) = asked {
+                    self.destinations_action(action);
                 }
                 self.show_marketplace_listings(&ctx, &p);
                 let web = ui::profile::WebContext {
@@ -25264,12 +25274,8 @@ impl App {
                 let group_acts = self.group_profile_ui.show(&ctx, &mut c, &group_env);
                 self.panels.search = open;
                 self.apply_search_actions(&ctx, search_acts);
-                if let Some(ui::destinations::aurora::Action::Landmark { favorite }) = embedded_action {
-                    // LLFloaterCreateLandmark, in Favorites for the star
-                    let folder = favorite
-                        .then(|| ui::places::system_folder(&self.world.inventory, ui::places::model::FOLDER_FAVORITES))
-                        .flatten();
-                    self.open_create_landmark(folder);
+                if let Some(action) = embedded_action {
+                    self.destinations_action(action);
                 }
                 self.apply_group_actions(&ctx, group_acts);
                 let wanted = self.group_profile_ui.dialogs(&ctx, &p, &mut self.world, &self.ui_images);

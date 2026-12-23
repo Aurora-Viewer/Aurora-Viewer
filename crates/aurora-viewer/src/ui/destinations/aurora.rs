@@ -109,8 +109,13 @@ struct Near<'a> {
     me: (f64, f64),
 }
 
+/// A place's region as the known regions are keyed.
+fn region_key(place: &Place) -> String {
+    place.region.trim().to_lowercase()
+}
+
 fn distance_to(near: &Near, place: &Place) -> f64 {
-    match near.grids.get(&place.region.trim().to_lowercase()) {
+    match near.grids.get(&region_key(place)) {
         Some(&(gx, gy)) => {
             let (x, y) = (gx as f64 + place.pos.x as f64 / 256.0, gy as f64 + place.pos.y as f64 / 256.0);
             ((x - near.me.0).powi(2) + (y - near.me.1).powi(2)).sqrt()
@@ -124,6 +129,15 @@ fn distance_to(near: &Near, place: &Place) -> f64 {
 pub enum Action {
     /// A landmark where the agent stands, in Favorites when `favorite`.
     Landmark { favorite: bool },
+    /// The world map, where the places listed are marked.
+    WorldMap,
+}
+
+/// Where a demo shows a category's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DemoList {
+    Earth,
+    Map,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -191,6 +205,8 @@ struct Cache {
     /// By category: its name, and its places the ratings let through.
     labels: Vec<String>,
     counts: Vec<usize>,
+    /// The places of the whole guide the ratings let through, each once.
+    total: usize,
     /// The categories that have places, in the feed's order.
     shown: Vec<usize>,
     items: Vec<Item>,
@@ -216,8 +232,8 @@ pub struct AuroraState {
     people_line: (u32, &'static str, String),
     /// The demo opens a row (the first one visited) once the guide came.
     pub demo_open: bool,
-    /// The demo opens a category and shows it on the planet.
-    pub demo_earth: bool,
+    /// The demo opens a category and shows its list there.
+    pub demo_list: Option<DemoList>,
     /// The guide's places, or the planet.
     pub page: Page,
     pub planet: planet::PlanetUi,
@@ -232,12 +248,11 @@ pub struct AuroraState {
     /// of its own.
     embedded: bool,
     people: People,
-    /// The places listed are shown on the world map.
-    map_results: bool,
-    /// The region and position of each place listed, last frame.
-    marks_cache: Vec<(String, glam::Vec3)>,
-    /// The world map is to open on the first place listed.
-    map_open: bool,
+    /// "Show on map" was asked for the list: its places stay marked on the
+    /// world map, and follow it, until the map closes.
+    on_map: bool,
+    /// The list, or the regions known, changed since they were marked.
+    marks_stale: bool,
     /// The squares of the regions the map knows (lower-case names), and how
     /// many regions the map knew when they were taken.
     grids: (usize, HashMap<String, (u32, u32)>),
@@ -271,16 +286,15 @@ impl Default for AuroraState {
             footer: (None, Load::Idle, "", String::new()),
             people_line: (u32::MAX, "", String::new()),
             demo_open: false,
-            demo_earth: false,
+            demo_list: None,
             page: Page::Guide,
             planet: planet::PlanetUi::default(),
             planet_list: false,
             discover: None,
             embedded: false,
             people: People::Any,
-            map_results: false,
-            marks_cache: Vec::new(),
-            map_open: false,
+            on_map: false,
+            marks_stale: false,
             grids: (usize::MAX, HashMap::new()),
             distance_ok: false,
         }
@@ -391,6 +405,13 @@ fn build_with(categories: &[Category], key: Key, filter: &str, visited: &HashSet
         .iter()
         .map(|c| c.places.iter().filter(|p| rating_ok(p.rating, on)).count())
         .collect();
+    let total = categories
+        .iter()
+        .flat_map(|c| &c.places)
+        .filter(|p| rating_ok(p.rating, on))
+        .map(|p| p.slug.as_str())
+        .collect::<HashSet<_>>()
+        .len();
     let shown: Vec<usize> = (0..categories.len()).filter(|&i| !categories[i].places.is_empty()).collect();
     let needle = filter.trim().to_lowercase();
     let mut found: Vec<(usize, usize)> = Vec::new();
@@ -479,10 +500,26 @@ fn build_with(categories: &[Category], key: Key, filter: &str, visited: &HashSet
         extra: (people, 0, false),
         labels,
         counts,
+        total,
         shown,
         items,
         count_line,
     }
+}
+
+/// The places of `items` whose region the map knows (`grids`), as the world
+/// map marks them.
+fn list_marks(categories: &[Category], items: &[Item], grids: &HashMap<String, (u32, u32)>) -> Vec<crate::place_search::MapMark> {
+    let place = |i: &Item| {
+        let place = &categories[i.cat].places[i.idx];
+        let &(gx, gy) = grids.get(&region_key(place))?;
+        Some(crate::place_search::MapMark {
+            name: place.name.clone(),
+            x: gx as f64 * 256.0 + place.pos.x as f64,
+            y: gy as f64 * 256.0 + place.pos.y as f64,
+        })
+    };
+    items.iter().filter_map(place).collect()
 }
 
 /// The guide's link of `place`, read as the web view reads it.
@@ -656,7 +693,16 @@ impl AuroraState {
     }
 
     /// The body inside the Search window: its field's text is the search.
-    pub fn embedded(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, env: &Env, text: &str) -> Option<Action> {
+    /// What ends the search here (a category, "Planet (All)") empties the
+    /// field, and "Details" on the planet writes the place's name in it.
+    pub fn embedded(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        guide: &mut DestinationGuide,
+        env: &Env,
+        text: &mut String,
+    ) -> Option<Action> {
         self.embedded = true;
         if self.filter.trim() != text.trim() {
             self.filter = text.trim().to_owned();
@@ -666,13 +712,29 @@ impl AuroraState {
                 self.page = Page::Guide;
             }
         }
-        self.body(ui, p, guide, env)
+        let action = self.body(ui, p, guide, env);
+        if self.filter.trim() != text.trim() {
+            text.clone_from(&self.filter);
+        }
+        action
     }
 
-    /// Opens on the planet with every place of the guide.
+    /// Discover's button: the planet, with a search's results or else every
+    /// place of the guide.
     pub fn show_planet(&mut self) {
         self.page = Page::Planet;
         self.planet_list = false;
+    }
+
+    /// "Planet (All)": every place of the guide, whatever was searched.
+    fn show_all(&mut self) {
+        self.filter.clear();
+        self.show_planet();
+    }
+
+    /// Whether the planet shows the places listed, rather than every one.
+    fn planet_lists(&self, cache: &Cache) -> bool {
+        self.planet_list || !cache.filter.trim().is_empty()
     }
 
     /// "Show on Earth": the planet, with the places listed.
@@ -686,7 +748,7 @@ impl AuroraState {
     /// "Show on Earth" (or a search's results), else every place of the
     /// guide passing the toolbar's filters, the busiest first.
     fn planet_places<'a>(&self, categories: &'a [Category], cache: &Cache) -> Vec<&'a Place> {
-        if self.planet_list || !cache.filter.trim().is_empty() {
+        if self.planet_lists(cache) {
             return cache.items.iter().map(|i| &categories[i.cat].places[i.idx]).collect();
         }
         let key = cache.key;
@@ -706,29 +768,146 @@ impl AuroraState {
         out
     }
 
-    /// "Show on Earth": the places listed, on the planet.
-    fn earth_pill(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let pill = widgets::filter_pill(ui, p, "world-filled", aurora_i18n::tr!("destinations-show-on-earth"), false);
-        if pill.on_hover_text(aurora_i18n::tr!("destinations-show-on-earth-tip")).clicked() {
-            self.show_on_earth();
+    /// Over the places listed: their count, then the whole list on the world
+    /// map or on the planet (one place has the same two buttons for itself).
+    /// The buttons keep only their icons where their names do not fit.
+    fn list_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        categories: &[Category],
+        cache: &Cache,
+        wide: bool,
+        action: &mut Option<Action>,
+    ) {
+        const GAP: f32 = 6.0;
+        const HEIGHT: f32 = 28.0;
+        let (font, ink) = if wide {
+            (FontId::new(14.0, crate::ui::fonts::semibold(ui.ctx())), p.ink)
+        } else {
+            (FontId::proportional(11.5), p.muted_dim)
+        };
+        let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), HEIGHT), Sense::hover());
+        let mut end = row.right();
+        if !cache.items.is_empty() {
+            let map = ("map", aurora_i18n::tr!("common-show-on-map"));
+            let earth = ("world-filled", aurora_i18n::tr!("destinations-show-on-earth"));
+            let width = |(icon, label): (&str, &str)| widgets::action_button_fit(ui, icon, label);
+            let count = ui.painter().layout_no_wrap(cache.count_line.clone(), font.clone(), ink).size().x;
+            let named = count + 2.0 * GAP + width(map) + GAP + width(earth) <= row.width();
+            let mut buttons = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(row)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            buttons.spacing_mut().item_spacing.x = GAP;
+            let mut button = |(icon, label): (&str, &str), tip: &str| {
+                let label = if named { label } else { "" };
+                let size = Vec2::new(widgets::action_button_fit(&buttons, icon, label), HEIGHT);
+                let button = widgets::action_button(&mut buttons, p, icon, label, ActionKind::Flat, size);
+                let clicked = button.clicked();
+                if button.hovered() {
+                    button.on_hover_text(self.known_tip(tip, categories, cache));
+                }
+                clicked
+            };
+            // right to left: the planet's is the last one
+            let on_earth = button(earth, aurora_i18n::tr!("destinations-show-on-earth-tip"));
+            let on_map = button(map, aurora_i18n::tr!("destinations-on-map-tip"));
+            end = buttons.min_rect().left() - 2.0 * GAP;
+            if on_earth {
+                self.show_on_earth();
+            }
+            if on_map {
+                self.show_list_on_map(ui.ctx(), categories, cache, action);
+            }
         }
+        let at = Pos2::new(row.left(), row.center().y);
+        widgets::paint_elided(ui, &cache.count_line, at, (end - row.left()).max(20.0), font, ink);
+    }
+
+    /// `tip`, and how many of the places listed it can show while the map
+    /// does not know every region.
+    fn known_tip(&self, tip: &str, categories: &[Category], cache: &Cache) -> String {
+        let known = cache
+            .items
+            .iter()
+            .filter(|i| self.grids.1.contains_key(&region_key(&categories[i.cat].places[i.idx])))
+            .count();
+        let total = cache.items.len();
+        if known == total {
+            return tip.to_owned();
+        }
+        let count = aurora_i18n::tr!("planet-on-map", known = known as i64, total = total as i64);
+        format!("{tip}\n{count}\n{}", aurora_i18n::tr!("planet-known-tip"))
     }
 
     /// On the planet with a list: back to its cards.
-    fn back_to_list(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        if self.planet_list && widgets::icon_button(ui, p, "arrow-left", aurora_i18n::tr!("common-back"), true) {
+    fn back_to_list(&mut self, ui: &mut egui::Ui, p: &Palette, cache: &Cache) {
+        if self.planet_lists(cache) && widgets::icon_button(ui, p, "arrow-left", aurora_i18n::tr!("common-back"), true) {
             self.page = Page::Guide;
         }
+    }
+
+    /// "Show on map" over the list: the world map, with every place listed
+    /// whose region it knows. Nothing is asked of the grid for the others: a
+    /// region is looked up only for one place (its own "Show on map",
+    /// LLFloaterWorldMap::trackURL), never in bulk. With none known, the map
+    /// goes to the first place, as from that place's button.
+    fn show_list_on_map(&mut self, ctx: &egui::Context, categories: &[Category], cache: &Cache, action: &mut Option<Action>) {
+        let marks = list_marks(categories, &cache.items, &self.grids.1);
+        if !marks.is_empty() {
+            crate::place_search::fit_map_marks(ctx);
+        } else if let Some(first) = cache.items.first() {
+            show_on_map(ctx, &categories[first.cat].places[first.idx]);
+        }
+        crate::place_search::publish_map_marks(ctx, marks);
+        self.on_map = true;
+        self.marks_stale = false;
+        *action = Some(Action::WorldMap);
+    }
+
+    /// The marks follow the list (another category, a filter, a region the
+    /// map has loaded since) until the world map closes and drops them.
+    fn follow_list_on_map(&mut self, ctx: &egui::Context, categories: &[Category]) {
+        self.on_map &= crate::place_search::map_marks(ctx).is_some();
+        if self.on_map
+            && self.marks_stale
+            && let Some(cache) = &self.cache
+        {
+            crate::place_search::publish_map_marks(ctx, list_marks(categories, &cache.items, &self.grids.1));
+            self.marks_stale = false;
+        }
+    }
+
+    /// AURORA_DEMO_PLACE_SEARCH=earth or map: a category, then its list on
+    /// the planet or on the world map.
+    fn show_demo_list(&mut self, ctx: &egui::Context, categories: &[Category], action: &mut Option<Action>) {
+        let Some(place) = self.demo_list else { return };
+        let Some(nature) = categories.iter().position(|c| c.key == "nature") else {
+            return;
+        };
+        let Some(cache) = self.cache.take() else { return };
+        if cache.key.category != nature {
+            // listed from the next frame on
+            self.select_category(categories, nature);
+        } else {
+            self.demo_list = None;
+            match place {
+                DemoList::Earth => self.show_on_earth(),
+                DemoList::Map => self.show_list_on_map(ctx, categories, &cache, action),
+            }
+        }
+        self.cache = Some(cache);
     }
 
     /// The window's body, in a floater whose body reaches its edges.
     pub fn body(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, env: &Env) -> Option<Action> {
         let wide = ui.max_rect().width() >= WIDE;
         self.prepare(guide, env, wide);
-        if self.map_results {
-            self.serve_map(ui.ctx(), guide);
-        }
         let mut action = None;
+        self.follow_list_on_map(ui.ctx(), &guide.categories);
+        self.show_demo_list(ui.ctx(), &guide.categories, &mut action);
         let (mut list, foot) = widgets::above_footer(ui);
         if wide {
             self.wide(&mut list, p, guide, env, &mut action);
@@ -782,14 +961,7 @@ impl AuroraState {
             let mut cache = build_with(categories, key, &self.filter, &self.visited.1, self.people, near);
             cache.extra = extra;
             self.cache = Some(cache);
-        }
-        // AURORA_DEMO_PLACE_SEARCH=earth: a category, then "Show on Earth"
-        if self.demo_earth
-            && let Some(nature) = categories.iter().position(|c| c.key == "nature")
-        {
-            self.demo_earth = false;
-            self.select_category(categories, nature);
-            self.show_on_earth();
+            self.marks_stale = true;
         }
         if self.demo_open
             && let Some(cache) = &self.cache
@@ -802,11 +974,15 @@ impl AuroraState {
         }
     }
 
+    /// A category chosen in the rail or the chips: its places, whatever was
+    /// searched or shown before.
     fn select_category(&mut self, categories: &[Category], index: usize) {
         if let Some(c) = categories.get(index) {
             self.category = Some(c.key.clone());
             self.opened = None;
             self.selected = None;
+            self.filter.clear();
+            self.page = Page::Guide;
         }
     }
 
@@ -890,14 +1066,14 @@ impl AuroraState {
         widgets::chip_row(ui, "destinations-chips", |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let mut chosen = None;
-            let on_planet = self.page == Page::Planet && !self.planet_list;
-            let chip = widgets::filter_pill(ui, p, "world-filled", aurora_i18n::tr!("planet-title"), on_planet);
+            let on_planet = self.page == Page::Planet && !self.planet_lists(&cache);
+            let chip = widgets::filter_pill(ui, p, "world-filled", aurora_i18n::tr!("planet-all"), on_planet);
             if on_planet {
                 chosen = Some((egui::Id::unique("planet"), chip.rect));
             }
             planet_chip = chip.clicked();
             for &ci in &cache.shown {
-                let on = ci == cache.key.category && (self.page == Page::Guide || self.planet_list);
+                let on = self.category_on(&cache, ci);
                 let chip = widgets::filter_pill(ui, p, "", &cache.labels[ci], on);
                 if on {
                     chosen = Some((egui::Id::unique(ci), chip.rect));
@@ -918,21 +1094,20 @@ impl AuroraState {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.sort_button(ui, p);
                 self.people_button(ui, p);
-                self.map_button(ui, p);
             });
         });
         ui.add_space(4.0);
         if planet_chip {
-            if self.page == Page::Planet && !self.planet_list {
+            if self.page == Page::Planet && !self.planet_lists(&cache) {
                 self.page = Page::Guide;
             } else {
-                self.show_planet();
+                self.show_all();
             }
         }
         if self.page == Page::Planet {
-            self.back_to_list(ui, p);
+            self.back_to_list(ui, p, &cache);
             let list = self.planet_places(&guide.categories, &cache);
-            let heading = (self.planet_list || !cache.filter.trim().is_empty()).then_some(cache.count_line.as_str());
+            let heading = self.planet_lists(&cache).then_some(cache.count_line.as_str());
             self.planet.layers(ui, p, &list);
             ui.add_space(6.0);
             let side = ui.available_width();
@@ -948,18 +1123,12 @@ impl AuroraState {
                 self.details_of(&guide.categories, slug);
             }
             if let Some(ci) = pick {
-                self.page = Page::Guide;
                 self.select_category(&guide.categories, ci);
             }
             self.cache = Some(cache);
             return;
         }
-        ui.horizontal(|ui| {
-            small_label(ui, &cache.count_line, 11.5, p.muted_dim);
-            if !cache.items.is_empty() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.earth_pill(ui, p));
-            }
-        });
+        self.list_header(ui, p, &guide.categories, &cache, false, action);
         ui.add_space(4.0);
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("destinations-compact")
@@ -1011,50 +1180,6 @@ impl AuroraState {
                 }
             }
         });
-    }
-
-    /// The places listed, shown on the world map.
-    fn map_button(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let pill = widgets::filter_pill(ui, p, "map", aurora_i18n::tr!("destinations-on-map"), self.map_results);
-        if pill.on_hover_text(aurora_i18n::tr!("destinations-on-map-tip")).clicked() {
-            self.map_results = !self.map_results;
-            if self.map_results {
-                // the map opens on the first place listed (`serve_map`)
-                self.map_open = true;
-            } else {
-                crate::place_search::publish_map_marks(ui.ctx(), Vec::new());
-            }
-        }
-    }
-
-    /// The places listed whose region the viewer knows, published for the
-    /// world map. Nothing is asked of the grid for the others: a region is
-    /// looked up only when one place is shown on the map (its own Map
-    /// button, LLFloaterWorldMap::trackURL), never in bulk.
-    fn serve_map(&mut self, ctx: &egui::Context, guide: &DestinationGuide) {
-        let Some(cache) = &self.cache else { return };
-        let mut marks = Vec::new();
-        self.marks_cache.clear();
-        for item in &cache.items {
-            let place = &guide.categories[item.cat].places[item.idx];
-            let key = place.region.trim().to_lowercase();
-            self.marks_cache.push((place.region.clone(), place.pos));
-            if let Some(&(gx, gy)) = self.grids.1.get(&key) {
-                marks.push(crate::place_search::MapMark {
-                    name: place.name.clone(),
-                    x: gx as f64 * 256.0 + place.pos.x as f64,
-                    y: gy as f64 * 256.0 + place.pos.y as f64,
-                });
-            }
-        }
-        if self.map_results {
-            crate::place_search::publish_map_marks(ctx, marks);
-            if std::mem::take(&mut self.map_open)
-                && let Some((region, pos)) = self.marks_cache.first()
-            {
-                request(ctx, CtxAction::ShowPlace(region.clone(), *pos));
-            }
-        }
     }
 
     fn sort_button(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -1162,7 +1287,6 @@ impl AuroraState {
         right.spacing_mut().item_spacing.x = 8.0;
         self.sort_button(&mut right, p);
         self.people_button(&mut right, p);
-        self.map_button(&mut right, p);
         let hide = aurora_i18n::tr!("destinations-hide-visited");
         if widgets::filter_pill(&mut right, p, "history", hide, self.hide_visited).clicked() {
             self.hide_visited = !self.hide_visited;
@@ -1199,13 +1323,13 @@ impl AuroraState {
         let w = left.available_width();
         if !self.embedded {
             widgets::clearable_search_box(&mut left, p, &mut self.filter, aurora_i18n::tr!("destinations-search"), w);
-        } else {
-            small_label(&mut left, &cache.count_line, 12.0, p.muted);
         }
 
         let body = Rect::from_min_max(Pos2::new(full.left(), bar.bottom()), full.max);
         if self.page == Page::Planet {
-            self.wide_planet(ui, p, guide, &cache, body);
+            // no field of its own: what the planet shows, in its place
+            let bar = self.embedded.then_some(left);
+            self.wide_planet(ui, p, guide, &cache, body, bar);
             self.cache = Some(cache);
             return;
         }
@@ -1217,20 +1341,10 @@ impl AuroraState {
         ui.painter().rect_filled(panel, 0.0, p.field.gamma_multiply(0.35));
         ui.painter().vline(panel.left(), panel.y_range(), stroke);
 
-        // the rail: the categories and their counts, then the planet
+        // the rail: the planet with every place, then the categories
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(rail.shrink2(Vec2::new(8.0, 10.0))));
         r.set_clip_rect(rail);
-        let (mut pick, planet_row) = self.rail_rows(&mut r, p, guide, &cache);
-
-        if planet_row {
-            self.show_planet();
-        }
-        if let Some(ci) = pick {
-            self.page = Page::Guide;
-            self.filter.clear();
-            self.select_category(&guide.categories, ci);
-            pick = None;
-        }
+        self.rail_rows(&mut r, p, guide, &cache);
         // the cards
         let selected = self
             .selected
@@ -1244,17 +1358,7 @@ impl AuroraState {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         c.set_clip_rect(centre);
-        c.horizontal(|ui| {
-            ui.label(
-                RichText::new(&cache.count_line)
-                    .font(FontId::new(14.0, crate::ui::fonts::semibold(ui.ctx())))
-                    .color(p.ink),
-            );
-            // the places listed, on the planet
-            if !cache.items.is_empty() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.earth_pill(ui, p));
-            }
-        });
+        self.list_header(&mut c, p, &guide.categories, &cache, true, action);
         c.add_space(8.0);
         self.discover_block(
             &mut c,
@@ -1287,22 +1391,28 @@ impl AuroraState {
         if let Some(slug) = same {
             self.selected = Some(slug);
         }
-        if let Some(ci) = pick {
-            self.filter.clear();
-            self.select_category(&guide.categories, ci);
-        }
         self.cache = Some(cache);
     }
 
-    /// The rail's rows: the categories with their counts, then the planet;
-    /// the category picked, and whether the planet was.
-    fn rail_rows(&self, ui: &mut egui::Ui, p: &Palette, guide: &DestinationGuide, cache: &Cache) -> (Option<usize>, bool) {
-        let (mut pick, mut planet_row) = (None, false);
+    /// Whether category `ci` is the one listed (on the planet too, after
+    /// "Show on Earth"): none is while a search is.
+    fn category_on(&self, cache: &Cache, ci: usize) -> bool {
+        ci == cache.key.category && self.filter.trim().is_empty() && (self.page == Page::Guide || self.planet_list)
+    }
+
+    /// The rail's rows, with their counts: every place of the guide on the
+    /// planet, then the categories. Either leaves the search.
+    fn rail_rows(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &DestinationGuide, cache: &Cache) {
+        let (mut pick, mut all) = (None, false);
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("destinations-rail")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
+                let label = aurora_i18n::tr!("planet-all");
+                let on = self.page == Page::Planet && !self.planet_lists(cache);
+                all = widgets::rail_row(ui, p, "world-filled", p.violet_light, label, Some(cache.total), on, 0).clicked();
+                ui.add_space(8.0);
                 for &ci in &cache.shown {
                     let hot = guide.categories[ci].key == guide::HOT;
                     let (icon, tint) = if hot {
@@ -1310,27 +1420,41 @@ impl AuroraState {
                     } else {
                         ("map-pin-filled", p.muted)
                     };
-                    let on = ci == cache.key.category && self.filter.trim().is_empty() && (self.page == Page::Guide || self.planet_list);
+                    let on = self.category_on(cache, ci);
                     if widgets::rail_row(ui, p, icon, tint, &cache.labels[ci], Some(cache.counts[ci]), on, 0).clicked() {
                         pick = Some(ci);
                     }
                 }
-                ui.add_space(8.0);
-                let on = self.page == Page::Planet && !self.planet_list;
-                if widgets::rail_row(ui, p, "world-filled", p.violet_light, aurora_i18n::tr!("planet-title"), None, on, 0).clicked() {
-                    planet_row = true;
-                }
             });
-        (pick, planet_row)
+        if all {
+            self.show_all();
+        }
+        if let Some(ci) = pick {
+            self.select_category(&guide.categories, ci);
+        }
     }
 
     /// The widened window on the planet: space over the whole body, the
     /// globe in the middle, the categories and the picked place on glass
-    /// cards floating over it (the author's mockup, 2026-12-03).
-    fn wide_planet(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, cache: &Cache, body: Rect) {
+    /// cards floating over it (the author's mockup, 2026-12-03). `bar`: the
+    /// toolbar's room for what it shows.
+    fn wide_planet(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        guide: &mut DestinationGuide,
+        cache: &Cache,
+        body: Rect,
+        bar: Option<egui::Ui>,
+    ) {
         const MARGIN: f32 = 14.0;
         let list = self.planet_places(&guide.categories, cache);
-        let heading = (self.planet_list || !cache.filter.trim().is_empty()).then_some(cache.count_line.as_str());
+        let heading = self.planet_lists(cache).then_some(cache.count_line.as_str());
+        if let Some(mut bar) = bar {
+            let all = |count| aurora_i18n::tr!("destinations-count", category = aurora_i18n::tr!("planet-all"), count = count);
+            let shown = heading.map_or_else(|| all(list.len() as i64), str::to_owned);
+            small_label(&mut bar, &shown, 12.0, p.muted);
+        }
         let left = Rect::from_min_size(
             body.min + Vec2::splat(MARGIN),
             Vec2::new(RAIL_W + 16.0, body.height() - 2.0 * MARGIN),
@@ -1354,13 +1478,12 @@ impl AuroraState {
                 ))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        self.back_to_list(&mut top, p);
+        self.back_to_list(&mut top, p, cache);
         self.planet.layers(&mut top, p, &list);
         // the cards
         planet::glass_card(ui, p, left);
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(left.shrink2(Vec2::new(8.0, 10.0))));
         r.set_clip_rect(left);
-        let (pick, planet_row) = self.rail_rows(&mut r, p, guide, cache);
         planet::glass_card(ui, p, right);
         let mut v = ui.new_child(egui::UiBuilder::new().max_rect(right.shrink(14.0)));
         v.set_clip_rect(right);
@@ -1372,14 +1495,7 @@ impl AuroraState {
         if let Some(planet::PlanetAction::Details(slug)) = details {
             self.details_of(&guide.categories, slug);
         }
-        if planet_row {
-            self.show_planet();
-        }
-        if let Some(ci) = pick {
-            self.page = Page::Guide;
-            self.filter.clear();
-            self.select_category(&guide.categories, ci);
-        }
+        self.rail_rows(&mut r, p, guide, cache);
     }
 
     /// The previewed place; the slug of a place of the same category clicked.

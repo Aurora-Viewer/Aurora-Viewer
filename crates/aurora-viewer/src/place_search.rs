@@ -605,8 +605,8 @@ impl Index {
     }
 }
 
-/// A place shown on the world map (Search › Destinations › On the map):
-/// its name and global position, in metres.
+/// A place of a list shown on the world map ("Show on map" above the
+/// Destinations' list): its name and global position, in metres.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapMark {
     pub name: String,
@@ -618,13 +618,36 @@ fn marks_id() -> egui::Id {
     egui::Id::unique("aurora_place_search_map_marks")
 }
 
+fn fit_id() -> egui::Id {
+    egui::Id::unique("aurora_place_search_map_fit")
+}
+
+/// Marks a list's places on the world map, until the map closes.
 pub fn publish_map_marks(ctx: &egui::Context, marks: Vec<MapMark>) {
     ctx.data_mut(|d| d.insert_temp(marks_id(), Arc::new(marks)));
 }
 
-/// The places the world map shows for a search (none: no search shown).
-pub fn map_marks(ctx: &egui::Context) -> Arc<Vec<MapMark>> {
-    ctx.data(|d| d.get_temp::<Arc<Vec<MapMark>>>(marks_id())).unwrap_or_default()
+/// The places marked on the world map; None: no list is shown there.
+pub fn map_marks(ctx: &egui::Context) -> Option<Arc<Vec<MapMark>>> {
+    ctx.data(|d| d.get_temp(marks_id()))
+}
+
+/// The world map closed: the marks go with it.
+pub fn clear_map_marks(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove::<Arc<Vec<MapMark>>>(marks_id());
+        d.remove::<bool>(fit_id());
+    });
+}
+
+/// Asks the world map for a view that holds every mark.
+pub fn fit_map_marks(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(fit_id(), true));
+}
+
+/// Whether that view was asked for since the last call.
+pub fn take_map_fit(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp(fit_id())).unwrap_or(false)
 }
 
 fn index_id() -> egui::Id {

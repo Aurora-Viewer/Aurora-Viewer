@@ -557,11 +557,10 @@ impl SearchUi {
         if self.aurora.kind == Kind::Discover {
             ui.add_space(4.0);
             widgets::divider(ui, p);
-            let text = self.aurora.text.clone();
             match discover {
                 Some(d) => {
                     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(ui.cursor().min, ui.max_rect().max)));
-                    d.action = d.ui.aurora.embedded(&mut body, p, &mut d.ui.guide, &d.env, &text);
+                    d.action = d.ui.aurora.embedded(&mut body, p, &mut d.ui.guide, &d.env, &mut self.aurora.text);
                     ui.allocate_rect(body.min_rect(), Sense::hover());
                 }
                 None => {

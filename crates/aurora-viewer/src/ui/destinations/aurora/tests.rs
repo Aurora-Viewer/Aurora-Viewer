@@ -207,3 +207,242 @@ fn the_planet_shows_the_list_it_was_asked_for() {
     assert!(!cache.items.is_empty());
     assert_eq!(listed(state.planet_places(&g.categories, &cache)), names(&g, &cache));
 }
+
+/// The window's body inside Search, its field's text beside it.
+struct Bench {
+    ctx: egui::Context,
+    p: Palette,
+    state: AuroraState,
+    guide: DestinationGuide,
+    map: crate::world::worldmap::WorldMap,
+    text: String,
+    action: Option<Action>,
+    size: Vec2,
+    time: f64,
+}
+
+impl Bench {
+    fn new(size: Vec2) -> Self {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+        let mut bench = Self {
+            ctx,
+            p: theme.palette(),
+            state: AuroraState::default(),
+            guide: demo_guide(ADULT),
+            map: Default::default(),
+            text: String::new(),
+            action: None,
+            size,
+            time: 0.0,
+        };
+        bench.frame(Vec::new());
+        bench
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        self.time += 0.1;
+        let rect = Rect::from_min_size(Pos2::ZERO, self.size);
+        let env = Env {
+            history: &[],
+            access: ADULT,
+            here: None,
+            map: Some(&self.map),
+            me: None,
+        };
+        let (state, guide, text, p) = (&mut self.state, &mut self.guide, &mut self.text, &self.p);
+        let mut action = None;
+        let out = self.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                action = state.embedded(&mut body, p, guide, &env, text);
+            },
+        );
+        self.action = action.or(self.action);
+        crate::ui::login::test_output(out)
+    }
+
+    /// Clicks the first text `label` drawn, then draws the result.
+    fn click(&mut self, label: &str) {
+        fn rect(shape: &egui::Shape, label: &str) -> Option<Rect> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(Rect::from_min_size(t.pos, t.galley.size())),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| rect(s, label)),
+                _ => None,
+            }
+        }
+        let out = self.frame(Vec::new());
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| rect(&s.shape, label))
+            .unwrap_or_else(|| panic!("no {label:?} on screen"))
+            .center();
+        for pressed in [true, false] {
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        self.frame(Vec::new());
+    }
+
+    fn know(&mut self, region: &str, at: (u32, u32)) {
+        self.map.sims.insert(
+            at,
+            crate::world::worldmap::SimInfo {
+                name: region.to_owned(),
+                access: 13,
+                flags: 0,
+                image: uuid::Uuid::nil(),
+                size_x: 256,
+                size_y: 256,
+            },
+        );
+    }
+
+    fn cache(&self) -> &Cache {
+        self.state.cache.as_ref().expect("a list")
+    }
+
+    fn listed(&self) -> Vec<String> {
+        names(&self.guide, self.cache())
+    }
+
+    /// The label and the places of a category, busiest first.
+    fn category(&self, key: &str) -> (String, HashSet<String>) {
+        let c = self.guide.categories.iter().find(|c| c.key == key).expect("a demo category");
+        let places = c.places.iter().filter(|p| p.rating < 42);
+        (c.name.clone(), places.map(|p| p.name.clone()).collect())
+    }
+
+    /// The places marked on the world map.
+    fn marked(&self) -> Option<Vec<String>> {
+        crate::place_search::map_marks(&self.ctx).map(|marks| marks.iter().map(|m| m.name.clone()).collect())
+    }
+}
+
+/// The widened window's rail, then the compact one's chips.
+const SIZES: [Vec2; 2] = [Vec2::new(1100.0, 640.0), Vec2::new(640.0, 640.0)];
+
+#[test]
+fn a_category_and_the_whole_planet_leave_the_search() {
+    for size in SIZES {
+        let mut b = Bench::new(size);
+        let (editors, places) = b.category("editor");
+        let search = |b: &mut Bench| {
+            b.text = "neonvale".into();
+            b.frame(Vec::new());
+            assert!(b.listed().contains(&"Blue Neon Club".to_owned()), "{:?}", b.listed());
+        };
+        // a category: its places, and the Search window's field emptied
+        search(&mut b);
+        b.click(&editors);
+        assert_eq!(b.text, "", "{size:?}");
+        assert!(b.state.page == Page::Guide);
+        assert_eq!(b.listed().into_iter().collect::<HashSet<_>>(), places, "{size:?}");
+        // every place, on the planet
+        search(&mut b);
+        b.click(aurora_i18n::tr!("planet-all"));
+        assert_eq!(b.text, "", "{size:?}");
+        assert!(b.state.page == Page::Planet && !b.state.planet_lists(b.cache()));
+        assert_eq!(b.state.planet_places(&b.guide.categories, b.cache()).len(), b.cache().total);
+        // the field typed in again: its results
+        search(&mut b);
+        assert!(b.state.page == Page::Guide);
+    }
+}
+
+#[test]
+fn details_on_the_planet_search_the_place_by_its_name() {
+    let mut b = Bench::new(SIZES[0]);
+    b.click(aurora_i18n::tr!("planet-all"));
+    b.click(aurora_i18n::tr!("planet-details"));
+    assert!(b.state.page == Page::Guide);
+    assert_eq!(b.text, "Blue Neon Club", "the busiest place, picked by itself");
+    assert_eq!(b.listed()[0], b.text);
+    let picked = b.guide.categories.iter().flat_map(|c| &c.places).find(|p| p.name == b.text);
+    assert_eq!(b.state.selected, picked.map(|p| p.slug.clone()));
+}
+
+#[test]
+fn show_on_map_marks_the_list_until_the_map_closes() {
+    let show = aurora_i18n::tr!("common-show-on-map");
+    for size in SIZES {
+        let mut b = Bench::new(size);
+        let (editors, _) = b.category("editor");
+        b.click(&editors);
+        let regions: Vec<(String, String)> = b
+            .cache()
+            .items
+            .iter()
+            .map(|i| &b.guide.categories[i.cat].places[i.idx])
+            .map(|p| (p.name.clone(), p.region.clone()))
+            .collect();
+        // no region known: the first place, looked up as from its own button
+        let _ = crate::ui::context::take_requests(&b.ctx);
+        b.click(show);
+        assert_eq!(b.action, Some(Action::WorldMap));
+        assert_eq!(b.marked(), Some(Vec::new()));
+        let asked = crate::ui::context::take_requests(&b.ctx);
+        assert!(
+            matches!(&asked[..], [CtxAction::ShowPlace(r, _)] if *r == regions[0].1),
+            "{asked:?}"
+        );
+        // its region answers: the mark comes by itself
+        b.know(&regions[0].1, (1000, 1000));
+        b.frame(Vec::new());
+        assert_eq!(b.marked(), Some(vec![regions[0].0.clone()]));
+        // asked again with regions known: the map shows them together, and
+        // nothing is looked up
+        b.know(&regions[1].1.to_uppercase(), (1200, 900));
+        b.click(show);
+        assert_eq!(b.marked().map(|m| m.len()), Some(2));
+        assert!(crate::place_search::take_map_fit(&b.ctx));
+        assert!(crate::ui::context::take_requests(&b.ctx).is_empty());
+        // another list: its own places
+        b.text = regions[1].0.clone();
+        b.frame(Vec::new());
+        assert!(b.marked().is_some_and(|m| m.contains(&regions[1].0) && !m.contains(&regions[0].0)));
+        // the map closed: nothing marks it again
+        crate::place_search::clear_map_marks(&b.ctx);
+        b.text.clear();
+        b.frame(Vec::new());
+        b.frame(Vec::new());
+        assert_eq!(b.marked(), None);
+    }
+}
+
+#[test]
+fn the_list_buttons_keep_their_icons_where_their_names_do_not_fit() {
+    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+    let show = aurora_i18n::tr!("destinations-show-on-earth");
+    for (width, named) in [(640.0, true), (MIN_SIZE.x, false)] {
+        let mut b = Bench::new(Vec2::new(width, 640.0));
+        let mut drawn = Vec::new();
+        for s in &b.frame(Vec::new()).shapes {
+            texts(&s.shape, &mut drawn);
+        }
+        assert_eq!(drawn.iter().any(|t| t == show), named, "{width}: {drawn:?}");
+        assert!(drawn.contains(&b.cache().count_line), "{width}: the count is whole");
+    }
+}
