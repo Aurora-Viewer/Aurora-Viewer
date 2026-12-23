@@ -151,8 +151,8 @@ pub struct Readback {
 
 impl Readback {
     /// The [`Load`] of this frame. Its GPU times are not `fresh` when they
-    /// are the last ones again, or while a photo is taken (its frames, drawn
-    /// larger and at the photo's quality, are not the world's load): the
+    /// are the last ones again, or a photo's (its frames, drawn larger and
+    /// at the photo's quality, are not the world's load): the
     /// world's last times then stand, so that a slow scene is not taken for
     /// a fast one between two measures.
     pub fn load(&mut self, waiting: u32, gpu_ms: Option<f32>, shadow_ms: Option<f32>, photo: bool) -> Load {
@@ -198,12 +198,35 @@ pub struct Stepping {
     /// (gTeleportArrivalTimer).
     pub changed: Instant,
     /// When the current heavy run began. Cleared by a measured frame that
-    /// is not heavy.
+    /// is not heavy, or after the floor pace with no second heavy measure.
     pub heavy_since: Option<Instant>,
-    /// The last distance found too heavy.
-    pub ceiling: Option<Ceiling>,
+    /// The distances found too heavy, each with its own wait: a step back
+    /// from another one does not shorten it. One place per step back.
+    pub ceilings: [Option<Ceiling>; STEP_BACKS_MAX as usize],
     /// The step backs so far ([`STEP_BACKS_MAX`]).
     pub step_backs: u32,
+}
+
+impl Stepping {
+    /// The wait of a distance found too heavy.
+    pub fn ceiling(&self, level: f32) -> Option<Ceiling> {
+        self.ceilings.iter().flatten().find(|c| c.level == level).copied()
+    }
+
+    /// Makes the current step wait, twice as long as the last time.
+    fn hold_step(&mut self, now: Instant) {
+        let level = self.step;
+        let hold = self.ceiling(level).map_or(CEILING_HOLD, |c| c.hold * 2);
+        let place = self.ceilings.iter_mut().find(|c| c.is_none_or(|c| c.level == level));
+        // (never full: no more levels than step backs)
+        if let Some(place) = place {
+            *place = Some(Ceiling {
+                level,
+                until: now + hold,
+                hold,
+            });
+        }
+    }
 }
 
 /// Starts the steps (or starts them over, keeping the user's value of steps
@@ -222,7 +245,7 @@ pub fn start(current: Option<Stepping>, draw_distance: f32, now: Instant) -> (St
             step,
             changed: now,
             heavy_since: None,
-            ceiling: None,
+            ceilings: Default::default(),
             step_backs: 0,
         },
         step,
@@ -274,9 +297,11 @@ pub enum Tick {
 ///   (objects still arriving, or a slow but not heavy frame), at most every
 ///   `interval` (FSRenderFarClipSteppingInterval, the Legacy Viewer's fixed
 ///   pace); with both busy, or a heavy frame at 32 m, at the floor pace
-///   ([`FLOOR_INTERVALS`]); not at all while a heavy run may step back;
+///   ([`FLOOR_INTERVALS`]); not at all while a heavy run may step back,
+///   which it no longer does once the floor pace has gone by with no new
+///   measure to tell (the steps must end, Autotune waits for them);
 ///   the step that reaches the user's distance ends the steps.
-pub fn tick(s: Stepping, draw_distance: f32, enabled: bool, teleporting: bool, load: Load, interval: Duration, now: Instant) -> Tick {
+pub fn tick(mut s: Stepping, draw_distance: f32, enabled: bool, teleporting: bool, load: Load, interval: Duration, now: Instant) -> Tick {
     if draw_distance != s.step {
         return Tick::End(draw_distance);
     }
@@ -294,20 +319,12 @@ pub fn tick(s: Stepping, draw_distance: f32, enabled: bool, teleporting: bool, l
                 return Tick::End(s.user);
             }
             let value = (s.step * 0.5).max(FIRST_STEP);
-            let hold = match s.ceiling {
-                Some(c) if c.level == s.step => c.hold * 2,
-                _ => CEILING_HOLD,
-            };
+            s.hold_step(now);
             return Tick::Step(
                 Stepping {
                     step: value,
                     changed: now,
                     heavy_since: None,
-                    ceiling: Some(Ceiling {
-                        level: s.step,
-                        until: now + hold,
-                        hold,
-                    }),
                     step_backs: s.step_backs + 1,
                     ..s
                 },
@@ -322,21 +339,24 @@ pub fn tick(s: Stepping, draw_distance: f32, enabled: bool, teleporting: bool, l
         }
         return Tick::Wait;
     }
-    if s.heavy_since.is_some() {
-        // a measured frame that is not heavy ends the run; a frame with no
-        // new measure leaves it pending, and nothing grows meanwhile
-        return if load.measured() && !heavy {
-            Tick::Hold(Stepping { heavy_since: None, ..s })
-        } else {
-            Tick::Wait
-        };
-    }
-    let value = (s.step * 2.0).min(s.user);
-    if s.ceiling.is_some_and(|c| value >= c.level && now < c.until) {
-        return Tick::Wait;
-    }
     let paced = interval.max(MIN_GAP);
     let floor = paced * FLOOR_INTERVALS;
+    let mut unchanged = Tick::Wait;
+    if let Some(since) = s.heavy_since {
+        // a measured frame that is not heavy ends the run; a frame with no
+        // new measure leaves it pending, and nothing grows meanwhile, but
+        // not for ever
+        let told = load.measured() && !heavy;
+        if !told && now.saturating_duration_since(since) < floor {
+            return Tick::Wait;
+        }
+        s.heavy_since = None;
+        unchanged = Tick::Hold(s);
+    }
+    let value = (s.step * 2.0).min(s.user);
+    if s.ceilings.iter().flatten().any(|c| value >= c.level && now < c.until) {
+        return unchanged;
+    }
     let gap = if heavy {
         floor
     } else {
@@ -347,7 +367,7 @@ pub fn tick(s: Stepping, draw_distance: f32, enabled: bool, teleporting: bool, l
         }
     };
     if now.saturating_duration_since(s.changed) < gap {
-        return Tick::Wait;
+        return unchanged;
     }
     if value >= s.user {
         return Tick::End(s.user);
@@ -477,20 +497,65 @@ mod tests {
         let (s, dd) = start(None, 256.0, t0);
         let (s, dd) = run(s, dd, |_| quiet(), t0, MIN_GAP * 2);
         assert_eq!(dd, 128.0);
-        // one heavy frame, then no new measure for a long time (a hidden
-        // window): the run stays pending, nothing grows, nothing steps back
+        // one heavy frame, then no new measure: the run stays pending,
+        // nothing grows, nothing steps back
         let t1 = t0 + MIN_GAP * 2;
         let Tick::Hold(s) = at(s, dd, true, false, load(0, 120.0, 4.0), t1) else {
             panic!("a heavy run starts");
         };
-        let (s, dd) = run(s, dd, |_| quiet(), t1, INTERVAL * FLOOR_INTERVALS * 2);
-        assert_eq!((dd, s.heavy_since.is_some()), (128.0, true));
-        // a measured frame that is not heavy ends it
-        let t2 = t1 + INTERVAL * FLOOR_INTERVALS * 2;
-        let Tick::Hold(s) = at(s, dd, true, false, load(0, 8.0, 2.0), t2) else {
+        let floor = INTERVAL * FLOOR_INTERVALS;
+        let (held, dd) = run(s, dd, |_| quiet(), t1, floor - FRAME);
+        assert_eq!((dd, held.heavy_since.is_some()), (128.0, true));
+        // the measures never come back: the steps still reach their end
+        assert_eq!(run(held, dd, |_| quiet(), t1 + floor, FRAME).1, 256.0);
+        // a measured frame that is not heavy ends it at once, and grows in
+        // that same frame when the pace allows
+        let Tick::Hold(ended) = at(s, dd, true, false, load(0, 8.0, 2.0), t1 + FRAME) else {
             panic!("the run ends");
         };
-        assert_eq!(s.heavy_since, None);
+        assert_eq!(ended.heavy_since, None);
+        assert_eq!(at(s, dd, true, false, load(0, 8.0, 2.0), t1 + MIN_GAP), Tick::End(256.0));
+    }
+
+    /// A frame time around the limit, heavy one measure out of two, does not
+    /// stop the steps.
+    #[test]
+    fn heavy_and_light_measures_in_turn_still_grow() {
+        let t0 = Instant::now();
+        let (s, dd) = start(None, 512.0, t0);
+        let (s, dd) = run(s, dd, |_| quiet(), t0, MIN_GAP);
+        assert_eq!(dd, 64.0);
+        let in_turn = |t: Duration| {
+            let heavy = (t.as_millis() / FRAME.as_millis()).is_multiple_of(2);
+            load(0, if heavy { 81.0 } else { 20.0 }, 4.0)
+        };
+        assert_eq!(run(s, dd, in_turn, t0 + MIN_GAP, MIN_GAP + FRAME).1, 128.0);
+    }
+
+    /// Two step backs from 256 m, then one from 128 m, whose own wait is
+    /// shorter: 256 m still waits for all of its own.
+    #[test]
+    fn a_step_back_from_a_lower_distance_keeps_the_higher_one_s_wait() {
+        let t0 = Instant::now();
+        let (mut s, _) = start(None, 512.0, t0);
+        let heavy = load(0, 120.0, 60.0);
+        for (step, at_s) in [(256.0, 0), (256.0, 70), (128.0, 80)] {
+            let now = t0 + Duration::from_secs(at_s);
+            (s.step, s.heavy_since) = (step, Some(now - HEAVY_HOLD));
+            let Tick::Step(next, value) = at(s, step, true, false, heavy, now) else {
+                panic!("steps back from {step}");
+            };
+            assert_eq!(value, step * 0.5);
+            s = next;
+        }
+        assert_eq!(s.ceiling(256.0).map(|c| c.hold), Some(CEILING_HOLD * 2));
+        assert_eq!(s.ceiling(128.0).map(|c| c.hold), Some(CEILING_HOLD));
+        // 128 m again after its own minute; 256 m not before 70 + 120 s
+        let fast = |_| load(0, 8.0, 2.0);
+        let t1 = t0 + Duration::from_secs(80);
+        let (s, dd) = run(s, 64.0, fast, t1, Duration::from_secs(109));
+        assert_eq!(dd, 128.0);
+        assert_eq!(run(s, dd, fast, t0 + Duration::from_secs(190), FRAME).1, 256.0);
     }
 
     #[test]
@@ -505,7 +570,7 @@ mod tests {
         assert_eq!(run(s, dd, heavy, t1, HEAVY_HOLD - Duration::from_millis(200)).1, 128.0);
         let (s, dd) = run(s, dd, heavy, t1, HEAVY_HOLD);
         assert_eq!(dd, 64.0);
-        assert_eq!(s.ceiling.map(|c| (c.level, c.hold)), Some((128.0, CEILING_HOLD)));
+        assert_eq!(s.ceiling(128.0).map(|c| c.hold), Some(CEILING_HOLD));
         // fast again: 128 m is not tried before CEILING_HOLD
         let t2 = t1 + HEAVY_HOLD;
         assert_eq!(run(s, dd, |_| quiet(), t2, CEILING_HOLD - Duration::from_secs(1)).1, 64.0);
@@ -538,7 +603,7 @@ mod tests {
                 Tick::Hold(next) => s = next,
                 Tick::Step(next, value) => {
                     if value < s.step {
-                        holds.push(next.ceiling.expect("a ceiling").hold);
+                        holds.push(next.ceiling(s.step).expect("a ceiling").hold);
                         assert_eq!(next.step_backs, s.step_backs + 1);
                     }
                     (s, dd) = (next, value);
@@ -748,7 +813,7 @@ mod tests {
             step,
             changed: t0,
             heavy_since: None,
-            ceiling: None,
+            ceilings: Default::default(),
             step_backs: 0,
         };
         let stepped = Settings {

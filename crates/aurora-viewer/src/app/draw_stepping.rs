@@ -63,7 +63,7 @@ impl App {
             Tick::Hold(next) => self.settings.draw_stepping = Some(next),
             Tick::Step(next, value) => {
                 if value < steps.step {
-                    let wait = next.ceiling.map_or(0, |c| c.hold.as_secs());
+                    let wait = next.ceiling(steps.step).map_or(0, |c| c.hold.as_secs());
                     log::info!(
                         "draw distance stepping: back to {value} m, the frame is too heavy ({} m not tried for {wait} s)",
                         steps.step
@@ -85,11 +85,16 @@ impl App {
     /// The arrival queue and the last finished frame. Absent GPU times stay
     /// absent: a device without timestamps does not pretend the frame was
     /// slow. Only a new measure makes a heavy run, and not a photo's
-    /// (`draw_stepping::Readback`): only while a photo's own frame is drawn,
-    /// not while one is saved or its file dialog is open, when the frames
-    /// are the world's and must still be able to step back.
+    /// (`draw_stepping::Readback`): while a photo's own frame is drawn, and
+    /// when the measure is a photo's, which comes back from the GPU a few
+    /// frames later, its job done. Not while one is saved or its file dialog
+    /// is open, when the frames are the world's and must still be able to
+    /// step back.
     fn draw_load(&mut self) -> draw_stepping::Load {
-        let photo = self.photo_frame_drawn();
+        // the last photo frame measured has the last frame's time: it is
+        // the last frame measured
+        let last = &self.last_render;
+        let photo = self.photo_frame_drawn() || last.gpu_snapshot.is_some_and(|time| last.gpu_ms == Some(time.ms));
         let tex = &self.scene.textures.stats;
         let waiting = tex
             .fetching
