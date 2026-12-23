@@ -42,7 +42,7 @@ pub fn card(ctx: &egui::Context, p: &Palette, icons: &Icons) -> Option<bool> {
         let size = super::web_view::pack_megabytes();
         ui.add(
             egui::Label::new(
-                RichText::new(aurora_i18n::tr!("media-plugins-consent", size = size))
+                RichText::new(aurora_i18n::tr!("media-plugins-consent-updates", size = size))
                     .size(13.0)
                     .color(p.ink),
             )

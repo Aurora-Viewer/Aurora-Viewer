@@ -217,7 +217,7 @@ pub(super) fn move_menu(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mu
                 let parents: Vec<_> = ids.iter().filter_map(|id| inv.folders.get(id).map(|f| f.info.parent)).collect();
                 // Keep the popup within the viewport, leaving its New folder action
                 // outside the scrolling list even for wardrobes with many groups.
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("outfit_move_targets")
                     .max_height((ui.ctx().content_rect().height() * 0.6).min(440.0))
                     .show(ui, |ui| {
@@ -291,7 +291,10 @@ pub(super) fn dialogs(ctx: &egui::Context, p: &Palette, world: &World, st: &mut 
                 .iter()
                 .find(|e| e.id == *id)
                 .map_or(0, |e| e.outfits);
-            ui.label(aurora_i18n::tr!("ui-appearance-folders-delete-confirm", name = name, count = count));
+            crate::ui::widgets::dialog_text(
+                ui,
+                aurora_i18n::tr!("ui-appearance-folders-delete-confirm", name = name, count = count),
+            );
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {

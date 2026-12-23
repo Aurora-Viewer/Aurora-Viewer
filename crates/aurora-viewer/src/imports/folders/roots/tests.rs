@@ -102,7 +102,7 @@ fn source_root_controls_preserve_inner_edits_and_discard_stale_mesh_quotes() {
             cost: 10,
             data: Default::default(),
         });
-        draft.pending = Some((Uuid::new_v4(), generation));
+        draft.pending = Some(Uuid::new_v4());
     }
     assert!(imports.rename_source_root("Project", "Release"));
     assert_eq!(

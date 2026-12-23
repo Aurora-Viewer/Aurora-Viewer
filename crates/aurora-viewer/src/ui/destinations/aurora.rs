@@ -871,7 +871,7 @@ impl AuroraState {
             self.planet.globe(ui, p, guide, rect, rect, on, true);
             ui.add_space(6.0);
             let mut details = None;
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("destinations-planet-side")
                 .auto_shrink([false, false])
                 .show(ui, |ui| details = self.planet.side(ui, p, guide, on));
@@ -887,7 +887,7 @@ impl AuroraState {
         }
         small_label(ui, &cache.count_line, 11.5, p.muted_dim);
         ui.add_space(4.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("destinations-compact")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1190,7 +1190,7 @@ impl AuroraState {
         v.set_clip_rect(panel);
         let mut same = None;
         if let Some(i) = selected {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("destinations-preview")
                 .auto_shrink([false, false])
                 .show(&mut v, |ui| same = self.preview(ui, p, guide, env, &cache, &cache.items[i], action));
@@ -1213,7 +1213,7 @@ impl AuroraState {
     /// the category picked, and whether the planet was.
     fn rail_rows(&self, ui: &mut egui::Ui, p: &Palette, guide: &DestinationGuide, cache: &Cache) -> (Option<usize>, bool) {
         let (mut pick, mut planet_row) = (None, false);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("destinations-rail")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1278,7 +1278,7 @@ impl AuroraState {
         let mut v = ui.new_child(egui::UiBuilder::new().max_rect(right.shrink(14.0)));
         v.set_clip_rect(right);
         let mut details = None;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("destinations-planet-side")
             .auto_shrink([false, false])
             .show(&mut v, |ui| details = self.planet.side(ui, p, guide, on));
@@ -1487,7 +1487,7 @@ fn cards(ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, cache: &C
     let pictures = &mut guide.pictures;
     let mut clicked = None;
     ui.spacing_mut().item_spacing.y = 12.0;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("destinations-cards")
         .auto_shrink([false, false])
         .show_rows(ui, card_h, rows, |ui, range| {

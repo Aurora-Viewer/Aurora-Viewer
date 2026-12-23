@@ -1,12 +1,19 @@
 //! The weather of this viewer: what the Environment window's "Weather"
 //! section sets, kept in the settings. It is drawn for your view only.
 
+pub mod sea;
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
+pub mod debris;
 pub mod fog;
+pub mod presets;
+pub mod tint;
+pub use debris::DebrisChoice;
 pub use fog::{FogDrift, FogTier};
+pub use presets::{CurrentPreset, PRESET_NAME_MAX, SavedWeather};
+pub use tint::WeatherPreset;
 
 /// What falls from the sky.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -134,8 +141,9 @@ pub struct WeatherSettings {
     /// How far around my avatar footprints are kept (m, the width of their
     /// map: 32 to 64, the wider the coarser).
     pub snow_footprints_reach: f32,
-    /// Snow gathers on avatars out in the open while it snows, and melts
-    /// away under cover, in rain or once it stops (`scene/avatar_snow.rs`).
+    /// Snow gathers on what faces the sky on avatars out in the open while
+    /// it snows, and melts away under cover, in rain, once it stops or
+    /// turned away; it slides off what turns steep (`scene/avatar_snow.rs`).
     pub snow_on_avatars: bool,
     /// Puddles freeze while it snows (or snow lies): ice sheets.
     pub ice: bool,
@@ -171,7 +179,50 @@ pub struct WeatherSettings {
     pub fog_tier: FogTier,
     /// The glow around the lights and the sun (0 even, 0.9 tight).
     pub fog_anisotropy: f32,
+    /// The rain's colour (sRGB, weather/tint.rs): white is clear water.
+    pub rain_tint: [f32; 3],
+    /// How much of the drops is seen (0..2; 1 as before, 2 twice as much).
+    pub rain_opacity: f32,
+    /// How thick the rain's liquid is (0 clear water, as before; 1 as thick
+    /// as paint): the drops are no longer seen through, the puddles show
+    /// its own colour, rough, hardly a mirror.
+    #[serde(alias = "puddle_opacity")]
+    pub liquid_thickness: f32,
+    /// The snow's colour (sRGB): falling, lying and on avatars.
+    pub snow_tint: [f32; 3],
+    /// How much of the snow is seen (0..2; 1 as before).
+    pub snow_opacity: f32,
+    /// How fast what falls falls (a scale, 1 as before; ash falls slower).
+    pub fall_speed: f32,
+    /// How far flakes swing as they fall (a scale, 1 as before).
+    pub flutter: f32,
+    /// Snow lying melts once it stops falling (off: ash stays).
+    pub fall_melts: bool,
+    /// The fog takes the colour of what falls (when it is not white).
+    pub fog_follows_fall: bool,
+    /// The "Debris" card's switch (weather/debris.rs): the wind blows
+    /// leaves, sand, paper or embers about. Off by default.
+    pub debris_on: bool,
+    pub debris_kind: DebrisChoice,
+    /// How much of it (0..1).
+    pub debris_density: f32,
+    /// Leaves with no foliage near come on the wind from upwind.
+    pub debris_stream: bool,
+    /// Tumbleweeds roll across open ground (their own switch, with any
+    /// debris or none).
+    pub tumbleweeds: bool,
+    /// Textures never taken as foliage (false positives of the classifier,
+    /// `scene::jobs::classify_foliage`): kept on this computer only.
+    pub debris_not_foliage: Vec<uuid::Uuid>,
+    /// The user's own pictures for the leaves and the paper (image files on
+    /// this computer, up to `scene::debris_textures::MAX` each; none: the
+    /// drawn shapes).
+    pub debris_pictures_leaves: Vec<std::path::PathBuf>,
+    pub debris_pictures_paper: Vec<std::path::PathBuf>,
     pub quality: WeatherQuality,
+    /// The user's own presets (weather/presets.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub saved: Vec<SavedWeather>,
     /// The menu was used this session: `AURORA_RAIN` no longer applies.
     #[serde(skip)]
     pub touched: bool,
@@ -224,7 +275,25 @@ impl Default for WeatherSettings {
             fog_from_sky: true,
             fog_tier: FogTier::VolumetricLights,
             fog_anisotropy: fog::FOG_ANISOTROPY_DEFAULT,
+            rain_tint: tint::WHITE,
+            rain_opacity: 1.0,
+            liquid_thickness: 0.0,
+            snow_tint: tint::WHITE,
+            snow_opacity: 1.0,
+            fall_speed: 1.0,
+            flutter: 1.0,
+            fall_melts: true,
+            fog_follows_fall: false,
+            debris_on: false,
+            debris_kind: DebrisChoice::Leaves,
+            debris_density: debris::DEBRIS_DENSITY_DEFAULT,
+            debris_stream: false,
+            tumbleweeds: false,
+            debris_not_foliage: Vec::new(),
+            debris_pictures_leaves: Vec::new(),
+            debris_pictures_paper: Vec::new(),
             quality: WeatherQuality::High,
+            saved: Vec::new(),
             touched: false,
             former_region_weather: None,
         }
@@ -260,6 +329,15 @@ impl WeatherSettings {
     /// until the window is used (they are read before these values).
     pub fn in_effect(&self) -> WeatherSettings {
         let mut w = self.clone();
+        // (only the window shows them)
+        w.saved.clear();
+        // a preset first: the variables below override what it sets
+        // (`AURORA_FOG=off` keeps a Dust storm's fog away)
+        if !w.touched
+            && let Some(preset) = tint::env_preset()
+        {
+            w.apply_preset(preset);
+        }
         // what the variables set is on, for the summary's words too
         if !w.touched && (env_rain().is_some() || env_snow().is_some()) {
             w.enabled = true;
@@ -275,6 +353,20 @@ impl WeatherSettings {
         if !w.touched && fog::env_fog_off() {
             w.fog_on = false;
         }
+        if !w.touched
+            && let Some((kind, stream)) = debris::env_debris()
+        {
+            w.enabled = true;
+            w.debris_on = true;
+            w.debris_kind = kind;
+            w.debris_stream = stream;
+        }
+        if !w.touched
+            && let Some(files) = debris::env_pictures()
+        {
+            w.debris_pictures_leaves = files.clone();
+            w.debris_pictures_paper = files;
+        }
         if !(w.enabled && w.precipitation_on) {
             w.amount = 0.0;
             w.thunder = false;
@@ -286,6 +378,8 @@ impl WeatherSettings {
         if !w.enabled {
             w.aurora = false;
             w.fog_on = false;
+            w.debris_on = false;
+            w.tumbleweeds = false;
         }
         w
     }
@@ -411,6 +505,15 @@ impl WeatherSettings {
         0.5 * 4.0f32.powf(self.snow_size.clamp(0.0, 1.0))
     }
 
+    /// Where the weather's wind stands between its lulls and gusts, for what
+    /// the gusts lift and churn (the debris, the drops): none with the wind
+    /// off or steady (its lulls as strong as its gusts), all of the curve
+    /// once the gusts are well above the lulls.
+    pub fn gust(&self, wind: &Wind) -> f32 {
+        let (lo, hi) = self.wind_range();
+        wind.gust * ((hi - lo) * 4.0).clamp(0.0, 1.0)
+    }
+
     /// The wind's range, lulls to gusts (0..1, the lower first).
     pub fn wind_range(&self) -> (f32, f32) {
         let (a, b) = (self.wind_min.clamp(0.0, 1.0), self.wind_max.clamp(0.0, 1.0));
@@ -476,6 +579,19 @@ impl WeatherSettings {
         if self.snow_settles { wet.max(snow) } else { wet }
     }
 
+    /// How wide the footprints' map is (m).
+    pub fn footprints_reach(&self) -> f32 {
+        env_footprints_reach()
+            .filter(|_| !self.touched)
+            .unwrap_or(self.snow_footprints_reach)
+            .clamp(32.0, 64.0)
+    }
+
+    /// Whether deep snow is asked for (the setting, or AURORA_SNOW_DEEP).
+    pub fn deep_snow_wanted(&self) -> bool {
+        env_snow_deep().filter(|_| !self.touched).unwrap_or(self.snow_deep)
+    }
+
     pub fn rain_look(&self, wind: &Wind) -> aurora_render::RainLook {
         // in snow, the puddles' switch and distance are the lying snow's
         let snowing = self.snowing();
@@ -488,9 +604,15 @@ impl WeatherSettings {
             },
             wind: wind.now.to_array(),
             drift: wind.drift.to_array(),
+            run: wind.run as f32,
+            heading: wind.heading.to_array(),
+            // the app turns it about the camera (`App::sand_frame`)
+            wind_frame: [0.0; 2],
             snow: if self.snowing() { self.flake_scale() } else { 0.0 },
             // the app gives the detail texture's slot (scene/snow_detail.rs)
             snow_detail: 0,
+            water_foam: 0,
+            snow_rough: 0,
             // the app gives AURORA_SNOW_LYING's floor (demo captures)
             snow_lying: 0.0,
             memory_reach: self.memory_reach(),
@@ -504,7 +626,7 @@ impl WeatherSettings {
             // puddles' own switch, and the snow melting away still showed
             snow_settles: self.snow_settles,
             footprints: self.snow_footprints && self.snow_settles,
-            trail_extent: self.snow_footprints_reach.clamp(32.0, 64.0),
+            trail_extent: self.footprints_reach(),
             // the app centres it on my avatar
             trail_centre: [0.0; 2],
             ice: self.ice && self.puddles,
@@ -521,6 +643,16 @@ impl WeatherSettings {
             clean: false,
             fill: false,
             quality: self.quality_index(),
+            // (the app draws what lies in the sand's colour while it is
+            // the sand's, `App::lying_sand`)
+            tint: self.tint(),
+            sand: self.sand_blowing(),
+            gust: self.gust(wind),
+            fall_speed: self.fall_speed.clamp(*tint::FALL_SPEED.start(), *tint::FALL_SPEED.end()),
+            flutter: self.flutter.clamp(*tint::FLUTTER.start(), *tint::FLUTTER.end()),
+            fall_melts: self.fall_melts,
+            // the app fades it with the camera's distance from my avatar
+            fall_seen: 1.0,
         }
     }
 
@@ -550,8 +682,14 @@ pub struct Wind {
     heading: Vec2,
     /// The wind now (m/s).
     pub now: Vec2,
+    /// Where it stands between its lulls (0) and its gusts (1): the one
+    /// gust curve the drops, the fog and the debris share.
+    pub gust: f32,
     /// How far it has carried a drop so far (m).
     pub drift: Vec2,
+    /// How far it has blown along its own way so far (m: its speed summed
+    /// over time, f64 so that hours of it keep a frame's step).
+    pub run: f64,
 }
 
 impl Default for Wind {
@@ -561,7 +699,9 @@ impl Default for Wind {
             clock: 0.0,
             heading: Vec2::new(0.94, 0.34),
             now: Vec2::ZERO,
+            gust: 0.0,
             drift: Vec2::ZERO,
+            run: 0.0,
         }
     }
 }
@@ -598,13 +738,15 @@ impl Wind {
         let (lo, hi) = (range.0.clamp(0.0, 1.0), range.1.clamp(0.0, 1.0));
         let (lo, hi) = (lo.min(hi), lo.max(hi));
         let t = self.clock;
-        let level = lo + (hi - lo) * gustiness(t);
+        self.gust = gustiness(t);
+        let level = lo + (hi - lo) * self.gust;
         let speed = WIND_MAX * level.powf(1.5);
         // the direction swings a little, more in the gusts
-        let swing = (0.12 * (t * 0.23 + 0.7).sin() + 0.06 * (t * 0.71).sin()) * (0.6 + 0.4 * gustiness(t));
+        let swing = (0.12 * (t * 0.23 + 0.7).sin() + 0.06 * (t * 0.71).sin()) * (0.6 + 0.4 * self.gust);
         let dir = Vec2::from_angle(swing).rotate(self.heading);
         self.now = dir * speed;
         self.drift += self.now * dt;
+        self.run += f64::from(speed * dt);
     }
 
     /// The wind's speed now (m/s).
@@ -643,6 +785,39 @@ fn env_snow() -> Option<f32> {
     })
 }
 
+/// How high over my avatar (or the ground under the camera, the higher of
+/// the two) the camera may go before what falls starts to fade, and where
+/// it is gone (m). The camera's own reach around my avatar (496 m,
+/// camera/mod.rs) stays under it: a camera freed of its constraints, the
+/// flycam, or one zoomed out from something high above me leaves the
+/// weather.
+const FALL_SEEN_HEIGHT: (f32, f32) = (500.0, 1000.0);
+/// The same across (m): past every draw distance (1,024 m at most), where
+/// nothing of my avatar's surroundings is drawn but the far terrain.
+const FALL_SEEN_AWAY: (f32, f32) = (4000.0, 8000.0);
+
+/// How much of what falls the camera at `camera` sees (0..1,
+/// `RainLook::fall_seen`): the weather is my avatar's, at `avatar`, and the
+/// drops' box goes with the camera. Freed of its constraints or flown far
+/// out, the camera kilometres up still drew a snowfall around itself in the
+/// sky, the distant layers and veil a grey band across the horizon, at a
+/// full downpour's cost; hundreds of kilometres out the flakes, placed in
+/// single-precision world positions, snapped into grey slabs. It fades out
+/// with the camera's height over my avatar or the ground under it
+/// (`ground`: the terrain or the water there, the higher), and with its
+/// distance across from my avatar, smoothly: no jump while zooming out.
+pub fn fall_seen(camera: glam::Vec3, avatar: glam::Vec3, ground: f32) -> f32 {
+    if !camera.is_finite() || !avatar.is_finite() {
+        return 1.0;
+    }
+    let base = if ground.is_finite() { avatar.z.max(ground) } else { avatar.z };
+    let above = camera.z - base;
+    let away = camera.truncate().distance(avatar.truncate());
+    let fade = |v: f32, (from, to): (f32, f32)| 1.0 - ((v - from) / (to - from)).clamp(0.0, 1.0);
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    smooth(fade(above, FALL_SEEN_HEIGHT)) * smooth(fade(away, FALL_SEEN_AWAY))
+}
+
 /// `AURORA_WEATHER_QUALITY=low|medium|high`: the weather's quality until
 /// the menu is used (measurements, `AURORA_PROFILE`).
 fn env_quality() -> Option<WeatherQuality> {
@@ -663,6 +838,17 @@ fn env_quality() -> Option<WeatherQuality> {
 fn env_snow_deep() -> Option<bool> {
     static DEEP: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     *DEEP.get_or_init(|| std::env::var("AURORA_SNOW_DEEP").ok().map(|v| v.trim() == "1"))
+}
+
+/// `AURORA_SNOW_FOOTPRINTS_REACH=<m>`: the footprints' reach until the menu
+/// is used (demo captures: whatever the shared settings hold).
+fn env_footprints_reach() -> Option<f32> {
+    static REACH: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *REACH.get_or_init(|| {
+        std::env::var("AURORA_SNOW_FOOTPRINTS_REACH")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+    })
 }
 
 /// `AURORA_SNOW_DEEP_REACH=<m>`: deep snow's reach until the menu is used
@@ -736,6 +922,40 @@ fn env_rain() -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_falls_fades_as_the_camera_leaves_my_avatar_s_weather() {
+        use glam::Vec3;
+        let me = Vec3::new(128.0, 128.0, 25.0);
+        // near my avatar, and as far as the constrained camera reaches
+        assert_eq!(fall_seen(me + Vec3::new(0.0, -3.0, 2.0), me, 21.0), 1.0);
+        assert_eq!(fall_seen(me + Vec3::new(0.0, 0.0, 496.0), me, 21.0), 1.0);
+        assert_eq!(fall_seen(me + Vec3::new(496.0, 0.0, 0.0), me, 21.0), 1.0);
+        // kilometres up: none
+        assert_eq!(fall_seen(me + Vec3::new(0.0, 0.0, 3000.0), me, 21.0), 0.0);
+        // half-way up the fade, half of it
+        let half = fall_seen(me + Vec3::new(0.0, 0.0, 750.0), me, 21.0);
+        assert!((half - 0.5).abs() < 1e-3, "{half}");
+        // falling smoothly all the way (no step while zooming out)
+        let mut last = 1.0;
+        for h in (0..1200).map(|h| h as f32) {
+            let seen = fall_seen(me + Vec3::new(0.0, 0.0, h), me, 21.0);
+            assert!(seen <= last && last - seen < 0.01, "{h}: {last} -> {seen}");
+            last = seen;
+        }
+        // far out across (the edge of the far terrain): none
+        assert_eq!(fall_seen(me + Vec3::new(18_000.0, 0.0, 0.0), me, 21.0), 0.0);
+        assert_eq!(fall_seen(me + Vec3::new(500_000.0, 0.0, 200_000.0), me, 21.0), 0.0);
+        // my avatar on a platform high up: it snows around it
+        let sky = Vec3::new(128.0, 128.0, 3000.0);
+        assert_eq!(fall_seen(sky + Vec3::new(0.0, -8.0, 3.0), sky, 21.0), 1.0);
+        // the flycam over a mountain far higher than my avatar, near its
+        // ground: still in the weather
+        assert_eq!(fall_seen(Vec3::new(400.0, 128.0, 1250.0), me, 1200.0), 1.0);
+        // nothing known: as before
+        assert_eq!(fall_seen(Vec3::NAN, me, 21.0), 1.0);
+        assert_eq!(fall_seen(me + Vec3::Z * 10.0, me, f32::NAN), 1.0);
+    }
 
     #[test]
     fn a_teleport_cleans_up_unless_rain_or_snow_is_falling() {

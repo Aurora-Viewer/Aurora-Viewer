@@ -652,6 +652,7 @@ mod tests {
         let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());
         let mut world = World::new(avatars.clone());
         world.agent_id = crate::demo::DEMO_AGENT;
+        world.inventory.owner = world.agent_id;
         for event in crate::demo::events() {
             if matches!(event, aurora_net::NetEvent::ObjectUpdates { .. }) {
                 world.apply(event);

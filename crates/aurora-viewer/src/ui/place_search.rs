@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] newview/llfloaterworldmap.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/lllocationinputctrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llnavigationbar.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc.
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed here
+// under GPL-3.0-or-later.
 // Ported from MCD Next (MCDUnreal/Source/MCDNext/MCDPlaceSuggest.cpp,
 // MCDUnreal/Source/MCDNext/MCDDestinations.cpp: QuickResults, QuickBody;
 // the user's own logic, no Unreal Engine code),
@@ -238,7 +257,7 @@ impl Picker {
     /// The sections and their rows in a scrolling list; the row clicked.
     pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, index: &Index, text: &str, max_height: f32) -> Option<Pick> {
         let mut picked = None;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("place_search_rows")
             .max_height(max_height)
             .auto_shrink([false, true])

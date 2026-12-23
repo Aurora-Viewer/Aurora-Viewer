@@ -16,6 +16,8 @@
 //   newview/fsfloatersearch.cpp
 //     Copyright (C) 2012, Cinder Roxley
 //     originally LGPL 2.1 only
+//     with changes by Hecklezz (group search maturity) and Sei Lisa (patch
+//     provided, page start never below zero)
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

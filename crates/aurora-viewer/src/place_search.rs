@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] llcommon/indra_constants.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloaterworldmap.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llworldmapview.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed here
+// under GPL-3.0-or-later.
 // Ported from MCD Next (MCDSLCore/include/mcdsl/place_search.h,
 // MCDSLCore/src/place_search.cpp, MCDSLCore/src/destinations.cpp,
 // tests/test_place_search.cpp, tests/test_destinations.cpp),

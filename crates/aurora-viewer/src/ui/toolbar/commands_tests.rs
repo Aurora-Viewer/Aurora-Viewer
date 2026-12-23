@@ -732,15 +732,19 @@ fn customize_interface_closes_the_right_click_and_the_next_one_has_its_customiza
     }
 }
 
+/// `menu_shifts_ids`: the bell's menu stays open when what the app draws
+/// before the bars changes once a menu is open (the bell's id was automatic:
+/// its menu, keyed on it, was lost the next frame).
 #[test]
 fn bug_and_notification_context_actions_remain_explicit_and_functional() {
-    for classic in [false, true] {
+    for (classic, menu_shifts_ids) in [(false, false), (true, false), (false, true), (true, true)] {
         for (command, key) in [("report_bug", "bug-copy-version"), ("bar_notifications", "common-do-not-disturb")] {
             let mut bench = Bench {
                 native_top: true,
                 menu_open: false,
                 classic,
                 screen: Vec2::new(1920.0, 1080.0),
+                menu_shifts_ids,
                 ..Default::default()
             };
             bench.settings.compose_top();
@@ -767,6 +771,10 @@ fn bug_and_notification_context_actions_remain_explicit_and_functional() {
             for _ in 0..3 {
                 bench.frame(Vec::new());
             }
+            assert!(
+                egui::Popup::is_any_open(&bench.ctx),
+                "{command}'s menu stays open (classic {classic}, shifted ids {menu_shifts_ids})"
+            );
             let choice = menu_point(&bench, aurora_i18n::text(key));
             bench.pointer(choice, Some(true));
             bench.pointer(choice, Some(false));
@@ -2327,6 +2335,9 @@ struct Bench {
     /// import controls added, the gaps made one (`App::ui` before the
     /// toolbar).
     compose: bool,
+    /// While a menu is open, something is drawn before the bars, as in the
+    /// app: the automatic ids of what follows shift.
+    menu_shifts_ids: bool,
 }
 
 impl Default for Bench {
@@ -2362,6 +2373,7 @@ impl Default for Bench {
             save_to_contents: false,
             balance_hidden: false,
             compose: false,
+            menu_shifts_ids: false,
         }
     }
 }
@@ -2440,6 +2452,9 @@ impl Bench {
                 ..Default::default()
             },
             |ui| {
+                if self.menu_shifts_ids && egui::Popup::is_any_open(ui.ctx()) {
+                    ui.new_child(egui::UiBuilder::new());
+                }
                 bars::collect_menu(ui, &p, &mut self.panels, &status);
                 self.state.prepare(&ctx, &self.settings);
                 self.state.islands = !self.classic;
@@ -4006,6 +4021,98 @@ fn a_hidden_balance_is_shown_again_from_the_status_block() {
             matches!(bench.action, bars::BarAction::ShowBalance(true)),
             "the left click's switch shows the balance again, classic={classic}"
         );
+    }
+}
+
+/// #5431: the status block's right click is the left click's menu (one piece
+/// of code), so both list the same rows, and a pick on the right click sends
+/// `SetStatus` with the other availability flags cleared.
+#[test]
+fn the_status_blocks_two_clicks_list_the_same_rows() {
+    let rows = [
+        aurora_i18n::tr!("ui-bars-available"),
+        aurora_i18n::tr!("common-away"),
+        aurora_i18n::tr!("common-do-not-disturb"),
+        aurora_i18n::tr!("ui-bars-invisible"),
+        aurora_i18n::tr!("ui-bars-auto-reply"),
+        aurora_i18n::tr!("ui-bars-auto-reply-to-non-friends"),
+        aurora_i18n::tr!("ui-bars-reject-teleports"),
+        aurora_i18n::tr!("ui-bars-reject-group-invitations"),
+        aurora_i18n::tr!("ui-bars-reject-friendship-requests"),
+        aurora_i18n::tr!("ui-bars-ignore-ad-hoc-conferences"),
+        aurora_i18n::tr!("ui-bars-auto-reply-messages"),
+        aurora_i18n::tr!("ui-bars-show-balance"),
+    ];
+    for classic in [false, true] {
+        let mut bench = Bench {
+            native_top: true,
+            classic,
+            screen: Vec2::new(1920.0, 1080.0),
+            ..Default::default()
+        };
+        bench.settings.compose_top();
+        bench.state.pending = Some(Edit::Insert(Bar::Top, bars::top::button("bar_status", ""), 0));
+        bench.state.commit(&Layout::default(), &mut bench.settings);
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let point = bench
+            .ctx
+            .read_response(bars::tool_button_id("bar_status"))
+            .expect("status block")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            bench.frame(vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        for row in rows {
+            assert!(
+                bench.text.iter().any(|(text, _)| text == row),
+                "the right click lists {row}, classic={classic}"
+            );
+        }
+        let away = bench
+            .text
+            .iter()
+            .find(|(text, _)| text == aurora_i18n::tr!("common-away"))
+            .expect("Away in the right click")
+            .1
+            .center();
+        bench.pointer(away, Some(true));
+        bench.pointer(away, Some(false));
+        match &bench.action {
+            bars::BarAction::SetStatus(modes) => {
+                assert!(modes.away && !modes.dnd && !modes.invisible, "Away alone, classic={classic}");
+            }
+            _ => panic!("a pick sends SetStatus, classic={classic}"),
+        }
+        // the left click lists the same rows
+        bench.action = bars::BarAction::None;
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        bench.pointer(point, Some(true));
+        bench.pointer(point, Some(false));
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        for row in rows {
+            assert!(
+                bench.text.iter().any(|(text, _)| text == row),
+                "the left click lists {row}, classic={classic}"
+            );
+        }
     }
 }
 

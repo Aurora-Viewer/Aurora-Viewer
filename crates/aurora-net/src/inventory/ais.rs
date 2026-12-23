@@ -46,6 +46,8 @@ pub(super) fn item(record: &Llsd, owner: Uuid) -> Result<InvItem, &'static str> 
     // LLInventoryItem::fromLLSD resets missing favorites on complete records.
     item.favorite_known = true;
     item.favorite = favorite(record)?;
+    // and a complete record without a thumbnail has none
+    item.thumbnail_known = true;
     if matches!(item.asset_type, 24 | 25) && !record.has("permissions") {
         // AISUpdate::parseLink initializes link permissions from the agent.
         item.owner = owner;
@@ -171,6 +173,8 @@ pub enum FetchFailure {
     /// A timeout or throttling (408, 425, 429) or a server error (5xx), still
     /// failing after the retries.
     Transient,
+    /// A folder refusal from a capability discarded during a region change.
+    SupersededCapability,
     /// A malformed or incomplete reply, or a refusal retrying cannot fix.
     Fatal,
 }

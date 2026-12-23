@@ -38,8 +38,10 @@ pub(super) struct LandOverlays {
     pub enabled: [bool; 2],
 }
 
+/// Auctions take the skin's violet (`Palette::marks`), not the interface
+/// accent, which could match another owner's colour (#6124).
 fn colors(p: &Palette) -> [[u8; 4]; 6] {
-    [p.muted, p.danger, p.teal, p.success, p.amber, p.violet_light].map(|c| c.to_srgba_unmultiplied())
+    [p.muted, p.danger, p.teal, p.success, p.amber, p.marks.violet_light].map(|c| c.to_srgba_unmultiplied())
 }
 
 /// RGB is the ownership legend; alpha retains the original ParcelOverlay

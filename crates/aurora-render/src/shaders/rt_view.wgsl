@@ -14,7 +14,7 @@
 // Each shader that takes it declares `depth_tex` and a `params` uniform with
 // `world_from_clip` (this frame's projection inverted, with the prepass's
 // jitter), `camera` (xyz the eye) and `screen` (width, height and their
-// inverses).
+// inverses), and comes after rt_common.wgsl (`tex_clock`).
 
 fn unproject(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     let ndc = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw * vec2<f32>(2.0, -2.0)
@@ -114,6 +114,51 @@ fn normal_at(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     return n;
 }
 
+// A pixel's footprint: the part of its surface it shows, half a pixel each
+// way around `here`, its centre's place from the eye. `left`, `right`, `up`
+// and `down` are what a whole pixel that way moves the place by, zero where
+// the surface does not go on that way: across an edge or a crease, where
+// the next pixels are another surface's (`normal_at`'s test). A point
+// taken beyond such a side would stand in the air past an edge, or within
+// the wall a floor meets, whose lit face would stop its ray to the sun.
+struct Footprint {
+    here: vec3<f32>,
+    left: vec3<f32>,
+    right: vec3<f32>,
+    up: vec3<f32>,
+    down: vec3<f32>,
+};
+
+// What a pixel towards `step` moves the place by, zero where the two
+// pixels that way do not lie on the plane of `pixel`. Depth is affine
+// across a plane's pixels (`normal_at`): 2·d1 − d2 = depth, to a float's
+// rounding and, on a curved mesh, to a small part of its slope.
+fn footprint_side(pixel: vec2<i32>, depth: f32, here: vec3<f32>, step: vec2<i32>) -> vec3<f32> {
+    let d1 = depth_at(pixel + step);
+    let d2 = depth_at(pixel + 2 * step);
+    if (d1 <= 0.0 || d2 <= 0.0 || abs(2.0 * d1 - d2 - depth) > 0.05 * abs(d1 - depth) + 1e-6 * depth) {
+        return vec3<f32>(0.0);
+    }
+    return from_eye(pixel + step, d1) - here;
+}
+
+fn footprint(pixel: vec2<i32>, depth: f32) -> Footprint {
+    let here = from_eye(pixel, depth);
+    return Footprint(
+        here,
+        footprint_side(pixel, depth, here, vec2<i32>(-1, 0)),
+        footprint_side(pixel, depth, here, vec2<i32>(1, 0)),
+        footprint_side(pixel, depth, here, vec2<i32>(0, -1)),
+        footprint_side(pixel, depth, here, vec2<i32>(0, 1)),
+    );
+}
+
+// The place from the eye of the footprint's point `at` from its centre
+// (pixels, within half a pixel each way).
+fn footprint_point(f: Footprint, at: vec2<f32>) -> vec3<f32> {
+    return f.here + select(f.left, f.right, at.x > 0.0) * abs(at.x) + select(f.up, f.down, at.y > 0.0) * abs(at.y);
+}
+
 // The mesh's smooth normal, the shading's without its normal map, from
 // the xy of the depth prepass's normals target (object.wgsl `depth_normal`,
 // as gtao.wgsl `oct_decode` reads it).
@@ -131,13 +176,50 @@ fn mesh_normal(packed: vec2<f32>) -> vec3<f32> {
 // tagging a direct-only fiber receiver. Binary16 represents 2048 exactly.
 fn direct_only_layer(code: f32) -> bool { return abs(code) > 1024.0; }
 
+// How far off its surface a ray from a pixel starts (m), and how much
+// further by metre from the eye. The least that keeps the start outside
+// the level its surface is traced in: an avatar's follows its pose to
+// rt_shadows.rs `DRIFT_LEAST` and `DRIFT_FAR` a metre, and the part of
+// the lift along the normal is cos 45° of it at least (`ray_origin`); far
+// away the depth is coarser. It was a centimetre, and 2 mm a metre, which
+// hid a pose a centimetre late; a shadow then began that far from what
+// cast it. What stood nearer a surface than the lift cast nothing on it
+// (a nose's wing on the cheek, a collar on the neck), and in a crease
+// narrower than the lift the start went through the other side, where
+// every ray is stopped by the face it leaves through: a ragged dark edge
+// (`AURORA_DEMO_LAMP_WALK=crease`).
+const LIFT_LEAST: f32 = 0.0003;
+const LIFT_FAR: f32 = 0.0015;
+// The same where a skeleton's level is late: one that waits its turn to be
+// built again is traced in an older pose than it is drawn in (a group, on
+// a card with no time to pose it whole each frame), so its skin took the
+// shadow of its own level. From where the nearest such skeleton stands, a
+// ray starts where it did before, which hides a pose that late; what is
+// nearer the eye keeps its start, and all does again once every level is
+// in its pose (rt_shadows.rs `ray_late`, by rt_common.wgsl `tex_clock`).
+// `LATE_EDGE`: the distance the one start takes to become the other (m).
+const LIFT_LATE: f32 = 0.01;
+const LIFT_LATE_FAR: f32 = 0.002;
+const LATE_EDGE: f32 = 1.0;
+
 // Where a ray from the pixel at `world` starts: off the surface along its
 // normal bent towards the eye (the depth's normal is a face's, so on curved
-// meshes, avatars most of all, the eye's side is the one surely outside),
-// by more far away, where depth is coarser.
+// meshes, avatars most of all, the eye's side is the one surely outside).
 fn ray_origin(world: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
     let off = normalize(n + normalize(params.camera.xyz - world));
-    return world + off * (0.01 + 0.002 * dist);
+    let lift = ray_lift(dist);
+    return world + off * lift;
+}
+
+// How far off its surface the ray of a pixel `dist` from the eye starts.
+fn ray_lift(dist: f32) -> f32 {
+    var lift = LIFT_LEAST + LIFT_FAR * dist;
+    // (a float's bits: no level is late, as on most frames)
+    if (tex_clock.z != 0u) {
+        let late = bitcast<f32>(tex_clock.z) * smoothstep(-LATE_EDGE, 0.0, dist - bitcast<f32>(tex_clock.w));
+        lift = mix(lift, LIFT_LATE + LIFT_LATE_FAR * dist, late);
+    }
+    return lift;
 }
 
 // How far along a ray from a pixel the layers lying on its surface reach
@@ -150,10 +232,9 @@ fn ray_origin(world: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
 //   shadow (2026-11-22, grid report of beta6). Its shadow on the surface
 //   under it is left with it: the Legacy Viewer shadows no point light.
 // - The sun's (rt_shadows.wgsl, `lies_on`): a layer lying on the surface
-//   casts nothing on it, as in the shadow maps, whose biases leave out
-//   what lies that near a surface (common.wgsl `cascade_shadow`: the
-//   normal offset, two texels along the light, the slope bias of the
-//   shadow pipelines; the Legacy Viewer's RenderShadowOffset and
+//   casts nothing on it, as in the shadow maps, which draw the faces with
+//   alpha as far behind their place as what lies that near a surface
+//   (object.wgsl `layer_push`; the Legacy Viewer's RenderShadowOffset and
 //   RenderShadowBias, shadowUtil.glsl `sampleDirectionalShadow` and
 //   `pcfShadow`). The stacked layers of a sea's waves cast brown patches
 //   on the sand where the maps show none (2026-11-22, grid report of
@@ -172,20 +253,83 @@ const LAYER_REACH: f32 = 0.03;
 // is `flat` is a layer lying on that surface: met within `lying`
 // (`lying_on`) and turned as the surface (within about 25°), as the sheets
 // of a sea's waves and foam over the sand. A wall or a plant rising from
-// the surface is not, and casts. Only the alpha-masked and blended faces
-// come here (the traversal commits the opaque ones itself): an opaque
-// sheet lying on a surface still casts.
+// the surface is not, and casts. Nor is a face drawn from one side that
+// the ray meets from its front: a layer lying on the surface is met from
+// behind by the ray that leaves the surface, and a front is a way into
+// what the face closes. A worn mesh body's skin is alpha-masked under its
+// bakes and met from both sides (rt_shadows.rs: the posed level is not
+// culled), and a grazing ray, whose reach is long (`lying_on`), crossed the
+// low swell of skin before it in and out as two layers, wherever that skin
+// was turned like the facet the ray left: the sun came through in the
+// shapes of those facets, and the edge of the shadow down a body's side was
+// saw-toothed (the demo's mesh body, its skin masked). Asked before the
+// face's surface is read. Only the alpha-masked and blended faces come
+// here (the traversal commits the opaque ones itself): an opaque sheet
+// lying on a surface still casts.
 fn lies_on(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32) -> bool {
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || c.t >= lying) {
         return false;
     }
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    // (`AURORA_RT_AB`'s `fold` taken out, rt_shadows.rs `ab_fold_off`: from
+    // either side, as before)
+    if (c.front_face && !two_sided(h.record) && (tex_clock.w & 16u) == 0u) {
+        return false;
+    }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
     return abs(dot(s.normal, flat)) > LAYER_TURN;
 }
-
-// The cosine of the most a layer lying on a surface may be turned from it.
 const LAYER_TURN: f32 = 0.9;
+
+// What a pane of glass (the candidate `c` of a sun ray, as `lies_on`)
+// leaves of the sun's light on the surface it lies near (rt_common.wgsl
+// `glass_passes`), and in w the share of its shadow it casts there: none
+// where it lies on the surface, all from twice as far off or turned
+// LAYER_TURN_CLEAR from it, a share in between. The shadow maps' biases end
+// no more sharply, and a pane's shadow may be any share. How far off it
+// lies is measured from the pane's own smooth face, not from the facet
+// under it. A yes or a no measured from the facet drew the facets of a sky
+// dome whose layer of clouds hangs about that far before its backdrop:
+// dark lines along their edges, and blocks that came and went
+// (2026-12-13, grid).
+fn layer_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32) -> vec4<f32> {
+    // (`AURORA_RT_AB`'s `layer`, rt_shadows.rs `ab_layer_off`: the yes or no)
+    if ((tex_clock.w & 8u) != 0u) {
+        if (lies_on(c, posed, dir, flat, lying)) {
+            return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+        }
+        let leaves = glass_passes(c, posed, dir);
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+            // (for the ray view: a pane clear of the surface)
+            pane_note(c.t, hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index).record, 1.0, 0.0, 0.0, leaves);
+        }
+        return vec4<f32>(leaves, 1.0);
+    }
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    }
+    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
+    // (`lying_on`'s height: 0 for a ray into the surface, which nothing lies on)
+    let height = lying * dot(flat, dir);
+    var near = 0.0;
+    var along = 0.0;
+    if (height > 0.0) {
+        let off = c.t * abs(dot(s.normal, dir));
+        near = 1.0 - smoothstep(height, 2.0 * height, off);
+        along = smoothstep(LAYER_TURN_CLEAR, LAYER_TURN, abs(dot(s.normal, flat)));
+    }
+    let casts = 1.0 - near * along;
+    if (casts <= 0.0) {
+        return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    }
+    let leaves = pane_leaves(h.record, s.uv);
+    pane_note(c.t, h.record, height, near, along, leaves);
+    return vec4<f32>(mix(vec3<f32>(1.0), leaves, casts), casts);
+}
+
+// The cosine from which a pane near a surface casts its whole shadow on it.
+const LAYER_TURN_CLEAR: f32 = 0.8;
 
 // Two numbers in [0, 1) for a pixel's point on a light's disc this frame
 // (rt_shadows.wgsl's sun, rt_lights.wgsl's lamps): a sequence that fills
