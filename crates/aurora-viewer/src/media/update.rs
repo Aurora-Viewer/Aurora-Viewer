@@ -110,7 +110,7 @@ impl MediaManager {
         self.reconcile_prims(world, f);
         self.update_parcel(world, f);
         self.apply_filter(world, f);
-        self.compute_interest(world, scene, f);
+        self.compute_interest(scene, f);
         self.assign_priorities(f);
         let navs = self.drive_plugins(f, now);
         self.send_navigates(world, f, navs);
@@ -236,7 +236,7 @@ impl MediaManager {
     fn note_shown(&mut self, now: Instant) {
         for m in &self.impls {
             if let MediaKey::Prim { object, .. } = m.key
-                && m.interest > 0.0
+                && m.shown > 0.0
             {
                 self.recently_shown.insert(object, now);
             }
@@ -382,11 +382,7 @@ impl MediaManager {
             }
             Some(match scene.gpu.get(om.idx).filter(|g| g.radius > 0.0) {
                 Some(g) => {
-                    let px = if f.view.sphere_visible(g.center, g.radius) {
-                        f.view.pixel_size(g.center, g.radius)
-                    } else {
-                        0.0
-                    };
+                    let px = f.view.main_pixel_size(g.center, g.radius).unwrap_or(0.0);
                     (px * px, g.center.distance(f.camera))
                 }
                 None => (0.0, f32::MAX),
@@ -557,7 +553,7 @@ impl MediaManager {
 
     /// Interest (pixels on screen, LLViewerMediaImpl::calculateInterest),
     /// distance to the camera and to the ear.
-    fn compute_interest(&mut self, world: &World, scene: &Scene, f: &MediaFrame) {
+    fn compute_interest(&mut self, scene: &Scene, f: &MediaFrame) {
         self.parcel_bounds.clear();
         for &idx in self.parcel_objects.as_slice() {
             if let Some(g) = scene.gpu.get(idx)
@@ -567,21 +563,25 @@ impl MediaManager {
                 self.parcel_bounds.push((g.center, g.radius));
             }
         }
-        let parcel_interest = self.parcel_interest(f.view, world);
+        let either = |c, r| f.view.sphere_visible(c, r).then(|| f.view.pixel_size(c, r));
+        let parcel_interest = self.parcel_interest(|c, r| f.view.main_pixel_size(c, r));
+        let parcel_shown = self.parcel_interest(either);
         for m in &mut self.impls {
             match m.key {
                 MediaKey::Parcel => {
                     m.interest = parcel_interest;
+                    m.shown = parcel_shown;
                     m.distance = 0.0;
                     m.ear_distance = 0.0;
                 }
                 MediaKey::Prim { object, .. } => {
                     let Some(om) = self.objects.get(&object) else {
-                        m.interest = 0.0;
+                        (m.interest, m.shown) = (0.0, 0.0);
                         continue;
                     };
                     if om.hud {
                         m.interest = 512.0 * 512.0;
+                        m.shown = m.interest;
                         m.distance = 0.0;
                         m.ear_distance = 0.0;
                         continue;
@@ -590,14 +590,10 @@ impl MediaManager {
                         Some(g) => {
                             m.distance = g.center.distance(f.camera);
                             m.ear_distance = g.center.distance(f.ear);
-                            m.interest = if f.view.sphere_visible(g.center, g.radius) {
-                                let px = f.view.pixel_size(g.center, g.radius);
-                                px * px
-                            } else {
-                                0.0
-                            };
+                            m.interest = f.view.main_pixel_size(g.center, g.radius).map_or(0.0, |px| px * px);
+                            m.shown = either(g.center, g.radius).map_or(0.0, |px| px * px);
                         }
-                        None => m.interest = 0.0,
+                        None => (m.interest, m.shown) = (0.0, 0.0),
                     }
                 }
             }
@@ -632,7 +628,7 @@ impl MediaManager {
             };
             let mut p = if !m.wanted || m.filter_hold || m.failed.is_some() || !f.settings.enabled || total >= max_instances {
                 Priority::Unloaded
-            } else if !is_parcel && m.interest <= 0.0 && Some(m.key) != focus {
+            } else if !is_parcel && m.shown <= 0.0 && Some(m.key) != focus {
                 // not visible
                 Priority::Hidden
             } else if Some(m.key) == focus {
@@ -755,7 +751,7 @@ impl MediaManager {
             }
             p.set_priority(m.priority);
             if matches!(m.priority, Priority::Low | Priority::Slideshow) {
-                p.set_low_priority_size_limit(m.interest.sqrt() as i32);
+                p.set_low_priority_size_limit(m.shown.sqrt() as i32);
             }
             p.set_volume(volume);
             p.idle();
@@ -1262,26 +1258,81 @@ mod tests {
         m.track_objects(w, &|_| false, m.last_refresh);
     }
 
+    fn frame<'a>(view: &'a CullView, settings: &'a MediaSettings) -> MediaFrame<'a> {
+        MediaFrame {
+            view,
+            camera: Vec3::ZERO,
+            ear: Vec3::ZERO,
+            settings,
+            autoplay: true,
+            channel_volume: 1.0,
+            agent_speed: 0.0,
+            window_focused: true,
+            gaming_mode: false,
+            net: None,
+            cache_dir: std::path::Path::new(""),
+            language: "en",
+        }
+    }
+
     fn reconcile(m: &mut MediaManager, w: &World) {
         let view = CullView::new(Mat4::IDENTITY, Vec3::ZERO, 720.0, 1.0);
-        let settings = MediaSettings::default();
-        m.reconcile_prims(
-            w,
-            &MediaFrame {
-                view: &view,
-                camera: Vec3::ZERO,
-                ear: Vec3::ZERO,
-                settings: &settings,
-                autoplay: true,
-                channel_volume: 1.0,
-                agent_speed: 0.0,
-                window_focused: true,
-                gaming_mode: false,
-                net: None,
-                cache_dir: std::path::Path::new(""),
-                language: "en",
-            },
-        );
+        m.reconcile_prims(w, &frame(&view, &MediaSettings::default()));
+    }
+
+    /// The second camera's window neither starts the parcel's media nor
+    /// takes the place of what the main camera shows; what it alone sees is
+    /// drawn, at the size of its picture.
+    #[test]
+    fn the_second_camera_shows_media_without_starting_or_ranking_them() {
+        let (_, mut scene, near, behind) = crate::scene::picking::tests::scene_with_two_objects();
+        let look = |eye: Vec3, forward: Vec3| glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.05);
+        let main = CullView::new(proj * look(Vec3::ZERO, Vec3::X), Vec3::ZERO, 720.0, 1.0);
+        // one screen far ahead of the main camera, one behind it, close to
+        // the second camera
+        for (idx, center) in [(near, Vec3::X * 60.0), (behind, Vec3::X * -20.0)] {
+            (scene.gpu[idx].center, scene.gpu[idx].radius) = (center, 1.0);
+            scene.gpu[idx].hud = false;
+        }
+        let eye = Vec3::X * -17.0;
+        let both = main.with_second(look(eye, Vec3::NEG_X), proj, eye, 1.0, [720, 720]);
+        let mut m = MediaManager::default();
+        for idx in [behind, near] {
+            let object = Uuid::from_u128(idx as u128 + 1);
+            m.objects.insert(object, ObjMedia { idx, ..Default::default() });
+            let mut media = MediaImpl::new(
+                MediaKey::Prim { object, face: 0 },
+                "https://example.invalid".into(),
+                "text/html".into(),
+            );
+            media.wanted = true;
+            m.impls.push(media);
+        }
+        m.parcel_objects.insert(behind);
+        let mut settings = MediaSettings {
+            enabled: true,
+            max_instances: 8,
+            ..Default::default()
+        };
+        let mut priorities = |view: &CullView, most| {
+            settings.max_instances = most;
+            m.compute_interest(&scene, &frame(view, &settings));
+            m.assign_priorities(&frame(view, &settings));
+            let parcel = m.parcel_interest(|c, r| view.main_pixel_size(c, r));
+            (m.impls[0].priority, m.impls[1].priority, m.impls[0].shown, parcel)
+        };
+        // the window closed: the one behind is out of sight
+        let (hidden, _, shown, _) = priorities(&main, 8);
+        assert_eq!((hidden, shown), (Priority::Hidden, 0.0));
+        // open: drawn, at the size of the second picture
+        let (drawn, _, shown, parcel) = priorities(&both, 8);
+        assert!(drawn > Priority::Hidden && shown > 200.0 * 200.0, "{drawn:?} {shown}");
+        assert_eq!(parcel, 0.0, "the parcel's media does not start");
+        // room for one: the main camera's, though far smaller
+        let (dropped, kept, ..) = priorities(&both, 1);
+        assert_eq!(dropped, Priority::Unloaded);
+        assert!(kept > Priority::Hidden, "{kept:?}");
     }
 
     #[test]
@@ -1486,12 +1537,12 @@ mod tests {
             "https://example.invalid".into(),
             String::new(),
         );
-        media.interest = 10.0;
+        media.shown = 10.0;
         m.impls.push(media);
         m.note_shown(shown_at);
         m.visit(&w, idx, &|_| false, shown_at);
         assert_eq!(m.client.queued_priority(&screen), Some(entry::SHOWN));
-        m.impls[0].interest = 0.0;
+        m.impls[0].shown = 0.0;
 
         // A new scan expires history once, then visiting demotes the existing
         // request even though its version was already asked.
