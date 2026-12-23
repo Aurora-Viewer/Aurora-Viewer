@@ -38,6 +38,7 @@
 use super::App;
 use super::snapshot::PhotoFrame;
 use crate::camera::FixedView;
+use crate::crash::photo as crash_photo;
 use crate::snapshot::capture_360::{self as rules, Meta, Quality};
 use aurora_render::preview::Image;
 use aurora_render::{CAPTURE_CAMERAS, EquirectJob, Renderer, SnapshotSpec};
@@ -181,6 +182,8 @@ pub(super) struct Capture360 {
     demo: Option<Demo>,
     demo_read: bool,
     demo_inventory_asked: bool,
+    /// What a crash report says of the capture in progress.
+    noted: Option<crash_photo::Photo>,
 }
 
 impl Capture360 {
@@ -327,6 +330,13 @@ impl App {
         self.capture_360.epoch += 1;
         self.capture_360.look = self.capture_360_look(plan.face_size);
         self.capture_360.plan = Some(plan.clone());
+        let face = (plan.face_size, plan.face_size);
+        let mut noted = self.photo_noted(crash_photo::Kind::Pano, face, renderer);
+        noted.size = plan.output;
+        noted.parts = CAPTURE_CAMERAS.len() as u32;
+        // (the faces' size is the quality's choice, not planned within a time)
+        noted.limit_ms = None;
+        self.capture_360.noted = Some(noted);
         self.capture_360.stage = Some(Stage::Faces {
             next: 0,
             asked: false,
@@ -404,6 +414,17 @@ impl App {
             // instant (the clock, the animations, the avatars hidden)
             return;
         }
+        // for a crash report, before the face's frame
+        if !asked {
+            let (per_pixel, cost) = self.photo_pixel_cost(renderer);
+            let costly = self.photo_costly(renderer);
+            if let Some(noted) = &mut self.capture_360.noted {
+                noted.step = crash_photo::Step::Part(next as u32 + 1);
+                noted.effects = costly;
+                noted.set_pass((plan.face_size, plan.face_size), per_pixel, &cost);
+                crash_photo::step(noted.clone(), next == 0);
+            }
+        }
         if let Some(Stage::Faces { asked, waited, .. }) = &mut self.capture_360.stage {
             if *asked {
                 *waited += 1;
@@ -430,6 +451,7 @@ impl App {
             huds: false,
             photo: (size, size),
             cube: Some(next as u8),
+            id: self.capture_360.noted.as_ref().map_or(0, |n| n.id),
         });
         self.capture_360.face_frame = Some(size);
     }
@@ -468,6 +490,14 @@ impl App {
         // the faces are in the frames sent: the avatars come back (the world
         // stays frozen until the panorama is read back)
         self.world.photo_isolation.set_hide_avatars(false);
+        if let Some(noted) = &mut self.capture_360.noted {
+            // (a projection of the faces: no targets, nor time to plan)
+            noted.step = crash_photo::Step::Panorama;
+            noted.pass = plan.output;
+            noted.planned_ms = None;
+            noted.need_mb = None;
+            crash_photo::step(noted.clone(), false);
+        }
         renderer.equirect_request = Some(Box::new(EquirectJob {
             id: self.capture_360.epoch,
             width: plan.output.0,
@@ -512,6 +542,7 @@ impl App {
             "360 capture: {width} x {height} panorama read back {} ms after the last face ({faces_ms} ms of faces)",
             started.elapsed().as_millis()
         );
+        crash_photo::ended(false, crash_photo::End::Drawn);
         self.capture_360.look = None;
         self.capture_360_arrived(width, height, rgba);
     }
@@ -613,6 +644,9 @@ impl App {
 
     /// The capture given up: what it changed put back.
     fn capture_360_abandon(&mut self, renderer: &mut Renderer, why: &str) {
+        if self.capture_360.stage.is_some() {
+            crash_photo::ended(false, crash_photo::End::Abandoned);
+        }
         match self.capture_360.stage.take() {
             Some(Stage::Faces { asked, .. }) => {
                 log::info!("360 capture: given up, {why}");
@@ -642,6 +676,14 @@ impl App {
 
     fn capture_360_fail(&mut self, renderer: &mut Renderer, why: &str) {
         log::warn!("360 capture: {why}");
+        crash_photo::ended(
+            false,
+            if renderer.failed() || renderer.device_lost() {
+                crash_photo::End::Lost
+            } else {
+                crash_photo::End::NoPicture
+            },
+        );
         self.capture_360_abandon(renderer, why);
         self.snapshots.say(aurora_i18n::tr!("capture-360-failed").to_owned(), true);
     }

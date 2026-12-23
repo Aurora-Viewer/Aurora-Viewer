@@ -39,7 +39,7 @@ struct AssetProbes {
     /// The header and skin of downloaded or cached mesh bytes.
     mesh_parse: Hist,
     mesh_cache: [AtomicU64; 2],
-    /// Generated faces (P16 and reference), input corners and worker time
+    /// Generated faces (indexed and unsplit/skipped), input corners and worker time
     /// in nanoseconds. Cached replays bypass tangent generation entirely.
     tangents: Mutex<[u64; 4]>,
     /// Vertices in fours, scalar vertices, worker nanoseconds and vertices
@@ -110,12 +110,12 @@ pub(crate) fn mesh_ordered(start: Option<Instant>, p22: bool, triangles: usize) 
     }
 }
 
-/// Include the cost of a failed fast path in the reference work.
-pub(crate) fn tangents_generated(start: Option<Instant>, p16: bool, corners: usize) {
+/// Record one calculation per face, including the 16-bit unsplit case.
+pub(crate) fn tangents_generated(start: Option<Instant>, indexed: bool, corners: usize) {
     if let Some(start) = start {
         let ns = start.elapsed().as_nanos() as u64;
         let mut totals = ASSETS.tangents.lock();
-        totals[usize::from(!p16)] += 1;
+        totals[usize::from(!indexed)] += 1;
         totals[2] += corners as u64;
         totals[3] += ns;
     }
@@ -511,9 +511,9 @@ impl DeepProfile {
             crate::scene::jobs::mesh_order_name(),
             ns as f64 / 1e6
         );
-        let [fast, reference, corners, ns] = p.tangents;
+        let [indexed, other, corners, ns] = p.tangents;
         log::info!(
-            "tangent generation: mode={} p16={fast} reference={reference} corners={corners} worker_ms={:.3}",
+            "tangent generation: mode={} indexed={indexed} unsplit_or_skipped={other} corners={corners} worker_ms={:.3}",
             crate::scene::tangents::generator_name(),
             ns as f64 / 1e6
         );

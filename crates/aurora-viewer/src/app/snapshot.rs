@@ -39,6 +39,7 @@
 //! LLWebProfile::uploadImage).
 
 use super::App;
+use crate::crash::photo as crash_photo;
 use crate::snapshot::looks::{self, Placement, Resolved};
 use crate::snapshot::luts::{Imported, LutLibrary};
 use crate::snapshot::reel::Place;
@@ -90,6 +91,22 @@ pub(super) enum Purpose {
 }
 
 impl Purpose {
+    /// As the crash report names it.
+    fn noted(&self) -> crash_photo::Kind {
+        use crash_photo::Kind;
+        match self {
+            Purpose::Preview => Kind::Preview,
+            Purpose::Save(_) => Kind::Disk,
+            Purpose::Hold => Kind::Freeze,
+            Purpose::Inventory(_) => Kind::Inventory,
+            Purpose::Profile => Kind::Profile,
+            Purpose::Postcard => Kind::Postcard,
+            Purpose::Outfit(_) => Kind::Outfit,
+            Purpose::Portrait { preview: false } => Kind::Portrait,
+            Purpose::Portrait { preview: true } => Kind::PortraitPreview,
+        }
+    }
+
     /// A preview, drawn again and again: not logged, not "busy".
     fn quiet(&self) -> bool {
         matches!(self, Purpose::Preview | Purpose::Portrait { preview: true })
@@ -177,9 +194,54 @@ struct Job {
     context: ContextPass,
     /// Its parts wait while the 3D drawing is paused behind.
     paused: snapshot::PausedWait,
+    /// What the crash report says of it (crash/photo.rs), its step's own
+    /// figures filled in as each one is asked.
+    noted: crash_photo::Photo,
+    /// The crash report knows of it (a step asked, or its wait).
+    known: bool,
+    /// The next step noted is its first, or its first again.
+    first: bool,
 }
 
 impl Job {
+    /// Notes the step about to be asked for a crash report, before its
+    /// frame: `per_pixel` bytes of video memory a pixel, `cost` a pixel's
+    /// GPU time.
+    fn note_step(&mut self, step: crash_photo::Step, pass: (u32, u32), per_pixel: u64, cost: &snapshot::GpuCost) {
+        let noted = &mut self.noted;
+        noted.parts = self.tiles.len() as u32;
+        noted.step = step;
+        noted.set_pass(pass, per_pixel, cost);
+        // (a photo planned again goes on: it began with its first step)
+        let first = std::mem::replace(&mut self.first, false) && noted.again == 0;
+        self.known = true;
+        crash_photo::step(noted.clone(), first);
+    }
+
+    /// What its frames' GPU times come back with: a preview's are not
+    /// followed, and one read with a photo's would hide it.
+    fn timed(&self) -> u32 {
+        if self.purpose.quiet() { 0 } else { self.noted.id }
+    }
+
+    /// Notes that it waits for the paused 3D drawing, before its first step
+    /// too: the report would not know of it.
+    fn note_wait(&mut self, per_pixel: u64, cost: &snapshot::GpuCost) {
+        if !self.known {
+            let (step, pass) = match self.context {
+                ContextPass::Pending(size) => (crash_photo::Step::Depth, size),
+                _ => (
+                    crash_photo::Step::Part(self.next as u32 + 1),
+                    self.tiles.get(self.next).map_or(self.size, |t| (t.draw.width, t.draw.height)),
+                ),
+            };
+            self.note_step(step, pass, per_pixel, cost);
+            // (its time counts from the step really asked)
+            self.first = true;
+        }
+        crash_photo::ended(self.purpose.quiet(), crash_photo::End::Waiting);
+    }
+
     /// Drawn again from its first part, in `tiles`: a new instant, so the
     /// whole photo's depth is drawn again before them.
     fn restart(&mut self, tiles: Vec<TilePass>, occlusion: bool) {
@@ -236,7 +298,32 @@ pub(super) enum DrawFailure {
     Busy,
 }
 
+/// What draws a photo where the view's last frame was `drawing`: a photo is
+/// drawn at its own size (renderer.rs `fsr_upscale`), so DLSS is DLAA there,
+/// Ray Reconstruction too once refused for the photos (`rr_refused`, with
+/// DLSS still on: the frame it was refused in was FSR's, the next is not),
+/// and FSR takes MetalFX's place (`follow_metalfx`).
+fn photo_upscaler(drawing: Option<aurora_render::DlssDrawing>, rr_refused: bool) -> Option<aurora_render::DlssDrawing> {
+    use aurora_render::DlssDrawing::{Dlaa, Dlss, MetalFx, Rr};
+    match drawing {
+        _ if rr_refused => Some(Dlaa),
+        Some(Dlss | Dlaa) => Some(Dlaa),
+        Some(Rr) => Some(Rr),
+        Some(MetalFx) | None => None,
+    }
+}
+
 impl DrawFailure {
+    /// As the crash report tells it.
+    fn noted(self) -> crash_photo::End {
+        match self {
+            DrawFailure::Memory => crash_photo::End::Memory,
+            DrawFailure::Lost => crash_photo::End::Lost,
+            DrawFailure::Late => crash_photo::End::Late,
+            DrawFailure::NoPicture | DrawFailure::Busy => crash_photo::End::NoPicture,
+        }
+    }
+
     fn message(self) -> String {
         let failed = aurora_i18n::tr!("photo-draw-failed");
         match self {
@@ -404,9 +491,9 @@ pub(super) struct Snapshots {
     /// The field of view before the viewfinder opened: its focal length
     /// is the photo's, the view gets this back when it closes.
     pub(super) fov_before: Option<f32>,
-    /// The shadow quality and ambient occlusion last given to the renderer
-    /// (`photo_render_settings`).
-    pub(super) quality_drawn: Option<(u8, u8)>,
+    /// The shadow quality, the ambient occlusion and the shader paths kept
+    /// (`photo_paths`) last given to the renderer (`photo_render_settings`).
+    pub(super) quality_drawn: Option<(u8, u8, bool)>,
     /// The viewfinder's tilt (radians) when it last closed: the view is
     /// levelled meanwhile, the next opening takes it back (feedback 585:
     /// leaving the photo mode to change a setting lost the angle).
@@ -448,6 +535,7 @@ impl Snapshots {
     /// The photo under way is given up, and why is said.
     fn give_up(&mut self, why: DrawFailure) {
         if let Some(job) = self.job.take() {
+            crash_photo::ended(job.purpose.quiet(), why.noted());
             self.draw_failures.set(job.purpose, why);
         }
         self.say(why.message(), true);
@@ -857,6 +945,10 @@ impl App {
         let paused = textures.drawing_paused() || textures.wants_dropped();
         let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
         let occlusion = self.photo_ambient_occlusion() > 0;
+        let (per_pixel, _) = self.photo_pixel_cost(renderer);
+        // (again for each step: Ray Reconstruction can be refused on the way)
+        let asks = self.snapshots.job.as_ref().is_some_and(|job| !job.asked);
+        let costly = asks.then(|| self.photo_costly(renderer));
         let s = &mut self.snapshots;
         s.capturing = None;
         // a 360° snapshot's face first: the photo's own parts wait for it
@@ -865,6 +957,9 @@ impl App {
             return Some(frame);
         }
         let job = s.job.as_mut()?;
+        if let Some(costly) = costly {
+            job.noted.effects = costly;
+        }
         // (a part already asked is drawn all the same: the frame that
         // carries it draws the scene, `App::scene_paused`)
         if !job.asked {
@@ -876,7 +971,10 @@ impl App {
                     );
                 }
                 PausedPart::Draw => {}
-                PausedPart::Wait => return None,
+                PausedPart::Wait => {
+                    job.note_wait(per_pixel, &s.gpu_cost);
+                    return None;
+                }
                 PausedPart::StartOver => {
                     log::info!(
                         "photo: the 3D drawing is paused behind or the textures dropped (gaming mode), the photo waits for them ({} of {} part(s) drawn, drawn again)",
@@ -887,6 +985,8 @@ impl App {
                     job.pixels = Vec::new();
                     job.hold = None;
                     job.context = ContextPass::plan(job.size, job.tiles.len(), occlusion);
+                    job.note_wait(per_pixel, &s.gpu_cost);
+                    job.first = true;
                     return None;
                 }
             }
@@ -929,7 +1029,11 @@ impl App {
                 huds: false,
                 photo: (width, height),
                 cube: None,
+                id: job.timed(),
             };
+            if !job.asked {
+                job.note_step(crash_photo::Step::Depth, (width, height), per_pixel, &s.gpu_cost);
+            }
             renderer.snapshot_request = Some(spec);
             job.asked = true;
             s.capturing = Some(spec);
@@ -955,7 +1059,12 @@ impl App {
             huds: job.huds && single,
             photo: job.size,
             cube: None,
+            id: job.timed(),
         };
+        if !job.asked {
+            let part = crash_photo::Step::Part(job.next as u32 + 1);
+            job.note_step(part, (tile.width, tile.height), per_pixel, &s.gpu_cost);
+        }
         renderer.snapshot_request = Some(spec);
         job.asked = true;
         s.capturing = Some(spec);
@@ -991,6 +1100,7 @@ impl App {
     /// (`snapshot::GpuCost`), and the video memory its targets take.
     pub(super) fn photo_gpu_time(&mut self, stats: &aurora_render::RenderStats) {
         self.snapshots.gpu_cost.note(stats.gpu_photo_ms, stats.gpu_pixels);
+        crash_photo::measured(stats.gpu_snapshot);
         self.snapshots.memory_full = stats.video_memory_full;
         if stats.target_bytes_per_pixel.is_some() {
             self.snapshots.target_bytes = stats.target_bytes_per_pixel;
@@ -1066,6 +1176,7 @@ impl App {
                 tiles.len()
             );
             if let Some(job) = self.snapshots.job.as_mut() {
+                job.noted.again += 1;
                 job.restart(tiles, occlusion);
             }
             return;
@@ -1107,6 +1218,7 @@ impl App {
         let Some(mut job) = self.snapshots.job.take() else {
             return;
         };
+        crash_photo::ended(job.purpose.quiet(), crash_photo::End::Drawn);
         let render_ms = job.started.elapsed().as_millis();
         if !job.purpose.quiet() {
             log::info!(
@@ -1518,8 +1630,20 @@ impl App {
         // (the outfit's photo mode keeps the viewfinder's looks: the
         // square shows them)
         let looks = !outfit || (matches!(purpose, Purpose::Portrait { .. }) && self.outfit_photo_mode());
+        let noted = crash_photo::Photo {
+            size: (size.0 / supersample, size.1 / supersample),
+            supersample,
+            ..self.photo_noted(purpose.noted(), size, renderer)
+        };
         self.snapshots.jobs += 1;
+        // (a photo takes the place of the preview under way)
+        if let Some(replaced) = &self.snapshots.job {
+            crash_photo::ended(replaced.purpose.quiet(), crash_photo::End::Abandoned);
+        }
         self.snapshots.job = Some(Job {
+            noted,
+            known: false,
+            first: true,
             purpose,
             size,
             tiles,
@@ -1549,6 +1673,58 @@ impl App {
         if let Some(job) = &mut self.snapshots.job {
             job.looks = resolved;
         }
+    }
+
+    /// What costs most in a photo, as the crash report's effect words, with
+    /// the upscaler its next step draws with.
+    pub(super) fn photo_costly(&self, renderer: &Renderer) -> String {
+        let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
+        let dlss = self.settings.dlss && aurora_render::dlss_support() == aurora_render::DlssSupport::Ready;
+        let rr_refused = dlss && aurora_render::dlss_rr_snapshot_refused();
+        let upscaler = photo_upscaler(renderer.dlss_drawing(), rr_refused);
+        // (as many samples as the card has, at most those asked)
+        let msaa = format!("aa-msaa{}", self.msaa_samples(renderer));
+        super::crash_state::effects_drawn(&self.settings, drawn, false, upscaler)
+            .split(',')
+            .map(|word| if word.starts_with("aa-msaa") { msaa.as_str() } else { word })
+            .filter(|word| {
+                ["contact-shadows", "ray-tracing", "rt-", "aa-", "blend-exact"]
+                    .iter()
+                    .any(|start| word.starts_with(start))
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// What a crash report says of a photo about to start, drawn at `size`:
+    /// the free video memory before it, what costs in it. Its step's own
+    /// figures come with each step.
+    pub(super) fn photo_noted(&self, kind: crash_photo::Kind, size: (u32, u32), renderer: &Renderer) -> crash_photo::Photo {
+        let video = renderer.video_memory.read(&renderer.device);
+        crash_photo::Photo {
+            id: crash_photo::new_id(),
+            kind,
+            size,
+            supersample: 1,
+            scale: (snapshot::viewfinder_scale(size, renderer.size(), self.settings.render_scale_percent) * 100.0).round() as u32,
+            parts: 1,
+            step: crash_photo::Step::Part(1),
+            again: 0,
+            pass: size,
+            planned_ms: None,
+            limit_ms: Some(self.photo_pass_ms() as u32),
+            effects: self.photo_costly(renderer),
+            quality: self.settings.photo_held.is_some(),
+            free_mb: video.map(|v| (v.budget as i64 - v.usage as i64) >> 20),
+            need_mb: None,
+        }
+    }
+
+    /// Bytes of video memory a pixel of a photo's pass takes, and what it
+    /// costs the GPU: the figures the photos are planned on.
+    pub(super) fn photo_pixel_cost(&self, renderer: &Renderer) -> (u64, snapshot::GpuCost) {
+        let bytes = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
+        (bytes, self.snapshots.gpu_cost)
     }
 
     /// The library of the user's 3D tables.
@@ -1726,18 +1902,23 @@ impl App {
         }
     }
 
+    /// The GPU time a part is planned within (ms).
+    fn photo_pass_ms(&self) -> f32 {
+        let s = &self.settings.snapshot;
+        if s.interface || s.huds {
+            snapshot::OVERLAY_PASS_GPU_MS
+        } else {
+            snapshot::PASS_GPU_MS
+        }
+    }
+
     /// The most pixels drawn in one pass (`snapshot::pass_pixels`): half of
     /// the free video memory, besides what the window's frame holds, and
     /// what the GPU draws within its time (`snapshot::GpuCost`; longer with
     /// the interface or the HUDs, which a photo in parts leaves out), never
     /// fewer than the window's.
     fn photo_max_pixels(&self, renderer: &Renderer) -> u64 {
-        let s = &self.settings.snapshot;
-        let ms = if s.interface || s.huds {
-            snapshot::OVERLAY_PASS_GPU_MS
-        } else {
-            snapshot::PASS_GPU_MS
-        };
+        let ms = self.photo_pass_ms();
         let per_pixel = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
         let free = renderer
             .video_memory
@@ -2093,7 +2274,11 @@ impl App {
         self.photo_light();
         // the photo's shadows and occlusion reach the renderer when they
         // change (the window opening and closing included), not every frame
-        let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
+        let drawn = (
+            self.photo_shadow_quality(),
+            self.photo_ambient_occlusion(),
+            snapshot::light::photo_paths(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+        );
         if self.snapshots.quality_drawn != Some(drawn) {
             self.snapshots.quality_drawn = Some(drawn);
             renderer.apply_settings(self.photo_render_settings());
@@ -2105,7 +2290,7 @@ impl App {
             // (no time limit for the pipelines: without them the photo
             // would not have the quality's MSAA, nor the shadows it asks)
             let settled = pending == 0 && !self.photo_quality_climbing();
-            if (off || settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.settings_applied() {
+            if (off || settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.photo_ready() {
                 log::info!(
                     "photo quality: details loaded in {} ms ({pending} textures left)",
                     t.elapsed().as_millis()
@@ -2298,13 +2483,12 @@ impl App {
                 // them out while they are off, `ShaderPaths`)
                 let quality =
                     self.settings.photo_held.is_some() && (self.scene.textures.pending_in_view() > 0 || self.photo_quality_climbing());
-                if !self.snapshots.ui.pano && (quality || !renderer.settings_applied()) && !std::mem::take(&mut self.snapshots.detail_ready)
-                {
+                if !self.snapshots.ui.pano && (quality || !renderer.photo_ready()) && !std::mem::take(&mut self.snapshots.detail_ready) {
                     if self.snapshots.detail_wait.is_none() && !self.photo_busy() {
                         log::info!(
                             "photo quality: waiting for {} textures{}{}",
                             self.scene.textures.pending_in_view(),
-                            if renderer.settings_applied() { "" } else { " and the pipelines" },
+                            if renderer.photo_ready() { "" } else { " and the pipelines" },
                             if self.photo_quality_climbing() {
                                 ", the boost climbing"
                             } else {
@@ -3040,6 +3224,12 @@ LUT_3D_SIZE {n}
         crate::ui::widgets::toggle_floater(&self.egui_ctx, id, &mut self.panels.snapshot);
     }
 
+    /// The toolbar's 360 button closes the photo window, minimized or not.
+    pub(super) fn photo_window_toggled_off(&mut self) {
+        self.panels.snapshot = false;
+        crate::ui::widgets::closed_by_user(&self.egui_ctx, photo_window_id(self.photo_style()));
+    }
+
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
     /// closes, the free camera comes back, the first person view ends, then
@@ -3473,7 +3663,7 @@ LUT_3D_SIZE {n}
         // which the readings must hold, nor on the readings of small 3D
         // targets (`quality_may_raise`)
         let wait = if fit.climbing { FIT_SETTLE } else { FIT_RAISE_AFTER };
-        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.settings_applied();
+        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.photo_ready();
         let current = fit.step;
         let from = quality_fit_from(current, fit.held_start, may_raise);
         let plan = self.photo_quality_plan(renderer, held.user(), from, may_raise);
@@ -3830,7 +4020,7 @@ LUT_3D_SIZE {n}
                 vf.drawer = v.drawer;
                 vf.light = v.light;
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
-                if v.poser && self.ik_editor.toggle_poser() {
+                if v.poser && self.ik_editor.toggle_poser(&self.egui_ctx) {
                     // the window in its mode (the compact one by default)
                     let window = self.ik_editor.poser_window(&self.settings.poser);
                     crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
@@ -3999,6 +4189,17 @@ impl AsRef<[u8]> for SharedRgba {
 mod tests {
     use super::*;
     use crate::settings::PhotoWindowStyle;
+
+    #[test]
+    fn a_photo_is_told_with_what_draws_it_not_the_view() {
+        use aurora_render::DlssDrawing::{Dlaa, Dlss, MetalFx, Rr};
+        assert_eq!(photo_upscaler(None, false), None);
+        assert_eq!(photo_upscaler(Some(Dlss), false), Some(Dlaa));
+        assert_eq!(photo_upscaler(Some(Rr), false), Some(Rr));
+        assert_eq!(photo_upscaler(Some(Rr), true), Some(Dlaa));
+        assert_eq!(photo_upscaler(None, true), Some(Dlaa), "after the frame it was refused in");
+        assert_eq!(photo_upscaler(Some(MetalFx), false), None);
+    }
 
     /// An outfit's picture that failed keeps its reason through a portrait's
     /// shutter and a portrait that fails after it; previews keep none.

@@ -423,6 +423,9 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
                     done = super::super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-close")).clicked();
                 });
             });
+            if done {
+                super::super::widgets::closed_by_user(ctx, "land_dialog");
+            }
             (open && !done).then_some(Dialog::Read(what))
         }
         Dialog::Confirm(c) => {

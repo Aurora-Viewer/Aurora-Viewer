@@ -394,6 +394,10 @@ pub(super) fn show(
             floater = floater.fixed();
         }
         floater.show(ctx, p, &mut open, body);
+        // its Close button; the other dialogs end with an answer
+        if properties && done {
+            widgets::closed_by_user(ctx, &window_id);
+        }
     }
     if open && !done {
         st.dialog = Some(dialog);

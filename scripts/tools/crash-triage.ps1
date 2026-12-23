@@ -24,6 +24,23 @@ $GpuPasses = @(
     'scene-copy', 'scene-b', 'upscaling', 'bloom', 'post'
 )
 
+# How the "GPU work at the loss" row ends, and the kind of loss each ending
+# groups by: the endings of GPU_WORK_VERDICTS
+# (crates/aurora-render/src/device_lost.rs), in its order. The fixture tests
+# compare the two. The two hangs are one kind.
+$GpuLossEndings = @(
+    @{ Ending = 'a fault found after that frame ended (not a hang)'; Kind = 'fault after its frame' },
+    @{ Ending = 'a hang (the driver reset the card while that frame ran)'; Kind = 'hang' },
+    @{ Ending = 'a fault in the work of that frame (not a hang)'; Kind = 'fault' },
+    @{ Ending = 'undecided (a slow frame that faulted, or a hang)'; Kind = 'hang or fault' },
+    @{ Ending = 'a hang (the card had finished nothing for 0.5 s or more)'; Kind = 'hang' }
+)
+# The kind of a loss whose report has no such row, or an ending not above.
+$UndescribedLoss = 'loss not described'
+# The kinds the triage signed as $UndescribedLoss before it knew their
+# endings (Get-UndescribedSignatureId).
+$FormerlyUndescribed = @('fault after its frame', 'hang or fault')
+
 function Read-CrashReport([string]$Body) {
     if (-not $Body -or -not $Body.Contains($CrashMarker)) { return $null }
     # A body already triaged keeps its report above the added section.
@@ -283,7 +300,9 @@ $GroupedKinds = @('GPU device lost', 'GPU device lost at startup', 'Unexpected s
 #>
 function Get-GpuFamily([string]$Gpu) {
     if (-not $Gpu) { return 'unknown GPU' }
-    $name = $Gpu
+    # The marks go first: some drivers put a space before them ("AMD Radeon
+    # (TM) Graphics"), and the details in brackets are cut at the first " (".
+    $name = $Gpu -replace '(?i)\s*\((TM|R)\)', ' '
     $i = $name.IndexOf(' (')
     if ($i -gt 0) { $name = $name.Substring(0, $i) }
     # The viewer's notice in place of a name (summary.rs, gpu_in).
@@ -300,7 +319,7 @@ function Get-GpuFamily([string]$Gpu) {
     if ($name -match '(?i)\b(AMD|Radeon)\b') {
         if ($name -match '(?i)\bRX\s*(\d)\d{3}\b') { return "AMD RX $($Matches[1])000$laptop" }
         if ($name -match '(?i)\bRX\s*(\d)\d{2}\b') { return "AMD RX $($Matches[1])00$laptop" }
-        if ($name -match '(?i)Radeon(\(TM\))?\s+(\d{3,4}M\s+)?Graphics|Radeon\s+\d{3,4}M\b|\bVega\b') { return 'AMD integrated' }
+        if ($name -match '(?i)Radeon\s+(\d{3,4}M\s+)?Graphics|Radeon\s+\d{3,4}M\b|\bVega\b') { return 'AMD integrated' }
         return "AMD other$laptop"
     }
     if ($name -match '(?i)\bIntel\b') {
@@ -324,9 +343,10 @@ function Get-GpuLossKind($Report) {
     if ($Report.Kind -eq 'GPU device lost at startup') { return 'at startup' }
     $work = [string]$Report.GpuWork
     if ($work.StartsWith('nothing submitted yet')) { return 'at startup' }
-    if ($work.Contains(', a hang (')) { return 'hang' }
-    if ($work.Contains(', a fault in the work')) { return 'fault' }
-    'loss not described'
+    foreach ($known in $GpuLossEndings) {
+        if ($work.Contains(", $($known.Ending)")) { return $known.Kind }
+    }
+    $UndescribedLoss
 }
 
 # How an unexpected shutdown ended: the watcher's word, or the exit code.
@@ -364,12 +384,14 @@ function Test-OomKilled($Report) {
     render pass the card stopped in adds it; without it (the markers are off
     by default) the keys are those of every report before that row. A loss
     at startup never has it: no frame ran, so the pass is an earlier loss's.
+    $LossKind: the kind of GPU loss to key by, the report's own by default.
 #>
-function Get-GroupKeys($Report) {
+function Get-GroupKeys($Report, [string]$LossKind = '') {
     if ($Report.Kind -eq 'Unexpected shutdown' -or (Test-OomKilled $Report)) {
         return @('unexpected shutdown', (Get-GpuFamily $Report.Gpu), (Get-ShutdownKind $Report), (Get-WindowKind $Report), (Get-OsFamily $Report.System))
     }
-    $keys = @('GPU device lost', (Get-GpuFamily $Report.Gpu), (Get-GpuLossKind $Report))
+    if (-not $LossKind) { $LossKind = Get-GpuLossKind $Report }
+    $keys = @('GPU device lost', (Get-GpuFamily $Report.Gpu), $LossKind)
     if ($Report.GpuPass -and $keys[2] -ne 'at startup') { $keys += $Report.GpuPass }
     # The system stays last: the title puts it in brackets (Get-TriageTitle).
     $keys + (Get-OsFamily $Report.System)
@@ -464,6 +486,26 @@ function Test-SignatureUsable($Signature) {
     -not ($Signature.UnidentifiedModule -or $Signature.IncompleteStack)
 }
 
+# The id of a grouped signature, from its keys (Get-GroupKeys).
+function Get-GroupId($Keys) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("grouped|$(@($Keys) -join '|')"))
+    -join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })
+}
+
+<#
+    The signature of a loss not described on this card and system, for a
+    report of that kind or of one signed so before ($FormerlyUndescribed);
+    $null for any other report. An open issue signed then keeps it in its
+    body until it is triaged again, so an issue with that signature may be
+    of any of the three kinds (Find-DuplicateIssue).
+#>
+function Get-UndescribedSignatureId($Report) {
+    if ($Report.Kind -ne 'GPU device lost') { return $null }
+    if (($FormerlyUndescribed + $UndescribedLoss) -notcontains (Get-GpuLossKind $Report)) { return $null }
+    Get-GroupId (Get-GroupKeys $Report $UndescribedLoss)
+}
+
 <#
     The signature of a report: by its rows for a GPU loss or an unexpected
     shutdown (Get-GroupKeys), by its stack otherwise (Get-CrashSignature).
@@ -471,9 +513,7 @@ function Test-SignatureUsable($Signature) {
 function Get-ReportSignature($Report, $Frames) {
     if ($GroupedKinds -contains $Report.Kind -or (Test-OomKilled $Report)) {
         $keys = @(Get-GroupKeys $Report)
-        $sha = [Security.Cryptography.SHA256]::Create()
-        $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("grouped|$($keys -join '|')"))
-        return @{ Id = (-join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })); Frames = $keys; Grouped = $true }
+        return @{ Id = (Get-GroupId $keys); Frames = $keys; Grouped = $true }
     }
     Get-CrashSignature $Report $Frames
 }
@@ -565,11 +605,23 @@ function Get-TriageSignature([string]$Body) {
     $null
 }
 
-# The first open issue (lowest number) the triage signed with the same
-# signature, other than this one. Each issue: Number, Body, Labels (names).
-function Find-DuplicateIssue($Issues, [string]$SignatureId, [int]$Self) {
+<#
+    The first open issue (lowest number) the triage signed with the same
+    signature, other than this one. Each issue: Number, Body, Labels (names).
+    $Report: the report of this one. An issue signed as a loss not described
+    may be of another kind (Get-UndescribedSignatureId): it is a reference
+    only when its own report, read again, gives this one's signature.
+#>
+function Find-DuplicateIssue($Issues, [string]$SignatureId, [int]$Self, $Report = $null) {
+    $undescribed = $null
+    if ($Report) { $undescribed = Get-UndescribedSignatureId $Report }
     $same = @($Issues | Where-Object {
-            $_.Number -ne $Self -and @($_.Labels) -contains $TriagedLabel -and (Get-TriageSignature $_.Body) -eq $SignatureId
+            if ($_.Number -eq $Self -or @($_.Labels) -notcontains $TriagedLabel) { return $false }
+            $signed = Get-TriageSignature $_.Body
+            if (-not $signed) { return $false }
+            if (-not $undescribed -or $signed -ne $undescribed) { return $signed -eq $SignatureId }
+            $reference = Read-CrashReport $_.Body
+            $reference -and (Get-ReportSignature $reference @()).Id -eq $SignatureId
         } | Sort-Object Number)
     if ($same.Count) { return [int]$same[0].Number }
     $null

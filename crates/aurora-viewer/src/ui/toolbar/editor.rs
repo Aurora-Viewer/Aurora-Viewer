@@ -604,10 +604,8 @@ impl ToolbarUi {
         if self.pending.is_none()
             && ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary))
             && let Some(drag) = &dragged
-            // found in the bars' points, the block a window on the screen
-            && let Some(pos) = crate::ui::bar_scale::scope(ctx, || {
-                super::drop_preview::floating_spot(ctx, drag, settings).map(|pos| crate::ui::bar_scale::to_screen_pos(ctx, pos))
-            })
+            // found in the bars' points, which the block is placed in too
+            && let Some(pos) = crate::ui::bar_scale::scope(ctx, || super::drop_preview::floating_spot(ctx, drag, settings))
         {
             self.pending = Some(Edit::FloatingNew(pos - Vec2::splat(22.0)));
             egui::DragAndDrop::clear_payload(ctx);

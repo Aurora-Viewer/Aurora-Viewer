@@ -123,6 +123,7 @@ mod physics_editor;
 mod pose_stand;
 mod power_saving;
 mod power_state;
+mod present_gate;
 mod proxy;
 mod raw_mouse;
 mod recorder;
@@ -189,6 +190,7 @@ mod gpu_hints {
 }
 
 fn main() -> anyhow::Result<()> {
+    allocator::refused::this_is_the_main_thread();
     // Preferences › Graphics › Overlays, read from the file alone: nothing
     // else of the viewer has started yet
     let allow_overlays = settings::Settings::allow_overlays_at_start();

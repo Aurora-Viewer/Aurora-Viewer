@@ -66,6 +66,10 @@ lto = false
 [profile.ci.package."*"]
 opt-level = 1
 
+# Exhaustive comparisons of SIMD kernels against their scalar rules.
+[profile.ci.package.aurora-mesh]
+opt-level = 1
+
 # "Debug viewer" of aurora-tools.cmd (target\debugging): a console window,
 # debug assertions and overflow checks, full debug info for Aurora's own
 # crates (line tables only for the dependencies, to keep it to a few GB).

@@ -4525,6 +4525,28 @@ fn hand_presets_turn_each_finger_as_the_legacy_viewer_does() {
     }
 }
 
+/// Its button closing the poser, full or compact, forgets that it was
+/// outside; not when it only asks about the edited joints.
+#[test]
+fn the_poser_closed_by_its_button_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let mut editor = Editor::default();
+    for compact in [false, true] {
+        assert!(editor.toggle_poser(&ctx));
+        editor.poser.window_override = Some(compact);
+        let window = egui::Id::unique(window_id(compact));
+        crate::outside::want(&ctx, window, true);
+        editor.poser.edited_total = 1;
+        assert!(!editor.toggle_poser(&ctx));
+        assert!(editor.open && editor.poser.close_asked, "it asks first");
+        assert!(crate::outside::wanted(&ctx, window), "and stays where it is");
+        editor.poser.edited_total = 0;
+        assert!(!editor.toggle_poser(&ctx));
+        assert!(!editor.open);
+        assert!(!crate::outside::wanted(&ctx, window));
+    }
+}
+
 #[test]
 fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
     // #3115: "3,85" kept the 3

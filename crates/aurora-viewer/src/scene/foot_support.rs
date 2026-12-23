@@ -121,7 +121,11 @@ impl Scene {
                 && let Some(o) = world.objects.get(idx)
             {
                 // (under our avatar: streamed first, like what it wears)
-                self.request_geom(h.key, o, MeshNeed { px: 256.0, own });
+                self.request_geom(h.key, o, || MeshNeed {
+                    px: 256.0,
+                    own,
+                    high: Default::default(),
+                });
                 if self.geoms.contains_key(&h.key) {
                     self.geom_ref(h.key);
                     h.referenced = true;

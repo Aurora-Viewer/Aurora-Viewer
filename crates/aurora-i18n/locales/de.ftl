@@ -1361,7 +1361,6 @@ inventory-tile-small = Klein
 inventory-tile-medium = Mittel
 inventory-tile-large = Groß
 inventory-folder-empty = Der Ordner ist leer.
-inventory-column-modified = Geändert
 inventory-pill-link = Link
 inventory-pill-protected = Gesperrt
 inventory-take-off = Ausziehen
@@ -4809,7 +4808,6 @@ media-plugins-page-waiting = Herunterladen der Medien-Plugins: { $percent } %
 media-plugins-page-failed = Die Medien-Plugins konnten noch nicht heruntergeladen werden (Einstellungen › Sound und Voice › Medien)
 media-plugins-page-offer = Webseiten und Medien benötigen Auroras Web- und Medienunterstützung (ca. { $size } MB).
 media-plugins-consent-title = Web- und Medienunterstützung herunterladen?
-media-plugins-consent = Webseiten (Profile, Suche, Webbrowser) und Medien auf Objekten benötigen Auroras Web- und Medienunterstützung: ca. { $size } MB, einmal von GitHub heruntergeladen und auf diesem Computer gespeichert.
 media-plugins-consent-later = Nicht jetzt
 media-plugins-consent-later-hint = Sie können sie später unter Einstellungen › Sound und Voice › Medien herunterladen oder dort, wo eine Webseite oder ein Medium angezeigt würde.
 common-inventory = Inventar
@@ -6636,7 +6634,6 @@ ui-options-network = Netzwerk
 ui-options-maximum-bandwidth = Maximale Bandbreite
 ui-options-maximum-bandwidth-hint = Was die Simulatoren senden dürfen. Mit mehr kommen Objekte, Avatare und was sie tragen schneller an; bei Paketverlust wird von selbst weniger angefordert.
 ui-options-download-connections = Download-Verbindungen
-ui-options-download-connections-hint = Wie viele Texturen und Meshes gleichzeitig heruntergeladen werden. „Automatisch“ richtet sich nach der Verbindung; „Begrenzt“ hilft, wenn das Netzwerk ausfällt, während eine Region lädt. Bei einem Netzwerkadapter, der bekanntermaßen bei vielen Downloads seine Verbindung verliert, bleiben sie immer begrenzt. Gilt ab dem nächsten Start.
 ui-options-download-connections-detected = Auf diesem Computer bleiben die Downloads begrenzt: { $adapter } wurde gefunden.
 ui-options-download-connections-blocked = Auf diesem Computer nicht verfügbar: { $adapter } verliert seine Verbindung, wenn zu viele Downloads gleichzeitig ausgeführt werden.
 ui-options-download-connections-automatic = Automatisch
@@ -6701,11 +6698,6 @@ appearance-xml-export-failed = Die Aussehensdatei konnte nicht gespeichert werde
 appearance-xml-export-refused = Für den Export sind Bearbeitungsrechte für dieses Objekt erforderlich.
 appearance-xml-export-mine = Mein Aussehen als XML exportieren…
 appearance-xml-saved = Aussehen in { $file } gespeichert.
-appearance-xml-left-out =
-    { $count ->
-        [one] 1 getragenes Objekt wurde weggelassen: Für den Export sind Bearbeitungsrechte erforderlich.
-       *[other] { $count } getragene Objekte wurden weggelassen: Für den Export sind Bearbeitungsrechte erforderlich.
-    }
 common-unmute = Stummschaltung aufheben
 ui-options-restore-default-shortcuts = Standard-Tastenkürzel wiederherstellen
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Lokale Umgebung (ausgewählter Himmel, Wasser und Tageszyklus) bei der nächsten Anmeldung wiederherstellen
@@ -11268,8 +11260,6 @@ search-aurora-remind = Erinnern
 ui-context-do-not-show-again = Nicht mehr anzeigen
 ui-options-confirm-teleports = Teleports bestätigen
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Vor dem Teleportieren zu einer Landmarke, einem Verlaufseintrag oder einem Teleport-Link nachfragen
-ui-options-confirm-inventory-delete = Löschen von Inventarobjekten bestätigen
-ui-options-confirm-inventory-delete-help = Fragen Sie nach, bevor Objekte in den Papierkorb verschoben werden. Beim dauerhaften Löschen aus dem Papierkorb wird immer nachgefragt.
 ui-options-warn-hypergrid-suitcase = Vor zurückgelassenen getragenen Objekten warnen
 ui-options-warn-hypergrid-suitcase-help = Nennt vor einem Hypergrid-Teleport die getragenen Objekte, die sich nicht in „Mein Koffer“ befinden: Das andere Grid kann sie nicht laden
 ui-hypergrid-suitcase-title = Ein Teil dessen, was Sie tragen, bleibt hier

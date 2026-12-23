@@ -110,7 +110,7 @@ pub struct Recovery {
     pub looping: bool,
 }
 impl Recovery {
-    pub fn from_animation(a: &aurora_assets::Animation) -> Self {
+    pub fn from_animation<J>(a: &aurora_assets::Animation<J>) -> Self {
         Self {
             duration: a.duration,
             loop_in: a.loop_in,

@@ -51,9 +51,9 @@ pub(super) fn far_edge(draw_distance: f32, radius: f32) -> f32 {
     draw_distance + 8.0 + 2.0 * radius
 }
 
-/// An explicit camera target asks for the original mesh, even on a tiny
-/// rigid accessory. Distance zero selects the highest level, gives the
-/// request close-up priority and leaves the inspector's override in charge.
+/// An explicit camera target asks for the high level, even on a tiny
+/// rigid accessory. Distance zero also gives it close-up priority.
+/// The lighter versions of a rigged high level use the real distance.
 pub(super) fn outfit_distance(distance: f32, focused: bool) -> f32 {
     if focused { 0.0 } else { distance }
 }
@@ -79,7 +79,7 @@ impl Scene {
         for (idx, _) in self.list_index.with(list_index::AVATAR_PART) {
             let owner = self.gpu[idx].owner_avatar;
             if owner.is_some() && (owner == old || owner == focus) {
-                self.sets.focus_checks.push(idx);
+                self.sets.outfit_checks.push(idx);
             }
         }
     }

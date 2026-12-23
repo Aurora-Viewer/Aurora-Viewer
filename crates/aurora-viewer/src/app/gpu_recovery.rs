@@ -48,7 +48,7 @@ impl App {
     pub(super) fn open_renderer(&mut self, window: &Arc<Window>) -> Result<Renderer, aurora_render::RenderError> {
         let size = window.inner_size();
         if std::env::var_os("AURORA_NOVSYNC").is_some() {
-            self.settings.vsync = false;
+            self.settings.for_this_launch(|s| s.vsync = false);
         }
         // the GPU of Preferences › Graphics; AURORA_GPU=<number|name|auto>
         // overrides it for this launch (adapter_choice.rs)
@@ -130,7 +130,7 @@ impl App {
             crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
             log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
         }
-        super::apply_test_overrides(&mut self.settings);
+        self.settings.for_this_launch(super::apply_test_overrides);
         self.settings.save();
     }
 
@@ -340,6 +340,25 @@ impl App {
             held.drawn = None;
         }
         self.snapshots.gpu_lost();
+        // an item's picture under way: failed, or the world would stay drawn
+        // bare (`photo_pending`) with no answer to come
+        if let Some(request) = self.inventory_images.capturing.take() {
+            self.inventory_images.staged = false;
+            self.finish_inventory_image(request, Some(aurora_i18n::tr!("app-inventory-thumbnail-invalid-capture").into()));
+        }
+        // the loading backdrop's capture: asked again of the new renderer,
+        // or every later item's picture would wait behind it
+        if self.scene_capture_pending {
+            self.scene_capture_pending = false;
+            self.want_scene_capture = true;
+        }
+        // the same for an AURORA_CAPTURE frame (its files are still listed,
+        // so the next frame asks again) and the abuse report's screenshot
+        self.inventory_images.auto_capture_pending = false;
+        if self.report_abuse.capture_pending {
+            self.report_abuse.capture_pending = false;
+            self.report_abuse.capture_at = Some(std::time::Instant::now());
+        }
     }
 
     /// On the new renderer: the textures get its slots, and what `clear`
@@ -559,13 +578,16 @@ impl App {
         self.retired_staging.retain(|pool| pool.strong_count() > 0);
         self.retired_staging.push(Arc::downgrade(&renderer.staging_pool()));
         // the lost renderer first: its surface is made from this window's
-        // handles (Renderer::new's contract)
+        // handles (Renderer::new's contract); its present gate, on the
+        // window's surface, before it
+        self.present_gate.close();
         drop(renderer);
         self.retired_window = Some(window);
         if safe {
             self.safe_graphics_after_losses();
         }
         let (window, mut renderer) = self.open_renderer_after_loss(event_loop, &plan)?;
+        self.present_gate.open(event_loop, &window, &mut renderer);
         renderer.apply_settings(self.photo_render_settings());
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);
