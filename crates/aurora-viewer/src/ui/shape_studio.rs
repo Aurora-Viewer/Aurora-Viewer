@@ -243,7 +243,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             loading(ui, p, st, &mut actions);
             return;
         }
-        changed |= draft_offer(ui, p, st);
+        changed |= draft_offer(ui, p, st, modify);
         changed |= header_card(ui, p, world, st, modify);
         ui.add_space(8.0);
         let total: usize = st.studio.catalogue.iter().map(|c| c.sliders.len()).sum();
@@ -352,6 +352,9 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
         st.studio.drag = drag;
     }
 
+    if st.studio.drafts.take_failure() {
+        st.studio.say(aurora_i18n::tr!("shape-studio-draft-not-saved"), now);
+    }
     // the editor's messages (saved, refused, imported…) as MCD's toasts
     if st.message != st.studio.toast_source {
         st.studio.toast_source = st.message.clone();
@@ -511,6 +514,8 @@ fn drafts_menu(ui: &mut egui::Ui, p: &Palette, st: &mut State, editable: bool, u
     if save && let Some(draft) = &st.draft {
         let name = st.studio.drafts.save(draft, unix_now).name.clone();
         st.studio.say(aurora_i18n::tr!("shape-studio-draft-saved", name = name), now);
+        // (the list moved: the offer would name another draft)
+        st.studio.draft_offer = None;
     }
     if let Some(i) = load {
         changed = load_draft(st, i, now);
@@ -592,8 +597,9 @@ fn load_draft(st: &mut State, index: usize, now: f64) -> bool {
     changed
 }
 
-/// On opening, a draft of the worn shape is offered to continue.
-fn draft_offer(ui: &mut egui::Ui, p: &Palette, st: &mut State) -> bool {
+/// On opening, a draft of the worn shape is offered to continue (not while a
+/// save is under way, nor on a shape that cannot be modified).
+fn draft_offer(ui: &mut egui::Ui, p: &Palette, st: &mut State, modify: bool) -> bool {
     let Some(index) = st.studio.draft_offer else {
         return false;
     };
@@ -602,13 +608,16 @@ fn draft_offer(ui: &mut egui::Ui, p: &Palette, st: &mut State) -> bool {
         return false;
     };
     let now = ui.input(|i| i.time);
+    let editable = modify && st.draft.as_ref().is_some_and(|d| d.pending.is_none());
     let mut changed = false;
     widgets::notice(ui, p, widgets::NoticeKind::Question, |ui| {
         ui.label(aurora_i18n::tr!("shape-studio-draft-offer", name = name));
         ui.horizontal(|ui| {
-            if widgets::primary_button_sized(ui, p, aurora_i18n::tr!("shape-studio-draft-continue"), Vec2::new(120.0, 26.0)).clicked() {
-                changed = load_draft(st, index, now);
-            }
+            ui.add_enabled_ui(editable, |ui| {
+                if widgets::primary_button_sized(ui, p, aurora_i18n::tr!("shape-studio-draft-continue"), Vec2::new(120.0, 26.0)).clicked() {
+                    changed = load_draft(st, index, now);
+                }
+            });
             if widgets::flat_button(ui, p, aurora_i18n::tr!("shape-studio-draft-dismiss")).clicked() {
                 st.studio.draft_offer = None;
             }
@@ -666,7 +675,9 @@ fn header_card(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut State, mo
     };
     let copy = draft.can_copy(world);
     let busy = draft.pending.is_some();
-    let changes = studio::changes(draft);
+    // (as Save and the close dialog see it: a difference no slider shows,
+    // from an import or a draft, counts as one)
+    let changes = studio::changes(draft).max(usize::from(draft.dirty()));
     let name = draft.item.name.clone();
     let male = studio::is_male(&draft.edited.params);
     let card = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 58.0));
@@ -1255,7 +1266,6 @@ fn action_bar(
     let can_undo = st.studio.history.can_undo(draft) && modify && !busy;
     let can_redo = st.studio.history.can_redo() && modify && !busy;
     let dirty = draft.dirty();
-    let changes = studio::changes(draft) > 0;
     let copy = draft.can_copy(world);
     let save_allowed = modify && dirty && !busy;
     let h = Vec2::new(0.0, 32.0);
@@ -1292,7 +1302,7 @@ fn action_bar(
         aurora_i18n::tr!("shape-studio-revert"),
         ActionKind::Flat,
         h,
-        changes && modify && !busy,
+        dirty && modify && !busy,
     )
     .on_hover_text(aurora_i18n::tr!("shape-studio-revert-hint"))
     .clicked()

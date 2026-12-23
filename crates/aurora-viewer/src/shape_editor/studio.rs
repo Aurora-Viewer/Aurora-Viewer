@@ -715,8 +715,17 @@ pub fn saved(draft: &Draft, param: &Param) -> i32 {
 }
 
 /// A slider set to a value 0..100 (a drag, a typed number, the wheel).
+/// Back on the saved mark it takes the saved weight itself, not the step
+/// nearest to it: a slider taken away and back leaves nothing to save.
 pub fn set(draft: &mut Draft, param: &Param, value: i32) {
-    draft.set(param, from_slider(value, param.min, param.max));
+    if value != saved(draft, param) {
+        draft.set(param, from_slider(value, param.min, param.max));
+        return;
+    }
+    match draft.original.params.get(&param.id) {
+        Some(&weight) => draft.edited.params.insert(param.id, weight),
+        None => draft.edited.params.remove(&param.id),
+    };
 }
 
 pub fn changed(draft: &Draft, param: &Param) -> bool {
@@ -1388,4 +1397,22 @@ mod tests {
         assert!(blur_f_number(1.0) == 2.0 && blur_f_number(0.0) == 64.0);
         assert!(Region::Nose.face() && Region::Neck.face() && !Region::Height.face());
     }
+
+    #[test]
+    fn a_slider_taken_away_and_back_leaves_nothing_to_save() {
+        let (_, mut state) = crate::shape_editor::tests::fixture();
+        let draft = state.draft.as_mut().expect("draft");
+        let height = PARAMS.iter().find(|p| p.id == 33).expect("height");
+        // a saved weight between two slider steps
+        let weight = from_slider(40, height.min, height.max) + (height.max - height.min) * 0.003;
+        draft.original.params.insert(33, weight);
+        draft.edited = draft.original.clone();
+        let mark = saved(draft, height);
+        set(draft, height, mark + 5);
+        assert!(draft.dirty());
+        set(draft, height, mark);
+        assert!(!draft.dirty());
+        assert_eq!(draft.edited.params[&33], weight);
+    }
+
 }

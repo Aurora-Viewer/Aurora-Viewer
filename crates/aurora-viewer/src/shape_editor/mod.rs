@@ -114,6 +114,9 @@ pub struct State {
     /// The save asked for by a close is done and closed the window: the
     /// window's code, which did not close it itself, sees it once.
     pub closed_by_save: bool,
+    /// The wearable the save under way sent: what is saved once it is
+    /// confirmed, whatever became of the draft meanwhile.
+    submitted: Option<Wearable>,
     pub models: HashMap<(i32, bool), Arc<Model>>,
     /// Live avatar edits continue during dragging; comparison images wait
     /// until the control is released and edits have settled.
@@ -170,6 +173,7 @@ impl Default for State {
             close_confirmation: false,
             close_after_save: false,
             closed_by_save: false,
+            submitted: None,
             models: HashMap::new(),
             editing: false,
             edited_at: None,
@@ -358,6 +362,7 @@ impl State {
         };
         let request = Uuid::new_v4();
         draft.pending = Some(request);
+        self.submitted = Some(draft.edited.clone());
         self.message.clear();
         Some(NetCommand::SaveWearable {
             request,
@@ -375,7 +380,7 @@ impl State {
                 let copied = item.id != draft.item.id;
                 let id = item.id;
                 draft.item = item.clone();
-                draft.original = draft.edited.clone();
+                draft.original = self.submitted.take().unwrap_or_else(|| draft.edited.clone());
                 world.inventory.add_items(vec![item]);
                 self.message = aurora_i18n::tr!("shape-saved").into();
                 self.copy_name = None;

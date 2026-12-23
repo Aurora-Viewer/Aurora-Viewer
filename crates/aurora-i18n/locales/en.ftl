@@ -14172,6 +14172,7 @@ shape-studio-draft-loaded = Draft loaded: { $name } (Undo goes back)
 shape-studio-draft-offer = You have a draft of this shape: { $name }
 shape-studio-draft-continue = Continue draft
 shape-studio-draft-dismiss = Not now
+shape-studio-draft-not-saved = Drafts could not be saved on this computer.
 shape-param-1-label = Brow size
 shape-param-1-min = Small
 shape-param-1-max = Large

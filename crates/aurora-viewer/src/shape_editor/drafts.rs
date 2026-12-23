@@ -4,14 +4,16 @@
 //! the shape on the grid changes only through Save / Save As.
 //!
 //! One small JSON file per account (`<account>/shape_drafts.json`): read
-//! when the Studio opens, written on a background thread after each change.
+//! when the Studio opens, written after each change on the viewer's save
+//! queue (`saves`, waited for when the viewer closes).
 
 use super::Draft;
+use crate::atomic_file::Published;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 /// How many drafts are kept (the oldest goes first).
@@ -37,12 +39,11 @@ pub struct SavedDraft {
 pub struct Drafts {
     path: Option<PathBuf>,
     pub list: Vec<SavedDraft>,
-    /// The number of the last write asked for: a write that is no longer
-    /// the last when its turn comes is skipped, its successor holds newer
-    /// content.
-    last_write: Arc<AtomicU64>,
-    /// The writes take turns, so the file never ends up with an older list.
-    io: Arc<Mutex<()>>,
+    /// A write failed and the Studio has not said so yet.
+    failed: Arc<AtomicBool>,
+    /// The file is there but could be neither read nor set aside: nothing is
+    /// written over it.
+    keep_file: bool,
 }
 
 /// The draft's name: the shape's name and the local time.
@@ -68,22 +69,35 @@ impl Drafts {
     /// The drafts of the file at `path` (none: kept in memory only, the
     /// demo's).
     pub fn open(path: Option<PathBuf>) -> Drafts {
-        let list = path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|bytes| match serde_json::from_slice::<Vec<SavedDraft>>(&bytes) {
-                Ok(list) => Some(list),
-                Err(e) => {
-                    log::warn!("shape drafts: unreadable file ({e})");
-                    None
-                }
-            })
-            .unwrap_or_default();
-        Drafts {
+        let mut drafts = Drafts {
             path,
-            list,
             ..Default::default()
+        };
+        let Some(path) = drafts.path.clone() else {
+            return drafts;
+        };
+        // (the Studio opened again: its last write may still be under way)
+        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+        match crate::atomic_file::read_published(&path) {
+            Published::Absent => {}
+            Published::Bytes(bytes) => match serde_json::from_slice::<Vec<SavedDraft>>(&bytes) {
+                Ok(list) => drafts.list = list,
+                Err(e) => {
+                    // kept beside: the next save must not write over it
+                    let aside = path.with_extension(format!("json.unreadable-{}", chrono::Utc::now().timestamp()));
+                    log::warn!("shape drafts: unreadable file ({e}), set aside");
+                    if let Err(e) = std::fs::rename(&path, aside) {
+                        log::warn!("shape drafts: not set aside ({e})");
+                        drafts.keep_file = true;
+                    }
+                }
+            },
+            Published::Refused(e) => {
+                log::warn!("shape drafts: not read ({e})");
+                drafts.keep_file = true;
+            }
         }
+        drafts
     }
 
     /// The edited shape of `draft` as a new draft (newest first).
@@ -126,32 +140,31 @@ impl Drafts {
         self.list.iter().position(|d| d.item == item)
     }
 
+    /// Whether a write failed since the last call.
+    pub fn take_failure(&self) -> bool {
+        self.failed.swap(false, Ordering::Relaxed)
+    }
+
     fn write(&self) {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let Ok(text) = serde_json::to_vec_pretty(&self.list) else {
-            return;
+        let failed = self.failed.clone();
+        let text = match serde_json::to_vec_pretty(&self.list) {
+            Ok(text) if !self.keep_file => text,
+            _ => {
+                failed.store(true, Ordering::Relaxed);
+                return;
+            }
         };
-        let ticket = self.last_write.fetch_add(1, Ordering::Relaxed) + 1;
-        let last_write = self.last_write.clone();
-        let io = self.io.clone();
-        std::thread::spawn(move || {
-            let _turn = io.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if last_write.load(Ordering::Relaxed) != ticket {
-                return;
-            }
-            if let Some(dir) = path.parent()
-                && let Err(e) = std::fs::create_dir_all(dir)
-            {
-                log::warn!("shape drafts: {e}");
-                return;
-            }
-            // written beside the file then renamed over it: a crash never
-            // leaves half a list
-            let temporary = path.with_extension("json.tmp");
-            if let Err(e) = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &path)) {
+        crate::saves::replace(path.clone(), move || {
+            let written = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| crate::atomic_file::write(&path, &text));
+            if let Err(e) = written {
                 log::warn!("shape drafts: not saved ({e})");
+                failed.store(true, Ordering::Relaxed);
             }
         });
     }
@@ -222,6 +235,38 @@ mod tests {
         }
         assert_eq!(memory.list.len(), MAX_DRAFTS);
         assert_eq!(memory.list[0].saved, (MAX_DRAFTS + 4) as i64);
+        let _ = crate::saves::wait_for(&path, std::time::Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_kept_and_a_failed_write_is_reported() {
+        let (_, state) = crate::shape_editor::tests::fixture();
+        let draft = state.draft.as_ref().expect("draft");
+        let dir = std::env::temp_dir().join(format!("aurora-shape-drafts-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let path = dir.join("shape_drafts.json");
+        std::fs::write(&path, b"not json").expect("file");
+        let mut drafts = Drafts::open(Some(path.clone()));
+        assert!(drafts.list.is_empty());
+        drafts.save(draft, 1);
+        assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(5)));
+        assert!(!drafts.take_failure());
+        let kept = std::fs::read_dir(&dir)
+            .expect("folder")
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().contains("unreadable"))
+            .expect("the old file is kept");
+        assert_eq!(std::fs::read(kept.path()).expect("kept"), b"not json");
+        assert_eq!(Drafts::open(Some(path)).list.len(), 1);
+        // a folder that cannot be made: the write fails and says so once
+        let blocked = dir.join("a file");
+        std::fs::write(&blocked, b"x").expect("file");
+        let under = blocked.join("shape_drafts.json");
+        let mut drafts = Drafts::open(Some(under.clone()));
+        drafts.save(draft, 1);
+        assert!(crate::saves::wait_for(&under, std::time::Duration::from_secs(5)));
+        assert!(drafts.take_failure() && !drafts.take_failure());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

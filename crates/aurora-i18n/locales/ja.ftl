@@ -13976,6 +13976,7 @@ shape-studio-draft-loaded = 下書きを読み込みました：{ $name }（元�
 shape-studio-draft-offer = このシェイプの下書きがあります：{ $name }
 shape-studio-draft-continue = 下書きを続ける
 shape-studio-draft-dismiss = 今はしない
+shape-studio-draft-not-saved = 下書きをこのコンピューターに保存できませんでした。
 shape-param-1-label = 眉の大きさ
 shape-param-1-min = 小
 shape-param-1-max = 大

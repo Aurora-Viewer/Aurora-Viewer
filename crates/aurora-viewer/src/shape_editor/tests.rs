@@ -114,6 +114,22 @@ fn failed_save_keeps_the_draft_retryable_and_cannot_be_reported_as_saved() {
 }
 
 #[test]
+fn what_is_saved_is_what_was_sent() {
+    let (mut world, mut state) = fixture();
+    state.draft.as_mut().expect("draft").set(height(), 2.0);
+    let NetCommand::SaveWearable { request, .. } = state.save(&world, None).expect("save") else {
+        panic!("save")
+    };
+    // changed while the reply is on its way: still unsaved afterwards
+    state.draft.as_mut().expect("draft").set(height(), 1.0);
+    let item = state.draft.as_ref().expect("draft").item.clone();
+    assert!(state.saved(&mut world, request, Ok(item)).is_none());
+    let draft = state.draft.as_ref().expect("draft");
+    assert_eq!(draft.original.params[&33], 2.0);
+    assert!(draft.dirty());
+}
+
+#[test]
 fn concurrent_asset_change_prevents_overwriting_the_new_shape() {
     let (mut world, mut state) = fixture();
     let id = worn_shape(&world).expect("shape");

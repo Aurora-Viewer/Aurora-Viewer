@@ -14186,6 +14186,7 @@ shape-studio-draft-loaded = Brouillon chargé : { $name } (Annuler revient en ar
 shape-studio-draft-offer = Vous avez un brouillon de cette silhouette : { $name }
 shape-studio-draft-continue = Reprendre le brouillon
 shape-studio-draft-dismiss = Pas maintenant
+shape-studio-draft-not-saved = Impossible d’enregistrer les brouillons sur cet ordinateur.
 shape-param-1-label = Taille du front
 shape-param-1-min = Moins
 shape-param-1-max = Plus
