@@ -6104,9 +6104,15 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     let uv = screen_uv(in.clip.xy);
     let cam = frame.camera_pos.xyz;
     let d = normalize(world_from_depth(uv, 0.5) - cam);
-    let horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
+    // Looking up: a moderate fade near zenith. Looking down: a wide, gentle
+    // curve from near the horizon toward nadir, so flat water at 45-100 m
+    // (from about 20 m up) has no ring band while straight-down still tapers.
+    let horizon = select(
+        1.0 - smoothstep(0.05, 0.92, -d.z),
+        1.0 - smoothstep(0.25, 0.55, d.z),
+        d.z >= 0.0
+    );
     if (horizon <= 0.0) { discard; }
-    let flat_len = length(d.xy);
     // a pixel's angle at the middle of the screen, the same for every pixel:
     // a layer's columns must keep one width all down the screen, or they
     // drift sideways and the streaks bend into arcs
@@ -6140,7 +6146,7 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
 
     // (the streaks, and the veil in `rain_veil`, faded with the drops as
     // the camera leaves my avatar's weather)
-    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) * fall_seen() + rain_veil(scene, flat_len, horizon * open);
+    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) * fall_seen() + rain_veil(scene, horizon * open);
     if (a < 0.002) { discard; }
     let rain = rain_far_colour(behind, cam + d * min(scene, 80.0));
     return vec4<f32>(rain * a, a);
@@ -6164,32 +6170,36 @@ fn rain_far_open(cam: vec3<f32>, d: vec3<f32>, scene: f32) -> f32 {
 
 // The veil: drops too fine to see, more the farther the surface behind, at
 // `scene` m (smoothly: a step per layer drew an edge where one met the
-// ground). `flat_len`: the view's length on the ground; `seen`: how much of
-// the air the horizon and the cover leave. Faded with the drops as the
-// camera leaves my avatar's weather (`fall_seen`): kilometres up it laid a
-// grey band across the whole horizon.
-fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
+// ground). `seen`: how much of the air the horizon and the cover leave.
+// Faded with the drops as the camera leaves my avatar's weather
+// (`fall_seen`): kilometres up it laid a grey band across the whole horizon.
+fn rain_veil(scene: f32, seen: f32) -> f32 {
     let heavy = frame.rain.x;
     // It grows from the nearest point the shelter test looks at (12 m, `reach`
     // above), slowly first and then as a straight line, 10 m behind the
     // distance: it began at one distance with a corner there (22 m along the
-    // ground), a ring around the camera, whiter the more snow
+    // ground), a ring around the camera, whiter the more snow.
+    // `veil_near^2 / (veil_near + 10)` is `scene - from_m` of the earlier
+    // form that subtracted a start distance from `scene`.
     let veil_near = max(scene - 12.0, 0.0);
-    let from_m = scene - veil_near * veil_near / (veil_near + 10.0);
+    let depth = veil_near * veil_near / (veil_near + 10.0);
     // snow hides the distance sooner, and whiter
     let snow = snowing();
     let reach = select(90.0, 55.0, snow);
-    let veil = (1.0 - exp(-max(scene - from_m, 0.0) / reach)) * 0.2 * seen * select(1.0, 1.6, snow);
+    let veil = (1.0 - exp(-depth / reach)) * 0.2 * seen * select(1.0, 1.6, snow);
     return clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow)) * fall_seen();
 }
 
 // The distant rain's own colour: what is behind it lightened toward the sky,
-// through the fog of where it is (`fog_at`).
+// through the fog of where it is (`fog_at`). Sample fog at camera height so
+// a point about 80 m out over water does not land on the water surface
+// (where rounding flips between water fog and air fog) and draw a sharp arc.
 fn rain_far_colour(behind: vec3<f32>, fog_at: vec3<f32>) -> vec3<f32> {
     let snow = snowing();
     let toward = select(0.25, 0.7, snow);
     let light = select(1.12, 1.25, snow);
-    return apply_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at);
+    let at = vec3<f32>(fog_at.xy, frame.camera_pos.z);
+    return apply_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, at);
 }
 
 // The distant rain's veil over a blended face's colour `col` at `world`
@@ -6208,13 +6218,17 @@ fn rain_veiled(col: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     // nearer than the veil starts (12 m)
     if (dist < 12.0) { return col; }
     let d = to / dist;
-    let horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
+    // Same upward / downward horizon fade as `fs_rain_far`.
+    let horizon = select(
+        1.0 - smoothstep(0.05, 0.92, -d.z),
+        1.0 - smoothstep(0.25, 0.55, d.z),
+        d.z >= 0.0
+    );
     if (horizon <= 0.0) { return col; }
     // the most it can be, fully open: light rain, or a face just past the
     // veil's start, leaves before the shelter map's taps
-    let flat_len = length(d.xy);
-    if (rain_veil(dist, flat_len, horizon) < 0.002) { return col; }
-    let a = rain_veil(dist, flat_len, horizon * rain_far_open(cam, d, dist));
+    if (rain_veil(dist, horizon) < 0.002) { return col; }
+    let a = rain_veil(dist, horizon * rain_far_open(cam, d, dist));
     if (a < 0.002) { return col; }
     return mix(col, rain_far_colour(col, cam + d * min(dist, 80.0)), a);
 }
