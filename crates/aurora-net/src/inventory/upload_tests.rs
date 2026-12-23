@@ -92,7 +92,8 @@ fn mesh_request() -> crate::inventory::mesh_upload::Request {
 #[tokio::test]
 async fn mesh_fee_errors_keep_http_and_validation_reasons_without_private_response_fields() {
     use crate::inventory::mesh_upload as mesh;
-    for status in [200, 400] {
+    // a 500 that blames the model is as final as a 400 (SH-4667)
+    for status in [200, 400, 500] {
         let (base, task) = server(|base| vec![
             (200, llsd_map! {"mesh_upload_status"=>"valid"}),
             (status, llsd_map! {"state"=>"error", "uploader"=>format!("{base}/secret-uploader"), "error"=>llsd_map! {
@@ -107,13 +108,60 @@ async fn mesh_fee_errors_keep_http_and_validation_reasons_without_private_respon
         let Error::Refused(reason) = &error else {
             panic!("reason lost: {error}")
         };
-        assert_eq!(reason.status, (status == 400).then_some(400));
+        assert_eq!(reason.status, (status != 200).then_some(status));
         assert_eq!(reason.identifier, "MAV_FOUND_DEGENERATE_TRIANGLES");
         assert_eq!(reason.messages, ["Invalid physics …", "Degenerate triangles"]);
         assert!(!format!("{error:?}").contains(&base));
         assert!(!format!("{error:?}").contains("secret"));
         assert_eq!(task.await.expect("server").len(), 2);
     }
+}
+
+#[tokio::test]
+async fn a_mesh_price_is_asked_again_when_the_service_itself_failed() {
+    use crate::inventory::mesh_upload as mesh;
+    let valid = || (200, llsd_map! {"mesh_upload_status"=>"valid"});
+    // what the grid answered to a queue of meshes (AV-4869), once with its
+    // reason and once without
+    let cut = || {
+        (
+            500,
+            llsd_map! {"error"=>llsd_map! {
+                "identifier"=>"Upload_NetworkError", "message"=>"Network error after reading 36864 bytes"
+            }},
+        )
+    };
+    let silent = || (500, Llsd::Undef);
+    let (base, task) = server(|base| {
+        vec![
+            valid(),
+            cut(),
+            valid(),
+            silent(),
+            valid(),
+            (
+                200,
+                llsd_map! {"state"=>"upload","uploader"=>format!("{base}/mesh"),"upload_price"=>17},
+            ),
+        ]
+    })
+    .await;
+    let offer = mesh::quote(&crate::test_http_client(), &base, &base, &mesh_request())
+        .await
+        .expect("the third try has its price");
+    assert_eq!(offer.cost, 17);
+    assert_eq!(task.await.expect("server").len(), 6);
+
+    let (base, task) = server(|_| vec![valid(), silent(), valid(), silent(), valid(), cut()]).await;
+    let error = mesh::quote(&crate::test_http_client(), &base, &base, &mesh_request())
+        .await
+        .err()
+        .expect("three tries, no more");
+    let Error::Refused(reason) = &error else {
+        panic!("reason lost: {error}")
+    };
+    assert_eq!((reason.status, reason.identifier.as_str()), (Some(500), "Upload_NetworkError"));
+    assert_eq!(task.await.expect("server").len(), 6);
 }
 
 #[tokio::test]
