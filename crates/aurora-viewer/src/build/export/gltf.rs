@@ -287,6 +287,7 @@ pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, 
         }
     }
 
+    let mut baked = HashMap::new();
     let mut materials = Vec::new();
     for m in &model.materials {
         let [r, g, b, a] = m.color;
@@ -303,20 +304,27 @@ pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, 
             if tint != [1.0; 3]
                 && let Some(image) = images.get(&m.texture)
             {
-                match tinted_png(image, tint) {
-                    Ok(tinted_image) => {
-                        let view = buffer.view(&tinted_image.png, None);
-                        let name = textures.names.get(&m.texture).cloned().unwrap_or_else(|| "texture".into());
-                        gltf_images.push(json!({
-                            "name": format!("{name} (tinted)"),
-                            "mimeType": "image/png",
-                            "bufferView": view,
-                        }));
-                        gltf_textures.push(json!({ "sampler": 0, "source": gltf_images.len() - 1 }));
-                        texture = gltf_textures.len() - 1;
-                        tinted = true;
+                let key = (m.texture, tint.map(f32::to_bits));
+                if let Some(&cached) = baked.get(&key) {
+                    texture = cached;
+                    tinted = true;
+                } else {
+                    match tinted_png(image, tint) {
+                        Ok(tinted_image) => {
+                            let view = buffer.view(&tinted_image.png, None);
+                            let name = textures.names.get(&m.texture).cloned().unwrap_or_else(|| "texture".into());
+                            gltf_images.push(json!({
+                                "name": format!("{name} (tinted)"),
+                                "mimeType": "image/png",
+                                "bufferView": view,
+                            }));
+                            gltf_textures.push(json!({ "sampler": 0, "source": gltf_images.len() - 1 }));
+                            texture = gltf_textures.len() - 1;
+                            tinted = true;
+                            baked.insert(key, texture);
+                        }
+                        Err(error) => log::warn!("object export: could not tint texture {}: {error}", m.texture),
                     }
-                    Err(error) => log::warn!("object export: could not tint texture {}: {error}", m.texture),
                 }
             }
             pbr["baseColorTexture"] = json!({ "index": texture });
@@ -725,6 +733,39 @@ mod tests {
         let len = view["byteLength"].as_u64().unwrap() as usize;
         let tinted = image::load_from_memory(&bin[start..start + len]).unwrap().to_rgba8();
         assert_eq!(tinted.get_pixel(0, 0).0, [50, 38, 200, 255]);
+    }
+
+    #[test]
+    fn identical_tinted_images_are_reused() {
+        let mut model = model();
+        for material in &mut model.materials {
+            material.texture = Uuid::from_u128(1);
+            material.color = [0.5, 0.25, 1.0, 1.0];
+        }
+        let mut source = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([100, 150, 200, 255]))
+            .write_to(&mut source, image::ImageFormat::Png)
+            .unwrap();
+        let images = HashMap::from([(
+            Uuid::from_u128(1),
+            Embedded {
+                png: source.into_inner(),
+                alpha: false,
+            },
+        )]);
+        let mut files = TextureFiles::default();
+        files.names.insert(Uuid::from_u128(1), "Brick".into());
+        let settings = Settings {
+            consolidate: false,
+            ..Settings::default()
+        };
+        let (doc, _) = read(&write_glb(&model, &files, &images, &settings, "Aurora"));
+        assert_eq!(doc["images"].as_array().unwrap().len(), 2);
+        assert_eq!(doc["textures"].as_array().unwrap().len(), 2);
+        for material in doc["materials"].as_array().unwrap() {
+            assert_eq!(material["pbrMetallicRoughness"]["baseColorTexture"]["index"], 1);
+            assert_eq!(material["pbrMetallicRoughness"]["baseColorFactor"], json!([1.0, 1.0, 1.0, 1.0]));
+        }
     }
 
     #[test]
