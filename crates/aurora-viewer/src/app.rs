@@ -5931,7 +5931,7 @@ impl App {
     /// `absolute`: from a device that gives a position (raw_mouse.rs), in
     /// screen pixels, not counts (camera::drag_width).
     fn camera_mouse_delta(&mut self, dx: f32, dy: f32, absolute: bool) {
-        if self.studio_transition.busy() {
+        if self.studio_transition.busy() || self.shape_studio_drag(dx) {
             return;
         }
         if self.avatar_studio.active && !self.viewfinder_on() {
@@ -7270,6 +7270,7 @@ impl App {
             self.world.look_at.own.set(lookat::CLEAR, None, glam::DVec3::ZERO, now);
         }
         self.world.look_at.own_ahead = prefs.private_local;
+        self.world.look_at.studio_ahead = self.shape_studio_owns_camera();
         if self.look_at_privacy.is_some_and(|was| was != privacy) {
             if prefs.private && prefs.private_local {
                 // nothing is sent any more: the others stop showing our
@@ -7326,7 +7327,9 @@ impl App {
         let (cx, cy) = self.cursor_pos;
         let still = (cx - self.look_cursor.0).abs() < 0.5 && (cy - self.look_cursor.1).abs() < 0.5;
         self.look_cursor = (cx, cy);
-        let (kind, object, offset) = if still && !turning {
+        // (the Shape Studio: the head looks ahead, never after the cursor,
+        // so the face holds still while sliders are dragged)
+        let (kind, object, offset) = if (still && !turning) || self.shape_studio_owns_camera() {
             let v = self.world.agent.velocity;
             let ahead = if v.length_squared() > 4.0 {
                 v
@@ -21814,7 +21817,9 @@ impl App {
                         &self.scene,
                         projector,
                         self.camera.position,
-                        show_own,
+                        // (the Studio frames us: our own tag would lie on
+                        // its camera lock)
+                        show_own && !self.shape_studio_owns_camera(),
                         avatar_tags,
                         &self.settings,
                         &mut self.name_tag_visibility,
@@ -23902,37 +23907,7 @@ impl App {
                 timed!("wearable_favorites_window", self.wearable_favorites_window(&ctx, &p));
                 timed!("outfit_portrait_window", self.outfit_portrait_window(&ctx, &p));
                 timed!("outfit_batch_window", self.outfit_batch_window(&ctx, &p));
-                timed!("update_demo_shape_mesh", self.update_demo_shape_mesh());
-                timed!("shape_ui.update", self.shape_ui.update(&mut self.world, &self.scene, &ctx));
-                let shape_preferences = (self.shape_ui.hints, self.shape_ui.feet);
-                let shape_group = self.shape_ui.group;
-                let (shape_actions, visible) = timed!(
-                    "shape::show",
-                    ui::shape::show(&ctx, &p, &mut self.world, &mut self.shape_ui, (&self.settings).into())
-                );
-                timed!("demo_shape_drag", self.demo_shape_drag());
-                if shape_preferences != (self.shape_ui.hints, self.shape_ui.feet) {
-                    self.settings.shape_show_hints = self.shape_ui.hints;
-                    self.settings.shape_height_feet = self.shape_ui.feet;
-                    timed!("settings.save", self.settings.save());
-                }
-                timed!(
-                    "shape_ui.request_hints",
-                    self.shape_ui.request_hints(&self.world, &self.scene.jobs, &ctx, &visible)
-                );
-                for action in shape_actions {
-                    timed!("shape_action", self.shape_action(action));
-                }
-                if self.shape_ui.open && self.shape_camera.is_some() && (self.shape_ui.group != shape_group || self.shape_ui.camera_pending)
-                {
-                    self.focus_shape_category();
-                }
-                if !self.shape_ui.open
-                    && !self.wearable_ui.open
-                    && let Some(camera) = self.shape_camera.take()
-                {
-                    self.camera = camera;
-                }
+                timed!("shape_window", self.shape_window(&ctx, &p, projector));
                 timed!("physics_window", self.physics_window(&ctx, &p));
                 timed!("wearable_window", self.wearable_window(&ctx, &p));
                 timed!("ao_window", self.ao_window(&ctx, &p));
@@ -29432,6 +29407,7 @@ impl ApplicationHandler for App {
                 self.down.clear();
                 // (the release of a button held when the focus goes never comes)
                 self.alt_cursor.left_button(false);
+                self.shape_ui.studio.turning = false;
                 self.confine_window_drag_cursor(false);
                 self.alt = false;
                 self.alt_graph = false;
@@ -29858,7 +29834,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
                 };
-                if self.studio_scroll(steps) {
+                if self.studio_scroll(steps) || self.shape_studio_scroll(steps) {
                     return;
                 }
                 if self.on_build_scroll(steps) || self.on_hud_scroll(steps) || self.viewfinder_wheel(steps) {
@@ -29888,8 +29864,9 @@ impl ApplicationHandler for App {
                     None => false,
                 };
                 // (the free camera has no zoom: the wheel would change the
-                // avatar's view behind it, or enter mouselook)
-                if !on_media && self.camera.free().is_none() {
+                // avatar's view behind it, or enter mouselook; the same
+                // behind the Shape Studio's view, over a HUD it let through)
+                if !on_media && self.camera.free().is_none() && !self.shape_studio_owns_camera() {
                     // SL wheel clicks: positive zooms out
                     self.camera_wheel(-steps);
                 }

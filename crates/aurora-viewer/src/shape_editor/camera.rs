@@ -59,15 +59,21 @@ pub fn view(world: &World, scene: &Scene, group: usize, fov: f32, turned: bool) 
             )
         }
     };
+    let face = Quat::from_rotation_z(facing(world, now, turned));
+    Some((target + face * direction(group) * distance, target))
+}
+
+/// The way our avatar's face looks (radians, 0 along +X): its root as
+/// drawn, half a turn more while the customise animation has turned it.
+pub fn facing(world: &World, now: Instant, turned: bool) -> f32 {
     let root = world
         .objects
-        .index_of_uuid(&id)
+        .index_of_uuid(&world.agent_id)
         .and_then(|index| Scene::object_transform(world, index, now, 0))
         .map(|(_, rotation, _)| rotation * Vec3::X)
         .filter(|at| at.truncate().length_squared() > 1e-6)
         .map_or(world.agent.yaw, |at| at.y.atan2(at.x));
-    let face = Quat::from_rotation_z(root + if turned { std::f32::consts::PI } else { 0.0 });
-    Some((target + face * direction(group) * distance, target))
+    root + if turned { std::f32::consts::PI } else { 0.0 }
 }
 
 /// The avatar stays in the middle of the window, as the Legacy Viewer shows

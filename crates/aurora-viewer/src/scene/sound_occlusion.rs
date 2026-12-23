@@ -104,6 +104,8 @@ const IN_SIGHT_MAX: f32 = 0.2;
 const TERRAIN_STEP: f32 = 2.0;
 const TERRAIN_MARGIN: f32 = 0.3;
 const TERRAIN_SAMPLES: usize = 128;
+/// How far over the land the Shape Studio's camera keeps its way (m).
+const CAMERA_CLEARANCE: f32 = 0.1;
 /// The spacing of the terrain's samples for the ways around (m); they are
 /// kept while the listener stays within half of it, at most this long.
 const GROUND_STEP: f32 = 4.0;
@@ -830,6 +832,13 @@ impl Scene {
     /// and grass, every face at alpha 0) and while its geometry is not
     /// ready.
     pub(super) fn sound_surface(&self, world: &World, idx: usize, now: Instant) -> Option<Surface> {
+        let masks = &self.textures.pick_masks;
+        self.surface_of(world, idx, now, |pass, tex| !see_through(pass, masks.get(&tex).map(|m| m.open())))
+    }
+
+    /// `sound_surface` with the drawn faces `keep` retains, by their pass
+    /// and their texture.
+    fn surface_of(&self, world: &World, idx: usize, now: Instant, keep: impl Fn(Pass, Uuid) -> bool) -> Option<Surface> {
         let (g, o) = (self.gpu.get(idx)?, world.objects.get(idx)?);
         if g.hud
             || g.is_avatar
@@ -841,12 +850,11 @@ impl Scene {
         {
             return None;
         }
-        let masks = &self.textures.pick_masks;
         let faces = g
             .faces
             .iter()
             .filter(|f| f.pass != Pass::Hidden && f.te_index < 64)
-            .filter(|f| !see_through(f.pass, masks.get(&f.tex_id).map(|m| m.open())))
+            .filter(|f| keep(f.pass, f.tex_id))
             .fold(0u64, |m, f| m | (1 << f.te_index));
         if faces == 0 {
             return None;
@@ -861,6 +869,48 @@ impl Scene {
             faces,
             hierarchy: !matches!(key, GeomKey::Prim { .. }),
         })
+    }
+}
+
+impl Scene {
+    /// How far along `from`..`to` (metres from `from`) the first wall
+    /// stands; None when the way is free. Every drawn face counts, a fence
+    /// or leaves that let a sound through too (they hide the avatar), and
+    /// the terrain; avatars and what they wear never do. The Shape
+    /// Studio's camera keeps out of walls with it (MCD Next's wall check).
+    /// On the main thread: a few objects, a few times a second, and no
+    /// face hierarchy is built here (`nearest_hit_from`).
+    pub fn segment_block(&self, world: &World, from: Vec3, to: Vec3, now: Instant) -> Option<f32> {
+        let mut candidates = Vec::new();
+        self.pick.segment_candidates(&[(from, to)], 0.05, &mut candidates);
+        let wall = candidates
+            .iter()
+            .filter_map(|&(idx, _)| {
+                let surface = self.surface_of(world, idx, now, |_, _| true)?;
+                nearest_hit_from(&surface, from, to - from, true, Some(&self.jobs))
+            })
+            .reduce(f32::min);
+        // the land, for the camera: from the very start of the way to its
+        // end (a sound's way leaves both ends out), the eye kept a little
+        // above it; not from a point already down in it
+        let land = |p: Vec3| world.ground_height(p);
+        let open = land(from).is_none_or(|z| z <= from.z - CAMERA_CLEARANCE);
+        let hidden = |end: Vec3| open && terrain_over(from, end, 0.0, -CAMERA_CLEARANCE, land);
+        let ground = hidden(to).then(|| {
+            // where the land first hides the way, to a few centimetres
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for _ in 0..10 {
+                let mid = (lo + hi) * 0.5;
+                if hidden(from.lerp(to, mid)) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            hi
+        });
+        let share = wall.into_iter().chain(ground).reduce(f32::min)?;
+        Some(from.distance(to) * share)
     }
 }
 
@@ -915,15 +965,20 @@ fn linkset_root(world: &World, mut idx: usize) -> usize {
 /// The terrain (`ground`: its height under a point) rises above the
 /// segment `from`..`to`, away from its ends.
 fn terrain_blocks(from: Vec3, to: Vec3, ground: impl Fn(Vec3) -> Option<f32>) -> bool {
+    terrain_over(from, to, 1.5, TERRAIN_MARGIN, ground)
+}
+
+/// Whether the land comes more than `margin` over the segment, its first and
+/// last `edge` m left out.
+fn terrain_over(from: Vec3, to: Vec3, edge: f32, margin: f32, ground: impl Fn(Vec3) -> Option<f32>) -> bool {
     let len = from.distance(to);
-    let edge = 1.5;
     if len <= 2.0 * edge {
         return false;
     }
     let steps = (((len - 2.0 * edge) / TERRAIN_STEP).ceil() as usize).clamp(1, TERRAIN_SAMPLES);
     (0..=steps).any(|i| {
         let p = from.lerp(to, (edge + (len - 2.0 * edge) * i as f32 / steps as f32) / len);
-        ground(p).is_some_and(|z| z > p.z + TERRAIN_MARGIN)
+        ground(p).is_some_and(|z| z > p.z + margin)
     })
 }
 
@@ -1433,8 +1488,17 @@ fn crossing_points(b: &Surface, from: Vec3, to: Vec3, (gap_from, gap_to): (f32, 
 
 /// Where the segment `from`..`from + span` first meets a drawn surface of
 /// `s`, as a share of `span` (0..1); `two_sided`: back faces too, else
-/// front faces only, as they are drawn.
+/// front faces only, as they are drawn. For a background job: a large
+/// face's hierarchy is built here if it is not there yet.
 pub(super) fn nearest_hit(s: &Surface, from: Vec3, span: Vec3, two_sided: bool) -> Option<f32> {
+    nearest_hit_from(s, from, span, two_sided, None)
+}
+
+/// `nearest_hit` for a caller on a frame, which passes `jobs`: a hierarchy
+/// is never built there. It is asked from a worker, and until then the
+/// face's triangles are tried one by one, as for a mouse pick
+/// (`PickAccel::for_ray`).
+pub(super) fn nearest_hit_from(s: &Surface, from: Vec3, span: Vec3, two_sided: bool, jobs: Option<&super::jobs::Jobs>) -> Option<f32> {
     // (the segment's parameter is the same in both spaces)
     let o = s.inv.transform_point3(from);
     let d = s.inv.transform_vector3(span);
@@ -1447,11 +1511,14 @@ pub(super) fn nearest_hit(s: &Surface, from: Vec3, span: Vec3, two_sided: bool) 
             continue;
         };
         if s.hierarchy && f.indices.len() >= MIN_TRIANGLES * 3 {
-            best = f
-                .accel
-                .get_or_build(&f.positions, &f.indices)
-                .nearest(&f.positions, &f.indices, o, d, two_sided, best);
-            continue;
+            let accel = match jobs {
+                Some(jobs) => f.accel.for_ray(jobs, &s.geom, face),
+                None => Some(f.accel.get_or_build(&f.positions, &f.indices)),
+            };
+            if let Some(accel) = accel {
+                best = accel.nearest(&f.positions, &f.indices, o, d, two_sided, best);
+                continue;
+            }
         }
         for tri in f.indices.as_chunks::<3>().0 {
             let p = |i: u16| f.positions.get(i as usize).map(|p| Vec3::from_array(*p));
@@ -1558,6 +1625,14 @@ mod tests {
         let nobody = Uuid::from_u128(0x5);
         assert_eq!(amount(&world, &scene, Vec3::new(5.0, 0.0, 50.0), nobody), 0.0);
         assert_eq!(amount(&world, &scene, Vec3::new(9.0, 0.0, 50.0), nobody), 0.5);
+        // the Shape Studio's camera does not see through it: it is stopped
+        // by the leaves as by the wall they stand for
+        let (ear, behind) = (Vec3::new(0.0, 0.0, 50.0), Vec3::new(5.0, 0.0, 50.0));
+        let (walls, solid, _, _) = indexed();
+        let wall = solid.segment_block(&walls, ear, behind, Instant::now()).expect("a wall");
+        let leaf = scene.segment_block(&world, ear, behind, Instant::now()).expect("leaves");
+        assert!((wall - leaf).abs() < 1e-3 && wall > 0.0 && wall < 5.0, "{wall} {leaf}");
+        assert_eq!(scene.segment_block(&world, ear, ear + Vec3::X * 0.5 * wall, Instant::now()), None);
     }
 
     #[test]
@@ -1661,6 +1736,13 @@ mod tests {
         let flat = |_: Vec3| Some(20.0);
         assert!(!terrain_blocks(Vec3::new(0.0, 0.0, 20.05), Vec3::new(30.0, 0.0, 19.9), flat));
         assert!(!terrain_blocks(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), flat));
+        // the camera's way is short: a bank 2 m away stops it, though a
+        // sound's way, its ends left out, hears nothing of it
+        let bank = |p: Vec3| Some(p.x);
+        let (near, far) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(2.0, 0.0, 1.0));
+        assert!(terrain_over(near, far, 0.0, -CAMERA_CLEARANCE, bank));
+        assert!(!terrain_blocks(near, far, bank));
+        assert!(!terrain_over(near, far, 0.0, -CAMERA_CLEARANCE, |_| Some(0.0)));
         // off the regions: nothing known, nothing blocks
         assert!(!terrain_blocks(Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0), |_| None));
         let request = Request {

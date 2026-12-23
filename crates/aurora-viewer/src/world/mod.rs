@@ -1008,6 +1008,10 @@ pub struct World {
     pub animations: HashMap<Uuid, Vec<PlayingAnimation>>,
     /// AO remapping applies only to our rendered pose, never movement signals.
     pub ao_pose: Option<Vec<PlayingAnimation>>,
+    /// The Shape Studio's pose (Standard, A or T) while it is open: drawn
+    /// on our avatar instead of its AO and the grid's animations, on this
+    /// viewer only (`shape_editor::pose`).
+    pub editor_pose: Option<Vec<PlayingAnimation>>,
     /// Aurora's movement: our walk, run, crouch and fly started and
     /// stopped with the keys over the simulator's signals (own_motion.rs),
     /// and the list drawn instead of `animations` while it differs.
@@ -1489,6 +1493,7 @@ impl World {
             received_items: Default::default(),
             animations: HashMap::new(),
             ao_pose: None,
+            editor_pose: None,
             own_locomotion: Default::default(),
             own_drawn: None,
             received: None,
@@ -7589,7 +7594,19 @@ impl World {
         (source != self.agent_id && source == target && is_avatar(&source)).then_some((target, animations))
     }
 
+    /// What `owner` is drawn playing.
     pub fn animations_of(&self, owner: &Uuid) -> &[PlayingAnimation] {
+        self.animations_under(owner, self.editor_pose.as_deref())
+    }
+
+    /// `animations_of` without the Shape Studio's pose, which is drawn on
+    /// this viewer only: what gestures wait for, so that a pose never ends
+    /// (or holds back) one of their steps.
+    pub fn signaled_animations(&self, owner: &Uuid) -> &[PlayingAnimation] {
+        self.animations_under(owner, None)
+    }
+
+    fn animations_under<'a>(&'a self, owner: &Uuid, pose: Option<&'a [PlayingAnimation]>) -> &'a [PlayingAnimation] {
         if let Some(playing) = self.mannequin_animations(owner) {
             return playing;
         }
@@ -7597,6 +7614,9 @@ impl World {
             return playing;
         }
         if *owner == self.agent_id {
+            if let Some(pose) = pose {
+                return pose;
+            }
             if let Some(pose) = &self.ao_pose {
                 return pose;
             }
@@ -12292,5 +12312,24 @@ mod region_size_order_tests {
         assert_eq!(edges.east[256], Some(5.0));
         assert!(world.regions[&here].dirty_chunks.contains(&56));
         assert!(world.regions[&here].dirty_chunks.contains(&63));
+    }
+}
+
+#[cfg(test)]
+mod editor_pose_tests {
+    use super::*;
+
+    #[test]
+    fn the_studio_pose_is_drawn_and_gestures_still_see_the_signals() {
+        let mut world = World::new(std::sync::Arc::new(AvatarLibrary::load()));
+        let me = Uuid::from_u128(1);
+        let (walk, pose) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        world.agent_id = me;
+        let playing = |id| PlayingAnimation::from_signal(id, 0, std::time::Instant::now(), None);
+        world.animations.insert(me, vec![playing(walk)]);
+        world.editor_pose = Some(vec![playing(pose)]);
+        let ids = |list: &[PlayingAnimation]| list.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(world.animations_of(&me)), [pose]);
+        assert_eq!(ids(world.signaled_animations(&me)), [walk]);
     }
 }

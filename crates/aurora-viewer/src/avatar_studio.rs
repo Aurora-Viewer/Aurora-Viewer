@@ -39,6 +39,102 @@ pub enum Lighting {
     Environment,
 }
 
+/// What stands behind the avatar under studio lighting. Product photos
+/// want a plain or keyable backdrop; drawn on this viewer only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    /// The login screen's aurora over dark water (the studio's own look).
+    #[default]
+    Aurora,
+    /// Plain white: a seamless product-photo backdrop on a white pedestal.
+    White,
+    /// Chroma-key green, nothing else drawn: cut out in any photo editor.
+    Green,
+    /// A sunny sea under a blue sky, on a sand-coloured pedestal.
+    Beach,
+}
+
+impl Backdrop {
+    pub const ALL: [Backdrop; 4] = [Backdrop::Aurora, Backdrop::White, Backdrop::Green, Backdrop::Beach];
+
+    /// The sky mode the shaders read from `studio_aurora[0].w` (common.wgsl
+    /// `studio_sky_color`).
+    pub fn sky_mode(self) -> f32 {
+        match self {
+            Backdrop::Aurora => 1.0,
+            Backdrop::White | Backdrop::Green => 2.0,
+            Backdrop::Beach => 3.0,
+        }
+    }
+
+    /// The plain colour (sRGB 0..1) of the solid backdrops.
+    pub fn solid(self) -> Option<[f32; 3]> {
+        match self {
+            Backdrop::White => Some([1.0, 1.0, 1.0]),
+            // the usual chroma-key green (sRGB 0, 177, 64)
+            Backdrop::Green => Some([0.0, 0.694, 0.251]),
+            Backdrop::Aurora | Backdrop::Beach => None,
+        }
+    }
+
+    /// The water plane under the pedestal (reflections), not behind a plain
+    /// backdrop.
+    pub fn water(self) -> bool {
+        matches!(self, Backdrop::Aurora | Backdrop::Beach)
+    }
+
+    /// The pedestal's colour (linear), or none: a green screen keys
+    /// everything that is not the avatar.
+    pub fn pedestal(self) -> Option<[f32; 4]> {
+        match self {
+            Backdrop::Aurora => Some([0.22, 0.24, 0.28, 1.0]),
+            Backdrop::White => Some([0.86, 0.86, 0.88, 1.0]),
+            Backdrop::Beach => Some([0.80, 0.66, 0.45, 1.0]),
+            Backdrop::Green => None,
+        }
+    }
+}
+
+/// A camera direction picked from the View menu, around the avatar's facing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Angle {
+    Front,
+    ThreeQuarter,
+    Left,
+    Right,
+    Back,
+}
+
+impl Angle {
+    pub const ALL: [Angle; 5] = [Angle::Front, Angle::ThreeQuarter, Angle::Left, Angle::Right, Angle::Back];
+
+    /// The orbit's yaw away from the front view, radians.
+    pub fn yaw(self) -> f32 {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        match self {
+            Angle::Front => 0.0,
+            Angle::ThreeQuarter => FRAC_PI_4,
+            Angle::Left => FRAC_PI_2,
+            Angle::Right => -FRAC_PI_2,
+            Angle::Back => PI,
+        }
+    }
+}
+
+/// A camera remembered in a View slot, relative to the avatar's facing so it
+/// still frames the avatar after it turned. Kept while the viewer runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedView {
+    yaw: f32,
+    tilt: f32,
+    height: f32,
+    distance: f32,
+    pan: Vec2,
+}
+
+/// The View menu's slots.
+pub const VIEW_SLOTS: usize = 3;
+
 /// Temporary photography camera; the ordinary world camera and agent aim
 /// stay available for simulator updates and are restored on exit.
 pub struct PhotoSession {
@@ -190,6 +286,11 @@ pub struct Studio {
     pub hover_partner: bool,
     /// Furniture root and linkset-bounds centre in that root's local frame.
     pub podium_center: Option<(uuid::Uuid, Vec3)>,
+    /// Behind the avatar under studio lighting; kept from one visit to the
+    /// next while the viewer runs.
+    pub backdrop: Backdrop,
+    /// The View menu's remembered cameras, kept like the backdrop.
+    pub views: [Option<SavedView>; VIEW_SLOTS],
     height: f32,
     focus_height: f32,
     target_height: f32,
@@ -216,6 +317,8 @@ impl Studio {
     pub fn enter(&mut self, facing: f32, height: f32) {
         let height = height.clamp(0.5, 6.0);
         *self = Self {
+            backdrop: self.backdrop,
+            views: self.views,
             active: true,
             yaw: facing,
             facing,
@@ -333,6 +436,51 @@ impl Studio {
         }
     }
 
+    /// Out of the studio: everything resets but the backdrop and the View
+    /// slots, which last until the viewer quits.
+    pub fn leave(&mut self) {
+        *self = Self {
+            backdrop: self.backdrop,
+            views: self.views,
+            ..Self::default()
+        };
+    }
+
+    /// The View menu: the camera turns to that side of the avatar, level,
+    /// keeping its distance and height.
+    pub fn look_from(&mut self, angle: Angle) {
+        self.yaw = (self.facing + angle.yaw()).rem_euclid(std::f32::consts::TAU);
+        self.tilt = 0.0;
+        self.target_pan = Vec2::ZERO;
+    }
+
+    /// Remembers the camera in a View slot.
+    pub fn save_view(&mut self, slot: usize) {
+        if let Some(view) = self.views.get_mut(slot) {
+            *view = Some(SavedView {
+                yaw: self.yaw - self.facing,
+                tilt: self.tilt,
+                height: self.target_height,
+                distance: self.target_distance,
+                pan: self.target_pan,
+            });
+        }
+    }
+
+    /// Goes back to a remembered camera: the same picture from one visit, or
+    /// one shape, to the next (before and after photos).
+    pub fn recall_view(&mut self, slot: usize) -> bool {
+        let Some(Some(view)) = self.views.get(slot).copied() else {
+            return false;
+        };
+        self.yaw = (self.facing + view.yaw).rem_euclid(std::f32::consts::TAU);
+        self.tilt = view.tilt;
+        self.target_height = view.height;
+        self.target_distance = view.distance;
+        self.target_pan = view.pan;
+        true
+    }
+
     pub fn inspect_feet(&mut self) {
         self.target_height = 0.08;
         self.zoom(1.0);
@@ -355,6 +503,36 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn views_follow_the_avatar_s_facing_and_slots_survive_a_new_visit() {
+        let mut studio = Studio::default();
+        studio.enter(1.0, 1.8);
+        studio.look_from(Angle::Back);
+        assert!((studio.yaw - (1.0 + std::f32::consts::PI)).abs() < 1e-5);
+        studio.zoom(2.0);
+        studio.tilt(30.0);
+        studio.save_view(1);
+        let (distance, tilt) = (studio.target_distance, studio.tilt);
+        studio.backdrop = Backdrop::Green;
+        // a new visit, the avatar turned by half a turn
+        studio.enter(1.0 + std::f32::consts::PI, 1.8);
+        assert_eq!(studio.backdrop, Backdrop::Green);
+        assert!(!studio.recall_view(0) && !studio.recall_view(VIEW_SLOTS));
+        assert!(studio.recall_view(1));
+        assert!((studio.target_distance - distance).abs() < 1e-6 && (studio.tilt - tilt).abs() < 1e-6);
+        // still behind the avatar
+        let behind = (1.0 + std::f32::consts::PI * 2.0).rem_euclid(std::f32::consts::TAU);
+        assert!((studio.yaw - behind).abs() < 1e-4, "{}", studio.yaw);
+    }
+
+    #[test]
+    fn a_green_screen_draws_nothing_but_the_avatar() {
+        assert_eq!(Backdrop::Green.pedestal(), None);
+        assert!(!Backdrop::Green.water() && !Backdrop::White.water());
+        assert!(Backdrop::ALL.iter().all(|b| b.sky_mode() > 0.0));
+        assert_eq!(Backdrop::default(), Backdrop::Aurora);
+    }
 
     #[test]
     fn person_b_follows_the_user_s_hover_until_given_their_own() {

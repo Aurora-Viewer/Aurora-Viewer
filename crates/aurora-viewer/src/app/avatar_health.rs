@@ -98,9 +98,13 @@ impl App {
         // LLAgentCamera::changeCameraToCustomizeAvatar (llagentcamera.cpp)
         // returns before anything when RLVa keeps the avatar seated
         // (RlvActions::canStand): no forced stand, no customise mode.
+        self.update_shape_studio_pose();
+        self.update_shape_studio_huds();
         let held = self.world.agent.is_sitting() && self.world.rlva.has("unsit");
-        let editing =
-            (self.shape_ui.open || self.wearable_ui.open) && !self.world.agent_id.is_nil() && self.settings.customize_animation && !held;
+        let editing = appearance_editing(self.shape_ui.open, self.shape_ui.studio.active, self.wearable_ui.open)
+            && !self.world.agent_id.is_nil()
+            && self.settings.customize_animation
+            && !held;
         if editing && !self.avatar_health.customizing {
             // changeCameraToCustomizeAvatar: "force stand up" first
             // (LLAgent::standUp, AGENT_CONTROL_STAND_UP)
@@ -139,8 +143,12 @@ impl App {
     /// customise animation is chosen and its motion is loaded (none in the
     /// demo, which has no built-in animation assets; a first download takes
     /// a moment). Asking for it also starts its loading.
+    /// The open Shape Studio hides the customise animation's turn (its pose
+    /// leaves it out): our avatar is drawn facing the way it stands. Once it
+    /// is closed the turn shows again, while its pose still lingers too.
     pub(super) fn customize_turns(&mut self) -> bool {
-        self.settings.customize_animation && self.scene.anims.get(&ANIM_CUSTOMIZE).is_some()
+        let studio = self.shape_ui.open && self.shape_ui.studio.active;
+        self.settings.customize_animation && !studio && self.scene.anims.get(&ANIM_CUSTOMIZE).is_some()
     }
 
     /// The customise animation is not asked for again after a logout.
@@ -187,6 +195,16 @@ impl App {
             self.send(NetCommand::AgentAnimation { anim, start });
         }
     }
+}
+
+/// Whether an appearance editor asks the simulator for the customise
+/// animation (and the stand-up before it): the Legacy shape window and the
+/// layer editors, as Firestorm's do. The Shape Studio does not: its pose is
+/// drawn on this viewer only (MCD Next's rule), so nothing of it is sent and
+/// the other residents keep seeing the AO; closing it then has no "done"
+/// turn to play back.
+pub(super) fn appearance_editing(shape_open: bool, shape_studio: bool, wearable_open: bool) -> bool {
+    (shape_open && !shape_studio) || wearable_open
 }
 
 /// What entering or leaving appearance editing asks for: the customise
@@ -260,6 +278,12 @@ mod tests {
     fn editing_starts_the_customise_animation_and_leaving_plays_its_end() {
         let mut customizing = false;
         assert!(customize_changes(&mut customizing, false).is_empty());
+        // the Shape Studio sends nothing; the Legacy window and the layer
+        // editors ask for the customise animation
+        assert!(!appearance_editing(true, true, false));
+        assert!(appearance_editing(true, false, false));
+        assert!(appearance_editing(false, false, true) && appearance_editing(true, true, true));
+        assert!(!appearance_editing(false, true, false));
         assert_eq!(customize_changes(&mut customizing, true), vec![(ANIM_CUSTOMIZE, true)]);
         assert!(customize_changes(&mut customizing, true).is_empty());
         assert_eq!(

@@ -786,6 +786,25 @@ mod tests {
         assert_eq!(slots.load(Ordering::Relaxed), 3);
     }
 
+    /// The Shape Studio's wall check runs on a frame: a face without its
+    /// hierarchy is tried triangle by triangle, and nothing is built there.
+    #[test]
+    fn a_ray_on_a_frame_never_builds_a_hierarchy() {
+        use super::super::sound_occlusion::{Surface, nearest_hit_from};
+        let (jobs, _rx) = Jobs::new();
+        jobs.no_more_frames(); // the queued build is thrown away
+        let surface = Surface {
+            geom: mesh(1),
+            inv: glam::Mat4::IDENTITY,
+            faces: 1,
+            hierarchy: true,
+        };
+        let from = Vec3::new(0.25, 0.25, -1.0);
+        let hit = nearest_hit_from(&surface, from, Vec3::Z * 2.0, true, Some(&jobs));
+        assert!((hit.expect("the triangles") - 0.5).abs() < 1e-4);
+        assert!(surface.geom.pick_faces[0].as_ref().unwrap().accel.ready().is_none());
+    }
+
     #[test]
     fn skipped_pick_build_releases_its_slot_and_sound_can_supply_the_same_face() {
         let (jobs, _rx) = Jobs::new();

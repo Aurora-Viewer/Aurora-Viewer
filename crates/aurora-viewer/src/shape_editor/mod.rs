@@ -9,6 +9,9 @@
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
+// The Shape Studio's compare and history follow MCD Next
+// (MCDSLCore/src/appearance.cpp), Copyright (C) 2026 novamcdowell (McDowells),
+// contributed by the author under GPL-3.0-or-later.
 
 //! Editing the worn shape without replacing authoritative server state.
 //! LLPanelEditWearable / LLAgentWearables (Firestorm, originally LGPL 2.1).
@@ -16,8 +19,11 @@
 pub mod camera;
 pub mod catalog;
 pub mod demo;
+pub mod drafts;
 pub(crate) mod material;
+pub mod pose;
 mod preview;
+pub mod studio;
 #[cfg(test)]
 pub(crate) mod tests;
 pub mod xml_export;
@@ -108,6 +114,12 @@ pub struct State {
     /// The save asked for by a close is done and closed the window: the
     /// window's code, which did not close it itself, sees it once.
     pub closed_by_save: bool,
+    /// "← Appearance" asked to close: the Appearance window opens once the
+    /// editor has closed, after its Save or Discard when it asked.
+    pub then_appearance: bool,
+    /// The wearable the save under way sent: what is saved once it is
+    /// confirmed, whatever became of the draft meanwhile.
+    submitted: Option<Wearable>,
     pub models: HashMap<(i32, bool), Arc<Model>>,
     /// Live avatar edits continue during dragging; comparison images wait
     /// until the control is released and edits have settled.
@@ -141,6 +153,8 @@ pub struct State {
     pub xml: xml_import::Import,
     /// Export of the draft to an appearance XML.
     pub xml_export: xml_export::Export,
+    /// The Shape Studio (the Aurora style): its history, category, camera.
+    pub studio: studio::Session,
 }
 impl Default for State {
     fn default() -> Self {
@@ -162,6 +176,8 @@ impl Default for State {
             close_confirmation: false,
             close_after_save: false,
             closed_by_save: false,
+            then_appearance: false,
+            submitted: None,
             models: HashMap::new(),
             editing: false,
             edited_at: None,
@@ -188,6 +204,7 @@ impl Default for State {
             model_requested: Instant::now() - Duration::from_secs(1),
             xml: xml_import::Import::default(),
             xml_export: xml_export::Export::default(),
+            studio: studio::Session::default(),
         }
     }
 }
@@ -209,6 +226,7 @@ pub fn worn_shape(world: &World) -> Option<Uuid> {
 
 impl State {
     pub fn open_item(&mut self, world: &mut World, item: Uuid) -> Option<NetCommand> {
+        self.then_appearance = false;
         if self.draft.as_ref().is_some_and(|d| d.pending.is_some() || d.dirty()) {
             self.open = true;
             return None;
@@ -272,6 +290,7 @@ impl State {
                     original,
                     pending: None,
                 });
+                self.studio.history.reset(self.draft.as_ref());
                 self.changed(world);
             }
             Ok(_) => self.message = aurora_i18n::tr!("shape-error").into(),
@@ -285,12 +304,22 @@ impl State {
         self.worker_generation.store(self.generation, Ordering::Relaxed);
         self.edited_at = Some(Instant::now());
         if let Some(draft) = &self.draft {
-            let values = world
-                .avatar_lib
-                .shape_params
-                .edit_values(world.server_visual_params(), &draft.edited.params);
+            // the Studio's "hold to compare" shows the saved shape, the
+            // edits stay
+            let params = if self.studio.history.comparing() {
+                &draft.original.params
+            } else {
+                &draft.edited.params
+            };
+            let values = world.avatar_lib.shape_params.edit_values(world.server_visual_params(), params);
             world.preview_shape(Some(values));
         }
+    }
+
+    /// The draft and the Studio's history, borrowed together.
+    pub fn studio_parts(&mut self) -> Option<(&mut Draft, &mut studio::History)> {
+        let draft = self.draft.as_mut()?;
+        Some((draft, &mut self.studio.history))
     }
 
     pub fn close(&mut self, world: &mut World) {
@@ -307,6 +336,9 @@ impl State {
         self.close_confirmation = false;
         self.copy_name = None;
         self.close_after_save = false;
+        self.studio.history.reset(None);
+        self.studio.hover = None;
+        self.studio.drag = None;
         world.preview_shape(None);
     }
 
@@ -335,6 +367,7 @@ impl State {
         };
         let request = Uuid::new_v4();
         draft.pending = Some(request);
+        self.submitted = Some(draft.edited.clone());
         self.message.clear();
         Some(NetCommand::SaveWearable {
             request,
@@ -352,7 +385,7 @@ impl State {
                 let copied = item.id != draft.item.id;
                 let id = item.id;
                 draft.item = item.clone();
-                draft.original = draft.edited.clone();
+                draft.original = self.submitted.take().unwrap_or_else(|| draft.edited.clone());
                 world.inventory.add_items(vec![item]);
                 self.message = aurora_i18n::tr!("shape-saved").into();
                 self.copy_name = None;
@@ -369,6 +402,7 @@ impl State {
             Err(reason) => {
                 self.message = reason;
                 self.close_after_save = false;
+                self.then_appearance = false;
             }
         }
         None

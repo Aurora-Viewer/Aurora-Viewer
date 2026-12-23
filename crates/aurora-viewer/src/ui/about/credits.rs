@@ -132,6 +132,7 @@ pub const AUTHORS: &[&str] = &[
     "nhede Core",
     "Nicky Dasmijn",
     "NiranV Dean",
+    "novamcdowell",
     "Oren Hurvitz",
     "PanteraPolnocy",
     "paperwork",
