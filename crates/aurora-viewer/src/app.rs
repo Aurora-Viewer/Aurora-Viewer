@@ -22419,7 +22419,13 @@ impl App {
                             &mut self.panels,
                             &mut self.chat_ui,
                             &self.gesture_state.manager,
-                            if demo_bars.read { 0 } else { self.world.conversations_badge() },
+                            if demo_bars.read {
+                                0
+                            } else if self.settings.conversations_badge_direct_only {
+                                self.world.conversations_badge_direct()
+                            } else {
+                                self.world.conversations_badge()
+                            },
                             self.world.social.latest_unread(),
                             self.world.agent.flying,
                             self.world.agent.is_sitting(),
@@ -22467,7 +22473,13 @@ impl App {
                     ui::bars::side::edges(&ctx),
                 );
                 let side_row = ui::bars::Row {
-                    unread: if demo_bars.read { 0 } else { self.world.conversations_badge() },
+                    unread: if demo_bars.read {
+                        0
+                    } else if self.settings.conversations_badge_direct_only {
+                        self.world.conversations_badge_direct()
+                    } else {
+                        self.world.conversations_badge()
+                    },
                     latest_unread: self.world.social.latest_unread(),
                     flash: self.chat_ui.button_flash.button(ctx.input(|i| i.time)).0,
                     flying: self.world.agent.flying,

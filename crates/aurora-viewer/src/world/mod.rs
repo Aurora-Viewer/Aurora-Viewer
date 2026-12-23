@@ -2949,6 +2949,17 @@ impl World {
         self.social.total_unread()
     }
 
+    /// Unread direct messages for the Conversations toolbar button.
+    /// Group chats and conferences are excluded; their unread state is kept.
+    pub fn conversations_badge_direct(&self) -> usize {
+        self.social
+            .ims
+            .iter()
+            .filter(|session| !self.groups.sessions.contains_key(&session.other) && self.groups.group(&session.other).is_none())
+            .map(|session| session.unread)
+            .sum()
+    }
+
     /// Ask for an avatar's profile (once).
     pub fn want_profile(&mut self, id: Uuid) {
         self.profiles.want(id);
@@ -12269,5 +12280,42 @@ mod region_size_order_tests {
         assert_eq!(edges.east[256], Some(5.0));
         assert!(world.regions[&here].dirty_chunks.contains(&56));
         assert!(world.regions[&here].dirty_chunks.contains(&63));
+    }
+}
+
+#[cfg(test)]
+mod conversations_badge_tests {
+    use super::*;
+
+    #[test]
+    fn direct_badge_excludes_group_and_conference_unread_counts() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+
+        let direct = Uuid::from_u128(1);
+        let group = Uuid::from_u128(2);
+        let conference = Uuid::from_u128(3);
+
+        let mut direct_session = social::ImSession::new(direct);
+        direct_session.unread = 3;
+
+        let mut group_session = social::ImSession::new(group);
+        group_session.unread = 5;
+
+        let mut conference_session = social::ImSession::new(conference);
+        conference_session.unread = 7;
+
+        world.social.ims.extend([direct_session, group_session, conference_session]);
+
+       let mut group_info = groups::SessionInfo::default();
+group_info.group = true;
+world.groups.sessions.insert(group, group_info);
+
+world.groups.sessions.insert(
+    conference,
+    groups::SessionInfo::default(),
+);
+
+        assert_eq!(world.conversations_badge_direct(), 3);
+        assert_eq!(world.conversations_badge(), 15);
     }
 }

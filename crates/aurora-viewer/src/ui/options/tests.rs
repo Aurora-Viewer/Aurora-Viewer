@@ -405,6 +405,7 @@ const BEFORE: &[&str] = &[
     "typing_chevron",
     "flash_unread_conversations",
     "flash_conversations_button",
+    "conversations_badge_direct_only",
     "log_im",
     "log_nearby",
     "log_show_history",

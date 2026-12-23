@@ -1111,6 +1111,11 @@ fn notifications(cx: &mut Cx) {
         );
         cx.toggle(tr!("ui-options-toast-im"), tr!("ui-options-toast-im-hint"), &field!(toast_im));
         cx.toggle(tr!("ui-options-toast-group-im"), "", &field!(toast_group_im));
+        cx.toggle(
+            tr!("ui-options-badge-direct-only"),
+            tr!("ui-options-badge-direct-only-hint"),
+            &field!(conversations_badge_direct_only),
+        );
         // only what toasts can stay under the bell
         let any = cx.s.toast_im || cx.s.toast_group_im;
         let p = cx.p;

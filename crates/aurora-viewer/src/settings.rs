@@ -1478,6 +1478,9 @@ pub struct Settings {
     /// "(<unread>) " before the window title while IMs, group chats or
     /// conferences wait unread (FSShowMessageCountInWindowTitle, off).
     pub unread_ims_in_window_title: bool,
+    /// Count only direct messages on the Conversations toolbar button.
+    /// Group chats and conferences do not contribute to its count (off).
+    pub conversations_badge_direct_only: bool,
     /// The thumbnails of the open conversations, with their unread count
     /// (the Legacy Viewer's IM chiclets, #1134): where, or none.
     pub chat_thumbnails: ChatThumbnails,
@@ -3227,6 +3230,7 @@ impl Default for Settings {
             flash_conversations_nearby: true,
             announce_incoming_im: false,
             unread_ims_in_window_title: false,
+            conversations_badge_direct_only: false,
             chat_thumbnails: ChatThumbnails::ChatBar,
             chat_thumbnails_flash: true,
             chat_thumbnails_scroll: false,
