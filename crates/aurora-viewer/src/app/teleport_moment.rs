@@ -1,20 +1,25 @@
-//! The teleport offer in the middle of the view (`ui::teleport_moment`), from
+//! The teleport offer, and the request to join us, in the middle of the view (`ui::teleport_moment`), from
 //! the app: when it may show, what its answers do, the welcome after the
 //! teleport, and its demo (AURORA_DEMO_TELEPORT_OFFER).
 
 use super::App;
 use crate::theme::Palette;
-use crate::ui::teleport_moment::{self, Action, Env, Press, Screen};
-use crate::world::notifications::Response;
+use crate::ui::teleport_moment::{self, Action, Env, Press, Screen, Sighting};
+use crate::world::notifications::{Data, Response};
 use aurora_net::{NetCommand, NetEvent};
 
 impl App {
-    /// The newest teleport offer, drawn in the middle of the view unless
+    /// The newest teleport offer or request, drawn in the middle of the view unless
     /// something else has it (`allowed` false, or an offer of friendship
     /// `taken`). Returns the answer to give to its notification.
     pub(super) fn show_teleport_moment(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool, taken: bool) -> Vec<(u64, Response)> {
         let demo = self.demo && crate::demo::teleport_offer::mode().is_some();
-        let wanted = self.moment_offers(self.settings.teleport_moment || demo, demo);
+        let (offers, requests) = (self.settings.teleport_moment || demo, self.settings.request_moment || demo);
+        let wanted = self.moment_offers(demo, |data| match data {
+            Data::Lure { .. } => offers,
+            Data::TeleportRequest { .. } => requests,
+            _ => false,
+        });
         let motion = !self.settings.reduce_motion;
         self.follow_teleport_moment(motion);
         // an offer that comes while a gift is open stays a toast; one that
@@ -44,6 +49,7 @@ impl App {
         let actions = self
             .teleport_moment
             .show(ctx, p, &self.skin.icons, offer.as_ref(), allowed && !taken, &env);
+        self.look_out_for_invited(motion);
         if self.settings.moment_light {
             let waves = self.teleport_moment.waves();
             self.paint_pulse(ctx, waves);
@@ -58,6 +64,21 @@ impl App {
             }
         }
         answers
+    }
+
+    /// Those we invited after their request: a light when they have come.
+    fn look_out_for_invited(&mut self, motion: bool) {
+        // (the demo's resident stands in the plaza all along)
+        let away = self.demo && self.frame_count < crate::demo::teleport_offer::COMES_AT;
+        let (world, scene) = (&self.world, &self.scene);
+        let me = crate::ui::context::avatar_position(world, &world.agent_id);
+        self.teleport_moment.look_out(world.teleporting, motion, |who| {
+            let at = crate::ui::context::avatar_position(world, &who).filter(|_| !away)?;
+            Some(Sighting {
+                far: at.distance(me?),
+                loading: scene.loading_avatars().contains_key(&who),
+            })
+        });
     }
 
     /// Follow the teleport of an offer accepted here, to its welcome.
@@ -92,7 +113,8 @@ impl App {
         let Some(mode) = demo::mode().filter(|_| self.demo) else {
             return;
         };
-        self.teleport_moment.look = mode == "look";
+        let asked = mode.starts_with("request");
+        self.teleport_moment.look = matches!(mode.as_str(), "look" | "request-look");
         if let Some((from, offer)) = demo::event(&mode, self.frame_count, self.world.agent_id) {
             // the plaza's resident is on the demo's block list: not for this run
             if let Some(blocked) = self.world.mutes.get(&from).cloned() {
@@ -101,8 +123,30 @@ impl App {
             if let Some(e) = self.world.apply(offer) {
                 self.on_app_event(e);
             }
+            if mode == "request-look"
+                && let Some(handle) = self.world.main_region
+            {
+                // eleven others around us
+                let positions = (0..11u128)
+                    .map(|n| {
+                        (
+                            uuid::Uuid::from_u128(0xC0A5 + n),
+                            glam::Vec3::new(40.0 + 9.0 * n as f32, 60.0, 24.0),
+                        )
+                    })
+                    .collect();
+                self.world.apply(NetEvent::CoarseLocations { handle, positions });
+            }
         }
-        if self.frame_count >= demo::FIRST_AT && !self.ui_images.contains_key(&crate::demo::TEX_SNAPSHOT) {
+        if asked && mode != "request-plain" && self.frame_count >= demo::FIRST_AT && !self.avatar_pics.contains_key(&demo::ASKS) {
+            let (size, rgba) = demo::pixels(false);
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+            let face = self
+                .egui_ctx
+                .load_texture("demo-teleport-asks", image, egui::TextureOptions::LINEAR);
+            self.avatar_pics.insert(demo::ASKS, face);
+        }
+        if !asked && self.frame_count >= demo::FIRST_AT && !self.ui_images.contains_key(&crate::demo::TEX_SNAPSHOT) {
             let (size, rgba) = demo::pixels(mode == "wide");
             let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
             let texture = self
@@ -112,9 +156,9 @@ impl App {
         }
         if self.frame_count == demo::ANSWER_AT {
             match mode.as_str() {
-                "accept" | "local" | "fail" | "cancel" => self.teleport_moment.press(Press::Accept),
+                "accept" | "local" | "fail" | "cancel" | "request-invite" => self.teleport_moment.press(Press::Accept),
                 "later" => self.teleport_moment.press(Press::Later),
-                "decline" => self.teleport_moment.press(Press::Decline),
+                "decline" | "request-decline" => self.teleport_moment.press(Press::Decline),
                 _ => {}
             }
         }

@@ -424,6 +424,7 @@ const BEFORE: &[&str] = &[
     "gift_moment",
     "gift_moment_colours",
     "teleport_moment",
+    "request_moment",
     "moments_from",
     "moment_light",
     "moment_sent",

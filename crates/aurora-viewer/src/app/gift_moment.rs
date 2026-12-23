@@ -24,9 +24,13 @@ impl App {
         let demo = crate::demo::gift::mode().filter(|_| self.demo);
         let on = self.settings.gift_moment || demo.is_some();
         let allowed = allowed && !taken;
-        let wanted = self.moment_offers(on, demo.is_some());
+        let wanted = self.moment_offers(demo.is_some(), |data| on && matches!(data, Data::Inventory { .. }));
         let ids = self.gift_moment.next(&mut self.world.notifications, &wanted, allowed);
         for (with, kept) in std::mem::take(&mut self.world.inventory_offers.given) {
+            // (an invitation from the middle of the view has sent its own)
+            if !kept && self.teleport_moment.sparked(with) {
+                continue;
+            }
             if self.settings.moment_sent || demo.is_some() {
                 self.gift_moment.given(with, kept);
             }
@@ -64,17 +68,14 @@ impl App {
         answers
     }
 
-    /// The gifts and teleport offers that open in the middle of the view:
-    /// the moment is `on`, and it is for who makes them (`every`: a demo).
-    pub(super) fn moment_offers(&mut self, on: bool, every: bool) -> HashSet<u64> {
+    /// What opens in the middle of the view: its moment is `on`, and it is
+    /// for who sends it (`every`: a demo).
+    pub(super) fn moment_offers(&mut self, every: bool, on: impl Fn(&Data) -> bool) -> HashSet<u64> {
         let from = if every { MomentsFrom::Everyone } else { self.settings.moments_from };
         let me = self.world.agent_id;
         if from == MomentsFrom::Partner {
             // (asked once: who the partner is, is in our own profile)
             self.world.profiles.want(me);
-        }
-        if !on {
-            return HashSet::new();
         }
         let partner = self.world.profiles.get(&me).map(|own| own.partner).filter(|id| !id.is_nil());
         self.world
@@ -82,9 +83,13 @@ impl App {
             .list
             .iter()
             .filter(|n| {
-                let (Data::Inventory { from: who, .. } | Data::Lure { from: who, .. }) = &n.data else {
+                let (Data::Inventory { from: who, .. } | Data::Lure { from: who, .. } | Data::TeleportRequest { from: who, .. }) = &n.data
+                else {
                     return false;
                 };
+                if !on(&n.data) {
+                    return false;
+                }
                 let named = self.world.rlva_can_name(*who);
                 from.includes(self.world.social.is_friend(who), partner == Some(*who), named)
             })

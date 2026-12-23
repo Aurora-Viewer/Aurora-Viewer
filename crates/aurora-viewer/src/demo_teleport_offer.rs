@@ -7,6 +7,10 @@
 //! another region), `local` (in this one), `fail`, `cancel`, `later` and
 //! `decline` answer at `ANSWER_AT`, `decline` once
 //! more 120 frames later, to the question.
+//!
+//! `request`: a resident asks to join us instead (`request-plain`: without a
+//! picture, `request-look`: with the details). `request-invite` and
+//! `request-decline` answer at `ANSWER_AT`; invited, they come at `COMES_AT`.
 
 use super::{DEMO_LOUP, DEMO_NOVA, DEMO_TESS};
 use aurora_net::NetEvent;
@@ -21,6 +25,10 @@ pub fn mode() -> Option<String> {
 pub const FIRST_AT: u64 = 700;
 const SECOND_AT: u64 = 1000;
 pub const ANSWER_AT: u64 = 1100;
+/// Who asked to join us is said to be here from now on.
+pub const COMES_AT: u64 = 1300;
+/// Who asks: a resident of the plaza, to be seen when they come.
+pub const ASKS: Uuid = DEMO_LOUP;
 
 /// The offer arriving at `frame`, if one does, and who sends it.
 pub fn event(mode: &str, frame: u64, agent: Uuid) -> Option<(Uuid, NetEvent)> {
@@ -31,17 +39,27 @@ pub fn event(mode: &str, frame: u64, agent: Uuid) -> Option<(Uuid, NetEvent)> {
     let (from, name) = match mode {
         _ if second => (DEMO_TESS, "Tess Touch"),
         "near" | "accept" | "local" => (DEMO_LOUP, "Orion Example"),
+        _ if mode.starts_with("request") => (ASKS, "Orion Example"),
         _ => (DEMO_NOVA, "Nova Example"),
     };
     // the plaza, or the region of the demo's map next to it
+    let asks = mode.starts_with("request");
     let region = if second || mode == "local" { 256_000 } else { 256_256 };
     let offer = NetEvent::InstantMessage(aurora_net::InstantMessage {
         from_agent_id: from,
         from_name: name.into(),
         to_agent_id: agent,
-        dialog: crate::world::notifications::im::LURE_USER,
+        dialog: if asks {
+            crate::world::notifications::im::TELEPORT_REQUEST
+        } else {
+            crate::world::notifications::im::LURE_USER
+        },
         session_id: Uuid::from_u128(0x7E1E_0000_0000_0000_0000_0000_0000_0000 | u128::from(frame)),
-        message: aurora_i18n::tr!("demo-come-see-the-lagoon-at-sunset").to_owned(),
+        message: if asks {
+            aurora_i18n::tr!("demo-can-i-join-you").to_owned()
+        } else {
+            aurora_i18n::tr!("demo-come-see-the-lagoon-at-sunset").to_owned()
+        },
         offline: false,
         from_group: false,
         binary_bucket: format!("{region}|256000|128|130|25|0|1|0|PG").into_bytes(),

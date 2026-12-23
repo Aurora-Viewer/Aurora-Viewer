@@ -1565,7 +1565,10 @@ pub struct Settings {
     /// picture of the place, instead of a toast (`ui::teleport_moment`; on,
     /// an Aurora addition: off gives back the toast of TeleportOffered).
     pub teleport_moment: bool,
-    /// Whose gifts and teleport offers do (friends).
+    /// A resident's request to join us does too, with their picture (on, an
+    /// Aurora addition: off gives back the toast of TeleportRequest).
+    pub request_moment: bool,
+    /// Whose gifts, teleport offers and requests do (friends).
     pub moments_from: MomentsFrom,
     /// Their light falls on the world around us (on).
     pub moment_light: bool,
@@ -3301,6 +3304,7 @@ impl Default for Settings {
             gift_moment: true,
             gift_moment_colours: true,
             teleport_moment: true,
+            request_moment: true,
             moments_from: MomentsFrom::Friends,
             moment_light: true,
             moment_sent: true,

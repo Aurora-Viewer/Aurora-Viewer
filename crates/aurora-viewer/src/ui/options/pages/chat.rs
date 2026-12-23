@@ -1144,6 +1144,11 @@ fn notifications(cx: &mut Cx) {
             tr!("ui-options-prompts-teleports-hint"),
             &field!(teleport_moment),
         );
+        cx.toggle(
+            tr!("ui-options-prompts-requests"),
+            tr!("ui-options-prompts-requests-hint"),
+            &field!(request_moment),
+        );
         cx.combo(
             tr!("ui-options-prompts-from"),
             tr!("ui-options-prompts-from-hint"),

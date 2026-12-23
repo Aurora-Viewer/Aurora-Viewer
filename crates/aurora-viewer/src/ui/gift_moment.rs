@@ -840,7 +840,7 @@ impl GiftMomentUi {
             id: gift.id,
             top: pos2(line.x, row),
             accept,
-            question: aurora_i18n::tr!("ui-gift-moment-decline"),
+            question: Some(aurora_i18n::tr!("ui-gift-moment-decline")),
             tones,
             shown: a,
             now,

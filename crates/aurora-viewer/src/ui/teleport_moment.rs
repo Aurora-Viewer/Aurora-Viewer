@@ -10,6 +10,12 @@
 //! An offer that asks to change the content rating keeps its toast, which
 //! explains it (`teleport_invites::Rating`).
 //!
+//! A request to join us (TeleportRequest) opens there too: its subject is a
+//! person, whose round picture stands on the line. "Invite" is the Yes of
+//! its toast and offers them a teleport; "Decline" is its No, which sends
+//! nothing, so it asks nothing first. When they come, a light gathers at
+//! them for a moment.
+//!
 //! Accepted, the line closes and the teleport is one like any other, with
 //! the usual teleport screen. Once we are there, a short welcome says where
 //! we are and how far our friend is. All of it is
@@ -41,6 +47,15 @@ const CORNER: f32 = 4.0;
 const PATIENCE: f64 = 1.5;
 /// The welcome stays this long.
 const WELCOME: f64 = 5.5;
+/// Who we invited after their request is looked for this long.
+const AWAITED: f64 = 300.0;
+/// They are here once this near to us (m).
+const HERE: f32 = 20.0;
+/// Someone here who still loads is lit after this long anyway.
+const LOADING: f64 = 12.0;
+/// The light at who has come: how long, and how strong against the spark's.
+const COME: f64 = 2.6;
+const COME_LIGHT: f32 = 2.4;
 /// The light on the world, against a gift's.
 const LIGHT: f32 = 0.8;
 
@@ -68,6 +83,29 @@ pub struct Offer {
     /// Another region than the one we are in.
     pub remote: bool,
     pub grid: Option<(u32, u32)>,
+    /// They ask to come to us: `place` is their name, `region` and `there`
+    /// are about where we are.
+    pub request: bool,
+}
+
+/// Someone who asked to join us and whom we invited.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Awaited {
+    who: Uuid,
+    since: f64,
+    /// They were seen to be elsewhere since.
+    away: bool,
+    /// Here since, still loading.
+    here: Option<f64>,
+}
+
+/// How an awaited resident is seen now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sighting {
+    /// How far from us (m).
+    pub far: f32,
+    /// A cloud still.
+    pub loading: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -128,9 +166,14 @@ pub struct TeleportMomentUi {
     gone: Option<(Offer, f64)>,
     flight: Option<Flight>,
     glow: Option<(Uuid, f64)>,
+    /// Who has come after our invitation, since.
+    come: Option<(Uuid, f64)>,
     pulse: Option<f64>,
     settled: f64,
     going: Option<Going>,
+    awaited: Vec<Awaited>,
+    /// Whom "Invite" just sent a spark to, since.
+    invited: Option<(Uuid, f64)>,
     welcome: Option<Welcome>,
     /// How much of the picture shows over the icon.
     pictured: f32,
@@ -163,7 +206,10 @@ impl TeleportMomentUi {
         self.later.retain(|id| list.list.iter().any(|n| n.id == *id));
         let mut newest: Option<u64> = None;
         for n in list.list.iter_mut() {
-            if !matches!(n.data, Data::Lure { change_rating: false, .. }) || !wanted.contains(&n.id) || self.later.contains(&n.id) {
+            if !matches!(n.data, Data::Lure { change_rating: false, .. } | Data::TeleportRequest { .. })
+                || !wanted.contains(&n.id)
+                || self.later.contains(&n.id)
+            {
                 continue;
             }
             if busy && !n.quiet {
@@ -205,6 +251,44 @@ impl TeleportMomentUi {
     pub fn departing(&self, notification: u64) -> Option<(String, bool)> {
         let going = self.going.as_ref().filter(|g| g.offer.id == notification)?;
         Some((going.offer.dest.clone(), going.offer.remote))
+    }
+
+    /// Whether the spark of our offer to `with` already left, from the line.
+    pub fn sparked(&mut self, with: Uuid) -> bool {
+        let now = self.now;
+        self.invited
+            .take_if(|(who, at)| *who == with || now > *at + 2.0)
+            .is_some_and(|(who, at)| who == with && now <= at + 2.0)
+    }
+
+    /// Look for those we invited after their request: a light gathers at
+    /// one who has come. `find`: how they are seen, None while they are not
+    /// around. Someone already beside us when invited gets none, and our own
+    /// teleport (`moving`) ends the wait.
+    pub fn look_out(&mut self, moving: bool, motion: bool, find: impl Fn(Uuid) -> Option<Sighting>) {
+        let now = self.now;
+        if moving {
+            self.awaited.clear();
+        }
+        let mut come = None;
+        self.awaited.retain_mut(|a| {
+            let Some(seen) = find(a.who).filter(|s| s.far <= HERE) else {
+                (a.away, a.here) = (true, None);
+                return now < a.since + AWAITED;
+            };
+            if !a.away {
+                return now < a.since + AWAITED;
+            }
+            let here = *a.here.get_or_insert(now);
+            if seen.loading && now < here + LOADING {
+                return true;
+            }
+            come = Some(a.who);
+            false
+        });
+        if let Some(who) = come.filter(|_| motion) {
+            self.come = Some((who, now));
+        }
     }
 
     /// We stay where we are: refused, cancelled or failed.
@@ -263,6 +347,18 @@ impl TeleportMomentUi {
                 });
             }
         }
+        if let Some((who, at)) = self.come {
+            let t = ((self.now - at) / COME) as f32;
+            if (0.0..1.0).contains(&t) {
+                // it gathers quickly and goes slowly
+                let strength = (t.powf(0.6) * std::f32::consts::PI).sin().powf(1.5) * 0.8 * COME_LIGHT;
+                out.push(super::gift_moment::WorldLight {
+                    around: Some(who),
+                    strength,
+                    colour: linear([0.70, 0.78, 1.0]),
+                });
+            }
+        }
         out
     }
 
@@ -285,6 +381,7 @@ impl TeleportMomentUi {
         self.gone = None;
         self.flight = None;
         self.glow = None;
+        self.come = None;
         self.pulse = None;
         self.welcome = None;
     }
@@ -414,10 +511,7 @@ impl TeleportMomentUi {
             let round = self.look.then(|| frame.center() + Vec2::angled(now as f32 * 0.9) * 46.0);
             self.glint.follow(frame, round.or_else(|| live_pointer(ctx)), dt);
         }
-        let has = self
-            .shown
-            .as_ref()
-            .is_some_and(|(o, _)| o.picture.is_some_and(|id| env.images.contains_key(&id)));
+        let has = self.shown.as_ref().is_some_and(|(o, _)| picture_of(o, env).is_some());
         self.pictured = match (has, env.motion) {
             (true, true) => (self.pictured + dt / 0.35).min(1.0),
             (has, _) => f32::from(u8::from(has)),
@@ -439,6 +533,7 @@ impl TeleportMomentUi {
             .shown
             .as_ref()
             .map_or(standing(line, 1.0), |(offer, _)| frame_of(offer, env, line));
+        let corner = self.shown.as_ref().map_or(CORNER, |(offer, _)| corner(offer));
         let unit = super::moment::unit(screen);
         let half = HALF_LINE.min(screen.width() * 0.42);
         egui::Area::new(egui::Id::unique("teleport_moment"))
@@ -485,7 +580,7 @@ impl TeleportMomentUi {
                         colours: TONES,
                         coloured: 0.0,
                         picture: frame,
-                        radius: CORNER,
+                        radius: corner,
                         edge: self.pictured * progress(up.into(), 0.8, 0.2) * fade,
                         look: [self.glint.angle, self.glint.near],
                     };
@@ -518,7 +613,16 @@ impl TeleportMomentUi {
                             self.pictured,
                         );
                         let look = ui.interact(frame, ui.scope_id().with("place"), egui::Sense::hover());
-                        self.details(ui, &over, p, &offer, (look.hovered() || self.look) && up > 0.9, frame, line, still);
+                        self.details(
+                            ui,
+                            &over,
+                            p,
+                            &offer,
+                            (look.contains_pointer() || self.look) && up > 0.9,
+                            frame,
+                            line,
+                            still,
+                        );
                         self.words(ui, &over, p, env, &offer, since, line, screen, still, out);
                     } else if let (Some(welcome), Some(stage)) = (self.welcome.clone(), stage) {
                         let mut over = over.clone();
@@ -533,22 +637,28 @@ impl TeleportMomentUi {
     /// the icon that stands for it.
     #[allow(clippy::too_many_arguments)]
     fn place(&self, painter: &egui::Painter, p: &Palette, icons: &Icons, env: &Env<'_>, offer: &Offer, frame: Rect, pictured: f32) {
-        let picture = offer.picture.and_then(|id| env.images.get(&id));
+        let picture = picture_of(offer, env);
         let pictured = if picture.is_some() { pictured } else { 0.0 };
         if pictured < 1.0 {
             let mut painter = painter.clone();
             painter.multiply_opacity(1.0 - pictured);
             let rect = Rect::from_center_size(frame.center_bottom() - vec2(0.0, ICON * 0.5), Vec2::splat(ICON));
-            lit_icon(&painter, p, icons, "map-pin-filled", rect, &self.glint, [p.teal, p.violet_light]);
+            let icon = if offer.request { "user-filled" } else { "map-pin-filled" };
+            lit_icon(&painter, p, icons, icon, rect, &self.glint, [p.teal, p.violet_light]);
         }
         if let Some(texture) = picture {
             let tint = super::widgets::PICTURE_TINT.gamma_multiply(pictured);
-            painter
-                .add(egui::epaint::RectShape::filled(frame, CORNER, tint).with_texture(texture.id(), filled(texture.size(), frame.size())));
+            // (a profile's picture is square whatever its size, as everywhere)
+            let shown = if offer.request {
+                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))
+            } else {
+                filled(texture.size(), frame.size())
+            };
+            painter.add(egui::epaint::RectShape::filled(frame, corner(offer), tint).with_texture(texture.id(), shown));
         }
     }
 
-    /// The region and who is there, on either side of the picture while the
+    /// The place and who is there, on either side of the picture while the
     /// pointer looks at it.
     #[allow(clippy::too_many_arguments)]
     fn details(&self, ui: &egui::Ui, over: &egui::Painter, p: &Palette, offer: &Offer, looked: bool, frame: Rect, line: Pos2, still: bool) {
@@ -561,10 +671,18 @@ impl TeleportMomentUi {
         let mut painter = over.clone();
         painter.multiply_opacity(shown);
         let away = frame.width() * 0.5 + 24.0 + (1.0 - shown) * 8.0;
-        for (side, title, text) in [
-            (-1.0, aurora_i18n::tr!("ui-teleport-moment-region"), &offer.region),
-            (1.0, aurora_i18n::tr!("ui-teleport-moment-there"), &offer.there),
-        ] {
+        let titles = if offer.request {
+            [
+                aurora_i18n::tr!("ui-teleport-moment-coming"),
+                aurora_i18n::tr!("ui-teleport-moment-here"),
+            ]
+        } else {
+            [
+                aurora_i18n::tr!("ui-teleport-moment-region"),
+                aurora_i18n::tr!("ui-teleport-moment-there"),
+            ]
+        };
+        for (side, title, text) in [(-1.0, titles[0], &offer.region), (1.0, titles[1], &offer.there)] {
             if let Some(text) = text {
                 aside(ui, &painter, p, side, title, text, pos2(line.x + side * away, line.y));
             }
@@ -594,11 +712,21 @@ impl TeleportMomentUi {
             painter
         };
         let a = appear(0.35);
-        let from = aurora_i18n::tr!("ui-teleport-moment-invites", name = offer.name.clone());
         let middle = pos2(line.x, line.y + 27.0 + (1.0 - a) * 8.0);
-        let link = who(ui, &faded(a), p, env.pics.get(&offer.from), &from, middle);
+        // (who asks to come is the title, and the picture on the line)
+        let link = if offer.request {
+            who(ui, &faded(a), p, None, aurora_i18n::tr!("ui-teleport-moment-wants"), middle)
+        } else {
+            let from = aurora_i18n::tr!("ui-teleport-moment-invites", name = offer.name.clone());
+            who(ui, &faded(a), p, env.pics.get(&offer.from), &from, middle)
+        };
+        let link = if offer.request {
+            frame_of(offer, env, line)
+        } else {
+            link.expand(4.0)
+        };
         let link = ui
-            .interact(link.expand(4.0), ui.scope_id().with("inviter"), egui::Sense::click())
+            .interact(link, ui.scope_id().with("inviter"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(aurora_i18n::tr!("common-view-profile"));
         if link.clicked() {
@@ -624,7 +752,11 @@ impl TeleportMomentUi {
             painter.galley(at, said, p.ink);
         }
         let a = appear(0.75);
-        let accept = ("plane-departure-filled", aurora_i18n::tr!("common-teleport-3"));
+        let accept = if offer.request {
+            ("send-filled", aurora_i18n::tr!("ui-teleport-moment-invite"))
+        } else {
+            ("plane-departure-filled", aurora_i18n::tr!("common-teleport-3"))
+        };
         let top = pos2(line.x, y + 16.0 + (1.0 - a) * 10.0);
         let press = self.press.take().map(|press| match press {
             // (once asked about, the first button declines)
@@ -636,7 +768,8 @@ impl TeleportMomentUi {
             id: offer.id,
             top,
             accept,
-            question: aurora_i18n::tr!("ui-teleport-moment-decline"),
+            // (declined, a request sends nothing: there is nothing to ask)
+            question: (!offer.request).then(|| aurora_i18n::tr!("ui-teleport-moment-decline")),
             tones: [p.teal, p.violet_light],
             shown: a,
             now,
@@ -655,7 +788,11 @@ impl TeleportMomentUi {
             0 => {
                 out.push(Action::Answer(offer.id, Response::Accept));
                 self.gone = Some((offer.clone(), now));
-                self.going = Some(Going { offer: offer.clone() });
+                if offer.request {
+                    self.invite(offer, line, screen);
+                } else {
+                    self.going = Some(Going { offer: offer.clone() });
+                }
             }
             1 => {
                 self.later.insert(offer.id);
@@ -673,6 +810,33 @@ impl TeleportMomentUi {
                 out.push(Action::Answer(offer.id, Response::Decline));
                 self.gone = Some((offer.clone(), now));
             }
+        }
+    }
+
+    /// The line closes into a spark that goes to who asked to join us, or
+    /// past the edge of the screen when they are not in view.
+    fn invite(&mut self, offer: &Offer, line: Pos2, screen: Rect) {
+        let now = self.now;
+        let at = self.places.get(&offer.from).copied().filter(|_| offer.pointed);
+        let flight = Flight {
+            from: line,
+            to: at.unwrap_or(pos2(screen.right() + 20.0, screen.top() + screen.height() * 0.34)),
+            bend: vec2(0.0, -screen.height() * 0.16),
+            start: now + 0.22,
+            wait: 0.0,
+            dur: FLY,
+        };
+        self.glow = at.map(|_| (offer.from, flight.end() - 0.2));
+        self.flight = Some(flight);
+        self.invited = Some((offer.from, now));
+        self.awaited.retain(|a| a.who != offer.from);
+        if offer.pointed && self.awaited.len() < 8 {
+            self.awaited.push(Awaited {
+                who: offer.from,
+                since: now,
+                away: false,
+                here: None,
+            });
         }
     }
 
@@ -746,9 +910,22 @@ fn standing(line: Pos2, aspect: f32) -> Rect {
     Rect::from_center_size(line - vec2(0.0, GAP + HEIGHT * 0.5), size)
 }
 
+/// What stands on the line: the picture of the place, or of who asks to come.
+fn picture_of<'a>(offer: &Offer, env: &Env<'a>) -> Option<&'a egui::TextureHandle> {
+    if offer.request {
+        return env.pics.get(&offer.from);
+    }
+    offer.picture.and_then(|id| env.images.get(&id))
+}
+
+/// A person's picture is round, a place's is not.
+fn corner(offer: &Offer) -> f32 {
+    if offer.request { HEIGHT * 0.5 } else { CORNER }
+}
+
 /// Where the picture of `offer` stands; a square until it is here.
 fn frame_of(offer: &Offer, env: &Env<'_>, line: Pos2) -> Rect {
-    let texture = offer.picture.and_then(|id| env.images.get(&id));
+    let texture = picture_of(offer, env).filter(|_| !offer.request);
     standing(line, texture.map_or(1.0, |t| t.size()[0] as f32 / t.size()[1].max(1) as f32))
 }
 
@@ -790,6 +967,9 @@ fn said(message: &str) -> String {
 /// the message are hidden, as on its card, and nothing is asked.
 pub fn offer(world: &mut World, id: u64) -> Option<Offer> {
     let n = world.notifications.list.iter().find(|n| n.id == id)?;
+    if let Data::TeleportRequest { from, invite } = n.data {
+        return request(world, id, from, invite);
+    }
     let Data::Lure { from, invite, .. } = n.data else {
         return None;
     };
@@ -812,6 +992,7 @@ pub fn offer(world: &mut World, id: u64) -> Option<Offer> {
         dest: String::new(),
         remote: place.as_ref().is_some_and(|p| !leads_here(world, p.grid)),
         grid: place.as_ref().map(|p| p.grid),
+        request: false,
     };
     if world.rlva.has("showloc") {
         return Some(offer);
@@ -841,6 +1022,39 @@ pub fn offer(world: &mut World, id: u64) -> Option<Offer> {
     offer.there = (count > 0).then(|| aurora_i18n::tr!("ui-teleport-moment-people", count = count).to_string());
     offer.dest = place.label().unwrap_or_default();
     Some(offer)
+}
+
+/// What the moment shows of the request `id` of `from`, to come where we are.
+/// Under `@showloc` our place is not named, and under `@shownearby` nor is
+/// how many are around.
+fn request(world: &World, id: u64, from: Uuid, invite: u64) -> Option<Offer> {
+    let message = said(&world.teleport_invites.get(invite)?.message);
+    let name = known_name(world, &from);
+    let shown = !world.rlva.has("showloc");
+    let place = Some(world.parcel_name.trim())
+        .filter(|name| !name.is_empty())
+        .map(|name| crate::world::dialog_names::shown(name).to_string())
+        .unwrap_or_else(|| world.region_name());
+    let around = world.main_region.and_then(|here| world.coarse.get(&here)).map_or(0, |list| {
+        list.len() + usize::from(!list.iter().any(|(who, _)| *who == world.agent_id))
+    });
+    let counted = shown && around > 0 && !world.rlva.has("shownearby");
+    Some(Offer {
+        id,
+        from,
+        place: name.clone(),
+        name,
+        pointed: world.rlva_shows_name(NameScope::World, from),
+        known: true,
+        message: crate::world::dialog_names::shown(&message).to_string(),
+        region: Some(place).filter(|place| shown && !place.is_empty()),
+        there: counted.then(|| aurora_i18n::tr!("ui-teleport-moment-people", count = around as i64).to_string()),
+        picture: None,
+        dest: String::new(),
+        remote: false,
+        grid: None,
+        request: true,
+    })
 }
 
 /// The place the welcome names: the one we were invited to, or the region
@@ -916,7 +1130,21 @@ mod tests {
             dest: "Bay (1, 2, 3)".into(),
             remote: true,
             grid: Some((1000, 1000)),
+            request: false,
         }
+    }
+
+    fn asks(id: u64) -> Offer {
+        Offer {
+            place: "Nova".into(),
+            picture: None,
+            request: true,
+            ..to(id)
+        }
+    }
+
+    fn at(far: f32) -> Option<Sighting> {
+        Some(Sighting { far, loading: false })
     }
 
     fn going() -> TeleportMomentUi {
@@ -954,6 +1182,85 @@ mod tests {
         assert!(!quiet(&list, rated) && !quiet(&list, plain));
         // and it stays one once the gift is answered
         assert_eq!(next(&mut ui, &mut list, true, false), None);
+    }
+
+    #[test]
+    fn a_request_to_join_us_opens_like_an_offer() {
+        let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
+        let offered = lure(&mut list, false);
+        let asked = list.push(Kind::Teleport, "Nova", "", Data::TeleportRequest { from: NOVA, invite: 2 });
+        assert_eq!(next(&mut ui, &mut list, true, false), Some(asked));
+        assert!(quiet(&list, offered) && quiet(&list, asked));
+        // its option off, it is a toast
+        let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
+        let asked = list.push(Kind::Teleport, "Nova", "", Data::TeleportRequest { from: NOVA, invite: 2 });
+        assert_eq!(ui.next(&mut list, &HashSet::new(), true, false), None);
+        assert!(!quiet(&list, asked));
+        assert_eq!((corner(&asks(1)), corner(&to(1))), (HEIGHT * 0.5, CORNER));
+    }
+
+    #[test]
+    fn who_we_invited_is_lit_once_they_have_come() {
+        let mut ui = TeleportMomentUi {
+            now: 10.0,
+            ..Default::default()
+        };
+        ui.invite(&asks(1), LINE, screen());
+        assert!(ui.flight.unwrap().to.x > screen().right() && ui.glow.is_none());
+        ui.look_out(false, true, |_| None);
+        // elsewhere in the region, then a cloud beside us, then themselves
+        ui.look_out(false, true, |_| at(90.0));
+        ui.now = 40.0;
+        ui.look_out(false, true, |_| Some(Sighting { far: 2.0, loading: true }));
+        assert!(ui.come.is_none());
+        ui.now = 43.0;
+        ui.look_out(false, true, |_| at(2.0));
+        assert_eq!(ui.come, Some((NOVA, 43.0)));
+        ui.now = 44.0;
+        assert!(matches!(&ui.world_lights()[..], [light] if light.around == Some(NOVA) && light.strength > 1.0));
+        ui.now = 43.0 + COME;
+        assert!(ui.world_lights().is_empty());
+        assert!(ui.awaited.is_empty());
+    }
+
+    #[test]
+    fn no_light_for_who_was_here_who_never_came_or_after_we_left() {
+        let invited = |offer: &Offer| {
+            let mut ui = TeleportMomentUi {
+                now: 10.0,
+                ..Default::default()
+            };
+            ui.invite(offer, LINE, screen());
+            ui
+        };
+        let mut here = invited(&asks(1));
+        here.look_out(false, true, |_| at(3.0));
+        assert!(here.come.is_none() && !here.awaited.is_empty());
+        let mut late = invited(&asks(1));
+        late.now = 10.0 + AWAITED + 1.0;
+        late.look_out(false, true, |_| None);
+        assert!(late.awaited.is_empty());
+        let mut moved = invited(&asks(1));
+        moved.look_out(false, true, |_| None);
+        moved.look_out(true, true, |_| at(3.0));
+        assert!(moved.come.is_none() && moved.awaited.is_empty());
+        // nor is one whose name RLVa hides ever pointed at
+        assert!(invited(&Offer { pointed: false, ..asks(1) }).awaited.is_empty());
+    }
+
+    #[test]
+    fn an_invitation_leaves_with_one_spark() {
+        let mut ui = TeleportMomentUi {
+            now: 10.0,
+            ..Default::default()
+        };
+        ui.invite(&asks(1), LINE, screen());
+        assert!(!ui.sparked(Uuid::from_u128(9)));
+        assert!(ui.sparked(NOVA));
+        assert!(!ui.sparked(NOVA), "a later offer of ours has its own");
+        ui.invite(&asks(1), LINE, screen());
+        ui.now = 20.0;
+        assert!(!ui.sparked(NOVA));
     }
 
     #[test]
@@ -1046,6 +1353,52 @@ mod tests {
         }
         let size = [512, 512];
         assert_eq!(filled(size, standing(LINE, 1.0).size()).size(), vec2(1.0, 1.0));
+    }
+
+    /// Invited, they get an offer from us; declined, nothing is sent.
+    #[test]
+    fn a_request_says_where_they_would_come_and_showloc_hides_it() {
+        let asked = || {
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            for event in crate::demo::events() {
+                world.apply(event);
+            }
+            world.mutes = Default::default();
+            let (_, event) = crate::demo::teleport_offer::event("request", crate::demo::teleport_offer::FIRST_AT, world.agent_id).unwrap();
+            world.apply(event);
+            let id = world
+                .notifications
+                .list
+                .iter()
+                .find(|n| matches!(n.data, Data::TeleportRequest { .. }))
+                .expect("a request")
+                .id;
+            (world, id)
+        };
+        let (mut world, id) = asked();
+        let open = offer(&mut world, id).unwrap();
+        assert!(open.request && open.place == open.name && !open.message.is_empty() && open.region.is_some());
+        let (commands, _) = world.respond_notification(id, Response::Decline);
+        assert!(commands.is_empty(), "{commands:?}");
+        let (mut world, id) = asked();
+        world.rlva.configure(true);
+        assert!(world.rlva.receive(&aurora_net::ChatMessage {
+            from_name: "Fixture".into(),
+            source_id: Uuid::from_u128(99),
+            owner_id: Uuid::nil(),
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "@showloc=n".into(),
+        }));
+        let kept = offer(&mut world, id).unwrap();
+        assert!(kept.region.is_none() && kept.there.is_none());
+        let (commands, _) = world.respond_notification(id, Response::Accept);
+        assert!(
+            matches!(&commands[..], [aurora_net::NetCommand::OfferTeleport { .. }]),
+            "{commands:?}"
+        );
     }
 
     /// `@showloc` hides the place as on the offer's card, and looks nothing up.

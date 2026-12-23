@@ -123,8 +123,8 @@ pub(crate) struct Answers<'a> {
     pub top: Pos2,
     /// The icon and the label of the main one.
     pub accept: (&'a str, &'a str),
-    /// Asked before a refusal is sent.
-    pub question: &'a str,
+    /// Asked before a refusal is sent; None when a refusal sends nothing.
+    pub question: Option<&'a str>,
     pub tones: [Color32; 2],
     pub shown: f32,
     pub now: f64,
@@ -189,14 +189,18 @@ pub(crate) fn decide(
         }
         None => answers(ui, over, p, row.top, row.accept, row.tones, row.shown, row.now, row.still),
     };
-    asking.answer(row.id, pressed.or(press)?, row.now, settled)
+    let pressed = pressed.or(press)?;
+    if row.question.is_none() {
+        return (row.now >= *settled).then_some(pressed);
+    }
+    asking.answer(row.id, pressed, row.now, settled)
 }
 
 /// "Decline this gift?": decline (0) or not (1).
 fn confirm(ui: &mut egui::Ui, over: &egui::Painter, p: &Palette, row: &Answers<'_>, shown: f32) -> Option<usize> {
     let mut painter = over.clone();
     painter.multiply_opacity(shown);
-    let question = painter.layout_no_wrap(row.question.to_owned(), semibold(ui, 15.0), p.ink);
+    let question = painter.layout_no_wrap(row.question.unwrap_or_default().to_owned(), semibold(ui, 15.0), p.ink);
     let at = row.top - vec2(question.size().x * 0.5, 0.0);
     painter.galley_with_override_text_color(at + vec2(0.0, 1.0), question.clone(), p.navy.gamma_multiply(0.7));
     let top = row.top.y + question.size().y + 10.0;
