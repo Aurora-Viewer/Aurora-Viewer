@@ -116,7 +116,8 @@ struct Note {
 /// An item worn to try it on.
 struct Trying {
     item: Uuid,
-    /// What was worn before the try.
+    /// What was worn before the try; once it settled, only what the try
+    /// itself replaced.
     before: HashSet<Uuid>,
     /// The item was taken off again: what it replaced goes back on once
     /// the outfit settles.
@@ -126,8 +127,9 @@ struct Trying {
     /// itself.
     seen_worn: bool,
     started: std::time::Instant,
-    /// What the Current Outfit folder linked while the item was worn.
-    outfit: HashSet<Uuid>,
+    /// What the Current Outfit folder linked when it last linked the item:
+    /// `None` until the try settled.
+    outfit: Option<HashSet<Uuid>>,
 }
 
 /// A try whose item never shows as worn is given up after this long.
@@ -726,6 +728,15 @@ fn refresh_visible(st: &mut InventoryUi, facts: &Facts) {
     w.visible_key = Some(key);
 }
 
+/// What the Current Outfit folder links.
+fn current_links(inv: &Inventory) -> HashSet<Uuid> {
+    crate::world::appearance::cof(inv)
+        .into_iter()
+        .flat_map(|cof| crate::world::appearance::folder_links(inv, cof))
+        .map(|link| link.target)
+        .collect()
+}
+
 /// Try on: the item worn at a click is taken off again by Revert, then
 /// what it had replaced goes back on once the outfit settled.
 fn try_on_step(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &mut Vec<InvAction>) {
@@ -733,18 +744,19 @@ fn try_on_step(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &m
     // An attachment is worn while the simulator shows it, and for a moment
     // after a teleport it shows none: what the Current Outfit folder still
     // links was not taken off.
-    let linked: HashSet<Uuid> = crate::world::appearance::cof(inv)
-        .into_iter()
-        .flat_map(|cof| crate::world::appearance::folder_links(inv, cof))
-        .map(|link| link.target)
-        .collect();
+    let linked = current_links(inv);
     if !trying.reverting {
         let worn = facts.worn.contains(&trying.item);
         trying.seen_worn |= worn;
-        if worn || facts.appearance_busy || (trying.seen_worn && linked.contains(&trying.item)) {
-            if !facts.appearance_busy {
-                trying.outfit = linked;
+        // Only while the item is linked: another outfit's links come before
+        // the region takes the item off, which is then still worn
+        if !facts.appearance_busy && linked.contains(&trying.item) && trying.outfit.as_ref() != Some(&linked) {
+            if trying.outfit.is_none() {
+                trying.before.retain(|id| !linked.contains(id));
             }
+            trying.outfit = Some(linked.clone());
+        }
+        if worn || facts.appearance_busy || (trying.seen_worn && linked.contains(&trying.item)) {
             return;
         }
         if trying.seen_worn {
@@ -753,7 +765,10 @@ fn try_on_step(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &m
             // back on. Anything else changed with it (another outfit,
             // another dress in its place) and the user has moved on:
             // nothing is put back over what they chose
-            let alone = linked.is_subset(&trying.outfit) && trying.outfit.iter().all(|id| *id == trying.item || linked.contains(id));
+            let alone = trying
+                .outfit
+                .as_ref()
+                .is_some_and(|outfit| linked.is_subset(outfit) && linked.len() + 1 == outfit.len());
             if !alone {
                 st.wardrobe.trying = None;
                 return;
@@ -801,13 +816,16 @@ fn try_on(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, item: Uuid, acti
     if st.wardrobe.trying.is_some() || !can_wear(inv, facts, item) {
         return;
     }
+    // (the links too: after a teleport no attachment is known as worn)
+    let mut before = current_links(inv);
+    before.extend(&facts.worn);
     st.wardrobe.trying = Some(Trying {
         item,
-        before: facts.worn.clone(),
+        before,
         reverting: false,
         seen_worn: false,
         started: std::time::Instant::now(),
-        outfit: HashSet::new(),
+        outfit: None,
     });
     wear(st, inv, facts, item, true, actions);
 }
@@ -1012,7 +1030,7 @@ fn middle(
     }
     subtype_row(ui, p, st);
     ui.add_space(4.0);
-    let note_h = if st.wardrobe.note.is_some() || st.wardrobe.trying.is_some() {
+    let note_h = if st.wardrobe.note.is_some() || st.wardrobe.trying.is_some() || newest_is_refusal(st) {
         30.0
     } else {
         0.0
@@ -1497,23 +1515,26 @@ fn subtype_row(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
         });
 }
 
+/// Why the last wear or take off was refused, as the list's status line says
+/// it (`InventoryUi::status_message`), has the note's line: over a try or a
+/// note that was there before it, never over a newer one.
+fn newest_is_refusal(st: &mut InventoryUi) -> bool {
+    let w = &mut st.wardrobe;
+    if w.refusal.as_ref().map_or("", |(text, _)| text) != st.message {
+        w.refusal = (!st.message.is_empty()).then(|| (st.message.clone(), std::time::Instant::now()));
+    }
+    w.refusal.as_ref().is_some_and(|(_, at)| {
+        w.trying.as_ref().is_none_or(|trying| *at >= trying.started) && w.note.as_ref().is_none_or(|note| *at >= note.at)
+    })
+}
+
 /// What just happened, with Undo; or the try on in progress, with Revert
 /// and Keep.
 fn note_line(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &mut Vec<InvAction>) {
     if st.wardrobe.note.as_ref().is_some_and(|n| n.at.elapsed().as_secs() > NOTE_SECONDS) {
         st.wardrobe.note = None;
     }
-    // why the last wear or take off was refused, as the list's status line
-    // says it (`InventoryUi::status_message`): over a try or a note that
-    // was there before it, never over a newer one
-    let w = &mut st.wardrobe;
-    if w.refusal.as_ref().map_or("", |(text, _)| text) != st.message {
-        w.refusal = (!st.message.is_empty()).then(|| (st.message.clone(), std::time::Instant::now()));
-    }
-    let newest = w.refusal.as_ref().is_some_and(|(_, at)| {
-        w.trying.as_ref().is_none_or(|trying| *at >= trying.started) && w.note.as_ref().is_none_or(|note| *at >= note.at)
-    });
-    if newest {
+    if newest_is_refusal(st) {
         let mut close = false;
         ui.horizontal(|ui| {
             ui.set_height(26.0);
@@ -2131,7 +2152,7 @@ mod tests {
             reverting: false,
             seen_worn: true,
             started: std::time::Instant::now(),
-            outfit: HashSet::new(),
+            outfit: None,
         });
         let mut actions = Vec::new();
         // just arrived: no attachment is known yet
@@ -2172,40 +2193,61 @@ mod tests {
 
         // another outfit worn over a try nobody ended: nothing is put back
         // over it
-        let mut inv = Inventory::default();
-        outfit::seed_demo(&mut inv, Uuid::from_u128(2));
-        actions.clear();
-        st.message.clear();
-        st.wardrobe.trying = Some(Trying {
+        let trying = |before: &[Uuid]| Trying {
             item: tried,
-            before: HashSet::from([replaced]),
+            before: before.iter().copied().collect(),
             reverting: false,
             seen_worn: true,
             started: std::time::Instant::now(),
-            outfit: HashSet::new(),
-        });
-        try_on_step(&mut st, &inv, &worn, &mut actions);
-        let links: Vec<Uuid> = inv
-            .items
-            .values()
-            .filter(|it| it.parent == cof && it.asset_id == tried)
-            .map(|it| it.id)
-            .collect();
-        inv.remove(&links);
-        let other = inv
-            .items
-            .values()
-            .find(|it| it.parent == cof)
-            .cloned()
-            .expect("another link of the outfit");
-        inv.items.insert(
-            other.id,
-            aurora_net::inventory::InvItem {
-                asset_id: Uuid::from_u128(0xD5E55),
-                ..other
-            },
+            outfit: None,
+        };
+        // (the links of one item of the outfit made those of another)
+        let swap = |inv: &mut Inventory, from: Uuid, to: Uuid| {
+            for it in inv.items.values_mut().filter(|it| it.parent == cof && it.asset_id == from) {
+                it.asset_id = to;
+            }
+        };
+        let seeded = || {
+            let mut inv = Inventory::default();
+            outfit::seed_demo(&mut inv, Uuid::from_u128(2));
+            inv
+        };
+        let links = |inv: &Inventory| -> Vec<Uuid> {
+            inv.items
+                .values()
+                .filter(|it| it.parent == cof && it.asset_id == tried)
+                .map(|it| it.id)
+                .collect()
+        };
+        let (dress, other) = (
+            linked.iter().copied().find(|id| *id != tried).expect("another item worn"),
+            Uuid::from_u128(0xD5E55),
         );
+        let mut inv = seeded();
+        actions.clear();
+        st.message.clear();
+        st.wardrobe.trying = Some(trying(&[replaced]));
+        try_on_step(&mut st, &inv, &worn, &mut actions);
+        swap(&mut inv, dress, other);
+        inv.remove(&links(&inv));
+        // the links are there before the region takes the item off
+        try_on_step(&mut st, &inv, &worn, &mut actions);
         try_on_step(&mut st, &inv, &arrived, &mut actions);
         assert!(actions.is_empty() && st.wardrobe.trying.is_none());
+
+        // the dress changed during the try, then the tried item alone taken
+        // off: only what the try replaced comes back, not the dress
+        let mut inv = seeded();
+        st.wardrobe.trying = Some(trying(&[replaced, dress]));
+        try_on_step(&mut st, &inv, &worn, &mut actions);
+        swap(&mut inv, dress, other);
+        try_on_step(&mut st, &inv, &worn, &mut actions);
+        inv.remove(&links(&inv));
+        try_on_step(&mut st, &inv, &arrived, &mut actions);
+        assert!(st.wardrobe.trying.is_none());
+        assert!(matches!(
+            &actions[..],
+            [InvAction::Appearance(Wear::WearItems { items, replace: false, .. })] if *items == [replaced]
+        ));
     }
 }

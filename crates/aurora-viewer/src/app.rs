@@ -29589,6 +29589,10 @@ impl ApplicationHandler for App {
                     let window = self.outside.viewport_of(id).unwrap_or(egui::ViewportId::ROOT);
                     if ui::inventory::wardrobe::quick_look::shown(&self.egui_ctx, window) {
                         self.down.remove(&Input::key(code));
+                        // a gesture's key pressed before it opened is let go
+                        if !pressed && let Some(key) = crate::gestures::keys::from_key(code, &ke.key_without_modifiers()) {
+                            self.gesture_state.manager.release(Some(key));
+                        }
                         return;
                     }
                     // a dialog over the photo mode reads its keys through

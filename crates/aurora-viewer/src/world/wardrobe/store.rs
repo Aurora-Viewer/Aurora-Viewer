@@ -206,6 +206,16 @@ impl Catalogue {
         put_changes(&self.packs, &known.packs, &mut disk.packs);
         put_changes(&self.products, &known.products, &mut disk.products);
         put_changes(&self.creator_stores, &known.creator_stores, &mut disk.creator_stores);
+        // a store linked here stays, even when another viewer deleted it
+        // meanwhile: the link would point to nothing
+        for (creator, key) in &self.creator_stores {
+            if known.creator_stores.get(creator) != Some(key)
+                && !disk.stores.contains_key(key)
+                && let Some(store) = self.stores.get(key)
+            {
+                disk.stores.insert(*key, store.clone());
+            }
+        }
         let same = |a: &KnownKit, b: &KnownKit| a.name.eq_ignore_ascii_case(&b.name) && a.part == b.part && a.creator == b.creator;
         let in_list = |list: &[KnownKit], kit: &KnownKit| list.iter().any(|k| same(k, kit));
         disk.kits_known
@@ -514,6 +524,8 @@ pub struct Storage {
     /// The storage is going: a file still waited for is given up.
     closing: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
+    /// Closes when both threads have ended.
+    ended: Receiver<()>,
 }
 
 impl Drop for Storage {
@@ -561,13 +573,15 @@ impl Storage {
         let (catalogue, catalogue_writes) = mpsc::unbounded::<Catalogue>();
         let (account, account_writes) = mpsc::unbounded::<Account>();
         let closing = Arc::new(AtomicBool::new(false));
+        let (running, ended) = mpsc::unbounded::<()>();
         let wait = move |after: &Option<Receiver<()>>| {
             if let Some(after) = after {
                 let _ = after.recv();
             }
         };
-        let (gone, before) = (closing.clone(), after.clone());
+        let (gone, before, still) = (closing.clone(), after.clone(), running.clone());
         let first = std::thread::Builder::new().name("aurora-wardrobe-catalogue".into()).spawn(move || {
+            let _still = still;
             wait(&before);
             let Some(mut known) = read_at_login(&catalogue_path, "catalogue", &gone, Catalogue::parse) else {
                 return;
@@ -591,6 +605,7 @@ impl Storage {
         });
         let gone = closing.clone();
         let second = std::thread::Builder::new().name("aurora-wardrobe-account".into()).spawn(move || {
+            let _still = running;
             wait(&after);
             let Some(account) = read_at_login(&account_path, "account file", &gone, Account::parse) else {
                 return;
@@ -608,14 +623,24 @@ impl Storage {
                 account: Some(account),
                 closing,
                 workers: vec![first, second],
+                ended,
             }),
             (first, second) => {
                 for error in [first.err(), second.err()].into_iter().flatten() {
                     log::warn!("Cannot start the Wardrobe's storage: {error}");
                 }
+                // the one that did start gives up a file it waits for
+                closing.store(true, Ordering::Release);
                 None
             }
         }
+    }
+
+    /// Lets the threads make the last saves by themselves, without waiting
+    /// for them: what is returned closes once they are made.
+    pub fn finish(mut self) -> Receiver<()> {
+        self.workers.clear();
+        self.ended.clone()
     }
 
     pub fn take_catalogue(&self) -> Option<Catalogue> {
@@ -726,6 +751,40 @@ mod tests {
         assert!(Account::parse(b"{\"format\":\"aurora-wardrobe-catalogue\",\"version\":1}").is_err());
     }
 
+    /// What no system reads as a file (a folder) is a held one, not an empty
+    /// one.
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("aurora-wardrobe-{}", Uuid::new_v4()));
+        let path = dir.join("account.json");
+        assert!(matches!(read(&path, "account file", Account::parse), Read::Empty));
+        std::fs::create_dir_all(&path).expect("the folder in the file's place");
+        assert!(matches!(read(&path, "account file", Account::parse), Read::Held(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A finished storage is not waited for, and says when its last saves
+    /// are made: the next account's files are read then.
+    #[test]
+    fn a_finished_storage_says_when_its_saves_are_made() {
+        let dir = std::env::temp_dir().join(format!("aurora-wardrobe-{}", Uuid::new_v4()));
+        let (shared, account) = (dir.join("catalogue.json"), dir.join("account.json"));
+        // (it waits itself for the account before it)
+        let (before, after) = mpsc::unbounded::<()>();
+        let storage = Storage::open(shared.clone(), account, Some(after)).expect("the storage");
+        storage.save_catalogue(&catalogue());
+        let ended = storage.finish();
+        assert_eq!(ended.try_recv(), Err(mpsc::TryRecvError::Empty), "still waiting");
+        drop(before);
+        assert_eq!(
+            ended.recv_timeout(std::time::Duration::from_secs(20)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        let read = Catalogue::parse(&std::fs::read(&shared).expect("saved")).expect("a catalogue");
+        assert_eq!(read.stores, catalogue().stores);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Each viewer writes over the file what it changed since it last read
     /// or wrote it, and nothing else.
     #[test]
@@ -758,6 +817,15 @@ mod tests {
         assert_eq!(keys, ["p/new", "p/tee"], "both deletions stay");
         assert!(written.creator_stores.is_empty());
         assert_eq!(written.kits_known.len(), 1);
+        // a store linked here, unchanged, that the other viewer deleted
+        let mut linked = known.clone();
+        linked.creator_stores.insert(Uuid::from_u128(9), creator);
+        let mut without = known.clone();
+        without.stores.clear();
+        without.creator_stores.clear();
+        let kept = linked.over(&known, without);
+        assert_eq!(kept.stores[&creator], known.stores[&creator]);
+        assert_eq!(kept.creator_stores.len(), 1);
         // once written, what the other viewer does next to the same record
         // stays when this one saves something else
         let mut later = written;

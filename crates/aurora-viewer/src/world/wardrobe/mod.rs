@@ -375,6 +375,12 @@ impl Wardrobe {
         }
     }
 
+    /// The account is left: its files get their last saves
+    /// ([`store::Storage::finish`]).
+    fn leave(mut self) -> Option<crossbeam_channel::Receiver<()>> {
+        self.storage.take().map(store::Storage::finish)
+    }
+
     /// Takes the files once they are read. What changed before the read is
     /// kept, but for an item the account's file already has: its stored
     /// values win over what was made without knowing them.
@@ -715,21 +721,10 @@ pub fn open(files: Option<(PathBuf, PathBuf)>) {
         .map(|folder| folder.join(LOGOS_FOLDER));
     // the previous account's storage writes what it still owes before the
     // new one reads: a login again to the same account reads its last
-    // change. On a thread of its own, which the new storage's wait for: a
-    // slow disk or a held file does not hold the login
+    // change. The new storage's threads wait for it, not the login: a slow
+    // disk or a held file does not hold it
     let previous = SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
-    let after = previous.map(|previous| {
-        let (running, ended) = crossbeam_channel::bounded::<()>(0);
-        let closing = std::thread::Builder::new().name("aurora-wardrobe-previous".into()).spawn(move || {
-            drop(previous);
-            drop(running);
-        });
-        if let Err(error) = closing {
-            // (the storage was dropped here, its saves made)
-            log::warn!("Cannot close the previous Wardrobe in the background: {error}");
-        }
-        ended
-    });
+    let after = previous.and_then(|previous| previous.wardrobe.leave());
     let wardrobe = match files {
         Some((catalogue, account)) => Wardrobe::load(catalogue, account, after),
         None => Wardrobe::in_memory(),
@@ -752,14 +747,10 @@ const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// `EXIT_WAIT` at most.
 pub fn save_before_exit() {
     let last = SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
-    let Some(last) = last else { return };
-    let (running, ended) = crossbeam_channel::bounded::<()>(0);
-    let closing = std::thread::Builder::new().name("aurora-wardrobe-exit".into()).spawn(move || {
-        // (its storage waits for its threads)
-        drop(last);
-        drop(running);
-    });
-    if closing.is_ok() && matches!(ended.recv_timeout(EXIT_WAIT), Err(crossbeam_channel::RecvTimeoutError::Timeout)) {
+    let Some(ended) = last.and_then(|last| last.wardrobe.leave()) else {
+        return;
+    };
+    if matches!(ended.recv_timeout(EXIT_WAIT), Err(crossbeam_channel::RecvTimeoutError::Timeout)) {
         log::warn!("The Wardrobe's last saves did not finish before the exit");
     }
 }

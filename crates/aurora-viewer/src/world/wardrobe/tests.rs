@@ -603,14 +603,15 @@ fn two_viewers_keep_each_others_stores() {
 }
 
 /// The account file held by another program for longer than one read tries
-/// (here a folder in its place, which no system reads as a file): the
-/// Wardrobe waits for it instead of starting from an empty one, whose next
-/// save would replace every category, note and favourite.
+/// (here one that cannot be read nor kept aside, a folder having that name):
+/// the Wardrobe waits for it instead of starting from an empty one, whose
+/// next save would replace every category, note and favourite.
 #[test]
 fn a_file_held_at_login_is_waited_for_and_never_replaced() {
     let dir = std::env::temp_dir().join(format!("aurora-wardrobe-{}", Uuid::new_v4()));
     let path = dir.join("account.json");
-    std::fs::create_dir_all(&path).expect("the folder in the file's place");
+    std::fs::create_dir_all(path.with_extension("unreadable.json")).expect("the folder in the copy's place");
+    std::fs::write(&path, b"held").expect("the held file");
     let (kept, early) = (Uuid::from_u128(1), Uuid::from_u128(2));
     let mut wardrobe = Wardrobe::load(dir.join("catalogue.json"), path.clone(), None);
     std::thread::sleep(std::time::Duration::from_millis(1600));
@@ -631,8 +632,8 @@ fn a_file_held_at_login_is_waited_for_and_never_replaced() {
             ..store::Binding::default()
         },
     );
-    std::fs::remove_dir(&path).expect("the file is free");
-    std::fs::write(&path, saved.bytes().expect("bytes")).expect("the account file");
+    // (in one step: a read meanwhile finds no missing nor half-written file)
+    crate::atomic_file::write(&path, &saved.bytes().expect("bytes")).expect("the account file");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !wardrobe.ready() && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(50));
