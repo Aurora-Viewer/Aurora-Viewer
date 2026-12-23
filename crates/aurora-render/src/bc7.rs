@@ -5,7 +5,7 @@
 //! Encoder: Intel's ISPC texture compressor (`intel_tex_2`), "ultra fast"
 //! profile: about 70 megapixels a second on one thread with the check, a
 //! third of what the JPEG 2000 decode before it costs. Measured over a viewer's cache
-//! (TASKS.md), that profile is transparent for most textures (median PSNR
+//! (the AV plan), that profile is transparent for most textures (median PSNR
 //! 53 dB) but visibly harms about one in ten: normal maps with a fine
 //! grain, thin lattices with alpha. The slower profiles do better on those
 //! but cost nine times more. So each texture is checked instead
@@ -61,26 +61,54 @@ pub fn encode_chain(mips: &[(u32, u32, Vec<u8>)], alpha: bool) -> Option<Chain> 
     try_chain(&single_line, mips, alpha).or_else(|| alpha.then(|| try_chain(&bc7::alpha_ultra_fast_settings(), mips, alpha)).flatten())
 }
 
-/// The chain encoded with `settings`, unless a level comes out harmed. Every
-/// level is checked, not only the first: what is on screen is most often a
-/// reduced level, and the reduced levels are the harder ones (more detail
-/// per block). Level 0 first, which settles most refusals at once.
+/// The chain without alpha, whatever the encoder loses: for the pictures
+/// that live in one compressed array (the far terrain's).
+pub fn encode_opaque(mips: &[(u32, u32, Vec<u8>)]) -> Chain {
+    let settings = bc7::EncodeSettings {
+        channels: 3,
+        ..bc7::opaque_ultra_fast_settings()
+    };
+    mips.iter()
+        .map(|(w, h, rgba)| {
+            let mut blocks = encode_level(&settings, *w, *h, rgba);
+            seal_opaque(&mut blocks);
+            (*w, *h, blocks)
+        })
+        .collect()
+}
+
+/// The smallest mip still checked by `harmed`. A 32 × 32 mask can
+/// already rule out this profile before encoding a much larger surface.
+fn probe_level(mips: &[(u32, u32, Vec<u8>)]) -> Option<usize> {
+    mips.iter()
+        .rposition(|(w, h, _)| (*w as usize / 4) * (*h as usize / 4) >= MIN_BLOCKS)
+}
+
+/// Check reduced levels in increasing cost order up to the largest.
+/// Encode each level exactly once, including the tiny tail (which still
+/// needs its alpha endpoints checked), and restore the upload order.
 fn try_chain(settings: &bc7::EncodeSettings, mips: &[(u32, u32, Vec<u8>)], alpha: bool) -> Option<Chain> {
     let mut out = Vec::with_capacity(mips.len());
-    for (w, h, rgba) in mips {
-        let mut blocks = encode_level(settings, *w, *h, rgba);
-        if alpha && !mend_alpha_ends(rgba, &mut blocks, *w as usize, *h as usize) {
-            return None;
-        }
-        if !alpha {
-            seal_opaque(&mut blocks);
-        }
-        if harmed(rgba, &blocks, *w, *h, alpha) {
-            return None;
-        }
-        out.push((*w, *h, blocks));
+    let (checked, tail) = mips.split_at(probe_level(mips).map_or(0, |i| i + 1));
+    for level in checked.iter().rev() {
+        out.push(checked_level(settings, level, alpha)?);
+    }
+    out.reverse();
+    for level in tail {
+        out.push(checked_level(settings, level, alpha)?);
     }
     Some(out)
+}
+
+fn checked_level(settings: &bc7::EncodeSettings, (w, h, rgba): &(u32, u32, Vec<u8>), alpha: bool) -> Option<(u32, u32, Vec<u8>)> {
+    let mut blocks = encode_level(settings, *w, *h, rgba);
+    if alpha && !mend_alpha_ends(rgba, &mut blocks, *w as usize, *h as usize) {
+        return None;
+    }
+    if !alpha {
+        seal_opaque(&mut blocks);
+    }
+    (!harmed(rgba, &blocks, *w, *h, alpha)).then_some((*w, *h, blocks))
 }
 
 /// Sets the alpha of every mode 6 block to 255. The encoder, told to ignore
@@ -361,6 +389,11 @@ pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
     }
     let columns = w.div_ceil(4) as usize;
     let all = bw * bh <= CHECK_ALL_UNDER;
+    // At most this many samples can be checked, even on partial rows.
+    // Once the budget for that upper bound is gone, no later sample can
+    // change the verdict. The final test still uses the exact count.
+    let at_most = if all { bw * bh } else { bw.div_ceil(CHECK_ONE_IN) * bh };
+    let allowed = at_most * MAX_OFF_PER_MILLE / 1000;
     let (mut checked, mut off) = (0usize, 0usize);
     let mut decoded = [0u8; 64];
     for by in 0..bh {
@@ -375,7 +408,12 @@ pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
             };
             bcdec_rs::bc7(block, &mut decoded, 16);
             checked += 1;
-            off += usize::from(block_off(rgba, &decoded, w as usize, bx, by, alpha));
+            if block_off(rgba, &decoded, w as usize, bx, by, alpha) {
+                off += 1;
+                if off > allowed {
+                    return true;
+                }
+            }
         }
     }
     off * 1000 > checked * MAX_OFF_PER_MILLE
@@ -460,6 +498,61 @@ mod tests {
         v ^= v >> 15;
         v = v.wrapping_mul(0x2C1B_3C6D);
         (v >> 24) as u8
+    }
+
+    #[test]
+    fn probing_a_reduced_level_preserves_every_block_in_order() {
+        for alpha in [false, true] {
+            let rgba = image(512, 256, |x, y| [(x / 2) as u8, y as u8, 90, if alpha { 180 } else { 255 }]);
+            let mips = build_mips(512, 256, rgba, 16);
+            assert_eq!(probe_level(&mips), Some(3)); // 64 × 32
+            assert_eq!(probe_level(&mips[2..]), Some(1));
+            assert_eq!(probe_level(&mips[4..]), None);
+            let settings = bc7::EncodeSettings {
+                channels: if alpha { 4 } else { 3 },
+                ..bc7::opaque_ultra_fast_settings()
+            };
+            let ordered: Option<Chain> = mips.iter().map(|level| checked_level(&settings, level, alpha)).collect();
+            let chain = try_chain(&settings, &mips, alpha).expect("smooth texture");
+            assert_eq!(chain, ordered.expect("level order"));
+        }
+    }
+
+    #[test]
+    fn one_bad_level_anywhere_in_the_checked_prefix_refuses_the_chain() {
+        let rgba = image(256, 256, |_, _| [80, 90, 100, 255]);
+        let mut mips = build_mips(256, 256, rgba, 16);
+        assert_eq!(probe_level(&mips), Some(3));
+        assert!(encode_chain(&mips, false).is_some());
+        for i in 0..4 {
+            let (w, h, pixels) = &mut mips[i];
+            let noise = image(*w, *h, |x, y| [hash(x, y, 0), hash(x, y, 1), hash(x, y, 2), 255]);
+            let original = std::mem::replace(pixels, noise);
+            assert!(encode_chain(&mips, false).is_none(), "level {i}");
+            mips[i].2 = original;
+        }
+    }
+
+    #[test]
+    fn the_block_budget_uses_exactly_the_sampled_texels_on_odd_rows() {
+        for (w, h) in [(40, 40), (132, 132), (131, 146), (508, 256)] {
+            let mut pixels = image(w, h, |_, _| [0, 0, 0, 255]);
+            let blocks = encode_opaque(&[(w, h, pixels.clone())]);
+            let samples: Vec<_> = (0..h / 4)
+                .flat_map(|by| (0..w / 4).map(move |bx| (bx, by)))
+                .filter(|&(bx, by)| (w / 4) * (h / 4) <= 1024 || (bx + 2 * by).is_multiple_of(4))
+                .collect();
+            let limit = samples.len() / 100;
+            for (i, &(bx, by)) in samples.iter().take(limit + 1).enumerate() {
+                pixels[((by * 4 * w + bx * 4) * 4) as usize] = 255;
+                assert_eq!(
+                    harmed(&pixels, &blocks[0].2, w, h, false),
+                    i == limit,
+                    "{w} × {h}, {} bad blocks",
+                    i + 1
+                );
+            }
+        }
     }
 
     #[test]

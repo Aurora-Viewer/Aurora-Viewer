@@ -22,7 +22,7 @@ grace period: 12 hours unless the policy says otherwise (`grace_hours`).
 It counts from the first time this installation sees that minimum (saved in
 the settings, `update_grace`), so a relaunch or a later release with the
 same minimum does not start it again, and a clock set back does not stretch
-it. During it, the offer shows "Sign in anyway (N h left)" and Update, with
+it. During it, the offer shows "Log in anyway (N h left)" and Update, with
 no "Skip this version"; it comes back at each launch. Once it is over, the
 offer is the required one above. A session already in the world is never
 cut. The Legacy Viewer blocks at once, as a release with `grace_hours: 0`
@@ -367,8 +367,29 @@ deleted; a clean-up error keeps them for recovery and does not trigger a
 rollback. A sudden interruption of the PC can prevent the automatic
 rollback; `.aurora-update-<UUID>/backup`, next to the installation, keeps
 the old version. Do not delete it before having restored the installed
-folder. Failed transactions are kept for diagnosis; the new instance cleans
-up the successful transactions after the helper has finished.
+folder.
+
+What an update leaves beside the installed folder:
+
+- `.<folder name>.update.lock`, the lock, kept for the next updates. On
+  Windows it has the hidden attribute, as a dot file is hidden on Linux and
+  macOS; an older version's visible lock is hidden the next time it is
+  taken.
+- `.aurora-update-<UUID>`, the transaction: the helper (`helper.exe`), the
+  plan, the new package and the backup. The new viewer removes it once the
+  helper has finished; the viewer restored after a failure removes its
+  own. The helper goes first, and what tells the folder apart last: the
+  files that say the transaction is over (`committed`, `failure.txt`),
+  then `plan.json`. A removal that stops before the folder is empty (the
+  helper still ending, an antivirus reading a file) is finished later: at
+  the next normal start, or before the next update. The emptied folder
+  itself, which nothing tells apart any more, is retried for a second. An
+  update prepared while the sweep at start runs waits for it. A failed
+  transaction whose `backup` is still there is never removed (above).
+  Folders an older
+  version left half removed (those files gone, the helper kept) are
+  removed too, once their plan names this installation and no helper runs
+  from them any more.
 
 ## Validation
 

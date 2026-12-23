@@ -15,11 +15,14 @@
 //   newview/llviewerwindow.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, Shift+Esc resets camera angles)
 //   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
 //   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (chat type key options) and Greatfox
+//     Snowpaw (patch provided, one option per key)
 //   newview/app_settings/key_bindings.xml,
 //   newview/skins/default/xui/en/menu_edit.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml
@@ -39,6 +42,8 @@
 //! AZERTY = WASD), letter shortcuts by letter (M is the M key on AZERTY).
 
 mod layout;
+
+pub use layout::{LayoutChange, Watch as LayoutWatch};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -149,6 +154,15 @@ pub fn gesture_chat_key(key: &winit::keyboard::Key, mods: Mods) -> bool {
 
 fn learned(k: &str) -> Option<String> {
     LEARNED.read().ok()?.as_ref()?.get(k).cloned()
+}
+
+/// The keyboard layout changed while the viewer runs: what the keys typed
+/// before no longer names them, the new layout's labels take over until a
+/// key is pressed again.
+fn forget_learned() {
+    if let Ok(mut m) = LEARNED.write() {
+        *m = None;
+    }
 }
 
 fn key_label(k: &str) -> String {
@@ -1310,7 +1324,7 @@ fn inventory_defaults(mac: bool) -> Vec<(Action, [Option<Binding>; 2])> {
 
 impl Default for KeyBindings {
     fn default() -> Self {
-        Self::for_layout(layout::current())
+        Self::for_layout(&layout::current())
     }
 }
 
@@ -1816,11 +1830,40 @@ pub fn keypad_navigation(code: KeyCode) -> Option<KeyCode> {
 /// originally LGPL 2.1). winit keeps the keypad's physical code and reports
 /// the navigation key as the logical one; with NumLock on (a digit) or on
 /// macOS (no NumLock) the keypad keeps its own code.
+///
+/// Only the key's own navigation key counts: an input method reports a
+/// keypad digit as another named key (Process on a Japanese keyboard), and
+/// taking any named key for the arrow turned or crouched the avatar while
+/// typing digits in the chat bar (#6403).
 pub fn binding_code(code: KeyCode, logical: &winit::keyboard::Key) -> KeyCode {
-    match (keypad_navigation(code), logical) {
-        (Some(nav), winit::keyboard::Key::Named(_)) => nav,
+    let Some(nav) = keypad_navigation(code) else {
+        return code;
+    };
+
+    match logical {
+        winit::keyboard::Key::Named(named) if navigation_named(nav) == Some(*named) => nav,
         _ => code,
     }
+}
+
+/// The logical key the system reports for a navigation key.
+fn navigation_named(nav: KeyCode) -> Option<winit::keyboard::NamedKey> {
+    use KeyCode as K;
+    use winit::keyboard::NamedKey as N;
+
+    Some(match nav {
+        K::Insert => N::Insert,
+        K::End => N::End,
+        K::ArrowDown => N::ArrowDown,
+        K::PageDown => N::PageDown,
+        K::ArrowLeft => N::ArrowLeft,
+        K::ArrowRight => N::ArrowRight,
+        K::Home => N::Home,
+        K::ArrowUp => N::ArrowUp,
+        K::PageUp => N::PageUp,
+        K::Delete => N::Delete,
+        _ => return None,
+    })
 }
 
 /// Current modifier state.
@@ -2057,12 +2100,39 @@ impl KeyBindings {
     /// the active layout (`for_layout`). A slot the user changed or cleared
     /// stays, and so does a default whose new key another action already uses.
     pub fn follow_layout_letters(&mut self) {
-        self.follow_letters_of(layout::current());
+        self.follow_letters_of(&layout::current());
     }
 
     fn follow_letters_of(&mut self, layout: &layout::KeyboardLayout) {
-        let before = Self::us_places(layout.movement_keys());
-        let after = Self::for_layout(layout);
+        self.move_defaults(&Self::us_places(layout.movement_keys()), &Self::for_layout(layout));
+    }
+
+    /// The defaults of this profile were chosen for a layout that only stood
+    /// in for the active one, not reported yet (Wayland, `LayoutWatch`): its
+    /// letter shortcuts still on those defaults move to the active layout's,
+    /// with the rules of `follow_layout_letters`.
+    pub fn follow_layout_change(&mut self, change: &LayoutChange) {
+        self.move_defaults(&Self::for_layout(&change.before), &Self::for_layout(&change.after));
+    }
+
+    /// A layout the watch reported, while `pending` (the settings'
+    /// `defaults_follow_reported_layout`) waits for the first report: any
+    /// report ends the wait; only one that replaces a stand-in (always the
+    /// first) moves the defaults. True when the settings changed and are to
+    /// be saved.
+    pub fn follow_reported_layout(&mut self, change: &LayoutChange, pending: &mut bool) -> bool {
+        if !std::mem::take(pending) {
+            return false;
+        }
+        if change.guessed && change.before != change.after {
+            // the line docs/TESTING.md tells testers to look for
+            log::info!("keyboard layout: the default shortcuts move to the reported layout");
+            self.follow_layout_change(change);
+        }
+        true
+    }
+
+    fn move_defaults(&mut self, before: &Self, after: &Self) {
         // the defaults still in place that move: (action, slot, old, new)
         let mut moves: Vec<(Action, usize, Binding, Binding)> = Vec::new();
         for ((action, old), (_, new)) in before.map.iter().zip(&after.map) {
@@ -2079,6 +2149,7 @@ impl KeyBindings {
         // someone moves away from it too: two defaults that swap letters
         // (AZERTY's Z and W: the inventory's Undo and Close tab) move
         // together. Refused moves keep their key, which may refuse others.
+        // When two defaults want the same free key, the first keeps it.
         let rivals: Vec<Vec<Action>> = moves.iter().map(|(action, _, _, new)| self.rivals(*action, new)).collect();
         let mut allowed = vec![true; moves.len()];
         loop {
@@ -2086,7 +2157,7 @@ impl KeyBindings {
                 .iter()
                 .zip(&moves)
                 .enumerate()
-                .map(|(n, (rivals, (_, _, _, new)))| {
+                .map(|(n, (rivals, (mover, _, _, new)))| {
                     allowed[n]
                         && rivals.iter().all(|rival| {
                             moves
@@ -2094,6 +2165,10 @@ impl KeyBindings {
                                 .zip(&allowed)
                                 .any(|((action, _, old, _), ok)| *ok && action == rival && old == new)
                         })
+                        && !moves[..n]
+                            .iter()
+                            .zip(&allowed)
+                            .any(|((action, _, _, other), ok)| *ok && other == new && Self::meet(*mover, *action, new))
                 })
                 .collect();
             if next == allowed {
@@ -2151,19 +2226,19 @@ impl KeyBindings {
     /// accelerators go before the focused field), so the chat's would
     /// never be seen.
     pub fn rivals(&self, a: Action, b: &Binding) -> Vec<Action> {
+        self.users(b).into_iter().filter(|x| Self::meet(a, *x, b)).collect()
+    }
+
+    /// Do actions `a` and `x` conflict on binding `b` (`rivals`)?
+    fn meet(a: Action, x: Action, b: &Binding) -> bool {
         let meet_while_typing = (b.ctrl || b.alt) && !kept_on_every_layout(b);
-        self.users(b)
-            .into_iter()
-            .filter(|x| {
-                *x != a
-                    && match (is_inventory(*x), is_inventory(a)) {
-                        (true, true) => true,
-                        (false, false) => is_chat(*x) == is_chat(a) || meet_while_typing,
-                        // the focused list keeps its keys: no meeting
-                        _ => false,
-                    }
-            })
-            .collect()
+        x != a
+            && match (is_inventory(x), is_inventory(a)) {
+                (true, true) => true,
+                (false, false) => is_chat(x) == is_chat(a) || meet_while_typing,
+                // the focused list keeps its keys: no meeting
+                _ => false,
+            }
     }
 
     /// Is a held action active? A binding needs its modifiers and accepts
@@ -2268,12 +2343,55 @@ impl KeyBindings {
             .map(|(a, _)| *a)
             .collect()
     }
+
+    /// The auto-repeat of a key held before a modifier (W walking, then Ctrl
+    /// for Ctrl+R) is no shortcut press: it keeps its hold, as
+    /// LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) keeps a
+    /// binding's level on repeats. Wayland repeats W with Ctrl down; Windows
+    /// repeats Ctrl instead. The window event handlers (the viewer's own
+    /// window, and the windows outside: `App::outside_window_event`) give
+    /// such a repeat to nothing else, egui included (its Undo, gestures,
+    /// Close Window): Aurora's
+    /// own, since the Second Life viewer and Firestorm do not shield a held key
+    /// from accelerators on repeat (`mKeyHandledByUI`) and never get that repeat
+    /// on Windows. A first press, or the repeat of a key the viewer does not
+    /// hold (the R of a held Ctrl+R), still reaches the shortcuts. Only a key
+    /// held for a world control counts, not one held only for the HUD drag.
+    /// A text field, web page or media page that has the keyboard
+    /// (`field_keys`, in the window the key came from) owns the key, as
+    /// LLViewerWindow::handleKey gives it to the focused element first: there
+    /// the repeat types, also when the viewer
+    /// holds the key for a HUD drag (bound to Shift+W, a W typed in a field
+    /// is held too, and W walks).
+    pub fn held_repeat(&self, repeat: bool, input: &Input, down: &HashSet<Input>, field_keys: bool) -> bool {
+        repeat && !field_keys && down.contains(input) && self.held_actions_of(input).iter().any(|a| *a != Action::HudDrag)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::build::ui::Shortcut;
+
+    /// Walking on W, then Ctrl for Ctrl+R: W's auto-repeat under Ctrl keeps
+    /// its hold instead of reaching Close Window or a command key. A HUD
+    /// drag key held in a text field keeps repeating there.
+    #[test]
+    fn a_held_key_repeat_is_no_shortcut_press() {
+        // a fixed layout: the PC's own (Dvorak) may walk on another key
+        let mut kb = KeyBindings::for_layout(&layout::KeyboardLayout::wasd());
+        let (w, r, b) = (Input::key(KeyCode::KeyW), Input::key(KeyCode::KeyR), Input::key(KeyCode::KeyB));
+        kb.set(Action::HudDrag, 0, Some(Binding::plain(b.clone())));
+        let mut down = HashSet::from([w.clone(), b.clone()]);
+        assert!(kb.held_repeat(true, &w, &down, false), "W repeating while walking");
+        assert!(!kb.held_repeat(false, &w, &down, false), "a press is no repeat");
+        assert!(!kb.held_repeat(true, &r, &down, false), "the R of a held Ctrl+R is not held");
+        assert!(!kb.held_repeat(true, &b, &down, false), "B held only for the HUD drag");
+        // a HUD drag on Shift+W holds a W typed in a field: the field owns it
+        assert!(!kb.held_repeat(true, &w, &down, true), "W held in a text field types");
+        down.clear();
+        assert!(!kb.held_repeat(true, &w, &down, false), "a key the viewer does not hold");
+    }
 
     #[test]
     fn standalone_alt_keys_use_platform_labels() {
@@ -3062,6 +3180,24 @@ mod tests {
         assert!(!chat_bar_held_moves(&Input::key(KeyCode::KeyW), false));
     }
 
+    /// An input method reports a keypad digit as a named key that is not
+    /// its arrow (Process on a Japanese keyboard, #6403): the key keeps its
+    /// own code, and typing 6 or 3 in the chat bar no longer turns or
+    /// crouches the avatar.
+    #[test]
+    fn keypad_digit_under_an_input_method_is_no_arrow() {
+        use winit::keyboard::{Key, NamedKey};
+
+        for code in [KeyCode::Numpad6, KeyCode::Numpad3, KeyCode::Numpad8] {
+            for named in [NamedKey::Process, NamedKey::Convert, NamedKey::Enter] {
+                assert_eq!(binding_code(code, &Key::Named(named)), code, "{code:?} as {named:?}");
+            }
+        }
+
+        // the arrow of another keypad key is not this key's either
+        assert_eq!(binding_code(KeyCode::Numpad6, &Key::Named(NamedKey::PageDown)), KeyCode::Numpad6);
+    }
+
     /// NumLock off: the keypad moves and flies like the Legacy Viewer's
     /// (8 / 2 / 4 / 6 walk and turn, 9 / 3 jump and crouch, 7 flies).
     /// NumLock on, its digits keep their own bindings (Ctrl+keypad 8).
@@ -3429,6 +3565,141 @@ mod tests {
         // and an AZERTY profile with untouched defaults ends on the new ones
         let mut kb = KeyBindings::us_places(fr.movement_keys());
         kb.follow_letters_of(&fr);
+        assert_eq!(kb, KeyBindings::for_layout(&fr));
+    }
+
+    fn camera_defaults(keys: [KeyCode; 4]) -> KeyBindings {
+        let actions = [Action::CamPanLeft, Action::CamPanRight, Action::CamPanUp, Action::CamPanDown];
+        KeyBindings {
+            map: actions
+                .into_iter()
+                .zip(keys)
+                .map(|(action, code)| (action, [k(code), None]))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn layout_defaults_can_swap_or_cycle_in_either_direction() {
+        use KeyCode as K;
+        let before = camera_defaults([K::KeyR, K::KeyT, K::KeyU, K::KeyJ]);
+        for keys in [[K::KeyT, K::KeyR, K::KeyU, K::KeyJ], [K::KeyT, K::KeyU, K::KeyR, K::KeyJ]] {
+            let after = camera_defaults(keys);
+            let mut saved = before.clone();
+            saved.move_defaults(&before, &after);
+            assert_eq!(saved, after);
+            saved.move_defaults(&before, &after);
+            assert_eq!(saved, after);
+            saved.move_defaults(&after, &before);
+            assert_eq!(saved, before);
+        }
+    }
+
+    #[test]
+    fn a_reserved_key_blocks_its_chain_and_preserves_custom_and_cleared_slots() {
+        use KeyCode as K;
+        let before = camera_defaults([K::KeyR, K::KeyT, K::KeyU, K::KeyJ]);
+        let after = camera_defaults([K::KeyT, K::KeyU, K::KeyV, K::KeyK]);
+        let mut saved = before.clone();
+        saved.set(Action::Inventory, 1, k(K::KeyV));
+        let mut expected = saved.clone();
+        expected.set(Action::CamPanDown, 0, k(K::KeyK));
+        saved.move_defaults(&before, &after);
+        assert_eq!(saved, expected);
+
+        for replacement in [None, k(K::F12)] {
+            let mut saved = before.clone();
+            saved.set(Action::CamPanRight, 0, replacement.clone());
+            let mut expected = after.clone();
+            expected.set(Action::CamPanRight, 0, replacement);
+            saved.move_defaults(&before, &after);
+            assert_eq!(saved, expected);
+        }
+    }
+
+    #[test]
+    fn the_first_default_keeps_a_free_key_when_two_want_it() {
+        use KeyCode as K;
+        let before = camera_defaults([K::KeyR, K::KeyT, K::KeyU, K::KeyJ]);
+        let after = camera_defaults([K::KeyV, K::KeyV, K::KeyU, K::KeyK]);
+        let mut expected = before.clone();
+        expected.set(Action::CamPanLeft, 0, k(K::KeyV));
+        expected.set(Action::CamPanDown, 0, k(K::KeyK));
+        let mut saved = before.clone();
+        saved.move_defaults(&before, &after);
+        assert_eq!(saved, expected);
+    }
+
+    /// A key's label learned from a key press gives way to the new
+    /// layout's when the layout changes (`layout::Watch::poll`). Lang5 is a
+    /// key no other test reads.
+    #[test]
+    fn a_layout_change_forgets_the_learned_labels() {
+        learn(KeyCode::Lang5, "q");
+        assert_eq!(key_label("Lang5"), "Q");
+        forget_learned();
+        assert_eq!(learned("Lang5"), None);
+        assert_ne!(key_label("Lang5"), "Q");
+    }
+
+    /// Wayland: a profile made while the first layout of `us,fr` stood in
+    /// for the active French one moves to AZERTY's places once the
+    /// compositor reports it, and the user's own keys stay.
+    #[test]
+    fn defaults_placed_for_a_stand_in_layout_move_to_the_reported_one() {
+        use KeyCode as K;
+        use std::sync::Arc;
+        let (us, fr) = (Arc::new(layout::KeyboardLayout::wasd()), Arc::new(layout::KeyboardLayout::zqsd()));
+        let change = |before: &Arc<_>, after: &Arc<_>| LayoutChange {
+            before: Arc::clone(before),
+            after: Arc::clone(after),
+            guessed: true,
+        };
+        let mut kb = KeyBindings::for_layout(&us);
+        kb.follow_layout_change(&change(&us, &fr));
+        assert_eq!(kb, KeyBindings::for_layout(&fr));
+        kb.follow_layout_change(&change(&fr, &us));
+        assert_eq!(kb, KeyBindings::for_layout(&us));
+
+        let mut kb = KeyBindings::for_layout(&us);
+        kb.set(Action::Mouselook, 0, k(K::KeyL)); // the user's own key
+        kb.follow_layout_change(&change(&us, &fr));
+        assert_eq!(kb.get(Action::Mouselook)[0], k(K::KeyL));
+        assert_eq!(kb.get(Action::Minimap)[0], kmod(K::Semicolon, true, true));
+        assert_eq!(kb.get(Action::Forward)[1], k(K::KeyW));
+    }
+
+    /// The settings wait for the first report: a report that confirms the
+    /// layout in use ends the wait without moving anything, one that
+    /// replaces a stand-in moves the defaults, and nothing moves once the
+    /// wait is over.
+    #[test]
+    fn the_first_reported_layout_ends_the_wait_of_the_settings() {
+        use std::sync::Arc;
+        let (us, fr) = (Arc::new(layout::KeyboardLayout::wasd()), Arc::new(layout::KeyboardLayout::zqsd()));
+        let change = |before: &Arc<_>, after: &Arc<_>, guessed| LayoutChange {
+            before: Arc::clone(before),
+            after: Arc::clone(after),
+            guessed,
+        };
+        let mut kb = KeyBindings::for_layout(&us);
+        let mut pending = true;
+        assert!(kb.follow_reported_layout(&change(&us, &us, true), &mut pending));
+        assert!(!pending);
+        assert_eq!(kb, KeyBindings::for_layout(&us));
+        assert!(
+            !kb.follow_reported_layout(&change(&us, &fr, true), &mut pending),
+            "the wait is over"
+        );
+        assert_eq!(kb, KeyBindings::for_layout(&us), "a later report moves nothing");
+
+        let mut pending = true;
+        assert!(kb.follow_reported_layout(&change(&us, &fr, false), &mut pending));
+        assert!(!pending, "a start layout that was reported, not guessed");
+        assert_eq!(kb, KeyBindings::for_layout(&us));
+
+        let mut pending = true;
+        assert!(kb.follow_reported_layout(&change(&us, &fr, true), &mut pending));
         assert_eq!(kb, KeyBindings::for_layout(&fr));
     }
 

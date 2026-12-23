@@ -4,6 +4,8 @@
 //   newview/lltexturectrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, uploader and
+//     upload date)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -499,7 +501,7 @@ pub(crate) fn picture(
                 }
             };
             if display.actual_size {
-                egui::ScrollArea::both()
+                crate::ui::scroll_area::ScrollArea::both()
                     .id_salt("texture_canvas")
                     .auto_shrink([false; 2])
                     .max_width(available.x)
@@ -554,7 +556,10 @@ mod tests {
     fn copy_uuid_is_computed_again_only_when_its_inputs_change() {
         use aurora_net::inventory::InvItem;
         let asset = uuid::Uuid::from_u128(77);
-        let mut inventory = crate::world::inventory::Inventory::default();
+        let mut inventory = crate::world::inventory::Inventory {
+            owner: uuid::Uuid::from_u128(76),
+            ..Default::default()
+        };
         let mut view = ImageView::default();
         assert!(view.copy_uuid_allowed(&inventory, asset, true), "a god sees it");
         assert!(!view.copy_uuid_allowed(&inventory, asset, false), "not held");
@@ -607,6 +612,7 @@ mod tests {
                 blocks: Default::default(),
                 decoded: Some(level),
                 size: None, // Cache-only entries can lack the original J2K dimensions.
+                cache_pending: false,
                 procedural: false,
             };
             let (_, image, complete) = decode_source(&ctx, Uuid::from_u128(799), source).image.expect("decoded pixels");
@@ -700,7 +706,10 @@ mod tests {
     fn toolbar_gates(held: u32, panorama: bool) -> (bool, bool) {
         use crate::ui::widgets::elide_tests::Frames;
         let p = crate::theme::Theme::default().palette();
-        let mut inventory = crate::world::inventory::Inventory::default();
+        let mut inventory = crate::world::inventory::Inventory {
+            owner: uuid::Uuid::from_u128(76),
+            ..Default::default()
+        };
         let item = aurora_net::inventory::InvItem {
             id: Uuid::from_u128(4),
             asset_id: Uuid::from_u128(5),

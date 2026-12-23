@@ -7,6 +7,7 @@
 //   newview/llwearableitemslist.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tinker (FS:TP, outfit list sort order)
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -587,6 +588,10 @@ pub fn path(inv: &Inventory, id: Uuid) -> String {
 /// with two outfits, a "Beach" group with one and a "Night" subgroup with
 /// one, and an empty "Spring" group, beside the four demo outfits.
 pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     let Some(my) = my_outfits(inv) else {
         return;
     };
@@ -642,6 +647,10 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
 /// and an empty group beside them (#5488); and a group holding a loose
 /// notecard, which cannot move.
 pub fn seed_demo_deep(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     let Some(my) = my_outfits(inv) else {
         return;
     };

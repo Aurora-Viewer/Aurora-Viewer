@@ -93,17 +93,25 @@ impl App {
                 let saved = saved.filter(|_| ask.tearoff.is_none());
                 let saved_position = was_at.map(|at| (at.x, at.y)).or_else(|| saved.and_then(|p| p.position));
                 let asked = opens_at(was_at, origin, ask.rect.min, zoom);
-                let position = asked.map(|asked| {
+                let position = asked.and_then(|asked| {
                     let screens = displays.get_or_init(|| {
                         event_loop
                             .available_monitors()
-                            .map(|monitor| window_display::Display::from(&monitor))
+                            .filter_map(|monitor| window_display::Display::from_monitor(&monitor))
                             .collect::<Vec<_>>()
                     });
+                    // (no screen the system still describes: nothing tells
+                    // where a position is on the desktop, the system places
+                    // the window, as restore_placement's None says)
+                    if screens.is_empty() {
+                        return None;
+                    }
                     if !display_recovery {
-                        return saved_position
-                            .and_then(|at| window_display::reachable_placement(screens, at))
-                            .map_or(asked, |placement| placement.position);
+                        return Some(
+                            saved_position
+                                .and_then(|at| window_display::reachable_placement(screens, at))
+                                .map_or(asked, |placement| placement.position),
+                        );
                     }
                     let home_index = *home.get_or_init(|| {
                         let home = own.current_monitor().or_else(|| event_loop.primary_monitor());
@@ -118,7 +126,7 @@ impl App {
                         screens,
                         home_index,
                     )
-                    .map_or(asked, |placement| placement.position)
+                    .map(|placement| placement.position)
                 });
                 match position {
                     Some(at) => attributes.with_position(at),
@@ -406,6 +414,25 @@ impl App {
         #[cfg(target_os = "windows")]
         if self.outside_ctrl_alt_text(id, event) {
             return Went::Outside;
+        }
+        // a held world key's repeat (Z walking on AZERTY, then Ctrl) is no
+        // press here either, before this window's egui reads it as its Undo
+        // (KeyBindings::held_repeat), unless a field of this window has it
+        if let WindowEvent::KeyboardInput { event: ke, .. } = event
+            && ke.state == ElementState::Pressed
+            && let PhysicalKey::Code(code) = ke.physical_key
+            && self.outside.viewport_of(id).is_some()
+        {
+            let input = Input::key(crate::keybinds::binding_code(code, &ke.logical_key));
+            if self
+                .settings
+                .keybinds
+                .held_repeat(ke.repeat, &input, &self.down, self.outside.reads_keys(id))
+            {
+                // still keyboard activity (a held camera key: no auto-away)
+                self.last_input = Instant::now();
+                return Went::Outside;
+            }
         }
         let Some(asked) = self.outside.window_event(id, event) else {
             return Went::Own;

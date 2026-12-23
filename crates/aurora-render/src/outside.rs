@@ -5,7 +5,9 @@
 //! One device, one queue and one egui renderer draw every window: the
 //! textures the interface loaded (the fonts, the pictures) are the main
 //! window's, and nothing is made twice. The main thread opens a surface on
-//! the native window (`Renderer::open_outside`) and hands the window's
+//! the native window (`Renderer::open_outside`; on Windows it reads the
+//! window's handles, and the render thread makes the surface from them,
+//! [`NewSurface`]) and hands the window's
 //! shapes over when what it shows changed (`Renderer::draw_outside`); the
 //! render thread owns the surface from then on. It draws the windows
 //! outside once the viewer's own frame is submitted and presented, each in
@@ -37,6 +39,9 @@ use crate::ui_frame::EguiFrame;
 const HELD: Duration = Duration::from_millis(50);
 /// How long a surface that held the render thread is left alone.
 const REST: Duration = Duration::from_secs(1);
+/// How often, at most, a window whose surface gives no image says so again
+/// in the log ([`NoImages`]).
+const NO_IMAGE_EVERY: Duration = Duration::from_secs(10);
 
 /// The interface of one window outside, as its pass left it.
 pub struct OutsideFrame {
@@ -59,11 +64,51 @@ pub enum OutsideEvent {
     Failed(u64, String),
 }
 
+/// The surface of a window outside, as the main thread hands it over: made
+/// there, or on Windows made by the render thread, which destroys it too
+/// (at the renderer's end, the thread that drops the renderer, once the
+/// render thread is joined): Streamline's interposer notes each Win32
+/// surface in a list it does not lock (its `vkCreateWin32SurfaceKHR` and
+/// `vkDestroySurfaceKHR`). There the surface is also set to make its
+/// swapchains past Streamline (dlss.rs `swapchains_past_streamline`,
+/// #5344): true when it was.
+#[cfg(not(windows))]
+pub(crate) type NewSurface = wgpu::Surface<'static>;
+#[cfg(windows)]
+pub(crate) type NewSurface = Box<dyn FnOnce() -> Result<(wgpu::Surface<'static>, bool), String> + Send>;
+
+/// Windows: a native window's handles, read on the event loop's thread
+/// (winit gives a Win32 window's handle to no other, `HandleError::Unavailable`)
+/// for the render thread to make its surface from.
+#[cfg(windows)]
+pub(crate) struct Handles(pub(crate) wgpu::SurfaceTargetUnsafe);
+
+// SAFETY: a Win32 window's handle and its module's are numbers valid on
+// every thread of the process (`vkCreateWin32SurfaceKHR` takes them on
+// any); the change's `keep` holds the window until its surface is gone.
+#[cfg(windows)]
+unsafe impl Send for Handles {}
+
+#[cfg(windows)]
+impl Handles {
+    /// The surface on the window, its swapchains made past Streamline when
+    /// the instance is its interposer's (true then).
+    ///
+    /// # Safety
+    /// The window must outlive the surface.
+    pub(crate) unsafe fn surface(self, instance: &wgpu::Instance) -> Result<(wgpu::Surface<'static>, bool), String> {
+        // SAFETY: the caller's promise, and the handles are the window's own
+        let surface = unsafe { instance.create_surface_unsafe(self.0) }.map_err(|e| e.to_string())?;
+        let past = crate::dlss::swapchains_past_streamline(instance, &surface)?;
+        Ok((surface, past))
+    }
+}
+
 pub(crate) enum Change {
     Open {
         key: u64,
         // dropped before `keep` (field order): the window outlives its surface
-        surface: wgpu::Surface<'static>,
+        surface: NewSurface,
         keep: KeepAlive,
         width: u32,
         height: u32,
@@ -98,8 +143,73 @@ struct Entry {
     pending: Option<OutsideFrame>,
     /// Left alone until then ([`REST`]).
     rest_until: Option<Instant>,
+    /// The images its surface did not give, for the log.
+    no_image: NoImages,
     #[allow(dead_code)] // only held, to drop after the surface
     keep: KeepAlive,
+}
+
+/// Windows, and Linux with DLSS: a window outside had a swapchain made in
+/// this process, even one closed since, or on a device a GPU recovery
+/// replaced ([`device_kept_at_exit`]).
+#[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Why the viewer's device is left to the process at its exit, never
+/// destroyed, or None to destroy it. On Windows, once Streamline loaded
+/// frame generation and a window outside had a swapchain on the same device,
+/// destroying the device faults in the driver after Streamline's shutdown,
+/// even with that swapchain made past Streamline and destroyed before it
+/// (#5344). On Linux, once sl-ngx's presenter ran (frame generation, or
+/// Reflex alone) and a window outside had a swapchain on the same device,
+/// the teardown that follows (destroying the device, or unloading the driver
+/// with the instance) faults in a thread of the NVIDIA driver, after
+/// sl-ngx's shutdown or without it. A render thread left behind in the GPU
+/// keeps it whatever the flags say: its last frame may still start frame
+/// generation or the presenter, or make the swapchain, after this is read,
+/// then drop the device's last reference as it ends. The flags are for the
+/// process, not the device: after a GPU recovery the device kept may be one
+/// they never ran on, which costs nothing more. The process ends right
+/// after, and the system frees what it held.
+pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        kept_at_exit(
+            SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::render_thread::ever_left_behind(),
+            crate::dlss::fg_ever_loaded(),
+        )
+    }
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    {
+        kept_at_exit(
+            SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::render_thread::ever_left_behind(),
+            crate::dlss::presenter_ever_started(),
+        )
+    }
+    #[cfg(not(any(windows, all(feature = "dlss", target_os = "linux"))))]
+    {
+        None
+    }
+}
+
+/// [`device_kept_at_exit`]'s rule, with the reason: a render thread left
+/// behind, by itself (it may still start frame generation or the presenter
+/// and make a swapchain); otherwise frame generation or the presenter ran
+/// (`presenter_ran`) and a swapchain outside was made.
+#[cfg_attr(
+    not(any(windows, all(feature = "dlss", target_os = "linux"))),
+    allow(dead_code, reason = "Windows' frame generation and Linux's DLSS presenter only, tested everywhere")
+)]
+fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_ran: bool) -> Option<&'static str> {
+    if thread_left_behind {
+        Some("a render thread left behind in the GPU may still use it")
+    } else if swapchain_made && presenter_ran {
+        Some("frame generation or Reflex ran and a window outside had a swapchain on it")
+    } else {
+        None
+    }
 }
 
 /// The render thread's side: the surfaces of the windows outside.
@@ -168,6 +278,109 @@ fn rest_after(took: Duration, now: Instant) -> Option<Instant> {
     (took >= HELD).then(|| now + REST)
 }
 
+/// The image a window's surface was asked for, or why it gave none.
+pub(crate) fn image(got: wgpu::CurrentSurfaceTexture) -> Result<wgpu::SurfaceTexture, NoImage> {
+    match got {
+        wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Ok(t),
+        wgpu::CurrentSurfaceTexture::Timeout => Err(NoImage::Timeout),
+        wgpu::CurrentSurfaceTexture::Occluded => Err(NoImage::Occluded),
+        wgpu::CurrentSurfaceTexture::Outdated => Err(NoImage::Outdated),
+        wgpu::CurrentSurfaceTexture::Lost => Err(NoImage::Lost),
+        wgpu::CurrentSurfaceTexture::Validation => Err(NoImage::Validation),
+    }
+}
+
+/// Why a window's surface gave no image (wgpu's `CurrentSurfaceTexture`):
+/// a window outside, or the viewer's own (present.rs `main_no_image`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoImage {
+    Timeout,
+    Occluded,
+    Outdated,
+    Lost,
+    Validation,
+}
+
+impl NoImage {
+    const ALL: [NoImage; 5] = [
+        NoImage::Timeout,
+        NoImage::Occluded,
+        NoImage::Outdated,
+        NoImage::Lost,
+        NoImage::Validation,
+    ];
+
+    /// In the log's words: "timed out" and "validation error" are the
+    /// crash report's own (crash/privacy.rs `excerpt`).
+    fn says(self) -> &'static str {
+        match self {
+            NoImage::Timeout => "timed out",
+            NoImage::Occluded => "occluded",
+            NoImage::Outdated => "outdated",
+            NoImage::Lost => "lost",
+            NoImage::Validation => "validation error",
+        }
+    }
+
+    /// A window hidden or resized: no fault of the surface.
+    pub(crate) fn routine(self) -> bool {
+        matches!(self, NoImage::Occluded | NoImage::Outdated)
+    }
+}
+
+/// The images a window asked its surface for and did not get
+/// (#6907, #6894): a line the first time, then at most one each
+/// [`NO_IMAGE_EVERY`] while they go on, with the count and the reasons,
+/// never a line per frame. An image got changes nothing here.
+#[derive(Debug, Default)]
+pub(crate) struct NoImages {
+    /// Since the window opened.
+    total: u64,
+    /// Since the last line, by reason ([`NoImage::ALL`]'s order).
+    since: [u32; NoImage::ALL.len()],
+    /// When the last line was written.
+    said_at: Option<Instant>,
+}
+
+impl NoImages {
+    /// How many so far.
+    #[cfg(test)]
+    pub(crate) fn missed(&self) -> u64 {
+        self.total
+    }
+
+    /// Counts one; the line to log when one is due, at warning level unless
+    /// every image it counts was missed for a routine reason.
+    pub(crate) fn count(&mut self, why: NoImage, now: Instant) -> Option<(log::Level, String)> {
+        self.total += 1;
+        let slot = &mut self.since[why as usize];
+        *slot = slot.saturating_add(1);
+        let text = match self.said_at {
+            None => format!("its surface gave no image ({})", why.says()),
+            Some(at) if now.duration_since(at) >= NO_IMAGE_EVERY => {
+                let missed: u64 = self.since.iter().map(|&n| u64::from(n)).sum();
+                let reasons: Vec<String> = NoImage::ALL
+                    .iter()
+                    .zip(self.since)
+                    .filter(|&(_, n)| n > 0)
+                    .map(|(r, n)| format!("{} {n}", r.says()))
+                    .collect();
+                format!(
+                    "its surface gave no image {missed} more times in {:.0} s ({}), {} since it opened",
+                    now.duration_since(at).as_secs_f32(),
+                    reasons.join(", "),
+                    self.total
+                )
+            }
+            Some(_) => return None,
+        };
+        let routine = NoImage::ALL.iter().zip(self.since).all(|(r, n)| n == 0 || r.routine());
+        self.since = [0; NoImage::ALL.len()];
+        self.said_at = Some(now);
+        Some((if routine { log::Level::Info } else { log::Level::Warn }, text))
+    }
+}
+
 impl Surfaces {
     /// The openings and closings a packet carries, then its frames.
     pub fn take(
@@ -197,6 +410,18 @@ impl Surfaces {
                     height,
                     sync,
                 } => {
+                    #[cfg(windows)]
+                    let (surface, past) = match surface() {
+                        Ok(made) => made,
+                        Err(why) => {
+                            log::warn!("window outside {key:x}: {why}");
+                            drop(keep);
+                            self.events.push(OutsideEvent::Failed(key, why));
+                            continue;
+                        }
+                    };
+                    #[cfg(not(windows))]
+                    let past = false;
                     let made = if adapter.is_surface_supported(&surface) {
                         configuration(&surface.get_capabilities(adapter), format, width, height, sync)
                     } else {
@@ -213,11 +438,14 @@ impl Surfaces {
                             if lost.get() {
                                 log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
                             } else {
+                                #[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+                                SWAPCHAIN_MADE.store(true, std::sync::atomic::Ordering::Relaxed);
                                 log::info!(
-                                    "window outside {key:x}: {} x {}, presentation {:?}",
+                                    "window outside {key:x}: {} x {}, presentation {:?}{}",
                                     config.width,
                                     config.height,
-                                    config.present_mode
+                                    config.present_mode,
+                                    if past { ", its swapchain made past Streamline" } else { "" }
                                 );
                             }
                             self.entries.insert(
@@ -227,6 +455,7 @@ impl Surfaces {
                                     config,
                                     pending: None,
                                     rest_until: None,
+                                    no_image: NoImages::default(),
                                     keep,
                                 },
                             );
@@ -274,7 +503,9 @@ impl Surfaces {
         queue: &wgpu::Queue,
         lost: &crate::device_lost::DeviceLost,
         egui: &mut egui_wgpu::Renderer,
+        textures: &crate::ui_textures::UiTextures,
         previews: &mut crate::preview::Cache,
+        kept: &mut crate::ui_kept::UiKept,
         second_view: Option<egui::TextureId>,
         look_thumbs: Option<&crate::look_thumbs::LookThumbs>,
         index: u64,
@@ -294,7 +525,19 @@ impl Surfaces {
                 continue;
             }
             entry.rest_until = None;
-            if entry.draw(*key, device, queue, lost, egui, previews, second_view, look_thumbs, index) {
+            if entry.draw(
+                *key,
+                device,
+                queue,
+                lost,
+                egui,
+                textures,
+                previews,
+                kept,
+                second_view,
+                look_thumbs,
+                index,
+            ) {
                 drawn.windows += 1;
             }
             let took = now.elapsed();
@@ -339,7 +582,9 @@ impl Entry {
         queue: &wgpu::Queue,
         lost: &crate::device_lost::DeviceLost,
         egui: &mut egui_wgpu::Renderer,
+        textures: &crate::ui_textures::UiTextures,
         previews: &mut crate::preview::Cache,
+        kept: &mut crate::ui_kept::UiKept,
         second_view: Option<egui::TextureId>,
         look_thumbs: Option<&crate::look_thumbs::LookThumbs>,
         index: u64,
@@ -350,21 +595,27 @@ impl Entry {
         if (self.config.width, self.config.height) != (width, height) {
             self.config.width = width;
             self.config.height = height;
-            crate::present::configure(&self.surface, device, &self.config);
+            crate::present::configure(&self.surface, device, lost, &self.config);
         }
-        let target = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                crate::present::configure(&self.surface, device, &self.config);
+        let target = match image(self.surface.get_current_texture()) {
+            Ok(t) => t,
+            Err(why) => {
+                if let Some((level, line)) = self.no_image.count(why, Instant::now()) {
+                    log::log!(level, "window outside {key:x}: {line}");
+                }
+                if matches!(why, NoImage::Outdated | NoImage::Lost) {
+                    crate::present::configure(&self.surface, device, lost, &self.config);
+                }
                 return false;
             }
-            _ => return false,
         };
         let Some(frame) = self.pending.take() else {
             return false;
         };
         let clear = clear_value(frame.clear, self.config.format);
         let mut ui = frame.ui.tessellate();
+        // a texture egui-wgpu does not hold: its meshes left out (ui_textures.rs)
+        textures.skip_missing(egui, &mut ui.primitives);
         let sd = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [width, height],
             pixels_per_point: ui.pixels_per_point,
@@ -385,6 +636,11 @@ impl Entry {
             second_view,
             look_thumbs,
         );
+        // a mini-map on a second screen: its objects from buffers of their
+        // own, as in the viewer's frame
+        kept.resolve(device, queue, &mut ui.primitives, [width, height], ui.pixels_per_point);
+        // (a kept mesh without buffers comes back a mesh of the frame)
+        textures.skip_missing(egui, &mut ui.primitives);
         // after the acquire and the previews, right before the upload, which
         // is guarded too: a device lost meanwhile leaves this window's frame
         // to the new renderer (#3844)
@@ -430,7 +686,8 @@ impl Entry {
 /// viewer's frame; what is painted
 /// through the viewer's frame (the glass, the labels in the world, the
 /// markers of its passes) has nothing to read here and goes. egui-wgpu
-/// gets meshes only.
+/// gets meshes only, and the meshes kept on the GPU, which the caller
+/// resolves (`UiKept::resolve`).
 #[allow(clippy::too_many_arguments)]
 fn drawable(
     primitives: &mut Vec<egui::ClippedPrimitive>,
@@ -455,7 +712,7 @@ fn drawable(
         pixels_per_point,
     );
     crate::look_thumbs::resolve(look_thumbs, primitives);
-    primitives.retain(|p| matches!(p.primitive, Primitive::Mesh(_)));
+    primitives.retain(|p| matches!(p.primitive, Primitive::Mesh(_)) || crate::ui_kept::is_kept(&p.primitive));
 }
 
 /// Whether the shapes of two passes of a window outside draw the same
@@ -492,6 +749,7 @@ fn same_callback(a: &egui::PaintCallback, b: &egui::PaintCallback) -> bool {
     crate::preview_mesh::same(a, b)
         .or_else(|| crate::preview::same(a, b))
         .or_else(|| crate::panorama::same(a, b))
+        .or_else(|| crate::ui_kept::same(a, b))
         .unwrap_or_else(|| {
             let kind = |c: &egui::PaintCallback| std::any::Any::type_id(&*c.callback);
             kind(a) == kind(b)
@@ -510,6 +768,23 @@ mod tests {
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_device_stays_at_exit_for_a_thread_left_behind_or_frame_generation_with_a_swapchain_outside() {
+        let left_behind = Some("a render thread left behind in the GPU may still use it");
+        let ran = Some("frame generation or Reflex ran and a window outside had a swapchain on it");
+        for swapchain_made in [false, true] {
+            for presenter_ran in [false, true] {
+                // a render thread left behind may still make the first
+                // swapchain, or start the presenter, after the exit looked
+                assert_eq!(kept_at_exit(swapchain_made, true, presenter_ran), left_behind);
+            }
+        }
+        assert_eq!(kept_at_exit(true, false, true), ran);
+        assert_eq!(kept_at_exit(true, false, false), None);
+        assert_eq!(kept_at_exit(false, false, true), None);
+        assert_eq!(kept_at_exit(false, false, false), None);
     }
 
     #[test]
@@ -547,6 +822,97 @@ mod tests {
         let encoded = clear_value(grey, wgpu::TextureFormat::Bgra8UnormSrgb);
         assert!((encoded.r - 0.2158).abs() < 1e-3, "{}", encoded.r);
         assert_eq!(plain.a, 1.0);
+    }
+
+    /// What wgpu says when a surface gives no image, each under its own name.
+    #[test]
+    fn each_reason_wgpu_gives_for_no_image_is_told_apart() {
+        use wgpu::CurrentSurfaceTexture as Got;
+        let why = |got| image(got).err();
+        assert_eq!(why(Got::Timeout), Some(NoImage::Timeout));
+        assert_eq!(why(Got::Occluded), Some(NoImage::Occluded));
+        assert_eq!(why(Got::Outdated), Some(NoImage::Outdated));
+        assert_eq!(why(Got::Lost), Some(NoImage::Lost));
+        assert_eq!(why(Got::Validation), Some(NoImage::Validation));
+    }
+
+    /// A window outside missing its images at 60 frames a second (a fast
+    /// reason: the acquire returns at once) writes a line a
+    /// [`NO_IMAGE_EVERY`], not one a frame.
+    #[test]
+    fn a_window_outside_missing_every_frame_says_so_once_then_at_most_every_ten_seconds() {
+        let start = Instant::now();
+        let frame = Duration::from_micros(16_667);
+        let mut missed = NoImages::default();
+        let lines: Vec<_> = (0..60 * 95u32)
+            .filter_map(|i| missed.count(NoImage::Validation, start + frame * i))
+            .collect();
+        // the first at once, then one at 10 s, 20 s… 90 s
+        assert_eq!(lines.len(), 10, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            (log::Level::Warn, "its surface gave no image (validation error)".to_owned())
+        );
+        assert!(
+            lines[1]
+                .1
+                .starts_with("its surface gave no image 600 more times in 10 s (validation error 600), 601 since it opened"),
+            "{lines:?}"
+        );
+        assert_eq!(missed.total, 60 * 95);
+    }
+
+    /// Images got in between change nothing: the first line is not
+    /// written again for each miss that follows one.
+    #[test]
+    fn images_got_between_the_misses_do_not_bring_the_first_line_back() {
+        let start = Instant::now();
+        let mut missed = NoImages::default();
+        // a miss every other frame for 5 s: the images got are not counted
+        let lines = (0..150u32)
+            .filter_map(|i| missed.count(NoImage::Occluded, start + Duration::from_millis(33) * i))
+            .count();
+        assert_eq!(lines, 1);
+    }
+
+    /// #6907's case: the acquire times out (wgpu waits 1 s) and the window
+    /// rests a [`REST`] after it, for minutes, and never draws again. A line
+    /// with the count is never more than [`NO_IMAGE_EVERY`] old.
+    #[test]
+    fn a_window_outside_that_never_draws_again_keeps_a_recent_line_with_its_count() {
+        let start = Instant::now();
+        let mut missed = NoImages::default();
+        let mut last = None;
+        let end = 300u32;
+        for i in (0..end).step_by(2) {
+            let now = start + Duration::from_secs(u64::from(i));
+            if let Some(line) = missed.count(NoImage::Timeout, now) {
+                last = Some((now, line));
+            }
+        }
+        let (at, (level, text)) = last.expect("a line");
+        assert!(start + Duration::from_secs(u64::from(end)) - at <= NO_IMAGE_EVERY, "{text}");
+        assert_eq!(level, log::Level::Warn);
+        assert!(text.contains("(timed out 5), 146 since it opened"), "{text}");
+    }
+
+    /// A line counts every reason since the previous one; it is a warning
+    /// unless all of them are routine (a window hidden or resized).
+    #[test]
+    fn a_line_names_each_reason_and_warns_unless_all_are_routine() {
+        let start = Instant::now();
+        let mut missed = NoImages::default();
+        assert_eq!(missed.count(NoImage::Outdated, start).map(|(l, _)| l), Some(log::Level::Info));
+        assert_eq!(missed.count(NoImage::Occluded, start + Duration::from_secs(1)), None);
+        assert_eq!(missed.count(NoImage::Lost, start + Duration::from_secs(2)), None);
+        let (level, text) = missed.count(NoImage::Occluded, start + NO_IMAGE_EVERY).expect("due");
+        assert_eq!(level, log::Level::Warn);
+        assert!(
+            text.contains("3 more times in 10 s (occluded 2, lost 1), 4 since it opened"),
+            "{text}"
+        );
+        let (level, _) = missed.count(NoImage::Outdated, start + NO_IMAGE_EVERY * 2).expect("due");
+        assert_eq!(level, log::Level::Info);
     }
 
     #[test]

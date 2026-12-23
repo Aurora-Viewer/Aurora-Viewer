@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/lltoastnotifypanel.cpp, llrender/llfontfreetype.cpp,
+//   llcommon/llstring.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/lltextbase.cpp
+//     Copyright (C) 2009-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/llemojidictionary.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/skins/default/xui/en/fonts.xml (release 7.1.9.2516-beta)
+//     no copyright line
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Color emoji from Google's Noto Color Emoji font (2D, CBDT PNG bitmaps,
 //! OFL — see NOTICE.md), built into the executable; glyphs are decoded
 //! lazily into egui textures. Provides the emoji picker and inline emoji
@@ -75,6 +96,14 @@ pub struct Emoji {
     /// The egui pass that last drew the picker: a picker not drawn in the
     /// pass before was just opened, and its search takes the keyboard.
     shown_pass: Option<u64>,
+    /// The emoji list below U+1F000 that the font draws, sorted: what chat
+    /// draws as pictures ([`Emoji::has`]).
+    listed: Vec<char>,
+    /// The part of `listed` a script's dialog draws as pictures, sorted
+    /// ([`dialog_pictures`]).
+    dialog_pictures: Vec<char>,
+    /// A script's dialog is being drawn ([`Emoji::script_dialog`]).
+    script: bool,
 }
 
 /// What the picker did this pass: an emoji chosen, or Escape pressed (the
@@ -200,6 +229,62 @@ const JUMBO_SCALE: f32 = 2.4;
 /// bitmap (136 × 128) instead of an enlarged blur.
 const DECODED: u32 = 64;
 
+/// The emoji below U+1F000 that no text font of Alchemy's chain has: its
+/// script dialogs draw them with the emoji font, in colour ([`Emoji::has`]).
+/// Read on 2026-12-17 from the fonts of Alchemy 7.1.9.2516-beta and Windows
+/// that its fonts.xml names before the emoji font (DejaVu Sans, Arial, Noto
+/// Sans, Noto Sans Symbols, Symbols 2, Math, CJK and the other scripts, Yu
+/// Gothic): every other emoji of Noto Color Emoji below U+1F000 is text in its
+/// dialogs (▶ ◀ ✔ ♥ ☺ ⌚ ⭐ ☕ ⚡ ❤ ©). Firestorm's fewer text fonts leave a
+/// few more to its emoji font; the human compared both on the grid on
+/// 2026-12-17 and chose Alchemy's list.
+const SCRIPT_PICTURES: [char; 15] = [
+    '⏫', '⏬', '⏰', '✅', '✊', '✨', '❌', '❎', '❔', '❕', '➕', '➖', '➗', '➰', '➿',
+];
+
+/// The emoji of `listed` a script's dialog draws as pictures: those the
+/// reference viewers' text fonts leave to the emoji font
+/// ([`SCRIPT_PICTURES`]), and those no text face of every Aurora install
+/// has (Noto Sans and egui's own fonts: ⏯ ❣ ✍ ⛰…). Firestorm's
+/// `LLFontFreetype::addGlyph` takes those from its emoji font as its last
+/// resort, after every monochrome font, instead of an empty box. The
+/// system's fallback faces are not asked (they differ from PC to PC): a
+/// symbol only one of them has is a picture here, on every PC.
+fn dialog_pictures(listed: &[char]) -> Vec<char> {
+    let defaults = egui::FontDefinitions::default();
+    let text_faces: Vec<ttf_parser::Face<'_>> = defaults
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .into_iter()
+        .flatten()
+        .filter_map(|name| defaults.font_data.get(name))
+        .filter_map(|data| ttf_parser::Face::parse(data.bytes(), data.index).ok())
+        .chain(ttf_parser::Face::parse(super::fonts::noto_regular(), 0).ok())
+        .collect();
+    listed
+        .iter()
+        .copied()
+        .filter(|c| SCRIPT_PICTURES.contains(c) || text_faces.iter().all(|f| f.glyph_index(*c).is_none()))
+        .collect()
+}
+
+/// Drawn by nothing: part of the emoji or the text before it (the variation
+/// selectors U+FE0F and U+FE0E, the zero-width joiner of a sequence).
+fn joins_previous(c: char) -> bool {
+    matches!(c, '\u{FE0F}' | '\u{FE0E}' | '\u{200D}')
+}
+
+/// `end`, moved past the selectors and joiners that follow it: a picture
+/// ending at `end` is copied with them, though nothing draws them (❤️, 😀︎,
+/// the joiner of a sequence).
+fn with_joiners(text: &str, end: usize) -> usize {
+    end + text[end..]
+        .chars()
+        .take_while(|c| joins_previous(*c))
+        .map(char::len_utf8)
+        .sum::<usize>()
+}
+
 impl Emoji {
     pub fn load() -> Emoji {
         // The font asked for (to compare another one), else the built-in one.
@@ -232,6 +317,16 @@ impl Emoji {
                     .collect()
             })
             .collect();
+        // the reference viewers' emoji list (`LLEmojiDictionary`, from
+        // emoji_characters.xml; the crate holds Unicode's): one character
+        // each, below U+1F000, that the font draws
+        let mut listed: Vec<char> = emojis::iter()
+            .filter_map(|e| single_char(e.as_str()))
+            .filter(|c| (*c as u32) < 0x1F000 && face.as_ref().is_some_and(|f| f.glyph_index(*c).is_some()))
+            .collect();
+        listed.sort_unstable();
+        listed.dedup();
+        let dialog_pictures = dialog_pictures(&listed);
         Emoji {
             face,
             glyphs: HashMap::new(),
@@ -239,6 +334,9 @@ impl Emoji {
             tab: 0,
             query: String::new(),
             shown_pass: None,
+            listed,
+            dialog_pictures,
+            script: false,
         }
     }
 
@@ -246,14 +344,53 @@ impl Emoji {
         self.face.is_some()
     }
 
-    /// Is this character drawn as a color emoji?
+    /// Is this character drawn as a color emoji (#6686)?
+    ///
+    /// Firestorm's two rules, which Alchemy 7.1.9.2516-beta shares (compared
+    /// on the grid on 2026-12-17); both ignore the variation selectors U+FE0F
+    /// and U+FE0E:
+    /// - in chat and every other text, the characters of the emoji list are
+    ///   pictures, ▶ ✔ ♥ © ™ included (`LLEmojiDictionary::isEmoji`,
+    ///   indra/llui/llemojidictionary.cpp, as `LLTextBase` asks it,
+    ///   indra/llui/lltextbase.cpp), and those from U+1F000 on;
+    /// - a script's dialog, message and buttons ([`Emoji::script_dialog`]),
+    ///   turns them off (`setUseEmoji(!mIsScriptDialog)`,
+    ///   indra/newview/lltoastnotifypanel.cpp): each character comes from the
+    ///   first font of the chain that has it (`LLFontFreetype::addGlyph`,
+    ///   indra/llrender/llfontfreetype.cpp), the emoji font first from
+    ///   U+1F000 (`LLStringOps::isEmoji`, indra/llcommon/llstring.cpp), the
+    ///   text fonts first below it and the emoji font last, so that only
+    ///   [`dialog_pictures`] are pictures there, and a script's ▶ is a
+    ///   triangle.
+    ///
+    /// Alchemy's newest release (Quantum) has no rule of its own for a
+    /// script's dialog: its font chain decides each glyph (Inter, DejaVu, then
+    /// an emoji font gated by Unicode ranges). Not followed: Firestorm's rule
+    /// keeps the triangles scripts put on their buttons (#6686).
     pub fn has(&self, c: char) -> bool {
-        (c as u32) >= 0x2190 && self.face.as_ref().is_some_and(|f| f.glyph_index(c).is_some())
+        // most of a message: nothing ASCII is an emoji on its own (a keycap's
+        // digit needs its sequence)
+        if c.is_ascii() {
+            return false;
+        }
+        if (c as u32) >= 0x1F000 {
+            return self.in_font(c);
+        }
+        let pictures = if self.script { &self.dialog_pictures } else { &self.listed };
+        pictures.binary_search(&c).is_ok()
     }
 
-    /// Can the picker and the recent row draw it? Wider than [`Emoji::has`],
-    /// whose lower bound keeps text like ™ out of the messages: the Symbols
-    /// tab offers it as a picture.
+    /// Draw a script's dialog, its message and its buttons, with Firestorm's
+    /// rule for them ([`Emoji::has`]).
+    pub fn script_dialog<R>(&mut self, draw: impl FnOnce(&mut Emoji) -> R) -> R {
+        let outer = std::mem::replace(&mut self.script, true);
+        let out = draw(self);
+        self.script = outer;
+        out
+    }
+
+    /// Can the picker and the recent row draw it? Wider than [`Emoji::has`]
+    /// in a script's dialog: the Symbols tab offers ™ and © as pictures.
     fn in_font(&self, c: char) -> bool {
         self.face.as_ref().is_some_and(|f| f.glyph_index(c).is_some())
     }
@@ -305,7 +442,7 @@ impl Emoji {
     pub fn only_emoji(&self, text: &str) -> bool {
         let mut pictures = 0;
         for c in text.chars() {
-            if c.is_whitespace() || c == '\u{FE0F}' || c == '\u{200D}' {
+            if c.is_whitespace() || joins_previous(c) {
                 continue;
             }
             if !self.has(c) {
@@ -390,9 +527,23 @@ impl Emoji {
                 super::chat::select::label(ui, rt);
             }
         };
-        for c in text.chars() {
-            // variation selector / zero-width joiner: part of the previous emoji
-            if c == '\u{FE0F}' || c == '\u{200D}' {
+        // where the text a picture took along ends (its selectors, joiners)
+        let mut taken = 0;
+        for (i, c) in text.char_indices() {
+            if i < taken {
+                continue;
+            }
+            // after a letter, the zero-width joiner stays in the run: egui
+            // draws none, and the letters on each side keep their shaping
+            if c == '\u{200D}' {
+                run.push(c);
+                continue;
+            }
+            // a variation selector after a letter: no text font has a glyph
+            // for it, so nothing draws it; copied with the letter before it
+            if joins_previous(c) {
+                flush(ui, &mut run);
+                super::chat::select::hidden(c.encode_utf8(&mut [0; 4]));
                 continue;
             }
             // a little larger than the letters, the picture keeps the height
@@ -408,7 +559,8 @@ impl Emoji {
                 let behind = super::chat::select::atom_begin(ui);
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(s, row), egui::Sense::hover());
                 egui::Image::new(&t).paint_at(ui, egui::Rect::from_center_size(rect.center(), egui::vec2(s, s)));
-                super::chat::select::atom_end(ui, behind, c.encode_utf8(&mut [0; 4]), rect);
+                taken = with_joiners(text, i + c.len_utf8());
+                super::chat::select::atom_end(ui, behind, &text[i..taken], rect);
                 continue;
             }
             run.push(c);
@@ -460,7 +612,7 @@ impl Emoji {
                 break;
             }
             // variation selector / zero-width joiner: part of the previous emoji
-            if c == '\u{FE0F}' || c == '\u{200D}' {
+            if joins_previous(c) {
                 if i > start {
                     let galley = layout(&text[start..i]);
                     total += galley.size().x;
@@ -572,7 +724,7 @@ impl Emoji {
             let mut start = 0;
             let mut blank_run = false;
             for (i, c) in text.char_indices() {
-                let blank = self.has(c) || c == '\u{FE0F}' || c == '\u{200D}';
+                let blank = self.has(c) || joins_previous(c);
                 if blank != blank_run && i > start {
                     job.append(&text[start..i], 0.0, format(blank_run));
                     start = i;
@@ -654,7 +806,10 @@ impl Emoji {
         for (row, placed) in galley.rows.iter().enumerate() {
             for (i, glyph) in placed.row.glyphs.iter().enumerate() {
                 let Some(c) = chars.next() else { break };
-                let picture = c != '\u{FE0F}' && c != '\u{200D}' && self.has(c);
+                if galley.elided && glyph.chr == '…' && c != '…' {
+                    continue;
+                }
+                let picture = !joins_previous(c) && self.has(c);
                 if picture {
                     pictures.push((
                         c,
@@ -668,7 +823,7 @@ impl Emoji {
                         glyph.advance_width,
                     ));
                 }
-                if picture || c == '\u{FE0F}' || c == '\u{200D}' {
+                if picture || joins_previous(c) {
                     clears.push((row, i));
                 }
             }
@@ -851,7 +1006,7 @@ impl Emoji {
         let cols = 9usize;
         let cell = 30.0;
         let rows = list.len().div_ceil(cols);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(220.0)
             // a short list of favourites leaves the tabs under the pointer
             .auto_shrink([false, !on_favorites])
@@ -893,15 +1048,164 @@ mod tests {
         assert_eq!(categories().len(), FAVORITES_TAB);
     }
 
-    /// The Symbols tab offers them, so they can become favourites: they must
-    /// stay reachable, or a favourite could never be removed.
+    /// On the emoji list, they are pictures in chat, as in Firestorm and
+    /// Alchemy (#6686), and text in a script's dialog. The Symbols tab offers them, so they can
+    /// become favourites: they must stay reachable, or a favourite could never
+    /// be removed.
     #[test]
-    fn symbols_under_the_message_bound_stay_in_the_favorites() {
-        let emoji = Emoji::load();
+    fn listed_symbols_are_pictures_in_chat_and_stay_in_the_favorites() {
+        let mut emoji = Emoji::load();
         for c in ['©', '®', '™', '‼', '⁉', 'ℹ'] {
-            assert!(!emoji.has(c), "{c} is text in a message");
+            assert!(emoji.has(c), "{c} is a picture in chat");
+            assert!(!emoji.script_dialog(|e| e.has(c)), "{c} is text in a script's dialog");
             assert!(emoji.in_font(c), "{c} is a picture in the picker");
         }
+        // not emoji alone: a keycap's digit and its mark, a letter, a triangle
+        for c in ['1', '#', '*', 'a', '\u{20E3}', '⏴', '►'] {
+            assert!(!emoji.has(c), "{c:?} is text");
+        }
+    }
+
+    /// #6686: a script's dialog draws the symbols its text fonts have as
+    /// text, as Firestorm and Alchemy 7.1.9 do (▶ and ◀ as "next" / "back"
+    /// buttons), where chat draws them as pictures; the variation selectors
+    /// change nothing, as there.
+    #[test]
+    fn a_script_dialog_draws_text_symbols_as_text() {
+        let mut emoji = Emoji::load();
+        for c in ['▶', '◀', '✔', '♥', '☺', '↔', '⌚', '⭐', '☕', '⚡', '❤', '⏩'] {
+            assert!(emoji.has(c), "{c} is a picture in chat");
+            assert!(!emoji.script_dialog(|e| e.has(c)), "{c} is text in a script's dialog");
+        }
+        // no text font of Alchemy has them, or from U+1F000: pictures in both
+        for c in ['✅', '✨', '❌', '➕', '⏰', '😀', '🔥', '🕊', '🌡'] {
+            assert!(emoji.has(c), "{c} is a picture in chat");
+            assert!(emoji.script_dialog(|e| e.has(c)), "{c} is a picture in a script's dialog");
+        }
+        for c in SCRIPT_PICTURES {
+            assert!(emoji.in_font(c), "{c} has a picture in the font");
+        }
+        assert!(!emoji.script, "the dialog's rule ends with it");
+        assert_eq!(painted("▶ 25B6", true).0, 0, "a button's triangle is text");
+        assert_eq!(painted("▶\u{FE0F} +FE0F", true).0, 0, "U+FE0F does not change it");
+        assert_eq!(painted("✅\u{FE0E} 😀\u{FE0E}", true).0, 2, "nor does U+FE0E");
+        assert_eq!(painted("▶ ◀", false).0, 2, "pictures in chat");
+        assert!(emoji.only_emoji("▶\u{FE0E}"), "U+FE0E is no character of its own");
+    }
+
+    /// A script's dialog draws no emoji as a missing glyph: one that no text
+    /// face of every install has is a picture, as Firestorm's
+    /// `LLFontFreetype::addGlyph` takes it from its emoji font last.
+    #[test]
+    fn a_script_dialog_draws_no_emoji_as_a_missing_glyph() {
+        let mut emoji = Emoji::load();
+        for c in ['⏯', '❣', '✍', '⛰'] {
+            assert!(emoji.script_dialog(|e| e.has(c)), "{c} has no text glyph: a picture");
+        }
+        for c in SCRIPT_PICTURES {
+            assert!(emoji.dialog_pictures.contains(&c), "{c} stays a picture");
+        }
+        assert!(!emoji.dialog_pictures.contains(&'▶'), "a text face has the triangle");
+        assert!(emoji.dialog_pictures.is_sorted(), "sorted for the search");
+    }
+
+    /// A picture is copied with the selectors and joiners that follow it,
+    /// though nothing draws them: copied and pasted, ❤️ and 😀︎ stay what
+    /// they were, and a sequence keeps its joiners.
+    #[test]
+    fn a_picture_is_copied_with_its_selectors_and_joiners() {
+        let text = "\u{1F600}\u{FE0E} x \u{2764}\u{FE0F}\u{200D}\u{1F525} end";
+        assert_eq!(&text[..with_joiners(text, 4)], "\u{1F600}\u{FE0E}");
+        let heart = text.find('\u{2764}').expect("the heart");
+        assert_eq!(&text[heart..with_joiners(text, heart + 3)], "\u{2764}\u{FE0F}\u{200D}");
+        let fire = text.find('\u{1F525}').expect("the fire");
+        assert_eq!(with_joiners(text, fire + 4), fire + 4, "nothing joins the space after it");
+        assert_eq!(with_joiners(text, text.len()), text.len());
+    }
+
+    /// A conversation's line drawn by `inline`, in a script's dialog or not:
+    /// what it records for the selection and the copy, and the texts it
+    /// paints.
+    fn drawn(text: &str, script: bool) -> (crate::ui::chat::select::Row, Vec<String>) {
+        let mut frames = Frames::new();
+        let mut emoji = Emoji::load();
+        let draw = |frames: &mut Frames, emoji: &mut Emoji| {
+            let texts = frames.run(Vec::new(), |ui| {
+                crate::ui::chat::select::row(ui, 1, None, true, |ui| {
+                    let mut line = |emoji: &mut Emoji| emoji.inline(ui, text, 13.0, egui::Color32::WHITE, false);
+                    if script { emoji.script_dialog(line) } else { line(emoji) }
+                });
+            });
+            (crate::ui::chat::select::take_drawn(), texts)
+        };
+        // two passes: a picture's texture is only ready for the second one
+        draw(&mut frames, &mut emoji);
+        let (mut rows, texts) = draw(&mut frames, &mut emoji);
+        assert_eq!(rows.len(), 1, "one line drawn");
+        (rows.remove(0), texts.into_iter().map(|t| t.source).collect())
+    }
+
+    /// A line records every character of the message for its copy, the
+    /// selectors and joiners nothing draws included, after a picture or a
+    /// letter.
+    #[test]
+    fn a_line_records_its_selectors_for_the_copy() {
+        for text in [
+            "\u{1F600}\u{FE0E} x \u{1F525} end",
+            "\u{2764}\u{FE0F}\u{200D}\u{1F525} and 1\u{FE0F}\u{20E3}",
+            "\u{25B6}\u{FE0E} next \u{25C0}\u{FE0F} back",
+        ] {
+            assert_eq!(drawn(text, false).0.text, text, "in chat");
+            assert_eq!(drawn(text, true).0.text, text, "in a script's dialog");
+        }
+    }
+
+    /// A drag over a symbol drawn as text copies the selector after it,
+    /// which nothing draws: the symbol's end is after it.
+    #[test]
+    fn a_drag_over_a_symbol_copies_its_selector() {
+        use crate::ui::chat::select;
+        let rows = [drawn("\u{25B6}\u{FE0E}", true).0];
+        let (start, text) = select::hit(&rows, rows[0].rect.left_center()).expect("the symbol's start");
+        let end_pos = rows[0].rect.right_center() - egui::vec2(0.5, 0.0);
+        let (end, _) = select::hit(&rows, end_pos).expect("the symbol's end");
+        assert_eq!((start.at, end.at), (0, 2), "the selector is inside the drag");
+        let mut selection = select::Selection::default();
+        selection.start_at(start, text);
+        selection.extend_to(end, text);
+        assert_eq!(selection.copy_text([1], |_| (String::new(), String::new())), "\u{25B6}\u{FE0E}");
+    }
+
+    /// A double click on a word or a symbol drawn as text selects it with
+    /// the selector after it, from either half of its characters: never the
+    /// selector alone, nor the word before a punctuation mark.
+    #[test]
+    fn a_double_click_selects_a_word_with_its_selector() {
+        use crate::ui::chat::select;
+        // the text, what its first and its last character select
+        for (text, first, last) in [
+            ("hello\u{FE0E}", 0..6, 0..6),
+            ("\u{25BA}\u{FE0F}", 0..2, 0..2),
+            ("a!\u{FE0E}", 0..1, 1..3),
+        ] {
+            let rows = [drawn(text, false).0];
+            let r = rows[0].rect;
+            for (x, whole) in [(r.left() + 1.0, first), (r.right() - 0.5, last)] {
+                let (_, range, _) = select::word_at(&rows, egui::pos2(x, r.center().y)).expect("the word");
+                assert_eq!(range, whole, "{text:?} at {x}");
+            }
+        }
+    }
+
+    /// A zero-width joiner between two letters stays in their run, which
+    /// egui shapes whole and draws no joiner in, even on a line that has a
+    /// picture.
+    #[test]
+    fn a_joiner_between_letters_stays_in_their_run() {
+        let text = "\u{0628}\u{200D}\u{0628} \u{1F600}";
+        let (row, texts) = drawn(text, false);
+        assert_eq!(row.text, text);
+        assert!(texts.iter().any(|t| t.contains("\u{0628}\u{200D}\u{0628}")), "one run: {texts:?}");
     }
 
     fn escape() -> egui::Event {
@@ -967,6 +1271,7 @@ mod tests {
             ("a \u{2764}\u{FE0F} :b", 1),
             ("\u{2764}\u{FE0F}\u{2764}\u{FE0F}", 2),
             ("\u{2764} x", 1),
+            ("\u{2764}\u{FE0E} \u{1F600}\u{FE0E}", 2),
         ] {
             let (pictures, glyphs) = field_pictures(text);
             assert_eq!(pictures, expected, "{text:?}: glyphs {glyphs:?}");
@@ -1091,6 +1396,11 @@ mod tests {
     /// The pictures `paint_galley` draws for a text laid out by egui, and the
     /// characters of its galley (which must stay the text's).
     fn painted_galley(text: &str) -> (usize, String) {
+        painted(text, false)
+    }
+
+    /// `painted_galley`, in a script's dialog (its buttons) or not.
+    fn painted(text: &str, script: bool) -> (usize, String) {
         let mut frames = Frames::new();
         let mut emoji = Emoji::load();
         let mut shown = String::new();
@@ -1099,7 +1409,8 @@ mod tests {
                 let galley = crate::ui::bidi::no_wrap(ui.ctx(), text.to_owned(), egui::FontId::proportional(13.0), egui::Color32::WHITE);
                 shown.clear();
                 shown.push_str(galley.text());
-                emoji.paint_galley(ui.painter(), egui::Pos2::ZERO, galley, 13.0, egui::Color32::WHITE, 1.0);
+                let paint = |emoji: &mut Emoji| emoji.paint_galley(ui.painter(), egui::Pos2::ZERO, galley, 13.0, egui::Color32::WHITE, 1.0);
+                if script { emoji.script_dialog(paint) } else { paint(emoji) }
             })
         };
         // two passes: a picture's texture is only ready for the second one

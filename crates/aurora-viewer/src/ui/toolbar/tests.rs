@@ -1812,7 +1812,7 @@ fn commands(list: &[ToolButton]) -> Vec<&str> {
 
 /// LLToolBarView keeps a command in one toolbar: dropped in another it
 /// moves there; removed, it leaves the one it was in; Clear all empties
-/// the three, Restore defaults brings the skin's bottom toolbar back with
+/// the three, Reset to defaults brings the skin's bottom toolbar back with
 /// empty side ones and the looks' defaults (loadDefaultToolbars).
 #[test]
 fn toolbar_commands_stand_in_one_of_three_toolbars() {
@@ -2332,7 +2332,7 @@ fn menu_toolbar_build_buttons_have_short_labels() {
 /// command's of the catalogue.
 #[test]
 fn menu_toolbar_commands_have_icons_of_their_own() {
-    for id in ["movement_enhancer", "movelock_options"] {
+    for id in ["movement_enhancer", "movelock_options", "avatar_studio"] {
         let icon = catalogue::find(id).expect("menu command").icon;
         let others: Vec<_> = COMMANDS.iter().filter(|c| c.id != id && c.icon == icon).map(|c| c.id).collect();
         assert!(others.is_empty(), "{id}'s {icon} is also {others:?}'s");
@@ -2425,9 +2425,9 @@ fn director_button_is_added_next_to_the_photo_button_once() {
 
 /// Floating blocks (human request, 2026-11-25): the catalogue's entry makes
 /// one with its button, its buttons follow the one-place rule, it outlives
-/// its button, and only the user's own can be deleted.
+/// its button, and the import block is deleted like the user's own.
 #[test]
-fn floating_blocks_keep_one_place_per_command_and_only_the_users_are_deleted() {
+fn floating_blocks_keep_one_place_per_command_and_any_of_them_is_deleted() {
     let mut settings = ToolbarSettings {
         composed: true,
         buttons: Some(vec![button("inventory"), button("import_texture")]),
@@ -2853,7 +2853,8 @@ fn the_interfaces_block_and_customize_interface_swapped_their_icons() {
 }
 
 /// A floating block emptied goes as any block, its button and its look
-/// with it: it has no Delete of its own (human request, 2026-11-26).
+/// with it (human request, 2026-11-26), without the "Remove block" of its
+/// right click.
 #[test]
 fn a_floating_block_emptied_goes_as_any_block() {
     let mut settings = ToolbarSettings {

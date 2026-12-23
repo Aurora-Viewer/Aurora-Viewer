@@ -256,6 +256,12 @@ pub struct ToolbarSettings {
     /// emptied in "Edit button…" shows again.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub item_names: std::collections::BTreeMap<String, String>,
+    /// Where the items' buttons that name no asset find their item, by
+    /// their command (`items::place`): the folders and the name of the
+    /// entry dropped, looked for in the inventory of the account that uses
+    /// the button.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub item_places: std::collections::BTreeMap<String, items::place::Place>,
     /// Explicit menu placements; commands absent here follow their native menu.
     pub menu_layout: std::collections::BTreeMap<String, Vec<String>>,
     /// None preserves the existing visible address bar.
@@ -762,6 +768,8 @@ enum Edit {
     DrawerBlock(String, Vec<ToolButton>, usize),
     RemoveBlock(Vec<String>),
     Remove(String),
+    /// A floating block removed with its buttons and its toggle.
+    RemoveFloating(String),
     Restore,
     Clear,
     Lock,
@@ -937,8 +945,9 @@ pub struct ToolbarUi {
     load_back: Option<history::Load>,
     /// The inventory drag the bars follow (`items::carry_item`).
     item_carry: items::Carry,
-    /// An item the bars refuse was let go on them (`items::refuse_item`).
-    item_refused: bool,
+    /// What the inventory answered the places of the items' buttons
+    /// (`items::seek_items`).
+    item_sought: items::Sought,
 }
 
 impl ToolbarUi {
@@ -1371,8 +1380,9 @@ impl ToolbarUi {
     }
 
     /// A drawer's or a floating block's part of a right click: its type
-    /// (the Interfaces block stays a drawer), "Edit block…", and a drawer's
-    /// removal (a floating block goes once emptied).
+    /// (the Interfaces block stays a drawer), "Edit block…", and its
+    /// removal. A floating block also goes once emptied, but one made
+    /// from the catalogue starts empty (issue #6886).
     #[allow(clippy::too_many_arguments)]
     fn drawer_items(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &ToolbarSettings, id: &str, bar: Bar, rect: Rect, locked: bool) {
         let floating = drawers::is_floating(settings, id);
@@ -1388,9 +1398,13 @@ impl ToolbarUi {
         if !locked && menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-block-edit")) {
             self.edit_drawer(id);
         }
-        if !locked && !floating && id != drawers::INTERFACES && menu::item(ui, p, "trash-filled", aurora_i18n::tr!("toolbar-block-remove"))
-        {
-            self.pending = Some(Edit::Remove(id.into()));
+        if !locked && id != drawers::INTERFACES && menu::item(ui, p, "trash-filled", aurora_i18n::tr!("toolbar-block-remove")) {
+            // a floating block outlives its button (`Edit::Remove`)
+            self.pending = Some(if floating {
+                Edit::RemoveFloating(id.into())
+            } else {
+                Edit::Remove(id.into())
+            });
         }
     }
 
@@ -1641,6 +1655,13 @@ impl ToolbarUi {
                     self.pending = Some(Edit::Unfold(bar, id.clone()));
                     self.apply_edit(layout, settings, provisional);
                 }
+                return true;
+            }
+            Edit::RemoveFloating(id) => {
+                if settings.locked || !drawers::is_floating(settings, id) {
+                    return false;
+                }
+                drawers::remove(settings, layout, std::slice::from_ref(id));
                 return true;
             }
             Edit::FloatingNew(pos) => {
@@ -2164,6 +2185,7 @@ impl ToolbarUi {
             | Edit::DrawerFromDrop(..)
             | Edit::BlockOptions(..)
             | Edit::FloatingNew(..)
+            | Edit::RemoveFloating(..)
             | Edit::FloatingShown(..)
             | Edit::InterfaceShown(..)
             | Edit::Float(..)

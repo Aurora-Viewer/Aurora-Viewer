@@ -166,7 +166,7 @@ impl Editor {
             .collect();
         const COLS: usize = 8;
         let icon_height = ui.available_height().clamp(64.0, 290.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("button_icon_picker", &button.command))
             .max_height(icon_height)
             .show_rows(ui, 34.0, names.len().div_ceil(COLS), |ui, rows| {
@@ -446,6 +446,15 @@ impl ToolbarUi {
             if let Some(item) = item_name {
                 ui.label(
                     egui::RichText::new(aurora_i18n::tr!("toolbar-item-source", name = item.clone()))
+                        .small()
+                        .color(p.muted),
+                );
+            }
+            // a button that names no asset: where each account looks for
+            // its item (`items::place`)
+            if let Some(place) = settings.item_places.get(&button.command) {
+                ui.label(
+                    egui::RichText::new(aurora_i18n::tr!("toolbar-item-place", folder = super::items::place::folder(place)))
                         .small()
                         .color(p.muted),
                 );
