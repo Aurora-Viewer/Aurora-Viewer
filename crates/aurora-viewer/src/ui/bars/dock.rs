@@ -738,7 +738,7 @@ pub(super) fn conversations_button(
 ) {
     let _context = crate::ui::toolbar::native_context::Scope::new(ui.ctx(), "bar_chat");
     let minimized = crate::ui::widgets::floater_minimized(ui.ctx(), "conversations");
-    let target = row.latest_unread.filter(|_| row.unread > 0);
+    let target = row.latest_unread;
     let apart = chat.nearby_apart() && target.is_none();
     let shown = if apart {
         chat.nearby_window_shown(ui.ctx())

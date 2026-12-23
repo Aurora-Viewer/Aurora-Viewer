@@ -12306,14 +12306,10 @@ mod conversations_badge_tests {
 
         world.social.ims.extend([direct_session, group_session, conference_session]);
 
-       let mut group_info = groups::SessionInfo::default();
-group_info.group = true;
-world.groups.sessions.insert(group, group_info);
+        let group_info = groups::SessionInfo::new_group();
+        world.groups.sessions.insert(group, group_info);
 
-world.groups.sessions.insert(
-    conference,
-    groups::SessionInfo::default(),
-);
+        world.groups.sessions.insert(conference, groups::SessionInfo::default());
 
         assert_eq!(world.conversations_badge_direct(), 3);
         assert_eq!(world.conversations_badge(), 15);

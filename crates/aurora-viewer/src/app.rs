@@ -22480,7 +22480,7 @@ impl App {
                     } else {
                         self.world.conversations_badge()
                     },
-                    latest_unread: self.world.social.latest_unread(),
+                    latest_unread: if demo_bars.read { None } else { self.world.social.latest_unread() },
                     flash: self.chat_ui.button_flash.button(ctx.input(|i| i.time)).0,
                     flying: self.world.agent.flying,
                     seated: self.world.agent.is_sitting(),

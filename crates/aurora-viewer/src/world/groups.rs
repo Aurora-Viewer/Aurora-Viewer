@@ -112,6 +112,14 @@ pub struct SessionInfo {
 }
 
 impl SessionInfo {
+    #[cfg(test)]
+    pub(super) fn new_group() -> Self {
+        Self {
+            group: true,
+            ..Self::default()
+        }
+    }
+
     /// The session ended (the grid's close, the accepted invitation's 404, a
     /// failed start reply, the group left, a conference whose start request
     /// failed, `calls.rs`) and the record stays for its
