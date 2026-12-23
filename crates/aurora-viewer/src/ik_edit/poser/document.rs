@@ -243,7 +243,9 @@ impl Document {
             pose.locks.remove(&bone);
             // Firestorm's selective load re-enables each loaded joint.
             pose.enabled[bone] = if selective { true } else { joint.enabled };
-            if joint.locked {
+            // a joint left to the animation holds no place, as when it is
+            // switched off in the window (`Session::set_joints_enabled`)
+            if joint.locked && pose.enabled[bone] {
                 lock.push(bone);
             }
         }

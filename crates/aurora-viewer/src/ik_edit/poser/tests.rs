@@ -279,6 +279,39 @@ fn a_saved_pose_brings_back_the_place_of_a_switched_off_joint() {
         }
     }
 }
+/// A file's joint both switched off and pinned gets no pin, and one whose place
+/// comes from another body bends nothing above it.
+#[test]
+fn a_loaded_switched_off_joint_neither_pins_nor_bends_the_arm() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (wrist, elbow, shoulder) = (rig.names["mWristLeft"], rig.names["mElbowLeft"], rig.names["mShoulderLeft"]);
+    let fresh = || data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
+    let base = fresh();
+    let mut value = serde_json::to_value(document::Document::capture(rig, &base, "Wrist".into(), 4)).unwrap();
+    let joints = value["joints"].as_array_mut().unwrap();
+    joints.retain(|j| j["name"] == "mWristLeft");
+    joints[0]["enabled"] = false.into();
+    joints[0]["locked"] = true.into();
+    let place = base.base.positions[wrist] + Vec3::new(0.0, 0.0, -0.1);
+    joints[0]["translation"] = serde_json::to_value(place.to_array()).unwrap();
+    let mut document: document::Document = serde_json::from_value(value).unwrap();
+    document.channels = document::Channels::LegacyAbsolute;
+    for mode in [document::LoadMode::All, document::LoadMode::Rotations] {
+        let mut session = fresh();
+        assert!(document.apply(rig, &mut session, mode, Mat4::IDENTITY));
+        assert!(!session.pose.enabled[wrist] && session.pose.locks.is_empty(), "{mode:?}");
+        for joint in [elbow, shoulder] {
+            assert!(near(session.pose.rotations[joint], base.pose.rotations[joint]), "{mode:?}");
+        }
+        assert_eq!(session.pose.positions[wrist], base.base.positions[wrist], "{mode:?}");
+    }
+    // a selective load switches it on again: pinned as the file says
+    let mut session = fresh();
+    assert!(document.apply(rig, &mut session, document::LoadMode::SelectiveRotations, Mat4::IDENTITY));
+    assert!(session.pose.enabled[wrist] && session.pose.locks.contains_key(&wrist));
+}
 /// A saved or exported pose bakes the pins, but a joint switched off above
 /// a pinned one keeps its stored pose; the joints that are on keep the solve.
 #[test]

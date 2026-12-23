@@ -275,6 +275,11 @@ impl SubjectPose {
         local.is_finite().then_some(local)
     }
     fn move_joint_for_import(&mut self, rig: &Rig, bone: usize, position: Vec3) -> bool {
+        // a joint left to the animation is not moved, nor does it bend the
+        // joints above it, as in `move_joint`
+        if !self.enabled[bone] {
+            return false;
+        }
         let mut pose = LocalPose {
             rotations: self.rotations.clone(),
             positions: self.positions.clone(),
@@ -301,8 +306,8 @@ impl SubjectPose {
     /// `keep_offsets` after a load. A joint switched off does not show, so
     /// its stored pose, the file's or its own, stays as it is for when it is
     /// switched on again: neither retargeted nor a reason to bend the joints
-    /// above it. The exception is a `foreign` joint, whose place came with
-    /// the bone lengths of the body the file was made on.
+    /// above it. A `foreign` joint's place came with the bone lengths of the
+    /// body the file was made on: switched off, it takes this body's.
     pub(super) fn retarget(&mut self, rig: &Rig, reference: &Self, foreign: &[usize]) {
         let kept: Vec<_> = (0..rig.len())
             .filter(|&b| !self.enabled[b] && !foreign.contains(&b))
