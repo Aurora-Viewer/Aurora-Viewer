@@ -228,23 +228,24 @@ fn apply(data: &Path, exe: &Path, system: bool, release: bool) -> Result<Vec<Str
         write(&icon, ICON)?;
         done.push(format!("icon {} written", icon.display()));
     }
-    // also when an earlier start wrote the icon but could not touch the
-    // folder; the entry does not wait for it
-    if theme_dir_stale(data, &icon)
+    // after every icon written (the folder's own time can be ahead, the
+    // clock set back since), and when an earlier start wrote it but could
+    // not touch the folder; the entry does not wait for it
+    if (!icon_current || theme_dir_stale(data, &icon))
         && let Err(error) = touch_theme_dir(data)
     {
         done.push(format!("the desktop may show the old icon for a while: {error}"));
     }
-    if plan == Plan::Write && unchanged(&path, user.as_deref()) {
-        write(&path, wanted.as_bytes())?;
+    if plan == Plan::Write && write_if(&path, wanted.as_bytes(), || unchanged(&path, user.as_deref()))? {
         done.push(format!("{} starts {}", path.display(), exe.display()));
     }
     Ok(done)
 }
 
 /// Whether the entry is still what the plan was made from: one the user put
-/// there in between is theirs. (What changes between this look and the write
-/// itself cannot be seen.)
+/// there in between is theirs. Asked just before the file is replaced or
+/// removed; a change in the instant between the two is not seen (no file
+/// system call does both).
 fn unchanged(path: &Path, seen: Option<&str>) -> bool {
     match std::fs::read_to_string(path) {
         Ok(text) => seen == Some(text.as_str()),
@@ -253,10 +254,16 @@ fn unchanged(path: &Path, seen: Option<&str>) -> bool {
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_if(path, bytes, || true).map(|_| ())
+}
+
+/// Writes the file unless `still` says no once the new one is ready to take
+/// its place; whether it did.
+fn write_if(path: &Path, bytes: &[u8], still: impl FnOnce() -> bool) -> Result<bool, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    crate::atomic_file::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    crate::atomic_file::write_if(path, bytes, still).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Whether the theme's folder is older than the icon: the desktops were not
@@ -497,6 +504,12 @@ mod tests {
             .unwrap();
         assert!(apply(&data, &exe, false, true).unwrap().is_empty());
         assert!(touched());
+        // the folder's time ahead of the clock: a new icon is still told
+        let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::File::open(&theme).unwrap().set_modified(ahead).unwrap();
+        std::fs::write(data.join("icons/hicolor/scalable/apps/aurora-viewer.svg"), b"<svg>old</svg>").unwrap();
+        assert_eq!(apply(&data, &exe, false, true).unwrap().len(), 1);
+        assert!(theme.metadata().unwrap().modified().unwrap() < ahead - std::time::Duration::from_secs(1800));
         let _ = std::fs::remove_dir_all(&data);
     }
 

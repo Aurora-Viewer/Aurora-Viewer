@@ -86,9 +86,11 @@ viewer never touches:
 case "${XDG_DATA_HOME-}" in /*) data="$XDG_DATA_HOME" ;; *) data="$HOME/.local/share" ;; esac
 mkdir -p "$data/applications"
 entry="$data/applications/aurora-viewer.desktop"
-# an entry of your own (a link to a missing file too) is kept: add Hidden=true to it instead
+# an entry of your own is kept: add Hidden=true to it instead. A link to a
+# missing file is yours too: bring its file back and edit that, or remove the
+# link and run this again
 if { [ -e "$entry" ] || [ -L "$entry" ]; } && ! grep -qs '^X-Aurora-Managed=true' "$entry"; then
-  echo "Your own $entry is kept: add Hidden=true to it to hide the viewer." >&2
+  echo "Your own $entry is kept: add Hidden=true to it to hide the viewer (a broken link: restore its file first, or remove the link and run this again)." >&2
 else
   printf '[Desktop Entry]\nType=Application\nName=Aurora Viewer\nHidden=true\n' > "$entry"
 fi
