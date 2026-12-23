@@ -6698,11 +6698,6 @@ appearance-xml-export-failed = Die Aussehensdatei konnte nicht gespeichert werde
 appearance-xml-export-refused = Für den Export sind Bearbeitungsrechte für dieses Objekt erforderlich.
 appearance-xml-export-mine = Mein Aussehen als XML exportieren…
 appearance-xml-saved = Aussehen in { $file } gespeichert.
-appearance-xml-left-out =
-    { $count ->
-        [one] 1 getragenes Objekt wurde weggelassen: Für den Export sind Bearbeitungsrechte erforderlich.
-       *[other] { $count } getragene Objekte wurden weggelassen: Für den Export sind Bearbeitungsrechte erforderlich.
-    }
 common-unmute = Stummschaltung aufheben
 ui-options-restore-default-shortcuts = Standard-Tastenkürzel wiederherstellen
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Lokale Umgebung (ausgewählter Himmel, Wasser und Tageszyklus) bei der nächsten Anmeldung wiederherstellen

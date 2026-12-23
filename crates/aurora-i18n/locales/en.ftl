@@ -7518,10 +7518,6 @@ appearance-xml-export-failed = Could not export the appearance file.
 appearance-xml-export-refused = You do not have permission to export this item. Exporting requires the Modify permission.
 appearance-xml-export-mine = Export my appearance XML…
 appearance-xml-saved = Appearance saved to { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 worn item was left out of the export because you do not have permission to modify it.
-   *[other] { $count } worn items were left out of the export because you do not have permission to modify them.
-    }
 common-unmute = Unmute
 ui-options-restore-default-shortcuts = Reset default shortcuts
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restore the local environment (selected sky, water and day cycle) at the next login

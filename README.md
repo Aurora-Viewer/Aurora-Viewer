@@ -904,7 +904,9 @@ Open **Appearance**, click the gear menu and choose **Export my appearance XMLâ€
 Choose where to save `appearance.xml`. The option becomes available when your
 own appearance has loaded. The file uses the Legacy Viewerâ€™s appearance XML
 format, including the shape parameters its wearable editor can import. It
-contains no texture or mesh files and does not change what you are wearing.
+holds the settings of everything you wear, items you may not modify included,
+as in the Second Life viewer. It contains no texture or mesh files and does
+not change what you are wearing.
 
 ### Hover height
 

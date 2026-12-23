@@ -591,7 +591,8 @@ request file. It tracks at most 64 slots for 20 seconds and excludes object
 names, UUIDs, absolute positions and network payloads.
 
 `world/appearance_xml.rs` snapshots only the agent’s current visual parameters
-and joint palette for Legacy Viewer-compatible `linden_genepool` XML export.
+and joint palette for the Second Life viewer's `linden_genepool` XML export,
+whatever the rights on the worn items, as that viewer does.
 The Appearance gear menu shares the scoped file-job lifecycle in
 `ui/appearance/json.rs`: native dialogs, XML encoding and atomic file writes
 run off the frame thread. Account changes discard stale completion notices.
