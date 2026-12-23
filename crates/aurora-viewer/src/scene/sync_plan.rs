@@ -1019,7 +1019,11 @@ mod tests {
             let o = world.objects.get_mut_untracked(idx).unwrap();
             (o.shape_dirty, o.material_dirty) = (false, false);
             let o = world.objects.get(idx).unwrap();
-            let key = scene.sync_ctx(&world, &records, eye, None, now).wanted_now(idx, o).unwrap().unwrap();
+            let key = scene
+                .sync_ctx(&world, &records, eye, None, now)
+                .wanted_now(idx, o)
+                .unwrap()
+                .unwrap();
             let entry = GeomEntry {
                 refs: 1,
                 zero_since: 0,
@@ -1234,7 +1238,13 @@ mod tests {
         // Keep a mesh at the frustum edge if either bound touches it.
         assert_eq!(rank(&view, Vec3::X * 4., 1., false), center);
         assert_eq!(rank(&view, outside, 7., false), center);
-        view.second = Some(crate::scene::CullView::frustum_planes(Mat4::from_translation(-outside)));
+        view = view.with_second(
+            Mat4::from_translation(-outside),
+            Mat4::IDENTITY,
+            outside,
+            std::f32::consts::FRAC_PI_2,
+            [900, 900],
+        );
         assert_eq!(rank(&view, outside, 1., false), center);
     }
 
