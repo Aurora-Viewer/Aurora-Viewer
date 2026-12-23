@@ -479,7 +479,7 @@ impl App {
         self.demo_rlva_frame = Some(self.frame_count);
         if self.frame_count == 360 {
             self.rlva_demo_switch(false);
-            self.panels.settings = true;
+            self.panels.settings = mode != "windows";
             self.options_ui.page = ui::options::Page::Rlva;
             self.options_ui.tab = 0;
         }
@@ -510,6 +510,10 @@ impl App {
             let message = if scenario == "baseline" {
                 self.panels.settings = false;
                 "@clear".to_owned()
+            } else if scenario == "windows" {
+                self.panels.inventory = false;
+                self.panels.chat = false;
+                "@showinv=n,showminimap=n,showworldmap=n,edit=n".to_owned()
             } else if scenario == "interact" || scenario == "fartouch" {
                 self.panels.settings = false;
                 format!("@{scenario}=n")
