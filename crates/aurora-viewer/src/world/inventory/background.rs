@@ -69,8 +69,10 @@ const FAILED_ROUNDS: u32 = 6;
 const UNREAD_ROUNDS: u32 = 6;
 /// LLFolderType::FT_MARKETPLACE_LISTINGS, loaded by its own window.
 const MARKETPLACE_LISTINGS: i32 = 53;
-/// The walk is polled every 500 ms. Keep the original minimum work, then
-/// use spare CPU time to scan folders already returned by AIS.
+/// Queue entries looked at per poll (every 500 ms): always the minimum, then
+/// folders AIS already returned for as long as the extra time lasts. The
+/// Second Life viewer's bulkFetchViaAis scans for up to 6 ms every idle
+/// frame. The request slots are the same either way.
 const MIN_QUEUE_STEPS: usize = 512;
 const MAX_QUEUE_STEPS: usize = 8192;
 const EXTRA_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);

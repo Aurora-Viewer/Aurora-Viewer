@@ -351,7 +351,9 @@ The queue handles retry pacing with per-key 2/10/60-second cooldowns.
 On 429 or 503 the item's capability also pauses new single-item starts
 for the server's Retry-After (up to 60 seconds, at least 2 seconds).
 Only newly discovered records in a version-checked folder snapshot acknowledge
-redundant ordinary reads. A background reply that arrives after its read has
+redundant ordinary reads, and only those with a read outstanding, failed or
+given up: the rest of a cold walk is not sent back to the reader.
+A background reply that arrives after its read has
 been retired cannot apply snapshots or cancel item reads. Shared successes
 use attachment parent repair once and release both claims. Pending AIS reads pause during seed changes
 and resume on the new capability; stale replies cannot classify originals.

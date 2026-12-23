@@ -4372,7 +4372,7 @@ impl Session<'_> {
             let http = self.sh.caps_http.clone();
             let events = self.sh.events.clone();
             tokio::spawn(async move {
-                for chunk in folders.chunks(16) {
+                for chunk in folders.chunks(crate::inventory::ais::FOLDER_READ_BATCH) {
                     let reads = crate::inventory::ais::read_folders(&http, &cap, owner, chunk).await;
                     if !reads.contents.is_empty() {
                         let _ = events.send(NetEvent::InventoryContents(reads.contents));
