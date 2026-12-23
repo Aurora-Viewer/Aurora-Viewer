@@ -14720,6 +14720,9 @@ impl Backend {
             return;
         };
         packet.output = Some(output);
+        if packet.settings != second.backend.settings {
+            second.backend.apply_frame_settings(packet.settings.clone());
+        }
         // the window's reflection probes, captured by this renderer: the
         // second one's own stay empty, and without them the ambient light
         // of everything in shade is black
