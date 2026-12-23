@@ -1872,8 +1872,9 @@ impl Scene {
                 && t > 0.0
                 && t < nearest
                 // Avatars keep stopping the search past the draw distance, as
-                // the GPU pick does; other objects need to be drawn there.
-                && (g.is_avatar || t <= far || drawn_reach(g, eye, far).is_some())
+                // the GPU pick does; other objects need to be drawn there, and
+                // only as far as that reach (unknown bounds stay at `far`).
+                && (g.is_avatar || t <= far || drawn_reach(g, eye, far).is_some_and(|reach| t <= reach))
             {
                 nearest = t;
                 found = true;
@@ -1969,8 +1970,9 @@ impl Scene {
                 && t >= from
                 && t < nearest
                 // Avatars keep stopping the search past the draw distance, as
-                // the GPU pick does; other objects need to be drawn there.
-                && (g.is_avatar || t <= far || drawn_reach(g, eye, far).is_some())
+                // the GPU pick does; other objects need to be drawn there, and
+                // only as far as that reach (unknown bounds stay at `far`).
+                && (g.is_avatar || t <= far || drawn_reach(g, eye, far).is_some_and(|reach| t <= reach))
             {
                 nearest = t;
                 found = true;
@@ -2052,9 +2054,10 @@ impl Scene {
             };
             // Past the draw distance only a drawn Blend face may win; an
             // undrawn one must not replace the depth of a drawn target.
+            // Unknown bounds only reach as far as `far`.
             if let Some(t) = t
                 && t < nearest
-                && (t <= far || drawn_reach(g, eye, far).is_some())
+                && (t <= far || drawn_reach(g, eye, far).is_some_and(|reach| t <= reach))
             {
                 nearest = t;
                 found = true;
@@ -2223,9 +2226,6 @@ impl Scene {
         };
         let attachment = |idx: usize| self.gpu.get(idx).is_some_and(|g| g.owner_avatar.is_some());
         let at = point?;
-        let along = (at - ray.0).dot(ray.1);
-        // The visible surface can be the one drawn past the draw distance.
-        let reach = if along.is_finite() { far.max(along) } else { far };
         let eye = self.last_cull.map_or(ray.0, |view| view.eye);
         let transparent = self.nearest_at_ray(world, at, ray, true, candidates, FacePick::Left)?;
         if attachment(transparent) || actionable(transparent) {
@@ -2239,7 +2239,11 @@ impl Scene {
                     return None;
                 }
                 let t = self.left_hit_distance(world, idx, ray, now, false, candidates)?;
-                (t <= reach && (t <= far || drawn_reach(g, eye, far).is_some())).then_some((t, idx))
+                // Past the draw distance only a surface the GPU draws may win,
+                // and only as far as that reach (unknown bounds stay at `far`).
+                // No separate cap at the depth: a clear prim past `far` that is
+                // not drawn must not stop an actionable object behind it.
+                (t <= far || drawn_reach(g, eye, far).is_some_and(|reach| t <= reach)).then_some((t, idx))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))?;
         (visible != transparent && (attachment(visible) || actionable(visible))).then(|| ray.0 + ray.1 * t)
@@ -2279,7 +2283,13 @@ impl Scene {
         let hit = |idx: usize| {
             let g = self.gpu.get(idx)?;
             let o = world.objects.get(idx)?;
+            // Same as `pick_objects`: a hidden rendering type, or what the
+            // photo or RLVa leaves out, is not drawn and must not swallow
+            // hover or click inside or past the draw distance.
             if g.hud
+                || g.hidden
+                || g.unseen
+                || g.rlva_hidden
                 || g.is_avatar
                 || g.rigged
                 || (g.owner_avatar.is_some() && o.visual_volume().is_mesh())
@@ -2299,7 +2309,7 @@ impl Scene {
             } else {
                 self.face_hit_mode(world, idx, ray, now, true, mode)?.t
             };
-            (t.is_finite() && t < limit && (t <= far || drawn_reach(g, eye, far).is_some())).then_some((t, idx))
+            (t.is_finite() && t < limit && (t <= far || drawn_reach(g, eye, far).is_some_and(|reach| t <= reach))).then_some((t, idx))
         };
         let hits = match among {
             Some(indices) => ray_hits(indices, |&idx| hit(idx)),
@@ -3271,34 +3281,110 @@ pub(crate) mod tests {
         let _ = back;
     }
 
-    /// #5334, review: a clear prim with nothing to do in front of an
-    /// actionable object drawn past the draw distance lets the click reach
-    /// that object (`visible_action_point`).
+    /// A clear prim with nothing to do in front of an actionable object lets
+    /// the click and the hover reach that object, both inside the draw
+    /// distance and when the actionable one is only drawn past it (same
+    /// arrangement as
+    /// `invisible_none_prim_in_front_lets_the_click_reach_a_scripted_one`).
     #[test]
     fn a_clear_prim_lets_a_click_reach_an_actionable_object_past_the_draw_distance() {
-        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
-        let on_front = Vec3::new(2.5, 0.0, 50.0);
-        let visible = Vec3::new(2.4, 0.0, 50.0);
-        let (mut world, mut scene, front, back) = two_cubes_on_the_ray();
-        // The depth is on the clear prim's face (2.5 m); the actionable cube
-        // is drawn just in front of it, past the 2 m draw distance.
-        world.objects.get_mut(back).unwrap().position = Vec3::new(2.9, 0.0, 50.0);
-        scene.gpu[back].center = Vec3::new(2.9, 0.0, 50.0);
-        scene.gpu[front].faces[0].te_alpha = 0.5;
-        scene.gpu[front].faces[0].pass = super::Pass::Blend;
-        let o = world.objects.get_mut(front).unwrap();
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        let object = world.objects.get_mut(front).unwrap();
+        object.click_action = crate::interaction::code::DISABLED;
+        object.update_flags = 0;
+        for f in &mut Arc::make_mut(object.te.as_mut().unwrap()).faces {
+            f.color[3] = 0.0;
+        }
+        scene.gpu[front].faces.clear();
+        let o = world.objects.get_mut(back).unwrap();
         o.click_action = crate::interaction::code::NONE;
-        o.update_flags = 0;
-        world.objects.get_mut(back).unwrap().update_flags = crate::ui::context::flags::HANDLE_TOUCH;
+        o.update_flags = crate::ui::context::flags::HANDLE_TOUCH;
+        for idx in [front, back] {
+            scene.gpu[idx].center = world.objects.get(idx).unwrap().position;
+            scene.gpu[idx].radius = 1.0;
+            scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+        }
+        // Past a short draw distance the back cube must still count as drawn.
         scene.gpu[back].radius = 5.5;
         scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
-        assert!(crate::interaction::target(&world, front, &HashMap::new()).is_none());
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let depth = Vec3::new(6.5, 0.0, 50.0);
+        scene.pick.changed(front);
         assert!(crate::interaction::target(&world, back, &HashMap::new()).is_some());
-        assert_eq!(scene.visible_action_point(&world, ray, Some(on_front), 2.0, None), Some(visible));
-        // Not drawn: the clear prim stays the point.
+        for far in [100.0, 2.0] {
+            assert_eq!(
+                scene.action_point(&world, Some(ray), Some(depth), false, far),
+                Some(depth),
+                "far {far}"
+            );
+            assert_eq!(
+                scene.hover_pick(&world, Some(ray), Some(depth), far),
+                (Some(depth), Some(back)),
+                "far {far}"
+            );
+            assert_eq!(scene.left_interaction_at_ray(&world, depth, ray, true), Some(back), "far {far}");
+        }
+        // Not drawn past the draw distance: hover and the click leave it out.
         scene.gpu[back].radius = 0.75f32.sqrt();
         scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
-        assert_eq!(scene.visible_action_point(&world, ray, Some(on_front), 2.0, None), None);
+        assert_ne!(scene.hover_pick(&world, Some(ray), Some(depth), 2.0).1, Some(back));
+        let undrawn = scene.action_point(&world, Some(ray), Some(depth), false, 2.0);
+        assert!(
+            undrawn.is_none_or(|p| scene.left_interaction_at_ray(&world, p, ray, true) != Some(back)),
+            "undrawn actionable must not keep the click: {undrawn:?}"
+        );
+    }
+
+    /// Without bounds yet, `drawn_reach` only allows up to the draw distance:
+    /// an object past `far` with radius 0 must not win a hover or Blend hit.
+    #[test]
+    fn unknown_bounds_past_the_draw_distance_are_not_hovered() {
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let behind = Vec3::new(6.5, 0.0, 50.0);
+        let (world, mut scene, front, back) = two_cubes_on_the_ray();
+        scene.gpu[front].faces[0].pass = super::Pass::Blend;
+        scene.gpu[front].faces[0].pbr_alpha = Some(1);
+        scene.gpu[front].radius = 0.0;
+        scene.pick.set(front, super::super::hover::PickEntry::of(&scene.gpu[front]));
+        assert_eq!(drawn_reach(&scene.gpu[front], ray.0, 2.0), Some(2.0));
+        assert_eq!(scene.blend_hit(&world, ray, Some(behind), 2.0, None), None);
+        assert_ne!(scene.hover_pick(&world, Some(ray), Some(behind), 2.0).1, Some(front));
+        // Inside the draw distance, unknown bounds still count.
+        assert_eq!(scene.blend_hit(&world, ray, Some(behind), 100.0, None), Some((2.5, front)));
+        let _ = back;
+    }
+
+    /// A Blend face hidden by a rendering type, the photo, or RLVa must not
+    /// swallow hover or click, inside or past the draw distance.
+    #[test]
+    fn a_hidden_blend_face_does_not_swallow_hover_or_click() {
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let behind = Vec3::new(6.5, 0.0, 50.0);
+        let (world, mut scene, front, back) = two_cubes_on_the_ray();
+        scene.gpu[front].faces[0].pass = super::Pass::Blend;
+        scene.gpu[front].faces[0].pbr_alpha = Some(1);
+        scene.gpu[front].radius = 5.5;
+        scene.pick.set(front, super::super::hover::PickEntry::of(&scene.gpu[front]));
+        scene.gpu[back].radius = 5.5;
+        scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
+        let hides: [fn(&mut ObjGpu, bool); 3] = [|g, on| g.hidden = on, |g, on| g.unseen = on, |g, on| g.rlva_hidden = on];
+        for (n, hide) in hides.iter().enumerate() {
+            hide(&mut scene.gpu[front], true);
+            for far in [2.0, 100.0] {
+                assert_eq!(scene.blend_hit(&world, ray, Some(behind), far, None), None, "flag {n}, far {far}");
+                assert_eq!(
+                    scene.hover_pick(&world, Some(ray), Some(behind), far),
+                    (Some(behind), Some(back)),
+                    "flag {n}, far {far}"
+                );
+                assert_eq!(
+                    scene.action_point(&world, Some(ray), Some(behind), false, far),
+                    Some(behind),
+                    "flag {n}, far {far}"
+                );
+            }
+            hide(&mut scene.gpu[front], false);
+        }
     }
 
     /// An object drawn past the draw distance whose bounds do not reach
