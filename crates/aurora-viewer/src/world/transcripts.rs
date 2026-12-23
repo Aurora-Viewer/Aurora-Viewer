@@ -1906,6 +1906,50 @@ mod tests {
         clean(&w, &root);
     }
 
+    /// Every reply that caches a name gives the history lines their sender:
+    /// the legacy name, the People API's and a display name change (#6539).
+    #[test]
+    fn every_name_reply_resolves_the_history_senders() {
+        let (me, bob, group) = (Uuid::from_u128(1), Uuid::from_u128(3), Uuid::from_u128(0x6A0));
+        let data = || aurora_net::AvatarNameData {
+            id: bob,
+            username: "bob.smith".into(),
+            display_name: "Bobby".into(),
+            legacy_first: "Bob".into(),
+            legacy_last: "Smith".into(),
+            ..Default::default()
+        };
+        let replies = [
+            NetEvent::Names(vec![(bob, "Bob".into(), "Smith".into())]),
+            NetEvent::DisplayNames {
+                names: vec![data()],
+                bad_ids: Vec::new(),
+                max_age: None,
+            },
+            NetEvent::DisplayNameUpdate {
+                name: data(),
+                old_display_name: "Bob".into(),
+            },
+        ];
+        for reply in replies {
+            let root = temp();
+            let mut w = world(&root, me);
+            let entry = Entry {
+                stamp: String::new(),
+                time: None,
+                from: "Bob (bob.smith)".into(),
+                text: "from Bob".into(),
+            };
+            let lines = w.history_lines(vec![entry], false, false, None);
+            w.social.session_mut(group).lines.extend(lines);
+            let what = format!("{reply:?}");
+            w.apply(reply);
+            let s = w.social.ims.iter().find(|s| s.other == group).unwrap();
+            assert_eq!(s.lines[0].source, bob, "{what}");
+            clean(&w, &root);
+        }
+    }
+
     /// A private conversation's line whose name is not recognised takes the
     /// other resident for its picture and its profile, never for its name:
     /// one we wrote under an earlier account name keeps it, whether the

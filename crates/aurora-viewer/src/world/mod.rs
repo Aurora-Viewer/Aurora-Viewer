@@ -4925,6 +4925,7 @@ impl World {
             NetEvent::DisplayNameUpdate { name, old_display_name } => {
                 let notice = self.social.avatar_names.on_update(&name, &old_display_name);
                 self.refresh_inventory_offer_names(&[name.id]);
+                self.resolve_history_senders(&[name.id]);
                 log::info!("display name update: {notice}");
                 if self.social.avatar_names.notify_changes {
                     self.system_message(notice);

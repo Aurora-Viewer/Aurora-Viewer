@@ -25,6 +25,9 @@
 //!   holds the mute reply until frame 1100 to check immediate display;
 //!   `restore:echo` then gives the reopened group chat one message both as
 //!   IM_SESSION_SEND and in an invitation (#6319), then a sentence sent twice;
+//!   `restore:senders` gives the reopened group chat a history written by a
+//!   member whose name is not cached, who speaks at frame 900 (#6539);
+//!   `restore:senders:history` opens its History window too;
 //! - `import`: the import window of Preferences › Chat over a synthetic
 //!   Legacy Viewer folder (`import:run` imports and shows the merged
 //!   History, `import:again` imports twice, `import:login` as the import at
@@ -102,7 +105,7 @@ pub fn mode() -> Option<Mode> {
             on: arg.split(':').any(|part| part == "on"),
             log: arg.split(':').any(|part| part == "log"),
         },
-        // `restore:slow` and `restore:echo` are the same scenario, timed
+        // `restore:slow`, `:echo` and `:senders` are the same scenario, timed
         "restore" => Mode::Restore,
         "import" => Mode::Import(match arg {
             "run" => ImportStage::Run,
@@ -306,11 +309,94 @@ pub fn restore_echo() -> bool {
     std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:echo")
 }
 
-/// `restore:echo` starts its group chat's transcript empty at each run: the
-/// lines the last run wrote would come back as history (greyed) and blur
-/// what the run shows.
-pub fn clear_restore_echo(dir: &Path, agent: Uuid) {
-    if restore_echo() {
+/// `restore:senders` (#6539): the reopened group chat has a history written
+/// by a member the name cache does not know, until they speak.
+pub fn restore_senders() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders" || value == "restore:senders:history")
+}
+
+/// `restore:senders:history`: the group's History window opens as well.
+pub fn restore_senders_history() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "restore:senders:history")
+}
+
+/// The group member of `restore:senders`, seen nowhere else in the demo: no
+/// lookup caches their name before they speak.
+const WREN: Uuid = Uuid::from_u128(0xA0E0_A6E1_0000_0000_0000_0000_0000_6539);
+
+/// The name service's answer for `restore:senders`' member: first, last and
+/// display name.
+pub fn sender_name(id: &Uuid) -> Option<(&'static str, &'static str, &'static str)> {
+    (restore_senders() && *id == WREN).then_some(("Wren", "Field", "Wren"))
+}
+
+/// Their picture, for the history lines that find their sender.
+pub fn has_sender_picture(id: &Uuid) -> bool {
+    restore_senders() && *id == WREN
+}
+
+/// Write `restore:senders`' group transcript: the member's lines as Aurora
+/// writes them, with their display name and username, one of ours, and one
+/// of a resident whose name never comes. Only in the demo account's own
+/// folder: a transcript anywhere else (a folder picked in Preferences, a
+/// shared Legacy Viewer folder) is never written over.
+pub fn seed_restore_senders(dir: &Path, agent: Uuid, own_name: &str) -> std::io::Result<()> {
+    if !restore_senders() {
+        return Ok(());
+    }
+    if !is_own_demo_folder(dir, &demo_transcripts_dir(&crate::settings::accounts_dir(), agent)) {
+        return Err(std::io::Error::other("not the demo account's own folder"));
+    }
+    std::fs::create_dir_all(dir)?;
+    let stem = names::group(aurora_i18n::tr!("demo-northern-wolves"));
+    let path = names::file_path(dir, &stem, None).ok_or_else(|| std::io::Error::other("no file name"))?;
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(scenario_now());
+    let day = Duration::from_secs(86_400);
+    let s = sentences();
+    let mut text = String::new();
+    for (minutes, from, line) in [
+        (30, "Wren (wren.field)", s[0]),
+        (28, own_name, s[1]),
+        (26, "Ash Meadow", s[2]),
+        (24, "Wren (wren.field)", s[4]),
+    ] {
+        let stamp = format::stamp(now - day - Duration::from_secs(60 * minutes), true);
+        text.push_str(&format::format_line(Some(&stamp), from, line).replace('\n', store::EOL));
+        text.push_str(store::EOL);
+    }
+    std::fs::write(path, text)
+}
+
+/// Whether `restore:senders`' member has spoken.
+static SENDER_SPOKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `restore:senders`: the member speaks once, from frame 900. The view then
+/// looks their name up, as on a grid, and the history lines they wrote get
+/// their picture and their profile.
+pub fn restore_senders_event(frame: u64, agent: Uuid) -> Option<NetEvent> {
+    use std::sync::atomic::Ordering;
+    if frame < 900 || !restore_senders() || SENDER_SPOKE.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    Some(NetEvent::InstantMessage(InstantMessage {
+        from_agent_id: WREN,
+        from_name: "Wren Field".to_owned(),
+        to_agent_id: agent,
+        dialog: crate::world::groups::dialog::SESSION_SEND,
+        session_id: super::DEMO_GROUP2,
+        message: sentences()[3].to_owned(),
+        offline: false,
+        from_group: false,
+        binary_bucket: Vec::new(),
+        timestamp: 0,
+    }))
+}
+
+/// `restore:echo` and `restore:senders` start their group chat's transcript
+/// empty at each run: the lines the last run wrote would come back as
+/// history (greyed) and blur what the run shows.
+pub fn clear_restore_group(dir: &Path, agent: Uuid) {
+    if restore_echo() || restore_senders() {
         let own = demo_transcripts_dir(&crate::settings::accounts_dir(), agent);
         clear_echo_group_transcript(dir, &own);
     }

@@ -13054,6 +13054,10 @@ impl App {
                 for event in crate::demo::chatlog::restore_echo_events(self.frame_count, self.world.agent_id) {
                     self.world.apply(event);
                 }
+                // AURORA_DEMO_CHATLOG=restore:senders: the member speaks (#6539)
+                if let Some(event) = crate::demo::chatlog::restore_senders_event(self.frame_count, self.world.agent_id) {
+                    self.world.apply(event);
+                }
             }
             // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due
             if self.demo
@@ -27271,7 +27275,10 @@ impl ApplicationHandler for App {
                 match mode {
                     Mode::Restore => {
                         if let Some(dir) = self.world.chat_log.dir() {
-                            chatlog::clear_restore_echo(dir, self.world.agent_id);
+                            chatlog::clear_restore_group(dir, self.world.agent_id);
+                            if let Err(e) = chatlog::seed_restore_senders(dir, self.world.agent_id, &self.world.own_name()) {
+                                log::warn!("demo transcripts not written: {e}");
+                            }
                         }
                         chatlog::seed_restore(&mut self.world);
                         self.world.restore_open_ims(true);
@@ -27381,6 +27388,11 @@ impl ApplicationHandler for App {
                     self.panels.chat = false;
                     let (title, source) = self.world.transcript_of(Some(chatlog::PEER));
                     self.open_history(Some(chatlog::PEER), title, source);
+                }
+                if chatlog::restore_senders_history() {
+                    let (title, source) = self.world.transcript_of(Some(crate::demo::DEMO_GROUP2));
+                    ui::widgets::place_floater(&self.egui_ctx, "chat_history", egui::pos2(680.0, 44.0), egui::vec2(560.0, 560.0));
+                    self.open_history(None, title, source);
                 }
                 self.chat_ui.selected = Some(if mode == Mode::Restore {
                     crate::demo::DEMO_GROUP2
