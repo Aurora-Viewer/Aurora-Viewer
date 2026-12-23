@@ -195,8 +195,14 @@ fn wrong(case: Case, query: &str, pointer: Option<Pos2>) -> Option<String> {
     // (the whole menu of enlarged bars, before any query, can be taller than
     // the room on both sides of its button, and lie over it)
     let covers = |shot: &Shot| shot.menu.shrink(1.0).intersects(case.button());
-    if covers(last) && !covers(&shots[19]) {
-        return Some(format!("it covers its button: {:?} {:?}", last.menu, case.button()));
+    if !covers(&shots[19])
+        && let Some(frame) = (20..shots.len()).find(|&i| covers(&shots[i]))
+    {
+        return Some(format!(
+            "it covers its button in frame {frame}: {:?} {:?}",
+            shots[frame].menu,
+            case.button()
+        ));
     }
     if shots[15..].iter().any(|s| s.focus.is_none() || s.focus != last.focus) {
         return Some("the field loses the keyboard".into());
