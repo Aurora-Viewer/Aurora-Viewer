@@ -1018,6 +1018,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
     let n = normalize(in.normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let dist = distance(in.world_pos, frame.camera_pos.xyz);
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     let sh = sun_shadow(in.world_pos, n, dist, in.clip.xy);
     var wet_light=vec3<f32>(0.0);
     if(wet>0.0) {
@@ -1056,6 +1057,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
     let dy = dpdy(in.region_pos);
     let blend_dx = dpdx(vec2<f32>(in.comp, in.blend_noise));
     let blend_dy = dpdy(vec2<f32>(in.comp, in.blend_noise));
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     let geo = normalize(in.normal);
     let material = terrain_material(in, dx, dy, blend_dx, blend_dy, false, lin_clamp);
     let base_only = records[in.record].legacy.w < 0.0;

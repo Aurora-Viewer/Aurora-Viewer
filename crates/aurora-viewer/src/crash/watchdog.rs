@@ -93,6 +93,13 @@ pub struct State {
     pub preset: &'static str,
     pub vram_used_mb: Option<u64>,
     pub vram_budget_mb: Option<u64>,
+    /// An integrated GPU's memories apart (used, budget): the memory set
+    /// aside for it and the one it shares with the PC, whose sums are the
+    /// two figures above, and what the driver lists beside them, in no sum.
+    /// None on a discrete card (vram.rs).
+    pub vram_dedicated_mb: Option<(u64, u64)>,
+    pub vram_shared_mb: Option<(u64, u64)>,
+    pub vram_left_out_mb: Option<(u64, u64)>,
     /// The tightest headroom of the last minute: budget less usage,
     /// negative while the viewer was past the budget (vram.rs).
     pub vram_headroom_min_mb: Option<i64>,
@@ -376,6 +383,15 @@ impl State {
         if let (Some(used), Some(budget)) = (self.vram_used_mb, self.vram_budget_mb) {
             let _ = writeln!(out, "vram_mb={used}/{budget}");
         }
+        if let Some((used, budget)) = self.vram_dedicated_mb {
+            let _ = writeln!(out, "vram_dedicated_mb={used}/{budget}");
+        }
+        if let Some((used, budget)) = self.vram_shared_mb {
+            let _ = writeln!(out, "vram_shared_mb={used}/{budget}");
+        }
+        if let Some((used, budget)) = self.vram_left_out_mb {
+            let _ = writeln!(out, "vram_left_out_mb={used}/{budget}");
+        }
         if let Some(headroom) = self.vram_headroom_min_mb {
             let _ = writeln!(out, "vram_headroom_60s_mb={headroom}");
         }
@@ -554,6 +570,7 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     let started = Instant::now();
     let mut start_captured: Option<Instant> = None;
     let mut shown = false;
+    let mut refused = crate::allocator::refused::Counts::default();
     // the demo's start that never shows its window waits less
     // (`AURORA_DEMO_CRASH=start-hang`, `super::demo_start_hang`)
     let start_stacks_after = if super::demo_mode() == Some("start-hang") {
@@ -618,6 +635,20 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
         }
         if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
             written = write_alive(dir, responsive, begun, answered).then(Instant::now);
+        }
+        // told here: the allocator itself can't log. Not during a freeze: the
+        // frozen thread may hold the logger, and the stacks still to come
+        // would wait with it; `alive.txt` has the counts meanwhile. After it:
+        // the line allocates, and can itself wait for memory
+        let now = crate::allocator::refused::counts();
+        if now != refused && hung_since.is_none() {
+            refused = now;
+            log::warn!(
+                "the system refused memory {} times so far, {} of them given after a wait; longest wait {} ms",
+                now.refused,
+                now.saved,
+                now.longest_ms
+            );
         }
     }
 }
@@ -726,6 +757,8 @@ fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option
     if let Some(committed) = crate::allocator::committed() {
         let _ = writeln!(text, "allocator_mb={}", committed >> 20);
     }
+    // always, zeros too: a report without it comes from an older viewer
+    let _ = writeln!(text, "memory_refused={}", crate::allocator::refused::counts());
     if let Some(pc) = crate::sys_probe::system_memory() {
         let _ = writeln!(text, "pc_ram_mb={}/{}", pc.available >> 20, pc.total >> 20);
         if pc.commit_limit > 0 {

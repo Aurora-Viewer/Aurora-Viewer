@@ -351,6 +351,12 @@ enum PickFor {
     Access,
     Ban,
     SellTo,
+    /// A list of the Aurora window's People (`AL_BAN` or `AL_ACCESS`), and
+    /// the parcel it was opened for: what is chosen goes to that one only.
+    People {
+        kind: u32,
+        parcel: Option<(RegionHandle, i32)>,
+    },
 }
 
 /// The About Land window's floater id: each layout keeps its own place and
@@ -429,6 +435,9 @@ pub struct LandUi {
     dialog: Option<Dialog>,
     picker: AvatarPicker,
     pick_for: Option<PickFor>,
+    /// Demo captures: the resident picker of People's allowed list, once
+    /// the parcel is known.
+    pick_once: bool,
     texture: TexturePicker,
     /// Which texture the picker is choosing: true = snapshot, false = media.
     texture_snapshot: bool,
@@ -742,10 +751,16 @@ impl LandUi {
             self.tab = Tab::General;
             return;
         }
-        // People's allowed list, shown first in a compact window
-        if key == "people-allowed" {
+        // People's allowed list, shown first in a compact window: as it is,
+        // with its resident picker open, or with the start of a friend's
+        // name typed
+        if matches!(key.as_str(), "people-allowed" | "people-picker" | "people-typed") {
             self.page = Page::People;
             self.people_list = aurora_net::land::AL_ACCESS;
+            self.pick_once = key == "people-picker";
+            if key == "people-typed" {
+                self.allow_query = "no".into();
+            }
             return;
         }
         if key == "owners" {
@@ -873,6 +888,10 @@ impl LandUi {
         if self.show_once && world.land.sel.as_ref().is_some_and(|s| s.parcel.is_some()) {
             self.show_once = false;
             world.land.show_objects(aurora_net::land::RT_OWNER, Vec::new());
+        }
+        if self.pick_once && world.land.sel.as_ref().is_some_and(|s| s.parcel.is_some()) {
+            self.pick_once = false;
+            people::open_picker(self, world, aurora_net::land::AL_ACCESS);
         }
         self.demo = demo;
         // Manage's changes wait in the stage: lent to `world.land` while the
@@ -1017,6 +1036,10 @@ impl LandUi {
                         form.buyer = Some(*id);
                         world.social.want_name(*id);
                     }
+                }
+                Some(PickFor::People { kind, parcel }) => {
+                    let now_t = ctx.input(|i| i.time);
+                    people::picked(self, world, kind, parcel, &ids, view.now, now_t);
                 }
                 None => {}
             }

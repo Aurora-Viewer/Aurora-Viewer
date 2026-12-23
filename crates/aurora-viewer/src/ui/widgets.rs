@@ -2973,14 +2973,22 @@ pub(crate) fn bare_window(
         .resizable(false)
         .constrain(true);
     let slot = super::layout::slot(ctx, window_id);
-    if super::layout::take_reset(ctx, window_id) {
-        // "Reset window positions and sizes": back to its default rect
+    let reset = super::layout::take_reset(ctx, window_id);
+    if reset {
+        // "Reset window positions and sizes": back to its default rect, its
+        // size and its place in one go. Not kept in reach this frame: egui
+        // does it with the last frame's size, and a window left larger than
+        // its default was pushed off its default place by that excess, a
+        // second reset needed (as `Floater::show`'s reset_size). Only while
+        // the default rect lies within the viewer's window, as it does but
+        // in a very small one: there the bound stays, the frame included.
         super::layout::reanchor(ctx, window_id);
-        w = w.current_pos(default.min).fixed_size(default.size());
+        let fits = ctx.content_rect().contains_rect(default);
+        w = w.current_pos(default.min).fixed_size(default.size()).constrain(!fits);
     } else if let Some(pos) = slot.pos {
         w = w.current_pos(pos);
     }
-    if let Some(limits) = slot.limits {
+    if let Some(limits) = slot.limits.filter(|_| !reset) {
         w = w.constrain_to(limits);
     }
     let resized = drag.map(|drag| {
@@ -3143,7 +3151,10 @@ fn window_hidden(ctx: &egui::Context, id: egui::Id, open: bool, role: HideKeep) 
 
 /// Movable toolbar without a common face. The body supplies its individual
 /// button surfaces and close action. Its default point is positioned after
-/// measurement; subsequent placement and movement remain shared.
+/// measurement; subsequent placement and movement remain shared. `pos`, the
+/// room and the layout's places are on the screen; the toolbar itself, and
+/// what [`move_floater`] asks for it, are in the points the caller lays out
+/// in (a floating block's are the bars': `bar_scale`).
 pub(crate) fn toolstrip<R>(
     ctx: &egui::Context,
     id: &str,
@@ -3153,21 +3164,25 @@ pub(crate) fn toolstrip<R>(
 ) -> R {
     let window_id = egui::Id::unique(id);
     super::sound_cues::floater_shown(ctx, window_id);
+    super::layout::block_on_screen(ctx, window_id);
     let slot = super::layout::slot(ctx, window_id).default_anchor(ctx, point, pos);
     let mut area = egui::Area::new(window_id)
         .order(egui::Order::Middle)
         .fade_in(false)
         .movable(true)
-        .default_pos(pos)
-        .constrain_to(slot.limits.unwrap_or_else(|| super::layout::move_area(ctx)));
+        .default_pos(super::bar_scale::local_pos(ctx, pos))
+        .constrain_to(super::bar_scale::to_local(
+            ctx,
+            slot.limits.unwrap_or_else(|| super::layout::move_area(ctx)),
+        ));
     let asked = ctx
         .data_mut(|data| data.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
-        .or(slot.pos);
+        .or(slot.pos.map(|pos| super::bar_scale::local_pos(ctx, pos)));
     if let Some(pos) = asked {
         area = area.current_pos(pos);
     }
     let shown = area.show(ctx, body);
-    slot.shown(ctx, shown.response.rect, false);
+    slot.shown(ctx, super::bar_scale::to_screen(ctx, shown.response.rect), false);
     shown.inner
 }
 
@@ -5077,30 +5092,41 @@ pub fn height_slider(
 /// Progress bar of the interface: a flat track filled with the brand
 /// gradient (or `tint`), which glides to its value instead of jumping.
 /// `text` is written under it; `{}` in it is replaced by the percentage
-/// shown, so the figures glide with the bar.
+/// shown, so the figures glide with the bar. Without a text the bar is placed
+/// by the row it is in: on its middle line, and at the right in a row laid
+/// from the right.
 pub fn progress(ui: &mut egui::Ui, p: &Palette, id: &str, fraction: f32, width: f32, text: &str, tint: Option<Color32>) {
     let shown = ui
         .ctx()
         .animate_value_with_time(ui.scope_id().with(id), fraction.clamp(0.0, 1.0), 0.45);
+    if text.is_empty() {
+        // (a column of its own starts at the top left of the room the row
+        // has left, away from the text and the button beside it)
+        progress_track(ui, p, shown, width, tint);
+        return;
+    }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
-        // the track of the sliders: it shows on a window as on a group
-        ui.painter().rect_filled(rect, TRACK_RADIUS, p.raised);
-        let fill = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * shown, rect.height()));
-        if fill.width() >= 1.0 {
-            match tint {
-                Some(color) => {
-                    ui.painter().rect_filled(fill, TRACK_RADIUS, color);
-                }
-                None => super::loading::gradient_rect(ui.painter(), fill, p.violet, p.teal, true),
-            }
-        }
-        if !text.is_empty() {
-            let percent = aurora_i18n::number_text(&format!("{:.0} %", shown * 100.0));
-            ui.label(RichText::new(text.replace("{}", &percent)).size(11.5).color(p.muted));
-        }
+        progress_track(ui, p, shown, width, tint);
+        let percent = aurora_i18n::number_text(&format!("{:.0} %", shown * 100.0));
+        ui.label(RichText::new(text.replace("{}", &percent)).size(11.5).color(p.muted));
     });
+}
+
+/// The bar of `progress`, filled up to `shown`.
+fn progress_track(ui: &mut egui::Ui, p: &Palette, shown: f32, width: f32, tint: Option<Color32>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+    // the track of the sliders: it shows on a window as on a group
+    ui.painter().rect_filled(rect, TRACK_RADIUS, p.raised);
+    let fill = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * shown, rect.height()));
+    if fill.width() >= 1.0 {
+        match tint {
+            Some(color) => {
+                ui.painter().rect_filled(fill, TRACK_RADIUS, color);
+            }
+            None => super::loading::gradient_rect(ui.painter(), fill, p.violet, p.teal, true),
+        }
+    }
 }
 
 /// Level meter (microphone): the track of `progress` with a plain fill that

@@ -300,16 +300,18 @@ impl Preset {
     /// like the slider of the page). The Glow switch stays the user's
     /// (module comment).
     pub fn apply(self, s: &mut Settings) {
-        Values {
-            glow: s.glow,
-            ..self.values()
-        }
-        .write(s);
-        crate::settings::autotune::Hold::chosen(s);
-        s.graphics_saved_active = None;
-        // the weather's quality follows the level, but is not one of its
-        // values: choosing it in the Weather section keeps the level shown
-        s.weather.quality = self.weather_quality();
+        s.choose(|s| {
+            Values {
+                glow: s.glow,
+                ..self.values()
+            }
+            .write(s);
+            crate::settings::autotune::Hold::chosen(s);
+            s.graphics_saved_active = None;
+            // the weather's quality follows the level, but is not one of its
+            // values: choosing it in the Weather section keeps the level shown
+            s.weather.quality = self.weather_quality();
+        });
     }
 
     /// The Weather quality a level sets.
@@ -360,8 +362,10 @@ pub(crate) mod mac_mid_high {
     /// Writes the Mac default (a new Mac profile's level, and the one-time
     /// move of a Mac profile still exactly on the former Medium default).
     pub(crate) fn apply(s: &mut Settings) {
-        values().write(s);
-        s.graphics_saved_active = None;
+        s.choose(|s| {
+            values().write(s);
+            s.graphics_saved_active = None;
+        });
     }
 
     /// Whether the profile is exactly the Mac default.
