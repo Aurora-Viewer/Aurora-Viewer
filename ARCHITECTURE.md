@@ -3891,7 +3891,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `scene/tangents.rs` | Background workers generate one-byte tangent frames for normal maps. Prims and sculpts use the volume convention of LLVolumeFace::createTangents. The MikkTSpace-compatible generator in `aurora-mesh` handles indexed meshes. The general solver in `scene/tangents/frames.rs` handles faces beyond its working limits. It preserves the upload proportions (`NormalizedScale`), bind shape, mirrored islands and source indices for skinning. `aurora_render::pack_tangent` stores the signed angle in the fourth component of the packed normal. `object.wgsl` reads it without increasing the 24-byte vertex size. Faces without tangents use the per-pixel frame in `perturb_normal` (`AURORA_TANGENTS`). |
 | `scene/mesh_bytes.rs` | The mesh header and the blocks needed for display. Nearby ranges are combined. For a block up to 1 MiB with at least 1 KiB already in the initial 8 or 32 KiB, download the missing suffix and join the reply on a worker. A received block still covers its range while a worker parses it. The disk file holds individual parts (`AMSH`) or the original whole asset. |
 | `scene/meshes.rs` (generated levels) | "Repair poor levels of detail" can replace a poor lower level after comparing it with the high level. "Lighten dense meshes seen from a distance" selects a high variant within the projected error budget. The uploaded high level always owns slot zero. `scene/meshes/first_high.rs` lets the first job try a compatible cached variant when the source is local or cached and all current views allow it. A miss builds the original in that job. A hit goes to its own slot, leaving the original available on demand. A close view, HUD, inspector pin or foot support can still require the upload. For worn meshes, focus can promote the requested level while distance and field of view determine the variant. Zooming across a threshold triggers a new check. |
-| `scene/lod_hold.rs`, `scene/lod_hold/load.rs` | Cached repairs and lighter high variants can display while the scene loads. On a miss the uploaded level or an available substitute can stay visible. With at least two workers, spare CPU time and steady frames, the viewer can reduce resident high levels during arrival. An idle pool before frame submissions and a fresh CPU reading can allow one job behind visible work. Lower-level repairs normally wait for two seconds without initial mesh work and with at most eight texture transfers or decodes. Each request has its own timeout (`AURORA_LOD_AFTER_LOAD`, 30 seconds by default). Overdue reductions still respect worker and frame limits. |
+| `scene/lod_hold.rs`, `scene/lod_hold/load.rs` | Cached repairs and lighter high variants can display while the scene loads. On a miss the uploaded level or an available substitute can stay visible. With at least two workers, spare CPU time and steady frames, the viewer can reduce resident high levels during arrival. An idle pool before frame submissions and a fresh CPU reading can allow one job behind visible work. Lower-level repairs normally wait for two seconds without initial mesh work and with at most eight texture transfers or decodes. Each request has its own timeout (`AURORA_LOD_AFTER_LOAD`, 30 seconds by default). When this admission is closed, an overdue reduction, or any in a calm scene, starts alone, the oldest first: every 500 ms if workers, CPU time and steady frames still leave room for one, every two seconds otherwise or with a single worker, every ten when no worker is ever free. |
 | `scene/level_cache.rs`, `scene/level_cache/direct.rs` | Each generated mesh level has a size-limited, sealed file next to the asset (`.lv<level><version>`). An LZ4 block stores source vertex numbers, normal changes and triangle indices in separate byte planes. A CRC32 checks the expanded bytes. Small variants and repairs made from the high level can carry all their attributes within half the source block size and 768 KiB. They skip decoding the high level again. Use grid coordinates only when the floats reconstruct exactly. Worn meshes check the original bounds and contributing joints against the current skeleton. The level must match the simplifier and be at most a quarter finer than requested, never coarser. Only decisions to keep the original survive from format 1. Generated files are replaced individually as needed. |
 | `app/lod_repair_bar.rs` | AURORA_LOD_REPAIR_BAR: a test bar at the bottom of the screen for the generated levels of detail: a switch for each of the two settings, next to each a button that makes the objects it changes flash (`Scene::lod_repair_objects`, `lod_lightened_objects`, through the overlay of selected faces), and the frame rate and triangles drawn of each combination, measured while it is shown; a switch and a field for the close-up of avatars (`Settings::lod_worn_original`, `lod_worn_distance`, `Scene::worn_near`) |
 | `scene/fetch_priority.rs` | Rank of every asset request in the fetcher's queue (`aurora-net/src/fetch.rs`): an urgent lane first (the sky, animations, sounds, materials, our own bakes and worn meshes, a window's image), then meshes and textures together by their size on screen, what shows nothing yet first; ranks sent again when the view changes them, requests dropped when nothing uses the asset any more |
@@ -5131,13 +5131,15 @@ the order of the splits. The scalar and vector implementations share
 the rounding rules of `Vertex::new` and the same tangent cache keys.
 
 `aurora_assets::adaptive_triangle_order` keeps 16-bit vertex indices for
-faces of 2 to 131,072 triangles with up to 65,536 vertices and at least
-as many indices as vertices. `mesh/order16.rs` verifies complete runs of
+faces of any size. `mesh/order16.rs` verifies complete runs of
 strips and disjoint triangle pairs before skipping a sort. The Rust
 sorter in `aurora-mesh/src/order.rs` records the exact source triangle
 during emission when the cache needs a permutation. It handles duplicate
-triples without a second search. Refusal leaves the input intact for the
-existing Meshoptimizer path. Both preserve ties on transparent surfaces.
+triples without a second search. It gives the order of Meshoptimizer to
+the last tie, which transparent surfaces need, and the library is no
+longer called for a received mesh. A face whose vertices are shared by
+thousands of triangles each, far past any met on the grid, keeps the
+order of its asset: sorting it takes a time that grows with their square.
 
 `aurora-mesh/src/tangents.rs` evaluates compatible tangent frames in
 batches and resolves uncertain rounding and orientation with the scalar
@@ -5155,7 +5157,9 @@ cell. The vectorized angle loop still requires uniform diagonals.
 for the angle weights and scalar evaluation near rounding boundaries.
 The x86-64 build detects AVX at runtime. The portable code has the same
 input and output. A face that needs more than 65,536 vertices after
-splitting keeps the original indices and one tangent per vertex.
+splitting keeps the original indices and one tangent per vertex. So does
+a face that asks the general solver for too many comparisons of corners,
+whose number grows with the square of those that meet at a point.
 The tangent cache stores this layout under a separate tag, with one
 byte per source vertex. Replays set the packed directions on the
 current vertices and use the mesh's original skinning sources. A

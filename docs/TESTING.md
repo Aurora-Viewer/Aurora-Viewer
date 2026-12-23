@@ -7048,10 +7048,11 @@ both open states and the selection count. Capture at frame 620.
   the green one of the left is a ball and the one next to it a knot. In
   the near row the six knots must look the same: the second, the fourth
   and the sixth are drawn from the lighter version of their high level
-  ("Lighten dense meshes seen from a distance"). The two settings are off
-  by default: the scenario draws with both on for its launch, whatever
-  Preferences say, and saves nothing; the switches of the test bar change
-  them for that launch, those of Preferences do nothing in it. The copies "as uploaded"
+  ("Lighten dense meshes seen from a distance"). By default the first of
+  the two settings is off and the second on: the scenario draws with both
+  on for its launch, whatever Preferences say, and saves nothing; the
+  switches of the test bar change them for that launch, those of
+  Preferences do nothing in it. The copies "as uploaded"
   are meshes held in memory, which are never repaired nor lightened; with
   the switches of `AURORA_LOD_REPAIR_BAR=1` off the
   three repaired columns are drawn as uploaded too. `switch` does it by itself: off at frame 600, on again at
@@ -18663,32 +18664,37 @@ What the inventory must show with these scenarios:
   geometry first. A cached repair can supply the first geometry of a
   lower level. A cached lighter high level can be used as soon as the
   viewer requests that version. A cache miss leaves the original visible.
-  - With "Lighten dense meshes seen from a distance" enabled and at least
-    two workers, Aurora measures total CPU use in the background while
-    meshes arrive or jobs wait. Samples are at least 125 ms apart.
-    Below 70% it can build lighter versions of static and worn meshes
+  - With "Lighten dense meshes seen from a distance" enabled, Aurora
+    measures total CPU use in the background while meshes arrive or jobs
+    wait. Samples are at least 125 ms apart. Below 70% and with at least
+    two workers, it can build lighter versions of static and worn meshes
     already in memory while unrelated downloads continue. New scene
     arrivals and queued results take priority. While the renderer is
     preparing its pipelines, at most one build can start. A frame taking
     over 1.5 times the usual interval and over 25 ms pauses starts for
     250 ms.
     Each build uses one worker. Up to half the pool, capped at four, can
-    work on these versions. At least one worker stays available for
+    work on these versions. Such a batch leaves at least one worker to
     initial loading. With `AURORA_PROFILE=1`, check
     `generated levels of detail: started=N room=R cpu=P% calm=C queued=Q`.
   - Lower-level repairs and requests missing source blocks return to
     normal scheduling after two seconds with no initial mesh work and
     at most eight textures downloading or decoding, or when their wait
     expires. Repair-only mode keeps its early batches of local static
-    meshes after 250 ms of idle time. Single-worker pools retain the
-    regular calm-scene timing. Look for `the scene is calm` and
-    `held long enough` on those paths.
+    meshes after 250 ms of idle time, except on a single worker. Look
+    for `the scene is calm` and `held long enough` in that mode. With the
+    lighter versions on, neither line is written: the repairs show in the
+    counts of the `mesh load:` line, the lighter versions in `started=N`.
   - A number sets the wait in seconds, 30 by default. In a continuously
     busy scene, an overdue high version can start singly every 500 ms
     with spare workers and a stable frame interval. When the machine
-    reports CPU use, even this path needs more than one logical
-    processor's worth of free time. This threshold governs scheduling.
-    Completion depends on the worker pool and the GPU.
+    reports CPU use, this rate needs more than one logical processor's
+    worth of free time. Without it, while frames stay uneven or with a
+    single worker, one version still starts every two seconds, the oldest
+    request first, and every ten seconds when other jobs never leave a
+    worker free: a busy computer gets its lighter versions late, never not
+    at all. A calm scene does the same without the wait. This threshold
+    governs scheduling. Completion depends on the worker pool and the GPU.
     `0` keeps the uploaded-first path with no hold. `off` restores the
     order where the requested generated level can delay the first draw.
   - Compare cold and warm visits with the same graphics settings and
@@ -18788,7 +18794,8 @@ What the inventory must show with these scenarios:
   order. The decoder and tangent improvements apply to both modes.
   Leave vertex preparation unchanged to isolate the cost of ordering.
   Each `mesh order` sample counts faces and triangles by implementation.
-  Its elapsed worker time includes the choice. Ordered cache replays
+  Its elapsed worker time includes the choice. A face that Quasar leaves
+  in the order of its asset counts with the others. Ordered cache replays
   bypass it. Compare the same camera and cold caches on both runs.
   Use meshes with adjacent and scattered triangles to exercise both
   decisions. Compare transparency in `AURORA_DEMO_HAIR_CARDS=160,layered,outer`.
