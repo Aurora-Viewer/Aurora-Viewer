@@ -82,7 +82,7 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
         if attachment_point(rig, bone) {
             continue;
         }
-        if !value.is_map() || joints.iter().any(|(b, _)| *b == bone) {
+        if !value.is_map() {
             continue;
         }
         // a joint left out of the posing keeps its values and is loaded
@@ -94,6 +94,14 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
         // setPosingAvatarJoint only when the key is there and leaves such a
         // joint as it was; showing what the file holds is deliberate.
         let enabled = !value.has("enabled") || value.get("enabled").as_bool();
+        // one joint under two of its names: the first, but a posed one
+        // before one left out of the posing
+        if let Some(at) = joints.iter().position(|(b, _)| *b == bone) {
+            if joints[at].1.enabled() || !enabled {
+                continue;
+            }
+            joints.remove(at);
+        }
         let vector = |field: &str| value.has(field).then(|| Vec3::from_array(value.get(field).as_vec3()));
         let euler = vector("rotation").unwrap_or(Vec3::ZERO);
         // translateRotationToQuaternion with SWAP_NOTHING: LLMatrix3(roll,
@@ -110,13 +118,15 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
         // at zero (LLAvatarAppearance::buildCharacter), which
         // `Document::apply` adds on the subject's own
         let rest_position = if bone == rig.pelvis { Vec3::ZERO } else { rig.local_pos[bone] };
-        let (translation, scale) = match channels {
-            Channels::LegacyAbsolute => (
-                vector("position").unwrap_or(rest_position),
-                vector("scale").unwrap_or(rig.scale[bone]),
-            ),
-            _ => (vector("position").unwrap_or(Vec3::ZERO), vector("scale").unwrap_or(Vec3::ZERO)),
+        let rest = match channels {
+            Channels::LegacyAbsolute => (rest_position, rig.scale[bone]),
+            _ => (Vec3::ZERO, Vec3::ZERO),
         };
+        let (mut translation, mut scale) = (vector("position").unwrap_or(rest.0), vector("scale").unwrap_or(rest.1));
+        // values nothing shows do not refuse the pose of the other joints
+        if !enabled && !channels.accept(translation, scale) {
+            (translation, scale) = rest;
+        }
         if !rotation.is_finite() || !translation.is_finite() || !scale.is_finite() {
             continue;
         }
@@ -470,6 +480,41 @@ mod tests {
         let mut other = self::session(&rig);
         assert!(document.apply(&rig, &mut other, document::LoadMode::Rotations, Mat4::IDENTITY));
         assert_eq!(other.pose.scales[head], rig.scale[head]);
+    }
+
+    #[test]
+    fn a_disabled_joint_neither_refuses_the_file_nor_hides_a_posed_one() {
+        let rig = rig();
+        // a size and a place out of the poser's bounds, on a joint left out
+        for version in [3, 8] {
+            let head = |enabled| joint("mHead", enabled, [0.1, 0.0, 0.0], [500.0, 0.0, 0.0], [900.0; 3], "");
+            let chest = joint("mChest", true, [0.2, 0.0, 0.0], [0.0; 3], [1.0; 3], "");
+            let pose = document(&file(version, Some(true), &(head(false) + &chest)), "Chest".into(), &rig).expect("pose");
+            assert!(!find(&pose, "mHead").expect("head").enabled());
+            assert!(find(&pose, "mChest").expect("chest").enabled());
+            assert!(document(&file(version, Some(true), &(head(true) + &chest)), "Chest".into(), &rig).is_err());
+        }
+        // the same joint under two of its names, in both orders of the file
+        let bone = rig.names["mHead"];
+        let alias = rig
+            .names
+            .iter()
+            .find(|(name, b)| **b == bone && *name != "mHead")
+            .map(|(name, _)| name.clone())
+            .expect("another name of the head");
+        for (posed, left_out) in [("mHead", alias.as_str()), (alias.as_str(), "mHead")] {
+            let bytes = file(
+                8,
+                Some(true),
+                &(joint(left_out, false, [0.9, 0.0, 0.0], [0.0; 3], [0.0; 3], "")
+                    + &joint(posed, true, [0.3, 0.0, 0.0], [0.0; 3], [0.0; 3], "")),
+            );
+            let pose = document(&bytes, "Head".into(), &rig).expect("pose");
+            assert_eq!(pose.joints.len(), 1);
+            let head = find(&pose, "mHead").expect("head");
+            assert!(head.enabled());
+            assert!(head.rotation().angle_between(Quat::from_rotation_x(0.3)) < 1e-5);
+        }
     }
 
     #[test]

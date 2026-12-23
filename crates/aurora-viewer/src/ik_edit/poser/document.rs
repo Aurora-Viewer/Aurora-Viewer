@@ -71,6 +71,9 @@ impl Joint {
         self.enabled = enabled;
         self
     }
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
 }
 #[cfg(test)]
 impl Joint {
@@ -85,9 +88,6 @@ impl Joint {
     }
     pub fn change(&self) -> bool {
         self.change.unwrap_or(false)
-    }
-    pub fn enabled(&self) -> bool {
-        self.enabled
     }
 }
 /// What a document's translations and scales are measured from. Aurora's
@@ -110,6 +110,16 @@ pub(super) enum Channels {
 impl Channels {
     fn is_aurora(&self) -> bool {
         *self == Self::Aurora
+    }
+    /// Whether a joint's translation and scale are within the poser's bounds.
+    pub fn accept(self, translation: Vec3, scale: Vec3) -> bool {
+        translation.is_finite()
+            && translation.abs().max_element() <= 100.0
+            && match self {
+                // an added scale is zero where nothing changed
+                Self::LegacyDelta => scale.is_finite() && scale.abs().max_element() <= 100.0,
+                Self::Aurora | Self::LegacyAbsolute => data::scale_valid(scale),
+            }
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -183,19 +193,11 @@ impl Document {
             && self.joints.len() <= rig.len()
             && self.joints.iter().all(|j| {
                 let q = Quat::from_array(j.rotation);
-                let p = Vec3::from_array(j.translation);
-                let s = Vec3::from_array(j.scale);
                 rig.names.contains_key(&j.name)
                     && seen.insert(&j.name)
                     && q.is_finite()
                     && (0.99..=1.01).contains(&q.length_squared())
-                    && p.is_finite()
-                    && p.abs().max_element() <= 100.0
-                    && match self.channels {
-                        // an added scale is zero where nothing changed
-                        Channels::LegacyDelta => s.is_finite() && s.abs().max_element() <= 100.0,
-                        Channels::Aurora | Channels::LegacyAbsolute => data::scale_valid(s),
-                    }
+                    && self.channels.accept(Vec3::from_array(j.translation), Vec3::from_array(j.scale))
             })
     }
     pub fn apply(&self, rig: &Rig, session: &mut data::Session, mode: LoadMode, model: Mat4) -> bool {

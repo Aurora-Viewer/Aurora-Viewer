@@ -336,6 +336,52 @@ fn a_loaded_switched_off_joint_neither_pins_nor_bends_the_arm() {
     assert!(document.apply(rig, &mut session, document::LoadMode::SelectiveRotations, Mat4::IDENTITY));
     assert!(session.pose.enabled[wrist] && session.pose.locks.contains_key(&wrist));
 }
+/// The place a file stores for a switched-off pelvis moves the whole body as
+/// one: the joints below are solved the same with it or without it.
+#[test]
+fn a_switched_off_pelvis_s_stored_place_changes_no_joint_below() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (pelvis, wrist) = (rig.pelvis, rig.names["mWristLeft"]);
+    let base = data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
+    let load = |shift: Vec3| {
+        let mut value = serde_json::to_value(document::Document::capture(rig, &base, "Arm".into(), 4)).unwrap();
+        let joints = value["joints"].as_array_mut().unwrap();
+        let names = [&rig.canonical_names[pelvis], &rig.canonical_names[wrist]];
+        joints.retain(|j| names.iter().any(|name| j["name"] == name.as_str()));
+        for joint in joints.iter_mut() {
+            let off = joint["name"] == names[0].as_str();
+            joint["enabled"] = (!off).into();
+            let place = if off { shift } else { base.base.positions[wrist] * 0.8 };
+            joint["translation"] = serde_json::to_value(place.to_array()).unwrap();
+        }
+        let mut document: document::Document = serde_json::from_value(value).unwrap();
+        document.channels = document::Channels::LegacyAbsolute;
+        let mut session = data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
+        assert!(document.apply(rig, &mut session, document::LoadMode::All, Mat4::IDENTITY));
+        session.pose
+    };
+    let (still, moved) = (load(Vec3::ZERO), load(Vec3::new(0.3, -0.2, 0.5)));
+    assert!(
+        moved.positions[pelvis].distance(still.positions[pelvis]) > 0.5,
+        "the place is stored"
+    );
+    assert!(
+        !near(
+            still.rotations[rig.names["mElbowLeft"]],
+            base.pose.rotations[rig.names["mElbowLeft"]]
+        ),
+        "the arm is solved"
+    );
+    let world_of = |pose: &SubjectPose| rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &pose.scales);
+    let (a, b) = (world_of(&still), world_of(&moved));
+    for joint in (0..rig.len()).filter(|j| rig.parent[*j].is_some()) {
+        assert!(moved.rotations[joint].angle_between(still.rotations[joint]) < 1e-3, "{joint}");
+        let from_pelvis = |m: &[Mat4]| m[joint].w_axis.truncate() - m[pelvis].w_axis.truncate();
+        assert!(from_pelvis(&a).abs_diff_eq(from_pelvis(&b), 1e-3), "{joint}");
+    }
+}
 /// A saved or exported pose bakes the pins, but a joint switched off above
 /// a pinned one keeps its stored pose; the joints that are on keep the solve.
 #[test]
