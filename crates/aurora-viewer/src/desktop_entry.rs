@@ -205,6 +205,8 @@ fn apply(data: &Path, exe: &Path, system: bool, release: bool) -> Result<Vec<Str
     let plan = plan(&seen, &wanted);
     match plan {
         Plan::Leave => return Ok(done),
+        // changed since it was read: the user's now, or another viewer's
+        Plan::Remove if !unchanged(&path, user.as_deref()) => return Ok(done),
         Plan::Remove => {
             std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             done.push(format!("{} removed, a package's entry answers now", path.display()));
@@ -224,14 +226,30 @@ fn apply(data: &Path, exe: &Path, system: bool, release: bool) -> Result<Vec<Str
     };
     if !icon_current {
         write(&icon, ICON)?;
-        touch_theme_dir(data)?;
         done.push(format!("icon {} written", icon.display()));
     }
-    if plan == Plan::Write {
+    // also when an earlier start wrote the icon but could not touch the
+    // folder; the entry does not wait for it
+    if theme_dir_stale(data, &icon)
+        && let Err(error) = touch_theme_dir(data)
+    {
+        done.push(format!("the desktop may show the old icon for a while: {error}"));
+    }
+    if plan == Plan::Write && unchanged(&path, user.as_deref()) {
         write(&path, wanted.as_bytes())?;
         done.push(format!("{} starts {}", path.display(), exe.display()));
     }
     Ok(done)
+}
+
+/// Whether the entry is still what the plan was made from: one the user put
+/// there in between is theirs. (What changes between this look and the write
+/// itself cannot be seen.)
+fn unchanged(path: &Path, seen: Option<&str>) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(text) => seen == Some(text.as_str()),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound && seen.is_none() && !path.is_symlink(),
+    }
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -239,6 +257,16 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     crate::atomic_file::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Whether the theme's folder is older than the icon: the desktops were not
+/// told about it yet.
+fn theme_dir_stale(data: &Path, icon: &Path) -> bool {
+    let modified = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+    match (modified(&data.join("icons/hicolor")), modified(icon)) {
+        (Some(dir), Some(icon)) => dir < icon,
+        _ => true,
+    }
 }
 
 /// The icon theme specification uses the theme directory's modification time
@@ -427,6 +455,25 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_that_changed_since_it_was_read_is_not_ours() {
+        let dir = std::env::temp_dir().join(format!("aurora-desktop-entry-changed-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("aurora-viewer.desktop");
+        assert!(unchanged(&entry, None));
+        assert!(!unchanged(&entry, Some("ours")), "deleted since");
+        std::fs::write(&entry, "ours").unwrap();
+        assert!(unchanged(&entry, Some("ours")));
+        assert!(!unchanged(&entry, None), "put there since");
+        std::fs::write(&entry, "Hidden=true").unwrap();
+        assert!(!unchanged(&entry, Some("ours")));
+        std::fs::remove_file(&entry).unwrap();
+        std::os::unix::fs::symlink(dir.join("away"), &entry).unwrap();
+        assert!(!unchanged(&entry, None), "a link to a file that is not there now");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_icon_write_touches_the_theme_directory() {
         let data = std::env::temp_dir().join(format!("aurora-desktop-entry-theme-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
@@ -440,7 +487,16 @@ mod tests {
             .set_modified(std::time::SystemTime::UNIX_EPOCH)
             .unwrap();
         apply(&data, &exe, false, true).unwrap();
-        assert!(theme.metadata().unwrap().modified().unwrap() > std::time::SystemTime::UNIX_EPOCH);
+        let touched = || theme.metadata().unwrap().modified().unwrap() > std::time::SystemTime::UNIX_EPOCH;
+        assert!(touched());
+        // a start whose touch failed after the icon was written: the next
+        // one, the icon already right, does it
+        std::fs::File::open(&theme)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(apply(&data, &exe, false, true).unwrap().is_empty());
+        assert!(touched());
         let _ = std::fs::remove_dir_all(&data);
     }
 
