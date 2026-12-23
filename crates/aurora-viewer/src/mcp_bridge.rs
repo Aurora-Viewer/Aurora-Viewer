@@ -43,6 +43,18 @@ const MCP_VOICE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_LSD_STORES: usize = 128;
 const MAX_MESH_TEXTURES_CONFIGURED: usize = 256;
 
+fn radar_avatar_animations(
+    world: &crate::world::World,
+    ids: &crate::world::inventory::asset_ids::AssetIds,
+    avatar_id: &Uuid,
+) -> Vec<String> {
+    world
+        .animations
+        .get(avatar_id)
+        .map(|list| list.iter().map(|a| ids.id(a.id).to_string()).collect())
+        .unwrap_or_default()
+}
+
 fn script_source_fingerprint(source_code: &str) -> (usize, String) {
     use sha2::Digest;
     let sha256 = sha2::Sha256::digest(source_code.as_bytes())
@@ -2090,16 +2102,12 @@ impl App {
                     rows.truncate(limit);
                 }
                 rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let asset_ids = crate::world::inventory::asset_ids::AssetIds::of(&self.world);
                 let avatars: Vec<Value> = rows
                     .into_iter()
                     .filter_map(|(dist, idx)| {
                         let o = self.world.objects.get(idx)?;
-                        let anims: Vec<String> = self
-                            .world
-                            .animations
-                            .get(&o.full_id)
-                            .map(|list| list.iter().map(|a| a.id.to_string()).collect())
-                            .unwrap_or_default();
+                        let anims = radar_avatar_animations(&self.world, &asset_ids, &o.full_id);
                         let name = self.world.social.display_name_of(&o.full_id);
                         Some(json!({
                             "uuid": o.full_id.to_string(),
@@ -8962,6 +8970,69 @@ mod tests {
             "expected hidden sculpt texture, got {}",
             inspected["sculpt"]["texture_id"]
         );
+    }
+
+    #[test]
+    fn radar_avatar_animations_hides_non_full_perm_and_shows_builtin_or_full_perm() {
+        use crate::world::PlayingAnimation;
+        use crate::world::inventory::actions::FULL;
+        use aurora_net::inventory::InvItem;
+
+        let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let agent = Uuid::from_u128(0xaaaa_0001);
+        let other = Uuid::from_u128(0xbbbb_0001);
+        world.agent_id = agent;
+        world.inventory.owner = agent;
+        world.inventory.items.clear();
+        world.inventory.generation += 1;
+
+        let restricted_anim = Uuid::from_u128(0xdead_a001);
+        let full_anim = Uuid::from_u128(0xdead_a002);
+        let builtin_anim = crate::gestures::builtins::ANIMATIONS[0].1;
+
+        world.inventory.items.insert(
+            Uuid::from_u128(0xfeed_a001),
+            InvItem {
+                id: Uuid::from_u128(0xfeed_a001),
+                asset_id: restricted_anim,
+                owner: agent,
+                owner_mask: crate::world::inventory::actions::COPY,
+                ..Default::default()
+            },
+        );
+        world.inventory.items.insert(
+            Uuid::from_u128(0xfeed_a002),
+            InvItem {
+                id: Uuid::from_u128(0xfeed_a002),
+                asset_id: full_anim,
+                owner: agent,
+                owner_mask: FULL,
+                ..Default::default()
+            },
+        );
+
+        let now = Instant::now();
+        let entry = |id, sequence| PlayingAnimation {
+            id,
+            sequence,
+            sequence_start: now,
+            continuous_start: now,
+        };
+        world
+            .animations
+            .insert(other, vec![entry(restricted_anim, 1), entry(full_anim, 2), entry(builtin_anim, 3)]);
+
+        let ids = crate::world::inventory::asset_ids::AssetIds::of(&world);
+        let anims = radar_avatar_animations(&world, &ids, &other);
+        assert_eq!(anims.len(), 3);
+        assert!(
+            anims[0].starts_with("hidden-"),
+            "expected hidden non-full-perm animation id, got {}",
+            anims[0]
+        );
+        assert_ne!(anims[0], restricted_anim.to_string());
+        assert_eq!(anims[1], full_anim.to_string());
+        assert_eq!(anims[2], builtin_anim.to_string());
     }
 
     #[test]
