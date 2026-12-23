@@ -435,7 +435,7 @@ pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
             };
             bcdec_rs::bc7(block, &mut decoded, 16);
             checked += 1;
-            if block_off(rgba, &decoded, w as usize, bx, by, alpha, if is_tangent_normal_map(rgba) { NORMAL_TOLERANCE } else { TOLERANCE }) {
+            if block_off(rgba, &decoded, w as usize, bx, by, alpha, tolerance) {
                 off += 1;
                 if off > allowed {
                     return true;
@@ -788,5 +788,32 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod normal_tolerance_tests {
+    use super::*;
+
+    #[test]
+    fn normal_map_detection_uses_stricter_tolerance() {
+        let mut normal = vec![0u8; 32 * 32 * 4];
+        for px in normal.chunks_exact_mut(4) {
+            px.copy_from_slice(&[128, 128, 255, 255]);
+        }
+        assert!(is_tangent_normal_map(&normal));
+
+        let mut color = vec![0u8; 32 * 32 * 4];
+        for px in color.chunks_exact_mut(4) {
+            px.copy_from_slice(&[180, 90, 40, 255]);
+        }
+        assert!(!is_tangent_normal_map(&color));
+
+        let mut decoded = [0u8; 64];
+        for px in decoded.chunks_exact_mut(4) {
+            px.copy_from_slice(&[136, 128, 255, 255]);
+        }
+        assert!(block_off(&normal, &decoded, 32, 0, 0, false, NORMAL_TOLERANCE));
+        assert!(!block_off(&normal, &decoded, 32, 0, 0, false, TOLERANCE));
     }
 }

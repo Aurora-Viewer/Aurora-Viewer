@@ -15305,5 +15305,3 @@ game-control-action-boom-down = Grua ↓
 game-control-action-escape = ESC
 picker-local-newest = Mais recentes primeiro
 picker-local-name = Nome A–Z
-ui-options-probe-resolution = Resolução das sondas
-ui-options-probe-resolution-help = Resolução das faces do cubo das sondas de reflexão (128, 256 ou 512 px; valores mais elevados tornam os reflexos em vidro e metal liso mais nítidos, consumindo mais memória de vídeo).

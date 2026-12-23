@@ -15596,5 +15596,3 @@ game-control-action-boom-down = Jazda pionowa ↓
 game-control-action-escape = ESC
 picker-local-newest = Od najnowszych
 picker-local-name = Nazwa A–Z
-ui-options-probe-resolution = Rozdzielczość sond
-ui-options-probe-resolution-help = Rozdzielczość ścian sześcianu sond refleksyjnych (128, 256 lub 512 px; wyższe wartości wyostrzają odbicia na gładkim szkle i metalu kosztem większego zużycia pamięci wideo).

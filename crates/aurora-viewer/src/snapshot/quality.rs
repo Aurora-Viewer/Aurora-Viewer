@@ -219,6 +219,7 @@ pub fn boosted(user: Values) -> Values {
         mirrors: user.mirrors.max(top.mirrors),
         reflection_probes: user.reflection_probes.max(top.reflection_probes),
         probe_count: user.probe_count.max(top.probe_count),
+        probe_resolution: user.probe_resolution.max(top.probe_resolution),
         anisotropy: user.anisotropy.max(top.anisotropy),
         ..user
     }

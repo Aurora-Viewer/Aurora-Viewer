@@ -15263,5 +15263,3 @@ game-control-action-boom-down = Vinç ↓
 game-control-action-escape = ESC
 picker-local-newest = Önce en yeni
 picker-local-name = Ad A–Z
-ui-options-probe-resolution = Sonda çözünürlüğü
-ui-options-probe-resolution-help = Yansıma sondalarının küp yüzü çözünürlüğü (128, 256 veya 512 piksel; daha yüksek değerler daha fazla video belleği kullanarak pürüzsüz cam ve metal üzerindeki yansımaları keskinleştirir).

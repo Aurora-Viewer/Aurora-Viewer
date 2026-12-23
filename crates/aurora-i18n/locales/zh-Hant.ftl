@@ -15228,5 +15228,3 @@ game-control-action-boom-down = 相機下移 ↓
 game-control-action-escape = Esc
 picker-local-newest = 最新優先
 picker-local-name = 名稱 A–Z
-ui-options-probe-resolution = 探針解析度
-ui-options-probe-resolution-help = 反射探針立方體貼圖面解析度（128、256 或 512 像素；較高的值可使光滑玻璃與金屬上的反射更清晰，但會佔用更多顯示記憶體）。

@@ -15247,5 +15247,3 @@ game-control-action-boom-down = Bom ↓
 game-control-action-escape = ESC
 picker-local-newest = Nyeste først
 picker-local-name = Navn A–Å
-ui-options-probe-resolution = Probeoppløsning
-ui-options-probe-resolution-help = Kubeflateoppløsning for refleksjonsprober (128, 256 eller 512 px; høyere verdier gir skarpere refleksjoner på glatt glass og metall, men bruker mer videominne).

@@ -314,6 +314,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "normals",
     "probes",
     "probe-count",
+    "probe-resolution",
     "probe-range",
     "water-fx",
     "water-fx-quality",

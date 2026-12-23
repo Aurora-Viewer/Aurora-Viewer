@@ -407,6 +407,9 @@ fn parse(head: &[u8], file_len: u64, want: u8) -> Option<Parsed> {
         return Some(Parsed::KeepRgba);
     }
     let count = head[11] as usize;
+    if head[4] < VERSION {
+        return None;
+    }
     if kind != KIND_BC7 || count == 0 || count > MAX_LEVELS {
         return None;
     }
