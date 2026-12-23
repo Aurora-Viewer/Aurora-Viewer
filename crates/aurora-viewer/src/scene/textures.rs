@@ -1906,6 +1906,10 @@ pub struct TextureStreamer {
     /// disk cache.
     forgotten: Vec<(Uuid, CacheChange)>,
     cache_writes: CacheWrites,
+    /// Those of the grids left this session, by their store
+    /// (`change_grid`): one folder has one queue, so that what a first visit
+    /// still saves never lands after a removal of the next one.
+    left_writes: HashMap<PathBuf, CacheWrites>,
     waiting_reads: Vec<WaitingReads>,
     /// What evicted textures leave to free (`evict`), handed to the trash
     /// thread by `maintain`.
@@ -2404,6 +2408,7 @@ impl TextureStreamer {
             dirty: Vec::new(),
             forgotten: Vec::new(),
             cache_writes,
+            left_writes: HashMap::new(),
             waiting_reads: Vec::new(),
             evicted: Vec::new(),
             evicted_sizes: HashMap::new(),
@@ -2899,9 +2904,14 @@ impl TextureStreamer {
             forgotten.push((*id, self.cache_writes.forget(*id, self.cache_writer.clone())));
         }
         self.cache_writes.queue(jobs, &self.cache_dir, forgotten);
-        // (the writes under way keep their own folder)
-        self.cache_writes = CacheWrites::default();
-        self.cache_writes.start_recovery(&cache_dir);
+        // (the writes under way keep their own folder, and their queue)
+        let left = std::mem::take(&mut self.cache_writes);
+        self.left_writes.insert(self.cache_dir.to_path_buf(), left);
+        self.cache_writes = self.left_writes.remove(&cache_dir).unwrap_or_else(|| {
+            let mut writes = CacheWrites::default();
+            writes.start_recovery(&cache_dir);
+            writes
+        });
         self.cache_dir = Arc::new(cache_dir);
         self.dirty.clear();
         self.evicted_sizes.clear();
@@ -11457,6 +11467,36 @@ mod tests {
         assert!(b.s.forgotten.is_empty());
         assert!(b.files(id).iter().all(|f| f.exists()));
         assert!(b.s.cache_dir().starts_with(&next));
+    }
+
+    /// To another grid and back while the first visit's save still waits:
+    /// what is removed since goes after it, on the same queue.
+    #[test]
+    fn the_writes_of_a_grid_stay_in_order_across_a_visit_elsewhere() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e62);
+        // (an even last byte: the first queue, however many workers)
+        let lane = |s: &TextureStreamer| s.cache_writes.lanes[0].clone();
+        // (a write under way, which never ends)
+        let first = lane(&b.s);
+        first.lock().unwrap().running = true;
+        let mut writes = Vec::new();
+        assert!(b.s.cache_writes.save_source(id, true, &Arc::new(vec![1; 100]), &mut writes));
+        b.s.cache_writes.queue(&b.jobs, &b.dir, writes);
+
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert!(!Arc::ptr_eq(&lane(&b.s), &first), "the other grid does not wait for it");
+        b.s.change_grid(b.dir.clone(), &b.jobs);
+        assert!(b.s.refresh(&id));
+        let forgotten = std::mem::take(&mut b.s.forgotten);
+        b.s.cache_writes.queue(&b.jobs, &b.dir, forgotten);
+        let waiting = first.lock().unwrap();
+        let order: Vec<_> = waiting.batches.iter().flatten().map(|(id, change)| (*id, change)).collect();
+        assert!(
+            matches!(order[..], [(a, CacheChange::Save(..)), (b, CacheChange::Forget(..))] if a == id && b == id),
+            "{} waiting",
+            order.len()
+        );
     }
 
     /// The slot is handed out again for the same id: it must not show the

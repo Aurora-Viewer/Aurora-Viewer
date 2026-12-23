@@ -2605,7 +2605,7 @@ impl Scene {
             arrivals: Default::default(),
             last_origin: None,
             blend_tmp: Vec::new(),
-            sounds: sounds::SoundManager::new(cache_dir_anim.clone()),
+            sounds: sounds::SoundManager::new(crate::cache::sound_store(&cache_dir_anim)),
             sound_occlusion: Default::default(),
             sound_reverb: Default::default(),
             settings: settings::SettingsStreamer::new(cache_dir_anim.clone()),
@@ -3620,7 +3620,7 @@ impl Scene {
         self.meshes.change_grid(dir.to_path_buf(), &self.jobs);
         self.materials.change_grid(dir.to_path_buf());
         self.anims.change_grid(dir.to_path_buf());
-        self.sounds.change_grid(dir.to_path_buf());
+        self.sounds.change_grid(crate::cache::sound_store(dir));
         self.settings.change_grid(dir.to_path_buf());
         true
     }

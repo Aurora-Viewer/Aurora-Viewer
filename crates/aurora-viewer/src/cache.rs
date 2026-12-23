@@ -43,11 +43,9 @@ const PER_GRID: [&str; 6] = ["tex", "mesh", "mat", "anim", "sound", "settings"];
 /// grid, with the folders of [`PER_GRID`].
 const GRIDS: &str = "grids";
 
-/// The folder of [`GRIDS`] that [`set_aside_mixed_sounds`] leaves (a grid's
-/// is 32 hexadecimal digits).
-const BEFORE: &str = "before";
-/// The same folder until the sounds are in it.
-const FILLING: &str = "before-filling";
+/// The folder of [`GRIDS`] for Second Life's sounds (a grid's is 32
+/// hexadecimal digits).
+const SECOND_LIFE: &str = "second-life";
 
 /// The store of a grid's assets: `root` itself for Second Life, a folder of
 /// its own inside it for any other.
@@ -62,9 +60,10 @@ const FILLING: &str = "before-filling";
 /// (LLDir::buildSLOSCacheDir), but the grids used in one build share theirs.
 /// This is a deliberate difference, nothing here follows their code.
 ///
-/// Second Life keeps the folder it always had, nothing is fetched again. Its
-/// two grids share it: Aditi's assets are copies of the main grid's. The
-/// address itself is neither in the path nor logged.
+/// Second Life keeps the folder it always had, and only its sounds are
+/// fetched again ([`sound_store`]). Its two grids share it: Aditi's assets
+/// are copies of the main grid's. The address itself is neither in the path
+/// nor logged.
 pub fn grid_store(root: &Path, choice: &crate::settings::GridChoice, login_uri: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
     if crate::login_accounts::second_life(choice, login_uri) {
@@ -78,33 +77,21 @@ pub fn grid_store(root: &Path, choice: &crate::settings::GridChoice, login_uri: 
     root.join(GRIDS).join(name)
 }
 
-/// Once per store: the sounds kept before each grid had its own store can be
-/// any grid's, under the same ids (#7068), so none is read again. They are
-/// moved with one rename, at once, and stay counted in the size limit until
-/// the eviction takes them; Second Life's are fetched again as they are
-/// played. The textures and the rest stay: they are most of the store, and
-/// only the few built-in ones share their ids between grids.
-pub fn set_aside_mixed_sounds(root: &Path) {
-    let aside = root.join(GRIDS).join(BEFORE);
-    if aside.is_dir() {
-        return;
-    }
-    // (`aside` says it is done: it only gets its name once the sounds are in)
-    let filling = root.join(GRIDS).join(FILLING);
-    if let Err(e) = std::fs::create_dir_all(&filling) {
-        log::warn!("cache: cannot make the folder of the earlier sounds: {e}");
-        return;
-    }
-    let (sounds, moved) = (root.join("sound"), filling.join("sound"));
-    let result = if sounds.is_dir() && !moved.is_dir() {
-        std::fs::rename(&sounds, &moved)
+/// Where the sounds of a grid's store ([`grid_store`]) are: the store itself,
+/// but a folder apart for Second Life's.
+///
+/// The `sound` folder of the root holds what the versions before #7068 kept,
+/// any grid's under the same ids, and one of them started again still adds to
+/// it. So it is never read: it stays counted in the size limit until the
+/// eviction takes its files, and Second Life's sounds are fetched again as
+/// they are played. The textures and the rest stay where they were: they are
+/// most of the store, and only the few built-in ones share their ids between
+/// grids.
+pub fn sound_store(store: &Path) -> PathBuf {
+    if store.parent().and_then(Path::file_name).is_some_and(|folder| folder == GRIDS) {
+        store.to_path_buf()
     } else {
-        Ok(())
-    };
-    match result.and_then(|()| std::fs::rename(&filling, &aside)) {
-        Ok(()) => log::info!("cache: the sounds kept before each grid had its own store are set aside"),
-        // (a file of it open: another viewer runs) again at the next start
-        Err(e) => log::warn!("cache: the earlier sounds stay for now: {e}"),
+        store.join(GRIDS).join(SECOND_LIFE)
     }
 }
 
@@ -1111,7 +1098,7 @@ mod tests {
         let other = grid_store(root, &Custom, "http://login.example.net:8002/");
         assert!(osgrid.starts_with(root.join(GRIDS)) && other.starts_with(root.join(GRIDS)));
         assert_ne!(osgrid, other);
-        assert_ne!(osgrid, root.join(GRIDS).join(BEFORE));
+        assert_ne!(osgrid, root.join(GRIDS).join(SECOND_LIFE));
         assert!(!osgrid.to_string_lossy().contains("example"), "the address is not in the path");
         for same in ["http://login.example.org", " HTTP://Login.Example.org/ "] {
             assert_eq!(grid_store(root, &Custom, same), osgrid, "{same}");
@@ -1171,41 +1158,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The sounds the versions before #7068 kept, or keep, can be any grid's.
     #[test]
-    fn the_sounds_of_the_shared_store_are_set_aside_once() {
+    fn the_sounds_an_older_version_keeps_are_never_read_but_stay_counted() {
+        use crate::settings::GridChoice::{Custom, SecondLife};
         let root = std::env::temp_dir().join(format!("aurora-cache-test-{}", uuid::Uuid::new_v4()));
-        let (mixed, texture) = (root.join("sound").join("x.ogg"), root.join("tex").join("x.j2c"));
-        for file in [&mixed, &texture] {
+        let id = uuid::Uuid::from_u128(7);
+        let sound = |store: &Path| path(&sound_store(store), "sound", &id, "ogg");
+        let second_life = grid_store(&root, &SecondLife, aurora_net::login::SL_MAIN_GRID);
+        let other = grid_store(&root, &Custom, "http://login.example.org/");
+        // where such a version writes every grid's
+        let mixed = path(&root, "sound", &id, "ogg");
+        let files = [&mixed, &sound(&second_life), &sound(&other)];
+        assert!(files[1] != files[0] && files[2] != files[0] && files[1] != files[2]);
+        assert_eq!(files[2], &path(&other, "sound", &id, "ogg"), "in the store of its grid");
+        for file in files {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, b"1234").unwrap();
         }
-        set_aside_mixed_sounds(&root);
-        assert!(!mixed.exists(), "never read again");
-        assert!(texture.exists(), "the rest stays");
-        let (files, by_dir) = scan(&root);
-        assert_eq!(files.len(), 2, "still counted");
-        assert_eq!(by_dir[DIRS.iter().position(|d| *d == "sound").unwrap()], 4);
-        // the sounds fetched since stay at the next starts
-        std::fs::create_dir_all(mixed.parent().unwrap()).unwrap();
-        std::fs::write(&mixed, b"new").unwrap();
-        set_aside_mixed_sounds(&root);
-        assert_eq!(std::fs::read(&mixed).unwrap(), b"new");
-        let _ = std::fs::remove_dir_all(&root);
-
-        // stopped between the two renames: finished at the next start
-        let half = root.join(GRIDS).join(FILLING).join("sound");
-        std::fs::create_dir_all(&half).unwrap();
-        std::fs::write(half.join("x.ogg"), b"1234").unwrap();
-        set_aside_mixed_sounds(&root);
-        assert!(root.join(GRIDS).join(BEFORE).join("sound").join("x.ogg").exists() && !half.exists());
-        let _ = std::fs::remove_dir_all(&root);
-
-        // a new installation has none, and never sets any aside later
-        set_aside_mixed_sounds(&root);
-        std::fs::create_dir_all(mixed.parent().unwrap()).unwrap();
-        std::fs::write(&mixed, b"new").unwrap();
-        set_aside_mixed_sounds(&root);
-        assert!(mixed.exists());
+        let (found, by_dir) = scan(&root);
+        assert_eq!(found.len(), 3);
+        assert_eq!(by_dir[DIRS.iter().position(|d| *d == "sound").unwrap()], 12);
         let _ = std::fs::remove_dir_all(&root);
     }
 

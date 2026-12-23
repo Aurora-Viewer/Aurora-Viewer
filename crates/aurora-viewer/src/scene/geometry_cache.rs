@@ -670,9 +670,13 @@ mod tests {
         assert_eq!(scene.left_faces.len(), 2, "their room goes back to the renderer");
         assert!(scene.legacy_mats.peek(&material).is_none());
         assert_eq!(scene.anims.local_ids(), built_in);
-        for folder in ["tex", "mesh", "mat", "anim", "sound", "settings"] {
+        for folder in ["tex", "mesh", "mat", "anim", "settings"] {
             assert!(next.join(folder).is_dir(), "{folder}");
         }
+        for store in [&dir, &next] {
+            assert!(crate::cache::sound_store(store).join("sound").is_dir(), "never the root's own");
+        }
+        assert!(!next.join("sound").exists());
 
         // a sculpt still being shaped from a map of the grid left
         assert!(scene.sculpt_of_grid_left(&sculpt, 0));

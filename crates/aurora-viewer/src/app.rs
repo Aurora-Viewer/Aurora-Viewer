@@ -2348,8 +2348,6 @@ impl App {
         if std::env::var_os("AURORA_DEMO").is_none() {
             aurora_net::objcache::name_with(crate::cache::key().names());
             crate::cache::remove_unsealed(crate::settings::cache_dir());
-            // (before any sound is read)
-            crate::cache::set_aside_mixed_sounds(&crate::settings::asset_cache_dir());
             crate::cache::rename_to_keyed_names(crate::settings::asset_cache_dir());
         }
         // the photos of the sessions that ended without deleting them
@@ -4333,6 +4331,7 @@ impl App {
             // (the windows' own copies too: a held one is never asked again)
             let images = self.ui_image_cache.take_all();
             self.drop_ui_images(images);
+            self.forget_inventory_hover_images();
             // (it can outlive the picture it was made from)
             self.land_ui.band = None;
         }
