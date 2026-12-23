@@ -609,7 +609,7 @@ mod platform {
     pub fn install(dir: &Path) -> anyhow::Result<()> {
         let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("native.txt"))?;
         let _ = TRACE.set(file);
-        let oom = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("oom.txt"))?;
+        let oom = super::open_oom(dir)?;
         let _ = OOM.set(oom);
         // SAFETY: both callbacks have the ABI Windows expects and only touch
         // static storage that lives until the process ends.
@@ -814,6 +814,7 @@ mod platform {
     pub fn out_of_memory(size: usize, waited_ms: u32) {
         if let Some(mut file) = OOM.get() {
             let counts = crate::allocator::refused::counts();
+            super::keep_oom_short(file);
             super::write_oom_head(&mut file, size, waited_ms, counts);
             write_stack(&mut file);
             let _ = file.sync_all();
@@ -1529,6 +1530,33 @@ mod platform {
 
 pub use platform::*;
 
+/// `oom.txt` begins again past this size: the report reads none of a file
+/// over `super::MAX_TRACE`, and shows the last refusal only. A refusal takes
+/// a few KB.
+#[cfg(any(windows, target_os = "linux", test))]
+const OOM_KEPT: u64 = super::MAX_TRACE / 2;
+
+/// Not to append: Windows refuses to empty a file opened so
+/// ([`keep_oom_short`]). One thread writes at a time (`super::out_of_memory`).
+#[cfg(any(windows, target_os = "linux", test))]
+pub(super) fn open_oom(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(dir.join("oom.txt"))
+}
+
+/// Before a refusal is written: requests refused then handled, one after
+/// another, would have the report lose them all. Allocates nothing.
+#[cfg(any(windows, target_os = "linux", test))]
+pub(super) fn keep_oom_short(mut file: &std::fs::File) {
+    use std::io::Seek as _;
+    if file.stream_position().is_ok_and(|at| at > OOM_KEPT) && file.set_len(0).is_ok() {
+        let _ = file.rewind();
+    }
+}
+
 /// The first lines of `oom.txt`, before the stack, in a single write: another
 /// refused thread that aborts meanwhile does not leave half a line, which
 /// says nothing to the report. Allocates nothing.
@@ -1544,6 +1572,22 @@ pub(super) fn write_oom_head(out: &mut impl std::io::Write, size: usize, waited_
 
 #[cfg(test)]
 mod oom_head_tests {
+    #[test]
+    fn many_refusals_leave_a_file_the_report_reads_with_the_last_one() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("aurora-crash-oom-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut file = &super::open_oom(&dir).unwrap();
+        for refusal in 0..200 {
+            super::keep_oom_short(file);
+            super::write_oom_head(&mut file, refusal, 0, "1/0/0");
+            file.write_all(&[b'x'; 4096]).unwrap();
+        }
+        let text = super::super::read_limited(&dir.join("oom.txt"), super::super::MAX_TRACE).unwrap();
+        assert!(text.starts_with("Out of memory: ") && text.contains("Out of memory: 199 bytes\n"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn the_first_lines_are_one_write() {
         struct Writes(Vec<Vec<u8>>);

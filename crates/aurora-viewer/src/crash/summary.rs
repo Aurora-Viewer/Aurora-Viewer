@@ -172,8 +172,11 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let version = token(&record.version, 40);
     let title = format!("Crash: {title_reason}{at} ({version})");
 
-    // `alive.txt` was last written up to 5 s before that request gave up
-    // (a panic comes first: that request was then handled, long before maybe)
+    // `alive.txt` was last written up to 5 s before that request gave up, or
+    // after it when it was handled: the counts only grow, the highest are the
+    // last (a panic comes first: that request was then handled, long before
+    // maybe)
+    let count = |counts: &str| counts.split('/').next().and_then(|n| n.parse::<u64>().ok());
     let refused = oom
         .as_ref()
         .filter(|_| panic.trim().is_empty())
@@ -183,6 +186,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             .as_ref()
             .filter(|_| key == "memory_refused")
             .map(|(_, counts)| counts.as_str())
+            .filter(|counts| count(counts) >= value(key).and_then(count))
             .or_else(|| value(key))
     };
     let mut rows = vec![("Version", version), ("Build", token(&record.profile, 16))];
@@ -3622,6 +3626,11 @@ mod tests {
         ] {
             assert!(summary.body.contains(line), "{line}: {}", summary.body);
         }
+        // more refused since, that one handled: the sign of life's are newer
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=15/13/2003\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("longest wait in ms) | 15/13/2003 |"), "{body}");
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=3/3/40\n").unwrap();
         // handled, and a panic ended the session later: nothing of it is told
         std::fs::write(dir.join("panic.txt"), "Rust panic: panicked at src/a.rs:1:1:\nboom\n").unwrap();
         let body = build_at(&record, &dir, None).body;
