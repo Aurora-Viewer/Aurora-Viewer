@@ -668,6 +668,67 @@ fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
     }
 }
 
+/// Delete in the form of a classified asks about that one, another card
+/// selected meanwhile or not.
+#[test]
+fn delete_in_a_classified_form_asks_about_the_one_it_edits() {
+    use aurora_net::ClassifiedInfo;
+    let (edited, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let mut f = PhotoFixture::new(false, false);
+    f.world.agent_id = f.id;
+    for (id, name) in [(edited, "Beach house"), (other, "Workshop")] {
+        let listing = ClassifiedInfo {
+            id,
+            creator: f.id,
+            name: name.into(),
+            ..Default::default()
+        };
+        f.world.profiles.classified_saved(f.id, listing);
+    }
+    crate::ui::widgets::place_floater(&f.ctx, &window_id(f.id), pos2(400.0, 10.0), Vec2::new(800.0, 960.0));
+    let w = &mut f.profiles.windows[0];
+    w.tab = TAB_CLASSIFIEDS;
+    let draft = super::super::ClassifiedEdit {
+        id: edited,
+        name: "Beach house".into(),
+        ..Default::default()
+    };
+    w.classified_edit = Some((draft.clone(), draft));
+    w.classified_sel = Some(other); // its head clicked while the form is open
+    // the form's Delete, above the other card's: scrolled to when it is lower
+    let delete = (0..40).find_map(|_| {
+        let mut out = f.frame_actions(Vec::new()).0;
+        for _ in 0..7 {
+            out = f.frame_actions(Vec::new()).0;
+        }
+        let seen = text_at(&out, aurora_i18n::tr!("common-delete")).map(|r| r.center());
+        let seen = seen.filter(|c| c.y < 940.0);
+        if seen.is_none() {
+            f.frame_actions(vec![
+                egui::Event::PointerMoved(pos2(800.0, 800.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -60.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        seen
+    });
+    for events in click_at(delete.expect("the form's Delete")) {
+        f.frame_actions(events);
+    }
+    let w = &f.profiles.windows[0];
+    assert_eq!(w.classified_sel, Some(other), "the other card stays selected");
+    assert_eq!(
+        w.confirm_classified,
+        Some(edited),
+        "the question is about the classified in the form"
+    );
+}
+
 #[test]
 fn an_inventory_texture_dropped_on_our_profile_picture_changes_it_at_once() {
     let mut f = PhotoFixture::new(false, false);

@@ -1291,7 +1291,9 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     let Some((e, _)) = w.classified_edit.as_mut() else {
         return;
     };
-    let creating = e.id.is_nil();
+    // the one in the form: another card can be the selected one meanwhile
+    let edited = e.id;
+    let creating = edited.is_nil();
     let mut publish_asked = false;
     let mut cancel = false;
     let mut delete = false;
@@ -1546,7 +1548,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         w.classified_sel = None;
     }
     if delete {
-        w.confirm_classified = w.classified_sel;
+        w.confirm_classified = Some(edited);
     }
 }
 
