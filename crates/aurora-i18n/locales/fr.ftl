@@ -5564,7 +5564,7 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = L'ouvert
 ui-profile-this-user-has-no-picks = L'utilisateur n'a pas de favoris
 ui-profile-this-user-has-no-classified-listings = L'utilisateur n'a pas de petites annonces
 ui-inventory-controls-library = La bibliothèque
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = La caméra peut aller au-delà de la distance d'affichage, sous le sol et plus près des objets
+ui-options-camera-the-camera-can-go-below-ground-and-closer-to = La caméra peut descendre sous le sol et s'approcher des objets, et zoomer plus loin.
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Après une téléportation dans la région, la caméra se replace derrière l'avatar. Désactivé, elle reste où elle est.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = La caméra suit l'avatar avec un retard : plus la valeur est haute, plus elle bouge doucement et lentement (1 par défaut, 0 = aucun)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = La caméra suit l'objet sur lequel elle est fixée quand il bouge
@@ -8362,7 +8362,7 @@ login-vr-start-off = Aurora s'est fermé de façon inattendue la dernière fois,
 login-vr-start-off-ok = OK
 login-vr-start-off-back-on = Préparer la VR au démarrage
 login-camera-limits-title = Les limites de la caméra sont de retour
-login-camera-limits = Comme dans le Legacy Viewer, la caméra reste de nouveau dans la distance d'affichage et s'arrête devant les murs et les objets. Pour les couper à nouveau : Préférences › Caméra › Comportement, « Caméra sans limites » et « Désactiver les collisions de la caméra ».
+login-camera-limits-stays-above-ground-again = La caméra reste de nouveau au-dessus du sol et un peu à l'écart des objets, et s'arrête devant les murs. Pour couper ces limites à nouveau, activez « Caméra sans limites » et « Désactiver les collisions de la caméra » dans Préférences › Caméra › Comportement.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Préférences de la caméra
 ui-perf-downloaded = Téléchargé

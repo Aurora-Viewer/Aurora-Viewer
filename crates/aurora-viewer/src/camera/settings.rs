@@ -572,10 +572,13 @@ impl Default for CameraSettings {
             smoothing: 1.0,
             dynamic_strength: 2.0,
             // both off, as DisableCameraConstraints and
-            // FSIgnoreSimulatorCameraConstraints in the Legacy Viewer: the
-            // camera keeps within the draw distance and in front of walls.
-            // They were on from 2026-10-16; version 33 of the settings turns
-            // them off once (`Settings::sanitized`)
+            // FSIgnoreSimulatorCameraConstraints in the Second Life viewer
+            // and Firestorm: the camera stays above ground and a little
+            // away from objects, and stops in front of walls. A camera
+            // aimed at its own focus can still leave the draw-distance
+            // sphere around the avatar (deliberate; they do not). They were
+            // on from 2026-10-16; version 33 of the settings turns them off
+            // once (`Settings::sanitized`).
             disable_constraints: false,
             ignore_sim_constraints: false,
             disable_wheel_zoom: false,

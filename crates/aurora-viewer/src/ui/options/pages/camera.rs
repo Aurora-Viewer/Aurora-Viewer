@@ -231,7 +231,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.group(tr!("common-limits"), |cx| {
                 cx.toggle(
                     tr!("ui-options-camera-unrestricted-camera"),
-                    tr!("ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below"),
+                    tr!("ui-options-camera-the-camera-can-go-below-ground-and-closer-to"),
                     &field!(camera.disable_constraints),
                 );
                 cx.toggle(

@@ -451,7 +451,7 @@ ui-options-color-vision = Colour vision
 
 session-object-actions-inventory-transfer-canceled-by-the-simulator = Inventory transfer cancelled by the server.
 
-login-camera-limits = As in the Legacy Viewer, the camera stays within the draw distance again and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
+login-camera-limits-stays-above-ground-again = The camera stays above ground and a little away from objects again, and stops in front of walls. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
 
 build-ui-floaters-unit-meters = Unit (metres)
 

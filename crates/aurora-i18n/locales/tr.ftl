@@ -4923,7 +4923,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Bir nesn
 ui-profile-this-user-has-no-picks = Bu sakinin favorisi yok
 ui-profile-this-user-has-no-classified-listings = Bu sakinin ilanı yok
 ui-inventory-controls-library = Kütüphane
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Kamera çizme mesafesinin ötesine, yerin altına ve nesnelere daha yakına gidebilir
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Bölge içinde ışınlandıktan sonra kamera avatarınızın arkasına döner. Kapalıyken olduğu yerde kalır.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Kamera avatarınızı bir gecikmeyle izler: daha yüksek değerler onu daha yumuşak ve yavaş hareket ettirir (varsayılan 1, 0 = yok)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Kamera, odaklandığı nesne hareket ettikçe onu izler
@@ -7602,7 +7601,6 @@ login-photo-quality-off = Geçen sefer “Fotoğraf kalitesi” tüm grafik ayar
 login-photo-quality-off-ok = Tamam
 login-photo-quality-off-back-on = Yeniden aç
 login-camera-limits-title = Kamera sınırları yeniden açık
-login-camera-limits = Legacy Viewer'daki gibi kamera yeniden çizme mesafesi içinde kalır ve duvarların ve nesnelerin önünde durur. Bunu yeniden kapatmak için: Tercihler › Kamera › Davranış, “Kısıtsız kamera” ve “Kamera çarpışmalarını kapat”.
 login-camera-limits-ok = Tamam
 login-camera-limits-preferences = Kamera tercihleri
 ui-perf-downloaded = İndirildi
