@@ -515,7 +515,7 @@ impl SearchUi {
             self.aurora.kind = Kind::Discover;
             self.aurora.selected = None;
             if let Some(d) = discover.as_mut() {
-                d.ui.aurora.show_planet();
+                d.ui.aurora.planet_on(&self.aurora.text);
             }
         }
         ui.add_space(6.0);

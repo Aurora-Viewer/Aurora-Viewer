@@ -467,6 +467,9 @@ pub struct Sims {
     /// leaves (a wider look than needed, never a wrong one), back to 0 with
     /// the last of them.
     widest: u32,
+    /// Raised when a region is added, renamed or dropped: who follows where
+    /// the regions are by name reads them again then, and not at every reply.
+    revision: u64,
 }
 
 impl std::ops::Deref for Sims {
@@ -497,7 +500,16 @@ impl Sims {
         } else {
             self.forget_large(&corner);
         }
+        if self.by_corner.get(&corner).is_none_or(|known| known.name != sim.name) {
+            self.revision += 1;
+        }
         self.by_corner.insert(corner, sim);
+    }
+
+    /// Changes with the regions' names and places, not with what else a
+    /// reply says of them.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Add a region the map does not know yet; one it knows stays as it is.
@@ -509,10 +521,13 @@ impl Sims {
 
     pub fn remove(&mut self, corner: &(u32, u32)) -> Option<SimInfo> {
         self.forget_large(corner);
-        self.by_corner.remove(corner)
+        let gone = self.by_corner.remove(corner);
+        self.revision += u64::from(gone.is_some());
+        gone
     }
 
     pub fn clear(&mut self) {
+        self.revision += 1;
         self.by_corner.clear();
         self.large.clear();
         self.widest = 0;

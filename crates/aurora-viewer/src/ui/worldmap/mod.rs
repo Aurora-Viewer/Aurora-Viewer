@@ -141,9 +141,10 @@ pub struct WorldMapUi {
     /// Pointer the zoom keeps fixed, relative to the view center.
     zoom_pivot: Option<Vec2>,
     was_open: bool,
-    /// The zoom that shows a list's places (`show_marks`), and the scale
-    /// kept in the settings before it: back when the map closes at that zoom.
-    marks_zoom: Option<(f32, f32)>,
+    /// The scale kept in the settings before the map zoomed to a list's
+    /// places (`show_marks`): back when it closes, unless the resident chose
+    /// a zoom meanwhile (`zoom_chosen`).
+    scale_before_marks: Option<f32>,
     /// A list's places are kept in view ("Show on map" above a list) until
     /// the map is moved.
     follow_marks: bool,
@@ -219,7 +220,7 @@ impl Default for WorldMapUi {
             target_zoom: -1.0,
             zoom_pivot: None,
             was_open: false,
-            marks_zoom: None,
+            scale_before_marks: None,
             follow_marks: false,
             marks_shown: None,
             focus_search: false,
@@ -382,7 +383,7 @@ impl WorldMapUi {
     /// The zoom buttons: on the flat map at its widest, zooming out goes
     /// on to the globe; on the globe they run down to it seen whole.
     fn zoom_step(&mut self, step: f32) {
-        self.follow_marks = false;
+        self.zoom_chosen();
         if let Some(g) = &mut self.globe {
             g.cancel_flight();
         }
@@ -396,6 +397,14 @@ impl WorldMapUi {
         };
         self.target_zoom = (self.target_zoom + step).clamp(lo, ZOOM_MAX);
         self.zoom_pivot = None;
+    }
+
+    /// The resident chose a zoom (the buttons, the wheel, the slider, a
+    /// region of the search): it is kept, and a list is no longer followed.
+    /// A flight of the globe sets the zoom too, but chooses none.
+    fn zoom_chosen(&mut self) {
+        self.follow_marks = false;
+        self.scale_before_marks = None;
     }
 
     fn can_zoom_in(&self) -> bool {
@@ -491,7 +500,7 @@ impl WorldMapUi {
         }
         self.marks_shown = Some(view);
         let ((x, y), zoom) = view.unwrap_or_else(|| self.whole_grid(world, cam));
-        let before = self.scale_before_marks().unwrap_or(scale);
+        self.scale_before_marks.get_or_insert(scale);
         if self.globe.is_none() && zoom < self.zoom_min {
             self.globe = Some(self.new_globe(world, cam, false));
             self.zoom = self.zoom.min(self.zoom_min);
@@ -499,7 +508,6 @@ impl WorldMapUi {
         let widest = if self.globe.is_some() { self.globe_min } else { self.zoom_min };
         self.target_zoom = zoom.max(widest);
         self.zoom_pivot = None;
-        self.marks_zoom = Some((self.target_zoom, before));
         self.move_to(world, cam, x, y);
         // it would lie over the pins of its corner
         self.close_card(world);
@@ -515,14 +523,6 @@ impl WorldMapUi {
             self.zoom_min
         };
         ((middle.x, middle.y), zoom)
-    }
-
-    /// The scale `show_marks` left, while its zoom is still the map's (or
-    /// the globe is on its way to it).
-    fn scale_before_marks(&self) -> Option<f32> {
-        self.marks_zoom
-            .filter(|(zoom, _)| self.follow_marks || (self.target_zoom - zoom).abs() < 1e-3)
-            .map(|(_, scale)| scale)
     }
 
     /// Whether the map's body was drawn last (open, not minimized).
@@ -557,10 +557,9 @@ impl WorldMapUi {
                 // the places of a list ("Show on map") leave with the map,
                 // and so does the zoom that showed them
                 crate::place_search::clear_map_marks(ctx);
-                if let Some(scale) = self.scale_before_marks() {
+                if let Some(scale) = self.scale_before_marks.take() {
                     opts.world_scale = scale;
                 }
-                self.marks_zoom = None;
                 self.follow_marks = false;
             }
             self.focus_search = false;
@@ -760,10 +759,6 @@ impl WorldMapUi {
             }
         }
         if crate::place_search::take_map_fit(ui.ctx()) {
-            if self.scale_before_marks().is_none() {
-                // zoomed by hand since the last list: back to that zoom
-                self.marks_zoom = None;
-            }
             self.follow_marks = true;
             self.marks_shown = None;
             if let Some(g) = &mut self.globe {
@@ -782,7 +777,7 @@ impl WorldMapUi {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 input.touched = true;
-                self.follow_marks = false;
+                self.zoom_chosen();
                 if let Some(g) = &mut self.globe {
                     g.cancel_flight();
                 }
@@ -1706,7 +1701,7 @@ impl WorldMapUi {
             )
             .changed()
         {
-            self.follow_marks = false;
+            self.zoom_chosen();
             self.target_zoom = z;
             self.zoom_pivot = None;
         }
@@ -1825,6 +1820,7 @@ impl WorldMapUi {
             invalid: s.is_down(),
         });
         if self.target_zoom < -1.0 {
+            self.zoom_chosen();
             self.target_zoom = -1.0;
         }
         self.center_on(world, cam, x, y);
@@ -3103,6 +3099,44 @@ mod focus_tests {
             bench.frame(false, vec![]);
             assert_eq!(crate::place_search::map_marks(&bench.ctx), None);
             assert_eq!(bench.settings.world_scale, if zoomed { last } else { 128.0 }, "globe: {globe}");
+        }
+    }
+
+    /// The globe's flight to a list sets the zoom on its way: "Center on my
+    /// position" meanwhile chooses none, and the map is back at its own zoom
+    /// the next time. A zoom button does.
+    #[test]
+    fn a_flight_to_a_list_cut_short_chooses_no_zoom() {
+        type Move = fn(&mut Bench);
+        let moves: [(&str, Move); 2] = [
+            ("our position", |b| b.map.center_on_me(&b.world)),
+            ("the zoom button", |b| b.map.zoom_step(1.0)),
+        ];
+        for (what, moved) in moves {
+            let mut bench = Bench::new(WorldMapStyle::Aurora);
+            bench.settings.world_globe = true;
+            bench.settings.world_scale = 128.0;
+            let marks = marks_at(&[(1000.0, 1004.0), (1240.0, 1150.0), (700.0, 1300.0)]);
+            crate::place_search::publish_map_marks(&bench.ctx, list_of(&marks));
+            crate::place_search::fit_map_marks(&bench.ctx);
+            let mut in_flight = 0;
+            for _ in 0..80 {
+                bench.frame(true, vec![]);
+                in_flight += u32::from(bench.map.globe.as_ref().is_some_and(globe::Globe::flying));
+                if in_flight == 5 {
+                    break;
+                }
+            }
+            assert_eq!(in_flight, 5, "{what}: on its way");
+            moved(&mut bench);
+            for _ in 0..80 {
+                bench.frame(true, vec![]);
+            }
+            let last = bench.settings.world_scale;
+            assert_ne!(last, 128.0, "{what}");
+            bench.frame(false, vec![]);
+            let back = if what == "our position" { 128.0 } else { last };
+            assert_eq!(bench.settings.world_scale, back, "{what}");
         }
     }
 

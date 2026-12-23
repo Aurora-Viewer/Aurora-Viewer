@@ -55,10 +55,10 @@ pub struct Frame<'a> {
 /// guide's kept from earlier.
 #[derive(Default)]
 pub struct Squares {
-    /// What they were made of: how many regions the map knew and how many
-    /// names it had looked for in vain, the guide's and the kept regions'
-    /// revisions.
-    of: Option<(usize, usize, u64, u64)>,
+    /// What they were made of: the revision of the map's regions
+    /// (`Sims::revision`) and how many names it had looked for in vain, the
+    /// guide's and the kept regions' revisions.
+    of: Option<(u64, usize, u64, u64)>,
     /// Raised each time they are made again.
     pub revision: usize,
     pub by_name: HashMap<String, (u32, u32)>,
@@ -184,7 +184,7 @@ impl AuroraState {
     /// earlier is let go when the grid has no such region any more, or
     /// another one in its square.
     fn take_squares(&mut self, map: &WorldMap, guide: &DestinationGuide, today: u64) {
-        let of = |regions: &KeptRegions| Some((map.sims.len(), map.names_not_found.len(), guide.generation, regions.revision));
+        let of = |regions: &KeptRegions| Some((map.sims.revision(), map.names_not_found.len(), guide.generation, regions.revision));
         if self.squares.of == of(&self.regions) {
             return;
         }

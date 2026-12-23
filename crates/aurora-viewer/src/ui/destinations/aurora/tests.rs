@@ -223,9 +223,11 @@ struct Bench {
     size: Vec2,
     start: Instant,
     time: f64,
-    /// The world map is drawn; the agent is in a region.
+    /// The world map is drawn; the agent is in a region, and where on the
+    /// grid.
     map_drawn: bool,
     in_region: bool,
+    me: Option<(f64, f64)>,
 }
 
 impl Bench {
@@ -248,6 +250,7 @@ impl Bench {
             time: 0.0,
             map_drawn: false,
             in_region: true,
+            me: None,
         };
         bench.frame(Vec::new());
         bench
@@ -260,7 +263,7 @@ impl Bench {
             history: &[],
             access: ADULT,
             here: None,
-            me: None,
+            me: self.me,
         };
         let (state, guide, text, p) = (&mut self.state, &mut self.guide, &mut self.text, &self.p);
         let mut action = None;
@@ -288,7 +291,7 @@ impl Bench {
             keep: false,
             map_drawn: self.map_drawn,
             in_region: self.in_region,
-            me: None,
+            me: self.me,
             access: ADULT,
             now: self.start + Duration::from_secs_f64(self.time),
         };
@@ -425,6 +428,145 @@ fn a_category_and_the_whole_planet_leave_the_search() {
         search(&mut b);
         assert!(b.state.page == Page::Guide);
     }
+}
+
+/// Search's Discover button on a text just typed: the planet at the first
+/// click, with that search's places.
+#[test]
+fn the_planet_opens_on_the_text_just_typed() {
+    let mut b = Bench::new(SIZES[0]);
+    b.state.selected = Some("kept".into());
+    b.state.planet_on(&b.text);
+    b.frame(Vec::new());
+    assert!(b.state.page == Page::Planet && !b.state.planet_lists(b.cache()));
+    assert_eq!(b.state.selected.as_deref(), Some("kept"), "the same text changes nothing");
+    b.state.page = Page::Guide;
+    b.text = " neonvale ".into();
+    b.state.planet_on(&b.text);
+    for _ in 0..2 {
+        b.frame(Vec::new());
+        assert!(b.state.page == Page::Planet && b.state.planet_lists(b.cache()));
+        assert!(b.listed().contains(&"Blue Neon Club".to_owned()), "{:?}", b.listed());
+    }
+}
+
+/// The nearest first: listed again once the agent is elsewhere, not at each
+/// of its steps, nor for another order.
+#[test]
+fn the_nearest_places_first_follow_the_agent() {
+    let mut b = Bench::new(SIZES[0]);
+    let (editors, _) = b.category("editor");
+    b.click(&editors);
+    let regions: Vec<String> = b
+        .cache()
+        .items
+        .iter()
+        .map(|i| b.guide.categories[i.cat].places[i.idx].region.clone())
+        .collect();
+    let (first, last) = (&regions[0], &regions[regions.len() - 1]);
+    assert_ne!(first, last);
+    b.know(first, (1000, 1000));
+    b.know(last, (1300, 1000));
+    b.wait();
+    let nearest = |b: &Bench| {
+        let item = &b.cache().items[0];
+        b.guide.categories[item.cat].places[item.idx].region.clone()
+    };
+    let go = |b: &mut Bench, x: f64| {
+        b.me = Some((x, 1000.5));
+        b.frame(Vec::new());
+    };
+    b.state.sort = Sort::Distance;
+    go(&mut b, 1290.1);
+    assert_eq!(nearest(&b), *last);
+    go(&mut b, 1010.1);
+    assert_eq!(nearest(&b), *first);
+    // a few metres on: the same list, and in another order anywhere
+    let made = |b: &mut Bench| std::mem::replace(&mut b.state.cache.as_mut().expect("a list").count_line, "old".into()) != "old";
+    assert!(made(&mut b));
+    go(&mut b, 1010.12);
+    assert!(!made(&mut b));
+    go(&mut b, 1010.9);
+    assert!(made(&mut b));
+    b.state.sort = Sort::Name;
+    b.frame(Vec::new());
+    assert!(made(&mut b));
+    go(&mut b, 1290.1);
+    assert!(!made(&mut b));
+}
+
+/// The best match's buttons keep clear of its name however narrow the
+/// window is.
+#[test]
+fn the_best_match_keeps_its_buttons_beside_its_name() {
+    use crate::place_search::{Candidate, Index, Source, Target};
+    /// The boxes and the texts drawn.
+    fn drawn(shape: &egui::Shape, boxes: &mut Vec<Rect>, texts: &mut Vec<(String, Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| drawn(s, boxes, texts)),
+            egui::Shape::Rect(r) => boxes.push(r.rect),
+            egui::Shape::Text(t) => texts.push((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()))),
+            _ => {}
+        }
+    }
+    let high = |r: &Rect, height: f32| (r.height() - height).abs() < 0.5;
+    let mut labelled = Vec::new();
+    for name in ["Neonvale", "Neonvale Harbour of the Northern Lights"] {
+        for width in [MIN_SIZE.x, 420.0, 640.0, WIDE, 880.0, 913.0, 1000.0, 1280.0] {
+            let mut b = Bench::new(Vec2::new(width, 640.0));
+            let region = Candidate::new(Source::Region, name, name, Target::Region(name.to_owned()));
+            crate::place_search::publish(&b.ctx, std::sync::Arc::new(Index::new(vec![region], 1)));
+            b.text = name.to_owned();
+            b.frame(Vec::new());
+            let (mut boxes, mut texts) = (Vec::new(), Vec::new());
+            for s in &b.frame(Vec::new()).shapes {
+                drawn(&s.shape, &mut boxes, &mut texts);
+            }
+            // (the order of a search is called "Best match" too)
+            let heading = aurora_i18n::tr!("place-search-best-match");
+            let headings = texts.iter().filter(|(t, _)| t == heading).map(|(_, r)| *r);
+            let (heading, card) = headings
+                .flat_map(|h| boxes.iter().map(move |r| (h, *r)))
+                .find(|(h, r)| high(r, 64.0) && r.contains(h.center()))
+                .unwrap_or_else(|| panic!("no best match at {width}: {texts:?} {boxes:?}"));
+            texts.retain(|(_, r)| card.contains(r.center()));
+            boxes.retain(|r| high(r, 32.0) && card.contains_rect(*r));
+            let left = boxes.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
+            assert!(boxes.len() >= 2 && left > heading.left(), "{width}: {boxes:?} in {card:?}");
+            for (text, r) in &texts {
+                assert!(
+                    r.right() <= left || r.left() > left,
+                    "{width}: {text:?} at {r:?}, the buttons from {left}"
+                );
+                assert!(r.right() <= card.right(), "{width}: {text:?} at {r:?} in {card:?}");
+            }
+            labelled.push(texts.iter().any(|(t, _)| t == aurora_i18n::tr!("common-show-on-map")));
+        }
+    }
+    assert!(
+        labelled[7] && !labelled[8],
+        "names where they fit, icons where they do not: {labelled:?}"
+    );
+}
+
+/// Another region in the square of one of the list's: the old one is let go,
+/// though the map knows as many regions. A reply that says the same again
+/// changes nothing.
+#[test]
+fn a_square_that_changes_its_region_moves_the_places() {
+    let mut b = Bench::new(SIZES[0]);
+    let regions = b.regions(|p| p.rating < 42);
+    b.know(&regions[0], (1000, 1000));
+    b.wait();
+    assert_eq!(b.state.squares.by_name.get(&regions[0]), Some(&(1000, 1000)));
+    let revision = b.state.squares.revision;
+    b.know(&regions[0], (1000, 1000));
+    b.wait();
+    assert_eq!(b.state.squares.revision, revision);
+    b.know(&regions[1], (1000, 1000));
+    b.wait();
+    assert_eq!(b.state.squares.by_name.get(&regions[0]), None);
+    assert_eq!(b.state.squares.by_name.get(&regions[1]), Some(&(1000, 1000)));
 }
 
 #[test]

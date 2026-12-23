@@ -198,9 +198,9 @@ struct Key {
 struct Cache {
     key: Key,
     filter: String,
-    /// The people filter, the regions known and whether the agent's square
-    /// is, it was built with.
-    extra: (People, usize, bool),
+    /// The people filter, the regions known and, for the nearest first,
+    /// where the agent was (in quarters of a region), it was built with.
+    extra: (People, usize, Option<(i64, i64)>),
     /// By category: its name, and its places the ratings let through.
     labels: Vec<String>,
     counts: Vec<usize>,
@@ -503,7 +503,7 @@ fn build_with(categories: &[Category], key: Key, filter: &str, visited: &HashSet
     Cache {
         key,
         filter: filter.to_owned(),
-        extra: (people, 0, false),
+        extra: (people, 0, None),
         labels,
         counts,
         total,
@@ -596,52 +596,75 @@ impl AuroraState {
             .and_then(|i| results.hits.get(i))
             .and_then(|h| index.candidates.get(h.index))
         {
+            const GAP: f32 = 6.0;
+            const HEIGHT: f32 = 32.0;
             let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 64.0), Sense::hover());
             ui.painter()
                 .rect_filled(rect, ui.visuals().window_corner_radius, p.raised.gamma_multiply(0.6));
-            let mut inner = ui.new_child(
+            let row = rect.shrink2(Vec2::new(12.0, 8.0));
+            let name_font = FontId::new(16.0, crate::ui::fonts::semibold(ui.ctx()));
+            let detail = crate::ui::place_search::detail(top);
+            let text_width = |text: &str, font: FontId| ui.painter().layout_no_wrap(text.to_owned(), font, p.ink).size().x;
+            let text = text_width(&top.name, name_font.clone()).max(text_width(&detail, FontId::proportional(11.0)));
+            // the buttons with the names that leave the place's own in full,
+            // else with their icons alone
+            let map = aurora_i18n::tr!("common-show-on-map");
+            let teleport = aurora_i18n::tr!("common-teleport-3");
+            let go = aurora_i18n::tr!("place-search-teleport-to", name = top.name.clone());
+            let button_width = |icon: &str, label: &str| widgets::action_button_fit(ui, icon, label);
+            let fits = |&(go, map): &(&str, &str)| {
+                text + 2.0 * GAP + button_width("location-filled", go) + GAP + button_width("map", map) <= row.width()
+            };
+            let (go_label, map_label) = [(go.as_str(), map), (teleport, map), (teleport, "")]
+                .into_iter()
+                .find(fits)
+                .unwrap_or(("", ""));
+            let mut buttons = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(rect.shrink2(Vec2::new(12.0, 8.0)))
+                    .max_rect(row)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            buttons.spacing_mut().item_spacing.x = GAP;
+            let size = Vec2::new(widgets::action_button_fit(&buttons, "map", map_label), HEIGHT);
+            let mut on_map = widgets::action_button(&mut buttons, p, "map", map_label, ActionKind::Flat, size);
+            if map_label.is_empty() {
+                on_map = on_map.on_hover_text(map);
+            }
+            if on_map.clicked() {
+                request_ctx(&ctx, CtxAction::ShowPlace(top.region.clone(), glam::Vec3::new(128.0, 128.0, 0.0)));
+            }
+            // greyed when RLVa refuses it (@tplm, @tploc), as Firestorm's
+            // place windows grey their Teleport button
+            let allowed = crate::ui::place_search::gate(&ctx).allows(&top.target);
+            let size = Vec2::new(widgets::action_button_fit(&buttons, "location-filled", go_label), HEIGHT);
+            let mut going = buttons
+                .add_enabled_ui(allowed, |ui| {
+                    widgets::action_button(ui, p, "location-filled", go_label, ActionKind::Primary, size)
+                })
+                .inner;
+            if go_label != go {
+                going = going.on_hover_text(&go);
+            }
+            if going.clicked() {
+                request(&ctx, Pick::Go(top.target.clone()));
+            }
+            let end = buttons.min_rect().left() - 2.0 * GAP;
+            let mut names = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_max(row.min, Pos2::new(end.max(row.left() + 20.0), row.bottom())))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
-            inner.vertical(|ui| {
+            names.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                small_label(ui, aurora_i18n::tr!("place-search-best-match"), 11.0, p.violet_pale);
-                ui.label(
-                    RichText::new(&top.name)
-                        .font(FontId::new(16.0, crate::ui::fonts::semibold(ui.ctx())))
-                        .color(p.ink),
+                let mut line = |text: RichText| ui.add(egui::Label::new(text).truncate());
+                line(
+                    RichText::new(aurora_i18n::tr!("place-search-best-match"))
+                        .size(11.0)
+                        .color(p.violet_pale),
                 );
-                let detail = crate::ui::place_search::detail(top);
+                line(RichText::new(&top.name).font(name_font).color(p.ink));
                 if !detail.is_empty() {
-                    small_label(ui, &detail, 11.0, p.muted);
-                }
-            });
-            inner.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if widgets::action_button(
-                    ui,
-                    p,
-                    "map",
-                    aurora_i18n::tr!("common-show-on-map"),
-                    ActionKind::Flat,
-                    Vec2::new(130.0, 32.0),
-                )
-                .clicked()
-                {
-                    request_ctx(&ctx, CtxAction::ShowPlace(top.region.clone(), glam::Vec3::new(128.0, 128.0, 0.0)));
-                }
-                let go = aurora_i18n::tr!("place-search-teleport-to", name = top.name.clone());
-                // greyed when RLVa refuses it (@tplm, @tploc), as the
-                // Legacy Viewer's place windows grey their Teleport button
-                let allowed = crate::ui::place_search::gate(&ctx).allows(&top.target);
-                let resp = ui
-                    .add_enabled_ui(allowed, |ui| {
-                        widgets::action_button(ui, p, "location-filled", &go, ActionKind::Primary, Vec2::new(190.0, 32.0))
-                    })
-                    .inner;
-                if resp.clicked() {
-                    request(&ctx, Pick::Go(top.target.clone()));
+                    line(RichText::new(&detail).size(11.0).color(p.muted));
                 }
             });
             ui.add_space(6.0);
@@ -710,14 +733,7 @@ impl AuroraState {
         text: &mut String,
     ) -> Option<Action> {
         self.embedded = true;
-        if self.filter.trim() != text.trim() {
-            self.filter = text.trim().to_owned();
-            self.opened = None;
-            self.selected = None;
-            if !self.filter.is_empty() {
-                self.page = Page::Guide;
-            }
-        }
+        self.take_text(text);
         let action = self.body(ui, p, guide, env);
         if self.filter.trim() != text.trim() {
             text.clone_from(&self.filter);
@@ -725,8 +741,28 @@ impl AuroraState {
         action
     }
 
-    /// Discover's button: the planet, with a search's results or else every
-    /// place of the guide.
+    /// The text of Search's field when it changed: the guide's view on it.
+    fn take_text(&mut self, text: &str) {
+        if self.filter.trim() == text.trim() {
+            return;
+        }
+        self.filter = text.trim().to_owned();
+        self.opened = None;
+        self.selected = None;
+        if !self.filter.is_empty() {
+            self.page = Page::Guide;
+        }
+    }
+
+    /// Discover's button beside Search's field: the planet, on what is typed
+    /// there. The text first: a new one opens the guide's view (`take_text`),
+    /// in place of the planet if it came after.
+    pub fn planet_on(&mut self, text: &str) {
+        self.take_text(text);
+        self.show_planet();
+    }
+
+    /// The planet, with a search's results or else every place of the guide.
     pub fn show_planet(&mut self) {
         self.page = Page::Planet;
         self.planet_list = false;
@@ -932,7 +968,13 @@ impl AuroraState {
             squares: &self.squares.by_name,
             me,
         });
-        let extra = (self.people, self.squares.revision, near.is_some());
+        // the nearest first: listed again when the agent is somewhere else,
+        // by a quarter of a region, not at each step
+        let from = env
+            .me
+            .filter(|_| self.sort == Sort::Distance)
+            .map(|(x, y)| ((x * 4.0) as i64, (y * 4.0) as i64));
+        let extra = (self.people, self.squares.revision, from);
         let fresh = self
             .cache
             .as_ref()
