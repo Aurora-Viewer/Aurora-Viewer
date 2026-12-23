@@ -915,6 +915,22 @@ impl Editors {
             .filter_map(|e| tab_key(e.target))
             .filter_map(|key| self.tab_hosts.view(key).map(|host| (key, host)))
             .collect();
+        // the texts of the tabs in the back: the keyboard one of them still
+        // holds is free for the tab brought forward
+        let hidden_texts: Vec<egui::Id> = self
+            .documents
+            .iter()
+            .filter(|e| {
+                tab_key(e.target)
+                    .and_then(|key| host_views.get(&key))
+                    .is_some_and(|host| !host.active())
+            })
+            .flat_map(|e| {
+                let id = format!("script_editor_{}_{}", e.target.object, e.target.item);
+                let source = egui::Id::unique((&id, "source_text"));
+                [false, true].map(|processed| view::visible_id(source, processed))
+            })
+            .collect();
         // tabs whose preprocessing failed: their groups stop closing once
         // every view has reported, or a later tab's report would undo it
         let mut cancelled = Vec::new();
@@ -1010,16 +1026,6 @@ impl Editors {
                 Self::separate_windows(ctx, p, e, &id, &window_id, settings, color_prefs, &mut self.panels, &mut actions);
                 continue;
             }
-            if focus_host {
-                let source = egui::Id::unique((&id, "source_text"));
-                // the text shown (the preprocessed one is a field of its own),
-                // unless something else is being typed in: a failed save
-                // brings its tab forward at any time
-                if ctx.memory(|memory| memory.focused()).is_none() {
-                    ctx.memory_mut(|memory| memory.request_focus(view::visible_id(source, e.tools.processed)));
-                }
-                focus::activate(ctx, source);
-            }
             let mut open = true;
             let title = if host.is_some() {
                 super::preview_tabs::group_title()
@@ -1048,6 +1054,23 @@ impl Editors {
             .show(ctx, p, &mut open, |ui| {
                 if let Some(host) = &mut host {
                     host.header(ui, p);
+                }
+                // here: a group detached into a window of the system has a
+                // keyboard focus of its own. Not while something else is
+                // being typed in: a failed save brings its tab forward at
+                // any time
+                if focus_host {
+                    let source = egui::Id::unique((&id, "source_text"));
+                    let free = ui.memory(|memory| memory.focused()).is_none_or(|id| hidden_texts.contains(&id));
+                    if free {
+                        // the text shown: the preprocessed one is a field of its own
+                        let shown = view::visible_id(source, e.tools.processed);
+                        ui.memory_mut(|memory| memory.request_focus(shown));
+                    }
+                    // Ctrl+F too, also from the search of a tab in the back
+                    if free || hidden_texts.iter().any(|id| self.panels.search.owns(*id)) {
+                        focus::activate(ui.ctx(), source);
+                    }
                 }
                 ui.push_id(e.target.item, |ui| {
                     view::body(
@@ -1464,6 +1487,8 @@ mod tests {
         let _ = frame(&ctx, &mut editors, vec![]);
         assert!(editors.tab_hosts.view(targets[0].item).unwrap().active());
         assert_ne!(ctx.memory(|memory| memory.focused()), Some(source_id(targets[0])));
+        // nor Ctrl+F, before the field left lets go of the keyboard
+        assert!(!editors.panels.search.owns(source_id(targets[0])));
     }
 
     #[test]
