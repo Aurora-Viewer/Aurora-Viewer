@@ -519,6 +519,9 @@ pub struct ExtraAnchors {
     /// The second the dates were checked at, when the value has an authority
     /// with dates to check.
     described_at: Option<i64>,
+    /// The authorities whose end passed between the install and the
+    /// description ([`ExtraAnchors::lapsed`]).
+    lapsed: usize,
 }
 
 impl ExtraAnchors {
@@ -528,6 +531,16 @@ impl ExtraAnchors {
     /// load once.
     pub fn refused_entries(&self) -> usize {
         self.refused.iter().map(|r| r.entries).sum()
+    }
+
+    /// How many authorities of the value had not reached their end when it
+    /// was installed and have since: new connections refuse them, but the
+    /// connections one of them secured before are not closed, so the
+    /// Preferences go on showing the value as in use. An entry refused for
+    /// another reason (a damaged block, an authority that had already
+    /// expired at the install or is not valid yet) is not one of them.
+    pub fn lapsed(&self) -> usize {
+        self.lapsed
     }
 
     /// Whether an authority may have entered or left its dates since the
@@ -725,6 +738,9 @@ fn read_extra_anchors(pem: &str, counted_at: UnixTime, dates: Option<UnixTime>) 
                 out.changes_at = Some(out.changes_at.map_or(at, |first| first.min(at)));
             }
             if let Some(why) = validity.outside(now) {
+                if !validity.ended_by(counted_at) && validity.ended_by(now) {
+                    out.lapsed += 1;
+                }
                 refusals.add(format!("{subject} (SHA-256 {sha256}) {why}"));
                 continue;
             }
@@ -2451,6 +2467,22 @@ mod tests {
         let kept = describe_extra_anchors_at(&pem, ymd(2027, 6, 1));
         assert!(!kept.outdated_at(ymd(2027, 12, 31)));
         assert!(kept.outdated_at(ymd(2028, 1, 2)));
+        // Its end passed after the install: it is counted as lapsed, for
+        // the connections it secured, which are not closed
+        let lapsed = |pem: &str, installed, now| read_extra_anchors(pem, installed, Some(now)).lapsed();
+        assert_eq!(lapsed(&pem, ymd(2027, 1, 1), ymd(2027, 6, 1)), 0);
+        assert_eq!(lapsed(&pem, ymd(2027, 1, 1), ymd(2028, 1, 2)), 1);
+        // not one that never served: already expired at the install, not
+        // valid yet, or a block refused for its format
+        assert_eq!(lapsed(&pem, ymd(2028, 6, 1), ymd(2028, 6, 2)), 0);
+        let early = dated_root(KeyPair::generate().unwrap(), (2029, 1, 1), (2030, 1, 1)).pem();
+        assert_eq!(lapsed(&early, ymd(2027, 1, 1), ymd(2028, 1, 2)), 0);
+        let damaged = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let shown = read_extra_anchors(damaged, ymd(2027, 1, 1), Some(ymd(2028, 1, 2)));
+        assert_eq!((shown.refused_entries(), shown.lapsed()), (1, 0));
+        // one that became valid after the install and ended since did serve
+        let brief = dated_root(KeyPair::generate().unwrap(), (2027, 3, 1), (2027, 9, 1)).pem();
+        assert_eq!(lapsed(&brief, ymd(2027, 1, 1), ymd(2028, 1, 2)), 1);
     }
 
     #[test]

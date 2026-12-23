@@ -266,9 +266,10 @@ pub fn group(cx: &mut Cx) {
 /// The anchors this viewer installed at startup stay in the row until it
 /// closes, whatever the setting holds since (`in_use_row`): removed here,
 /// they serve until then, and a settings file that could not be read after
-/// the install leaves the setting empty while they serve. Also once none is
-/// within its dates: new connections refuse it then, but a connection it
-/// secured earlier stays in the pool, so the row says so instead of going.
+/// the install leaves the setting empty while they serve. Also once the
+/// dates of one have passed since the install: new connections refuse it
+/// then, but a connection it secured earlier stays in the pool, so the row
+/// says so instead of going.
 /// The row then says whether the next start installs them again
 /// (`NextStart`).
 fn extra_anchors(cx: &mut Cx) {
@@ -322,7 +323,7 @@ fn extra_anchors(cx: &mut Cx) {
                     let found = described(&mut st.proxy.extra_ca_in_use, installed);
                     anchor_lines(ui, &p, found);
                     // the lines list the anchors within their dates only
-                    if found.refused_entries() > 0 {
+                    if found.lapsed() > 0 {
                         ui.add(
                             egui::Label::new(
                                 RichText::new(tr!("ui-options-proxy-extra-ca-in-use-lapsed"))
@@ -376,12 +377,22 @@ fn still_in_use<'a>(installed: &'a str, value: &str) -> Option<&'a str> {
     (!installed.is_empty() && installed != value).then_some(installed)
 }
 
-/// [`still_in_use`], for a value with something to show: an anchor, or an
-/// entry that cannot be used now. Not only while an anchor is within its
-/// dates: one that has left them is such an entry, and the connections it
-/// secured before are not closed.
+/// [`still_in_use`], for a value that has something in use ([`serves`]).
 fn in_use_row<'a>(slot: &mut Option<(String, ExtraAnchors)>, installed: &'a str, value: &str) -> Option<&'a str> {
-    still_in_use(installed, value).filter(|installed| worth_a_row(described(slot, installed)))
+    still_in_use(installed, value).filter(|installed| {
+        let found = described(slot, installed);
+        serves(found.anchors.len(), found.lapsed())
+    })
+}
+
+/// Whether a value installed has something in use: an anchor within its
+/// dates (`trusted`, for the new connections), or one whose end passed
+/// since the install (`lapsed`, aurora-net's `ExtraAnchors::lapsed`), for
+/// the connections it secured, which are not closed. An entry that never
+/// served (a damaged block, an anchor already expired at the install) is
+/// not in use.
+fn serves(trusted: usize, lapsed: usize) -> bool {
+    trusted > 0 || lapsed > 0
 }
 
 /// Whether the next start installs again the anchors still in use.
@@ -704,19 +715,22 @@ AAAA
     }
 
     #[test]
-    fn extra_ca_installed_row_stays_once_no_anchor_is_within_its_dates() {
-        // An anchor outside its dates is described as an entry that cannot
-        // be used, with no anchor left (aurora-net's tests): the row of the
-        // value installed stays on such an entry alone, as here
-        let lapsed = "not a certificate";
-        let found = aurora_net::describe_extra_anchors(lapsed);
+    fn extra_ca_installed_row_follows_what_is_in_use() {
+        // an anchor within its dates, or one whose end passed since the
+        // install (counted by aurora-net, tested there with a certificate
+        // that expires): the row of the value installed stays
+        assert!(serves(1, 0));
+        assert!(serves(0, 1));
+        assert!(!serves(0, 0));
+        // an entry refused for its format never served: no row for it, and
+        // so no line about dates under it
+        let damaged = "not a certificate";
+        let found = aurora_net::describe_extra_anchors(damaged);
         assert!(found.anchors.is_empty() && found.refused_entries() > 0);
+        assert_eq!(found.lapsed(), 0);
         let mut slot = None;
-        assert_eq!(in_use_row(&mut slot, lapsed, ""), Some(lapsed));
-        // nothing to show (comment lines alone): no row
+        assert_eq!(in_use_row(&mut slot, damaged, ""), None);
         assert_eq!(in_use_row(&mut slot, "# nothing\n", ""), None);
-        // the setting still is the value installed: listed once, by the setting
-        assert_eq!(in_use_row(&mut slot, lapsed, lapsed), None);
         let text = aurora_i18n::tr!("ui-options-proxy-extra-ca-in-use-lapsed");
         assert!(!text.is_empty() && !text.starts_with("ui-options"));
     }
