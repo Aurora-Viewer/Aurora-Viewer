@@ -445,11 +445,19 @@ impl LibraryUi {
                 group.items.clear();
             }
         }
-        self.preview_groups.retain(|group| !group.items.is_empty());
+        let dissolved: Vec<_> = self
+            .preview_groups
+            .extract_if(.., |group| group.items.is_empty())
+            .map(|group| group.id)
+            .collect();
         let id = (0..)
             .map(group_slot_id)
             .find(|id| !self.preview_groups.iter().any(|group| group.id == *id))
             .expect("a free slot");
+        // (a slot left free opens its next group inside the viewer)
+        for gone in dissolved.into_iter().filter(|gone| *gone != id) {
+            widgets::closed_by_user(ctx, &window_id(gone));
+        }
         // an earlier group of this slot may have been minimized
         widgets::open_floater(ctx, &window_id(id), &mut false);
         self.preview_groups.push(PreviewGroup {
