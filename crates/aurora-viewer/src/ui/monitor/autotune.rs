@@ -108,7 +108,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, out: &mut Ve
     super::heading(ui, p, tr!("autotune-title"), tr!("autotune-sub"), |ui| {
         draw::pill(ui, p, status_color(p, v.status), status_text(v.status));
     });
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-autotune")
         .auto_shrink([false, false])
         .show(ui, |ui| {

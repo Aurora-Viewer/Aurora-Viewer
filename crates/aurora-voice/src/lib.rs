@@ -38,6 +38,7 @@ mod receive_gain;
 mod session;
 mod state;
 mod transmit;
+mod transport;
 
 use std::sync::Arc;
 use std::thread;
@@ -66,6 +67,10 @@ pub enum VoiceStatus {
     ChannelFull,
     /// Not allowed in this channel (HTTP 401 from provisioning); retrying.
     ChannelLocked,
+    /// The peer closed the data channel before the session ended.
+    DataChannelClosed,
+    /// The viewer could not send the channel join message.
+    JoinFailed,
     /// Something failed; the session retries automatically.
     Error(String),
     /// The session was closed.
@@ -183,6 +188,7 @@ impl std::fmt::Debug for VoiceSession {
 pub struct VoiceHttp {
     client: reqwest::Client,
     runtime: Option<tokio::runtime::Handle>,
+    link: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl VoiceHttp {
@@ -192,13 +198,24 @@ impl VoiceHttp {
         VoiceHttp {
             client,
             runtime: Some(runtime),
+            link: None,
         }
     }
 
     /// A client of one session alone: the requests run on that session's
     /// runtime.
     pub fn of_one_session(client: reqwest::Client) -> VoiceHttp {
-        VoiceHttp { client, runtime: None }
+        VoiceHttp {
+            client,
+            runtime: None,
+            link: None,
+        }
+    }
+
+    /// Defer new connections while all simulator circuits are silent.
+    pub fn with_connectivity(mut self, interrupted: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.link = Some(interrupted);
+        self
     }
 }
 
@@ -232,8 +249,11 @@ impl VoiceSession {
                     return;
                 }
             };
+            let active = transport::Active::session();
             rt.block_on(session::run(http, params, sink, thread_shared, cmd_rx));
             rt.shutdown_timeout(std::time::Duration::from_secs(2));
+            drop(active);
+            transport::summary();
         });
         let thread = match spawned {
             Ok(thread) => Some(thread),

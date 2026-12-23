@@ -166,6 +166,15 @@ pub(super) fn toggle(tool: &mut BuildTool, s: &mut BuildSettings, block: Block) 
     }
 }
 
+/// A press of a detached block's button ([`toggle`]): hidden by it, the
+/// window opens inside the next time.
+pub(super) fn press(ctx: &egui::Context, tool: &mut BuildTool, s: &mut BuildSettings, block: Block) {
+    toggle(tool, s, block);
+    if s.detached.get(&block) == Some(&false) {
+        widgets::closed_by_user(ctx, floater_id(block));
+    }
+}
+
 /// The tooltip of a detached block's button.
 pub(super) fn toggle_hint(block: Block, shown: bool) -> String {
     format!(
@@ -430,7 +439,7 @@ fn body(
         return None;
     };
     let width = widgets::scrolled_width(ui).max(1.0);
-    let shown = egui::ScrollArea::vertical()
+    let shown = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("build_detached", block))
         .auto_shrink([false, false])
         .show(ui, |ui| {

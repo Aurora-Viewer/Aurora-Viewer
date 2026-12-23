@@ -8,6 +8,7 @@
 //   newview/llviewerfoldertype.h, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, inventory offer sound)
 //   newview/rlvinventory.cpp, newview/rlvinventory.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1

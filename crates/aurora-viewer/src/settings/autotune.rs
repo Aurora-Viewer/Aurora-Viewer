@@ -42,7 +42,7 @@
 //! is held under the frame rate cap; without "Continuous" it stops on its
 //! own once the target is held.
 //!
-//! Differences, all stricter or safer than the Legacy Viewer (TASKS.md):
+//! Differences, all stricter or safer than the Legacy Viewer (the AV plan):
 //! - The avatar lever is the number of avatars drawn in full
 //!   (RenderAvatarMaxNonImpostors), not a render time per avatar
 //!   (RenderAvatarMaxART): Aurora's renderer does not time each avatar. As

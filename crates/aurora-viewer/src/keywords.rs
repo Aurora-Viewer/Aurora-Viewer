@@ -6,6 +6,9 @@
 //   newview/fskeywords.cpp, newview/fskeywords.h
 //     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (keyword alerts), Ansariel Hiller (whole
+//     words), PanteraPolnocy (case and speaker's name options) and
+//     Testicular Slingshot (patch provided, trimmed keywords)
 //   newview/llviewerchat.cpp, newview/llviewerchat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -184,7 +187,25 @@ pub fn set(s: &KeywordSettings) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own settings: the global ones are shared by every test
+    /// running at the same time.
+    static THIS_THREAD: std::cell::RefCell<Option<Arc<Matcher>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Settings for the calling test's thread only (None: back to the global
+/// ones).
+#[cfg(test)]
+pub fn set_for_this_thread(s: Option<&KeywordSettings>) {
+    THIS_THREAD.with(|t| *t.borrow_mut() = s.map(|s| Arc::new(Matcher::new(s))));
+}
+
 fn current() -> Option<Arc<Matcher>> {
+    #[cfg(test)]
+    if let Some(m) = THIS_THREAD.with(|t| t.borrow().clone()) {
+        return Some(m);
+    }
     GLOBAL.read().ok().and_then(|g| g.clone())
 }
 

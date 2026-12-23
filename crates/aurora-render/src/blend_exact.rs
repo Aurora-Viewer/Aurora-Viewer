@@ -41,7 +41,11 @@
 //!
 //! A pixel also has its cut, the place under which its fragments let
 //! nothing through: between runs of faces it goes into the depth of the
-//! pass, and what lies under it is left out before its shader.
+//! pass, and what lies under it is left out before its shader. The low
+//! byte caches the slot count at the last cut. A pixel with no new slots
+//! can keep its depth across runs. Its own six slots sort in registers
+//! for both the cut and composition, with the same tie order as the
+//! general sort of a pixel with pages.
 //!
 //! Before each view the heads of the pixels and the count of the pool are
 //! emptied (`Lists::clear`), which a device does at the speed of its

@@ -484,6 +484,12 @@ pub struct CullFrame {
     /// The fade at the draw distance: how far inside it an object starts to
     /// go (m; 0: none fades), how much of one a frame adds or takes.
     pub edge: [f32; 4],
+    /// Side planes of the widened camera frustum. The receiver check
+    /// works relative to the eye, so only their inward normals are used.
+    pub shadow_cone: [[f32; 4]; 4],
+    /// Minimum receiver distances for cascades 1 and 2, then their lookup
+    /// margins in metres. A zero distance disables the extra rejection.
+    pub shadow_reach: [f32; 4],
 }
 
 impl CullFrame {
@@ -536,6 +542,8 @@ impl CullFrame {
             sizes: [0, 0, 0, flags],
             groups: [0, view.first_person.and_then(|(id, _)| id.checked_add(1)).unwrap_or(0), 0, 0],
             edge: [view.edge[0], view.edge[1], 0.0, 0.0],
+            shadow_cone: [[0.0; 4]; 4],
+            shadow_reach: [0.0; 4],
         }
     }
 }
@@ -676,6 +684,39 @@ pub fn face_edge(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
     gone | (edge & EDGE_IN) | if f.bits & pass::BITS == pass::BLEND { EDGE_BLEND } else { 0 } | edge_tag(f.object)
 }
 
+/// Reference of `misses_receivers` in cull.wgsl. A caster can miss the
+/// entire part of the view that reads a cascade even inside its planes.
+fn misses_receivers(frame: &CullFrame, k: usize, c: Vec3, r: f32, depth_only: bool) -> bool {
+    if k == 0 || (k == 1 && depth_only && frame.dist[3] > 0.0) {
+        return false;
+    }
+    let radius = r + frame.shadow_reach[k + 1];
+    let reach = frame.shadow_reach[k - 1];
+    if reach <= radius {
+        return false;
+    }
+    let m = Mat4::from_cols_array_2d(&frame.cascades[k]);
+    let axis = m.row(2).truncate().normalize_or_zero();
+    let v = c - Vec3::from_slice(&frame.eye);
+    let closest = v - axis * v.dot(axis);
+    let across = closest.length() + radius;
+    let span2 = reach * reach - across * across;
+    if span2 <= 0.0 {
+        return false;
+    }
+    let span = span2.sqrt();
+    let (mut before, mut after) = (false, false);
+    for plane in &frame.shadow_cone {
+        let n = Vec3::from_slice(plane);
+        let slope = n.dot(axis);
+        if n.dot(closest) + radius * (n - axis * slope).length() < slope.abs() * span {
+            before |= slope > 0.0001;
+            after |= slope < -0.0001;
+        }
+    }
+    before && after
+}
+
 /// Reference of `face_mask` in cull.wgsl (kept line for line): the bins of
 /// face `i`, and whether it counts as a visible object. `spheres`: the
 /// world sphere of each object (`world_spheres`).
@@ -773,11 +814,16 @@ pub fn face_bins_from(
         let depth_only =
             (p == pass::OPAQUE || (p == pass::OPAQUE_2S && fl & frame_flags::SHADOW_SIDES == 0)) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
         let bin = if depth_only { BIN_SHADOW } else { BIN_SHADOW_ALPHA };
+        // Every fallback in world_sphere keeps the original radius. A
+        // matching radius on a valid pose simply keeps that caster too.
+        let flags = object_flags::RIGGED | object_flags::POSED;
+        let posed = o.flags & flags == flags && r != o.sphere[3];
         let cascades = frame.cascades.map(|m| Mat4::from_cols_array_2d(&m));
         for (k, cm) in cascades.iter().enumerate() {
             if in_cascade(cm, c, r)
                 && casts_into(&frame.shadow_planes[k], c, r)
                 && !(depth_only && merged_from_finer(&cascades, &frame.shadow_planes, frame.dist[3], k, c, r))
+                && !(posed && misses_receivers(frame, k, c, r, depth_only))
             {
                 m |= 1 << (bin + k);
             }
@@ -1911,10 +1957,10 @@ mod tests {
         assert!(src.contains(&format!("const POSED_RADIUS_MAX: f32 = {POSED_RADIUS_MAX:?};")));
         assert!(src.contains("const POSED_COORD_MAX: f32 = 1.0e6;") && POSED_COORD_MAX == 1.0e6);
         // Main, water reflection/exterior, mirror, probe and spot frusta;
-        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 5 vectors.
+        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 10 vectors.
         assert_eq!(
             std::mem::size_of::<CullFrame>(),
-            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 5 * 16
+            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 10 * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -1933,7 +1979,9 @@ mod tests {
                 "dist",
                 "sizes",
                 "groups",
-                "edge"
+                "edge",
+                "shadow_cone",
+                "shadow_reach"
             ]
         );
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
@@ -2280,6 +2328,74 @@ mod tests {
             sizes: [0, 4, 0, frame_flags::SHADOWS | frame_flags::REFLECTIONS | frame_flags::WATER],
             groups: [0; 4],
             edge: [0.0; 4],
+            shadow_cone: [[0.0; 4]; 4],
+            shadow_reach: [0.0; 4],
+        }
+    }
+
+    #[test]
+    fn distant_shadow_bins_keep_reachable_receivers_and_merged_depths() {
+        // The view looks along X, the light along Z. At X = 7 a caster
+        // reaches the near slice but not the 10 m split away from a corner.
+        let mut frame = frame_for_tests();
+        frame.shadow_cone.copy_from_slice(&frame.planes[..4]);
+        let center = Vec3::new(7.0, 0.0, 0.0);
+        let mut objects = [CullObject {
+            flags: object_flags::ACTIVE | object_flags::RIGGED | object_flags::POSED,
+            ..CullObject::NONE
+        }];
+        let faces = [CullFace {
+            object: 0,
+            bits: pass::MASK,
+            ..CullFace::NONE
+        }];
+        let bins = |f: &CullFrame, o: &[CullObject]| face_bins(f, &faces, o, &[(center, 0.5)], 0).0;
+        let baseline = bins(&frame, &objects);
+        let distant = 0b110 << BIN_SHADOW_ALPHA;
+        assert_eq!(baseline & distant, distant);
+        frame.shadow_reach = [10.0, 30.0, 0.25, 0.5];
+        assert_eq!(bins(&frame, &objects), baseline & !distant);
+        objects[0].sphere[3] = 0.5;
+        assert_eq!(bins(&frame, &objects), baseline);
+        objects[0].sphere[3] = 0.0;
+        objects[0].flags = object_flags::ACTIVE | object_flags::RIGGED;
+        assert_eq!(bins(&frame, &objects), baseline);
+        // A caster high over a receiver at the split still casts there.
+        assert!(!misses_receivers(&frame, 1, Vec3::new(10.0, 0.0, 40.0), 0.5, false));
+        // A lookup margin can also bring a caster into range.
+        assert!(!misses_receivers(&frame, 1, Vec3::new(8.1, 0.0, 0.0), 0.5, false));
+        frame.dist[3] = 2048.0;
+        assert!(!misses_receivers(&frame, 1, center, 0.5, true));
+        assert!(misses_receivers(&frame, 1, center, 0.5, false));
+        assert!(misses_receivers(&frame, 2, center, 0.5, true));
+    }
+
+    #[test]
+    fn shadow_cone_keeps_casters_along_oblique_rays_at_the_split() {
+        let mut frame = frame_for_tests();
+        let eye = Vec3::new(73.0, 124.0, 30.0);
+        frame.eye = eye.extend(64.0).to_array();
+        let camera = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::X, Vec3::Z);
+        let mut proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
+        // A headset can have an off-centre projection.
+        proj.z_axis.x = 0.3;
+        proj.z_axis.y = -0.15;
+        let vp = proj * camera;
+        (frame.shadow_cone, frame.shadow_reach) = crate::shadow_cull::receiver_cone(vp, [0.0, 10.0, 30.0], [0.01; 3], 0.0);
+        let inv = vp.inverse();
+        for light in [Vec3::new(0.1, 0.2, 1.0), Vec3::new(1.0, 0.1, 0.05)] {
+            let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, light, Vec3::Z);
+            frame.cascades[1] = view.to_cols_array_2d();
+            for x in [-1.0, 0.0, 1.0] {
+                for y in [-1.0, 0.0, 1.0] {
+                    // A receiver on the split, including at the four corners.
+                    // Any point 20 m along its light line can affect it.
+                    let ray = inv.project_point3(Vec3::new(x, y, 0.01)) - eye;
+                    let receiver = eye + 10.0 * ray.normalize();
+                    let caster = receiver - 20.0 * light.normalize();
+                    assert!(!misses_receivers(&frame, 1, caster, 0.5, false));
+                }
+            }
         }
     }
 
@@ -3211,6 +3327,8 @@ mod tests {
         // exactly on a plane from rounding to opposite sides on CPU/GPU.
         frame.cascades = [0.125, 0.03125, 0.015625].map(|s| Mat4::from_scale(Vec3::new(s, s, 0.01)).to_cols_array_2d());
         frame.dist[3] = 2048.0;
+        frame.shadow_cone.copy_from_slice(&frame.planes[..4]);
+        frame.shadow_reach = [20.0, 36.0, 0.25, 0.5];
         // Exterior and reflection share one draw bin but retain independent
         // frusta. Include objects behind the main/reflection camera as well.
         frame.water_air = view_planes(
@@ -3279,8 +3397,12 @@ mod tests {
         let fits = |i: usize| !bound_index_range(faces[i].first_index, faces[i].index_count, 200_000).2;
         let mut expect: Vec<Vec<u32>> = vec![Vec::new(); BINS];
         let (mut visible, mut tris, mut clamped_faces) = (0, 0, 0);
+        let mut all_receivers = f;
+        all_receivers.shadow_reach = [0.0; 4];
+        let mut rejected = false;
         for i in 0..n_faces {
             let (m, v) = face_bins_from(&f, &faces, &objects, &spheres, i, kept[i][1]);
+            rejected = rejected || face_bins_from(&all_receivers, &faces, &objects, &spheres, i, kept[i][1]).0 != m;
             visible += v as u32;
             clamped_faces += (m != 0 && !fits(i)) as u32;
             for (b, e) in expect.iter_mut().enumerate() {
@@ -3292,6 +3414,7 @@ mod tests {
                 }
             }
         }
+        assert!(rejected, "the receiver check omits some posed casters");
         // what the edge of the draw distance takes of each face
         let masks: Vec<[u32; 2]> = bytemuck::cast_slice(&masks_read.get_mapped_range(..).expect("masks mapped")).to_vec();
         let edges: Vec<u32> = (0..n_faces)

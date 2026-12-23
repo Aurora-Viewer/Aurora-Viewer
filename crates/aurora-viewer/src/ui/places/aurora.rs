@@ -6,6 +6,7 @@
 //   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, place buttons under RLVa)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -673,7 +674,7 @@ impl PlacesUi {
         // The rail used to paint every folder without a scroll area, so a
         // tall tree clipped with no way to reach the bottom, and no way to
         // collapse nested folders (#3001).
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("places-rail")
             .auto_shrink([false, false])
             .show(&mut r, |ui| self.rail(ui, p, c.world, cat));
@@ -684,7 +685,7 @@ impl PlacesUi {
 
         let mut v = ui.new_child(egui::UiBuilder::new().max_rect(preview.shrink(14.0)));
         v.set_clip_rect(preview);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("places-preview")
             .auto_shrink([false, false])
             .show(&mut v, |ui| self.preview(ui, c, cat, link, actions));
@@ -919,7 +920,7 @@ impl PlacesUi {
         );
         let mut list = ui.new_child(egui::UiBuilder::new().max_rect(rows));
         list.set_clip_rect(rows);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("places-aurora-list", self.aurora.source == Source::History))
             .auto_shrink([false, false])
             .show(&mut list, |ui| self.rows(ui, c, lines, true, actions));
@@ -1651,7 +1652,7 @@ impl PlacesUi {
                 );
             });
             ui.add_space(8.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("places-link")
                 .auto_shrink([false, false])
                 .show(ui, |ui| self.preview(ui, c, cat, true, actions));
@@ -1728,7 +1729,7 @@ impl PlacesUi {
                 Line::Place(k, pl) => Line::Place(*k, pl.clone()),
             })
             .collect();
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("places-narrow", self.aurora.source == Source::History))
             .auto_shrink([false, false])
             .show(ui, |ui| self.rows(ui, c, &shown, false, actions));
@@ -1864,28 +1865,49 @@ impl PlacesUi {
 /// A modal asking for a name: Some(true) on OK / Enter, Some(false) on
 /// Cancel / Escape.
 pub(super) fn name_dialog(ctx: &egui::Context, p: &Palette, id: &str, prompt: &str, name: &mut String) -> Option<bool> {
+    name_dialog_with_acceptance(ctx, p, id, prompt, name, true)
+}
+
+/// The shared name dialog, allowing edits while a caller disables acceptance.
+pub(super) fn name_dialog_with_acceptance(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: &str,
+    prompt: &str,
+    name: &mut String,
+    ready: bool,
+) -> Option<bool> {
     let mut done = None;
     let modal = widgets::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(320.0);
         crate::ui::widgets::dialog_text(ui, egui::RichText::new(prompt).size(12.5).color(p.ink));
         ui.add_space(6.0);
-        let r = ui.add(egui::TextEdit::singleline(name).char_limit(63).desired_width(f32::INFINITY));
-        r.request_focus();
-        if r.lost_focus() && widgets::enter_pressed(ui) {
-            done = Some(!name.trim().is_empty());
-        }
+        widgets::restricted_text_field(ui, true, name, widgets::TextPolicy::PrintableNoPipe, |buffer, _| {
+            egui::TextEdit::singleline(buffer)
+                .id(egui::Id::unique((id, "name")))
+                .char_limit(63)
+                .desired_width(f32::INFINITY)
+        });
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
                 done = Some(false);
             }
-            let ok = ui.add_enabled_ui(!name.trim().is_empty(), |ui| {
+            let ok = ui.add_enabled_ui(ready && !name.trim().is_empty(), |ui| {
                 widgets::primary_button_sized(ui, p, aurora_i18n::tr!("common-ok"), Vec2::new(80.0, 24.0))
             });
             if ok.inner.clicked() {
                 done = Some(true);
             }
         });
+        if !ready {
+            widgets::dialog_text(
+                ui,
+                egui::RichText::new(aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish"))
+                    .size(12.5)
+                    .color(p.muted),
+            );
+        }
     });
     if done.is_none() && (modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
         done = Some(false);
@@ -2017,6 +2039,40 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn places_name_dialog_rejects_unsupported_input_without_discarding_the_name() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let id = "places_restricted_name_test";
+        let mut name = String::new();
+        let frame = |name: &mut String, events: Vec<egui::Event>| {
+            let mut done = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |_| done = name_dialog(&ctx, &p, id, "Name", name),
+            );
+            output.textures_delta.clear();
+            done
+        };
+        assert_eq!(frame(&mut name, vec![]), None);
+        assert_eq!(frame(&mut name, vec![]), None);
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique((id, "name"))));
+        assert_eq!(frame(&mut name, vec![egui::Event::Paste("Café".into())]), None);
+        assert!(name.is_empty());
+        assert_eq!(frame(&mut name, vec![egui::Event::Paste("Trips".into())]), None);
+        assert_eq!(name, "Trips");
+        for event in [egui::Event::Text("é".into()), egui::Event::Paste("Bad|name".into())] {
+            assert_eq!(frame(&mut name, vec![event]), None);
+            assert_eq!(name, "Trips");
+        }
     }
 
     #[test]

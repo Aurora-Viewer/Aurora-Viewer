@@ -6,7 +6,7 @@ use super::paint::{self, mix, polar};
 use super::{View, range, speed_label, widget_label};
 use crate::theme::Palette;
 use crate::ui::widgets;
-use crate::vehicle_hud::{Contact, FEET, LOOK_AHEAD, Mode, Reading, SpeedUnit, UNDERWAY, Widget, turn};
+use crate::vehicle_hud::{Contact, FEET, LOOK_AHEAD, Mode, Reading, SpeedUnit, Steady, UNDERWAY, Widget, figure_decimals, turn};
 use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use std::time::Duration;
 
@@ -35,6 +35,8 @@ pub struct Tile<'a> {
     time: f64,
     /// How far the road has gone by (m).
     road: f32,
+    /// The speed as its figure shows it, in its unit (`Steady`).
+    shown_speed: f32,
     /// The width the tile's name takes, in the drawing's points.
     name: f32,
 }
@@ -44,10 +46,13 @@ impl<'a> Tile<'a> {
         let still = ui.style().animation_time <= 0.0;
         let (time, dt) = ui.input(|i| (i.time, i.stable_dt));
         let speed = if still { 0.0 } else { view.reading.speed() };
-        let road = ui.data_mut(|d| {
+        let unit = view.prefs.of(view.mode).speed;
+        let (road, shown_speed) = ui.data_mut(|d| {
             let gone = d.get_temp_mut_or_default::<f32>(ui.scope_id().with("road"));
             *gone = (*gone + speed * dt.clamp(0.0, 0.1)).rem_euclid(1000.0);
-            *gone
+            let gone = *gone;
+            let steady = d.get_temp_mut_or_default::<Steady>(ui.scope_id().with("figure"));
+            (gone, steady.figure(unit, view.reading.speed(), time))
         });
         Tile {
             painter: ui.painter_at(rect),
@@ -60,6 +65,7 @@ impl<'a> Tile<'a> {
             corner: ui.visuals().window_corner_radius,
             time: if still { 0.0 } else { time },
             road,
+            shown_speed,
             name: 0.0,
         }
     }
@@ -201,7 +207,7 @@ impl<'a> Tile<'a> {
 
     fn speed_text(&self, speed: f32) -> String {
         let v = self.unit().convert(speed);
-        aurora_i18n::number(f64::from(v), usize::from(v < 9.95))
+        aurora_i18n::number(f64::from(v), figure_decimals(v))
     }
 
     fn length_unit(&self) -> &'static str {
@@ -261,7 +267,9 @@ impl<'a> Tile<'a> {
             let at = polar(c, r * s, angle(unit.convert(self.r.top_speed)));
             self.painter.circle_filled(at, 2.2 * s, p.amber);
         }
-        self.figure(12.0, &self.speed_text(self.r.speed()), 42.0, p.ink);
+        // the arc follows the speed, the figure holds still (`Steady`)
+        let shown = aurora_i18n::number(f64::from(self.shown_speed), figure_decimals(self.shown_speed));
+        self.figure(12.0, &shown, 42.0, p.ink);
         self.text((0.0, 39.0), speed_label(unit), 12.0, p.muted, 70.0);
         for (v, side) in [(0.0, -1.0), (full, 1.0)] {
             let text = aurora_i18n::number(f64::from(v), usize::from(full % 1.0 > 0.01));

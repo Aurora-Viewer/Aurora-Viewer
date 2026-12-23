@@ -15,6 +15,7 @@
 //! from the Second Life viewer (originally LGPL 2.1).
 
 pub mod binary;
+pub mod detect;
 pub mod notation;
 pub mod xml;
 mod xml_llsd;
@@ -23,6 +24,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub use binary::{from_binary, from_binary_local, to_binary};
+pub use detect::deserialize;
 pub use notation::{from_notation, to_notation};
 pub use xml_llsd::{from_xml, from_xml_element, to_pretty_xml_string, to_serialized_xml, to_xml, to_xml_string};
 
@@ -104,6 +106,56 @@ mod budget_tests {
         assert!(b.charge_values(PARSED_BYTES_FLOOR / VALUE_COST).is_ok());
         assert!(matches!(b.charge(1), Err(LlsdError::TooLarge)));
         assert!(matches!(Budget::for_input(0).charge_values(usize::MAX), Err(LlsdError::TooLarge)));
+    }
+}
+
+#[cfg(test)]
+mod conversion_tests {
+    use super::*;
+
+    /// ImplReal::asInteger casts: toward zero, NaN reads 0.
+    #[test]
+    fn a_real_is_truncated_like_the_second_life_viewer() {
+        assert_eq!(Llsd::Real(2.7).as_i32(), 2);
+        assert_eq!(Llsd::Real(-2.7).as_i32(), -2);
+        assert_eq!(Llsd::Real(0.999_999).as_i32(), 0);
+        assert_eq!(Llsd::Real(-0.5).as_i32(), 0);
+        assert_eq!(Llsd::Real(f64::NAN).as_i32(), 0);
+        assert_eq!(Llsd::Real(1e12).as_i32(), i32::MAX);
+        assert_eq!(Llsd::Real(-1e12).as_i32(), i32::MIN);
+        assert_eq!(Llsd::Real(3.9).as_u32(), 3);
+    }
+
+    /// ImplString::asBoolean: true whenever the text is not empty.
+    #[test]
+    fn any_non_empty_string_is_true_like_the_second_life_viewer() {
+        for text in ["0", "false", "FALSE", "true", "1", " "] {
+            assert!(Llsd::from(text).as_bool(), "{text:?}");
+        }
+        assert!(!Llsd::from("").as_bool());
+        // LLSD(false).asString() is "", so the round trip holds
+        assert!(!Llsd::from(Llsd::Boolean(false).to_string_value()).as_bool());
+        assert!(Llsd::from(Llsd::Boolean(true).to_string_value()).as_bool());
+    }
+
+    /// ImplDate::asInteger: whole seconds since the epoch.
+    #[test]
+    fn a_date_reads_its_seconds_as_an_integer() {
+        let date = Llsd::Date(1_760_000_000.75);
+        assert_eq!(date.as_i32(), 1_760_000_000);
+        assert_eq!(date.as_u32(), 1_760_000_000);
+        assert_eq!(date.as_u64(), 1_760_000_000);
+        assert_eq!(date.as_f64(), 1_760_000_000.75);
+    }
+
+    /// ImplReal::asBoolean: NaN is false, like zero.
+    #[test]
+    fn a_nan_real_is_false() {
+        assert!(!Llsd::Real(f64::NAN).as_bool());
+        assert!(!Llsd::Real(0.0).as_bool());
+        assert!(!Llsd::Real(-0.0).as_bool());
+        assert!(Llsd::Real(0.25).as_bool());
+        assert!(Llsd::Real(f64::INFINITY).as_bool());
     }
 }
 
@@ -213,21 +265,31 @@ impl Llsd {
         }
     }
 
+    /// LLSD::asBoolean (Second Life viewer, indra/llcommon/llsd.cpp): a real
+    /// is false when zero or NaN (ImplReal::asBoolean), and any non-empty
+    /// string is true, "0" and "false" included (ImplString::asBoolean: LL
+    /// keeps `LLSD(false).asString().asBoolean()` round-tripping through
+    /// its empty string). A reply that carries a boolean as text is compared
+    /// as text by its caller, as the Second Life viewer does.
     pub fn as_bool(&self) -> bool {
         match self {
             Llsd::Boolean(b) => *b,
             Llsd::Integer(i) => *i != 0,
-            Llsd::Real(r) => *r != 0.0,
-            Llsd::String(s) => !(s.is_empty() || s == "0" || s.eq_ignore_ascii_case("false")),
+            Llsd::Real(r) => !r.is_nan() && *r != 0.0,
+            Llsd::String(s) => !s.is_empty(),
             _ => false,
         }
     }
 
+    /// LLSD::asInteger (Second Life viewer, indra/llcommon/llsd.cpp): a real
+    /// is truncated toward zero, NaN reads 0 (ImplReal::asInteger), and a
+    /// date gives its whole seconds since the epoch (ImplDate::asInteger).
+    /// Out of range, Rust's cast saturates where C++'s is undefined.
     pub fn as_i32(&self) -> i32 {
         match self {
             Llsd::Boolean(b) => *b as i32,
             Llsd::Integer(i) => *i,
-            Llsd::Real(r) => r.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32,
+            Llsd::Real(r) | Llsd::Date(r) => *r as i32,
             Llsd::String(s) => s
                 .trim()
                 .parse::<i64>()

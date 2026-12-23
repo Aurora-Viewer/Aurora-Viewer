@@ -7,6 +7,7 @@
 //   newview/llfloaterautoreplacesettings.cpp
 //     Copyright (C) 2012, Linden Research, Inc.
 //     originally LGPL 2.1 or later
+//     with changes by PanteraPolnocy (FS:PP, punctuation in keywords)
 //   newview/llfloaterautoreplacesettings.h
 //     Copyright (c) 2011 LordGregGreg Back
 //     Copyright (C) 2012, Linden Research, Inc.

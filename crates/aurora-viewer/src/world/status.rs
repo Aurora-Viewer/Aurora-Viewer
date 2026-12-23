@@ -11,6 +11,12 @@
 //   newview/llviewercontrol.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Arrehn Oberlander (FS:AO, quit or sit when away,
+//     invisible status), Ansariel Hiller (FS:Ansariel, sit on away fix,
+//     global online status, one auto reply per conversation), PanteraPolnocy
+//     (FS:PP, teleport and friendship requests refused, away autoresponse,
+//     friends' offers kept, ad-hoc chats ignored) and Tonya Souther (FS:TS,
+//     separate autoresponses)
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1

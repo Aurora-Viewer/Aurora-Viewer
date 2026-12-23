@@ -13,6 +13,8 @@
 //   newview/llfloaterabout.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, /sysinfo) and Zi
+//     Ree (FS:Zi, system information button)
 //   newview/rlvhandler.cpp, newview/rlvhandler.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
@@ -146,7 +148,7 @@ impl App {
                     .color(p.muted),
             );
             ui.add_space(8.0);
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(p.ink)).wrap());
             });
             ui.add_space(10.0);

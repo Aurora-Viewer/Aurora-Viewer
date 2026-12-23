@@ -3,7 +3,8 @@
 //! long session can be ranked by what costs the most: `msg summary` (UDP
 //! messages by type, object updates by kind), `http summary` (requests by
 //! kind of asset and by host), `asset summary` (texture and mesh decodes,
-//! their queues, GPU uploads, disk caches), `avatar summary` (how the
+//! their queues, GPU uploads, disk caches), `object flow` (arrivals,
+//! outstanding work and visibility), `avatar summary` (how the
 //! avatars are drawn, what they wear and play), `memory summary` (the
 //! process and the GPU by kind). The `cpu summary` line comes from its own
 //! thread (sys_probe.rs). Off without the variable: the counting points read
@@ -13,6 +14,7 @@
 use crate::scene::{AvatarCounts, AvatarSample};
 use crate::sys_probe::ProcessMemory;
 use aurora_net::probe::{self, Durations, Hist, HttpTotals, MessageCount};
+use parking_lot::Mutex;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -37,6 +39,14 @@ struct AssetProbes {
     /// The header and skin of downloaded or cached mesh bytes.
     mesh_parse: Hist,
     mesh_cache: [AtomicU64; 2],
+    /// Generated faces (indexed and unsplit/skipped), input corners and worker time
+    /// in nanoseconds. Cached replays bypass tangent generation entirely.
+    tangents: Mutex<[u64; 4]>,
+    /// Vertices in fours, scalar vertices, worker nanoseconds and vertices
+    /// in eights. Disjoint counts keep shares bounded across sample windows.
+    vertices: Mutex<[u64; 4]>,
+    /// P22 and baseline face counts, triangle counts, total worker nanoseconds.
+    order: Mutex<[u64; 5]>,
 }
 
 static ASSETS: AssetProbes = AssetProbes {
@@ -45,6 +55,9 @@ static ASSETS: AssetProbes = AssetProbes {
     mesh_lod: Hist::new(),
     mesh_parse: Hist::new(),
     mesh_cache: [AtomicU64::new(0), AtomicU64::new(0)],
+    tangents: Mutex::new([0; 4]),
+    vertices: Mutex::new([0; 4]),
+    order: Mutex::new([0; 5]),
 };
 
 /// The start of a timed job, when the probes are on.
@@ -67,6 +80,44 @@ pub fn texture_decoded(start: Option<Instant>, bc7: Option<Duration>) {
 pub fn mesh_built(start: Option<Instant>) {
     if let Some(start) = start {
         ASSETS.mesh_lod.add(start.elapsed());
+    }
+}
+
+/// One timing per face, including faces that reuse cached tangents.
+pub(crate) fn mesh_vertices_prepared(start: Option<Instant>, batched: usize, scalar: usize, wide: usize) {
+    if let Some(start) = start {
+        let ns = start.elapsed().as_nanos() as u64;
+        // Publish each operation as a unit so the interval boundary can
+        // never separate its work counts from its duration.
+        let mut totals = ASSETS.vertices.lock();
+        totals[0] += (batched - wide) as u64;
+        totals[1] += scalar as u64;
+        totals[2] += ns;
+        totals[3] += wide as u64;
+    }
+}
+
+/// Includes the adaptive choice. Replays that already have ordered indices
+/// never reach this probe.
+pub(crate) fn mesh_ordered(start: Option<Instant>, p22: bool, triangles: usize) {
+    if let Some(start) = start {
+        let ns = start.elapsed().as_nanos() as u64;
+        let slot = usize::from(!p22);
+        let mut totals = ASSETS.order.lock();
+        totals[slot] += 1;
+        totals[slot + 2] += triangles as u64;
+        totals[4] += ns;
+    }
+}
+
+/// Record one calculation per face, including the 16-bit unsplit case.
+pub(crate) fn tangents_generated(start: Option<Instant>, indexed: bool, corners: usize) {
+    if let Some(start) = start {
+        let ns = start.elapsed().as_nanos() as u64;
+        let mut totals = ASSETS.tangents.lock();
+        totals[usize::from(!indexed)] += 1;
+        totals[2] += corners as u64;
+        totals[3] += ns;
     }
 }
 
@@ -127,6 +178,11 @@ pub struct GpuMemory {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PeriodSample {
     pub avatars: AvatarSample,
+    pub added: [u64; 2],
+    pub known: usize,
+    pub missing_roots: Option<usize>,
+    pub sync_wait: usize,
+    pub visible: usize,
     pub gpu: GpuMemory,
     pub process: Option<ProcessMemory>,
     /// Texture disk cache since the start: JPEG 2000 reads found, missed,
@@ -176,6 +232,9 @@ pub struct ProbeTotals {
     mesh_parse: Durations,
     /// Mesh disk cache reads found, missed.
     pub mesh_cache: [u64; 2],
+    tangents: [u64; 4],
+    vertices: [u64; 4],
+    order: [u64; 5],
     /// Length of the span (s).
     pub secs: f32,
 }
@@ -193,6 +252,9 @@ impl ProbeTotals {
             mesh_lod: ASSETS.mesh_lod.take(),
             mesh_parse: ASSETS.mesh_parse.take(),
             mesh_cache: [ASSETS.mesh_cache[0].swap(0, Relaxed), ASSETS.mesh_cache[1].swap(0, Relaxed)],
+            tangents: std::mem::take(&mut *ASSETS.tangents.lock()),
+            vertices: std::mem::take(&mut *ASSETS.vertices.lock()),
+            order: std::mem::take(&mut *ASSETS.order.lock()),
             secs,
         }
     }
@@ -210,6 +272,15 @@ impl ProbeTotals {
         self.mesh_parse.merge(&later.mesh_parse);
         self.mesh_cache[0] += later.mesh_cache[0];
         self.mesh_cache[1] += later.mesh_cache[1];
+        for (total, more) in self.tangents.iter_mut().zip(later.tangents) {
+            *total += more;
+        }
+        for (total, more) in self.vertices.iter_mut().zip(later.vertices) {
+            *total += more;
+        }
+        for (total, more) in self.order.iter_mut().zip(later.order) {
+            *total += more;
+        }
         self.secs += later.secs;
     }
 
@@ -224,7 +295,64 @@ impl ProbeTotals {
     }
 }
 
+/// Compare with the first view of each second so a zoom that returns to
+/// its start within the interval still shows up. Never log coordinates.
+#[derive(Clone, Copy)]
+struct View {
+    eye: glam::Vec3,
+    aim: glam::Vec3,
+    distance: f32,
+    fov: f32,
+}
+
+#[derive(Default)]
+struct CameraActivity {
+    since: Option<Instant>,
+    start: Option<View>,
+    moved: bool,
+    turned: bool,
+    zoomed: bool,
+    fov_changed: bool,
+}
+
+impl CameraActivity {
+    // Closing a ten-second probe report can reset the resource monitor's
+    // partial second. Keep the camera's interval independent of that cut.
+    fn sample(&mut self, view: View, now: Instant) {
+        self.observe(view);
+        if now.duration_since(*self.since.get_or_insert(now)) >= SECOND {
+            self.finish_second(view);
+            self.since = Some(now);
+        }
+    }
+
+    fn observe(&mut self, view: View) {
+        let start = self.start.get_or_insert(view);
+        self.moved |= start.eye.distance_squared(view.eye) > 0.01_f32.powi(2);
+        self.turned |= start.aim.distance_squared(view.aim) > 0.002_f32.powi(2);
+        self.zoomed |= (start.distance - view.distance).abs() > 0.01;
+        self.fov_changed |= (start.fov - view.fov).abs() > 0.001;
+    }
+
+    fn finish_second(&mut self, view: View) {
+        if self.moved || self.turned || self.zoomed || self.fov_changed {
+            log::info!(
+                "camera activity: moved={} turned={} focus_distance_changed={} fov_changed={}",
+                self.moved,
+                self.turned,
+                self.zoomed,
+                self.fov_changed
+            );
+        }
+        *self = Self {
+            start: Some(view),
+            ..Self::default()
+        };
+    }
+}
+
 pub struct DeepProfile {
+    camera: CameraActivity,
     enabled: bool,
     /// The probes count for the resource monitor, without a log line.
     live: bool,
@@ -255,6 +383,7 @@ impl DeepProfile {
             crate::sys_probe::start(crate::sys_probe::current_thread_id());
         }
         DeepProfile {
+            camera: CameraActivity::default(),
             enabled,
             live: false,
             start: None,
@@ -283,13 +412,16 @@ impl DeepProfile {
 
     /// Reads the probes once a second, while they count; true when the
     /// main thread should call [`DeepProfile::end_frame`] too (logging).
-    pub fn tick(&mut self) -> bool {
+    pub fn tick(&mut self, camera: Option<&crate::camera::Camera>) -> bool {
         if !self.enabled && !self.live {
             return false;
         }
         let now = Instant::now();
         let second = *self.second.get_or_insert(now);
         let elapsed = now.duration_since(second);
+        if self.enabled {
+            self.camera(camera, now);
+        }
         if elapsed >= SECOND {
             self.second = Some(now);
             let taken = ProbeTotals::take(elapsed.as_secs_f32());
@@ -306,6 +438,21 @@ impl DeepProfile {
     /// number (None while they are off or before the first second).
     pub fn last_second(&self) -> Option<(u64, &ProbeTotals)> {
         self.last_second.as_ref().map(|p| (self.serial, p))
+    }
+
+    /// Only called while logging.
+    fn camera(&mut self, camera: Option<&crate::camera::Camera>, now: Instant) {
+        let Some(camera) = camera else {
+            self.camera = CameraActivity::default();
+            return;
+        };
+        let view = View {
+            eye: camera.position,
+            aim: camera.forward(),
+            distance: camera.position.distance(camera.target),
+            fov: camera.fov_y,
+        };
+        self.camera.sample(view, now);
     }
 
     /// End of a frame: adds it to the period, and every 10 s writes the
@@ -350,6 +497,26 @@ impl DeepProfile {
             page_faults: sample.process.map_or(0, |p| p.page_faults),
         });
         log::info!("asset summary: {}", asset_line(&frames, &jobs, &sample, &before, secs));
+        log::info!("object flow: {}", object_line(&sample));
+        let [four, scalar, ns, wide] = p.vertices;
+        let batched = four + wide;
+        log::info!(
+            "mesh vertices: mode={} batched={batched} scalar={scalar} worker_ms={:.3} wide={wide}",
+            crate::scene::jobs::vertex_mode_name(),
+            ns as f64 / 1e6
+        );
+        let [p22, baseline, p22_triangles, baseline_triangles, ns] = p.order;
+        log::info!(
+            "mesh order: mode={} p22={p22} baseline={baseline} p22_triangles={p22_triangles} baseline_triangles={baseline_triangles} worker_ms={:.3}",
+            crate::scene::jobs::mesh_order_name(),
+            ns as f64 / 1e6
+        );
+        let [indexed, other, corners, ns] = p.tangents;
+        log::info!(
+            "tangent generation: mode={} indexed={indexed} unsplit_or_skipped={other} corners={corners} worker_ms={:.3}",
+            crate::scene::tangents::generator_name(),
+            ns as f64 / 1e6
+        );
         log::info!("avatar summary: {}", avatar_line(&frames, &sample.avatars, secs));
         log::info!("memory summary: {}", memory_line(&sample, &before, secs));
     }
@@ -421,6 +588,18 @@ fn asset_line(f: &Frames, j: &JobTimes, s: &PeriodSample, before: &Before, secs:
     )
 }
 
+/// Additions count new slots during this period, even if an object left
+/// again. The rest are snapshots. A bound fallback can be both prepared
+/// and waiting, and a prepared object can be outside the camera.
+fn object_line(s: &PeriodSample) -> String {
+    let [added, new_roots] = s.added;
+    let missing = s.missing_roots.map_or_else(|| "-".to_owned(), |n| n.to_string());
+    format!(
+        "added={added} new_roots={new_roots} known={} worn={} missing_roots={missing} sync_wait={} geometry_wait={} prepared={} visible={}",
+        s.known, s.avatars.attachments, s.sync_wait, s.avatars.geometry_wait, s.avatars.prepared, s.visible
+    )
+}
+
 /// `avatar summary`: how the avatars of the last frame are drawn, what they
 /// wear (triangles in thousands) and play, and the skeletons posed and
 /// built again per frame.
@@ -440,8 +619,13 @@ fn avatar_line(f: &Frames, a: &AvatarSample, secs: f32) -> String {
     );
     let _ = write!(
         out,
-        " | complexity total={} max={} avg={:.0} known={} | attachments={} full={} rigged={} rigged_tris_k={:.0} full={:.0} worn_tris_k_full={:.0} \
+        " | focus_full={} focus_meshes={} focus_high_requested={} focus_high_bound={} \
+         | complexity total={} max={} avg={:.0} known={} | attachments={} full={} rigged={} rigged_tris_k={:.0} full={:.0} worn_tris_k_full={:.0} \
          | animations={} max={} | posed avg={:.1} max={} skeletons_rebuilt avg={:.2} max={}",
+        a.focus_full,
+        a.focus_meshes,
+        a.focus_high_requested,
+        a.focus_high_bound,
         a.complexity_total,
         a.complexity_max,
         a.complexity_total as f32 / a.complexity_known.max(1) as f32,
@@ -511,8 +695,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn camera_intervals_span_a_partial_probe_second() {
+        let view = View {
+            eye: glam::Vec3::ZERO,
+            aim: glam::Vec3::X,
+            distance: 4.,
+            fov: 1.,
+        };
+        let start = Instant::now();
+        let mut activity = CameraActivity::default();
+        activity.sample(view, start);
+        activity.sample(View { distance: 3.9, ..view }, start + Duration::from_millis(800));
+        assert!(activity.zoomed);
+        activity.sample(view, start + SECOND);
+        assert!(!activity.zoomed);
+        assert_eq!(activity.since, Some(start + SECOND));
+    }
+
+    #[test]
+    fn a_small_zoom_and_return_still_marks_the_second() {
+        let view = View {
+            eye: glam::Vec3::ZERO,
+            aim: glam::Vec3::X,
+            distance: 4.,
+            fov: 1.,
+        };
+        let mut activity = CameraActivity::default();
+        activity.observe(view);
+        activity.observe(View { distance: 4.001, ..view });
+        assert!(!activity.moved && !activity.turned && !activity.zoomed && !activity.fov_changed);
+        activity.observe(View {
+            eye: glam::Vec3::X * 0.1,
+            distance: 3.9,
+            ..view
+        });
+        activity.observe(view);
+        assert!(activity.moved && activity.zoomed && !activity.turned && !activity.fov_changed);
+        activity.finish_second(view);
+        activity.observe(View {
+            aim: glam::Vec3::Y,
+            fov: 0.9,
+            ..view
+        });
+        assert!(!activity.moved && !activity.zoomed && activity.turned && activity.fov_changed);
+    }
+
+    #[test]
+    fn object_progress_keeps_arrivals_separate_from_prepared_and_visible_counts() {
+        let sample = PeriodSample {
+            avatars: AvatarSample {
+                prepared: 78,
+                attachments: 48,
+                geometry_wait: 21,
+                ..Default::default()
+            },
+            added: [20, 6],
+            known: 100,
+            sync_wait: 5,
+            visible: 16,
+            ..Default::default()
+        };
+        assert_eq!(
+            object_line(&sample),
+            "added=20 new_roots=6 known=100 worn=48 missing_roots=- sync_wait=5 geometry_wait=21 prepared=78 visible=16"
+        );
+        assert!(
+            object_line(&PeriodSample {
+                missing_roots: Some(0),
+                ..sample
+            })
+            .contains("missing_roots=0 ")
+        );
+    }
+
+    #[test]
     fn frames_add_up_to_averages_and_peaks() {
         let mut p = DeepProfile {
+            camera: CameraActivity::default(),
             enabled: true,
             live: false,
             start: None,
@@ -564,6 +823,7 @@ mod tests {
         assert!(line.contains("| mesh_cache hit=4 miss=1 "), "{line}");
         assert!(line.ends_with("| gpu_upload textures=0.20 MB/s geometry=2.00 MB/s"), "{line}");
         let line = avatar_line(&f, &AvatarSample::default(), 2.0);
+        assert!(line.contains("| focus_full=false focus_meshes=0 focus_high_requested=0 focus_high_bound=0 |"));
         assert!(
             line.starts_with("total=40 max=40 full=0 full_in_view=0 impostors=0 impostors_in_view=0 pictures/s=3.0 "),
             "{line}"

@@ -6,6 +6,11 @@
 //   newview/llstartup.cpp, newview/llviewernetwork.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/fsgridhandler.cpp (Firestorm)
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
 //   newview/app_settings/grids.xml, newview/skins/default/xui/en/strings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -190,6 +195,9 @@ pub struct Account {
     pub last: String,
     /// `chat_log::grid_name`.
     pub grid: String,
+    /// On another grid than Second Life's, the labels Firestorm may have
+    /// given it in its folder names (`legacy_labels`): empty when not known.
+    pub labels: Vec<String>,
 }
 
 impl Account {
@@ -209,7 +217,8 @@ impl Account {
     /// several), else `.second_life_beta`; never the bare main-grid folder,
     /// even where a viewer writes the beta grid's files there. Lists `root`
     /// on the beta grid: placement only, off the frame. None on another
-    /// grid, whose label only the other viewer knows (`grid_known`).
+    /// grid: a Legacy Viewer's folder is shared on Second Life's grids only
+    /// (`grid_known`).
     pub fn chat_folder(&self, root: &Path) -> Option<String> {
         let base = self.folder();
         match self.grid.as_str() {
@@ -220,8 +229,8 @@ impl Account {
                     .next()
                     .unwrap_or_else(|| format!("{base}{BETA_SUFFIX}")),
             ),
-            grid if self.grid_known() => Some(format!("{base}.{grid}")),
-            _ => None,
+            _ if self.is_custom() => None,
+            grid => Some(format!("{base}.{grid}")),
         }
     }
 
@@ -241,8 +250,8 @@ impl Account {
             "agni" => leaf.eq_ignore_ascii_case(&base) && !has_subfolder(dir, &base) && in_account_layout(),
             // a beta-grid folder only, never the bare main-grid one
             "aditi" => beta_label_of(leaf, &base).is_some(),
-            grid if self.grid_known() => leaf.eq_ignore_ascii_case(&format!("{base}.{grid}")),
-            _ => false,
+            _ if self.is_custom() => false,
+            grid => leaf.eq_ignore_ascii_case(&format!("{base}.{grid}")),
         }
     }
 
@@ -277,27 +286,106 @@ impl Account {
         Some((root.join(name), root.to_path_buf()))
     }
 
-    /// False on another grid than Second Life's: its label comes from the
-    /// viewer's grid list (`LLGridManager::getGridLabel`), so its folder
-    /// cannot be told from another grid's, and only the user can choose it.
-    pub fn grid_known(&self) -> bool {
-        !self.grid.starts_with("custom_")
+    /// Another grid than Second Life's (and the demo's).
+    pub fn is_custom(&self) -> bool {
+        self.grid.starts_with("custom_")
     }
 
-    /// Whether a folder in an application's folder is this account's.
-    /// Another grid's label is unknown (see `grid_known`), so any label but
-    /// the beta grid's will do there.
+    /// Whether this grid's folders can be told from another grid's. On
+    /// another grid than Second Life's, the label comes from the other
+    /// viewer's grid list (`LLGridManager::getGridLabel`): only when Aurora
+    /// knows the labels Firestorm gives the grid (`labels`); else only the
+    /// user can choose the folder. Sharing a Legacy Viewer's transcript
+    /// folder (`chat_folder`) stays on Second Life's grids.
+    pub fn grid_known(&self) -> bool {
+        !self.is_custom() || !self.labels.is_empty()
+    }
+
+    /// Whether a folder in an application's folder may be this account's,
+    /// for a folder the user picked. Without the grid's labels (see
+    /// `grid_known`), any label but the beta grid's will do on another
+    /// grid; with them too, so that a folder picked by hand is taken as it
+    /// is. The folders looked for without the user go through `listed`.
     pub fn owns(&self, name: &str) -> bool {
         let base = self.folder();
         match self.grid.as_str() {
             "aditi" => beta_label_of(name, &base).is_some(),
-            _ if !self.grid_known() => name
+            _ if self.is_custom() => name
                 .strip_prefix(base.as_str())
                 .and_then(|rest| rest.strip_prefix('.'))
                 .is_some_and(|label| !label.is_empty() && !is_beta_label(label)),
             _ => name == base,
         }
     }
+
+    /// Whether a folder found in an application's folder is this account's
+    /// on this grid: on another grid whose labels are known, only
+    /// `<first_last>.<label>` (any case), never another grid's folder.
+    pub fn listed(&self, name: &str) -> bool {
+        if !self.is_custom() || self.labels.is_empty() {
+            return self.owns(name);
+        }
+        let base = self.folder();
+        self.labels
+            .iter()
+            .any(|label| name.eq_ignore_ascii_case(&format!("{base}.{label}")))
+    }
+}
+
+/// A grid's name as Firestorm writes it in a folder name, after
+/// `<first_last>.`: lower-cased, spaces as `_` (LLDir::setLindenUserDir and
+/// LLDir::setPerAccountChatLogsDir, indra/llfilesystem/lldir.cpp). Empty
+/// for `second_life`, which Firestorm leaves out. Its `LLStringUtil::toLower`
+/// lowers each byte with C's `tolower` (indra/llcommon/llstring.h), so only
+/// ASCII letters change: "Étoile" stays "Étoile".
+fn folder_label(name: &str) -> String {
+    let label = name.trim().to_ascii_lowercase().replace(' ', "_");
+    if label == "second_life" { String::new() } else { label }
+}
+
+/// The labels Firestorm may give another grid than Second Life's in its
+/// per-account folder names (`<first_last>.<label>`): the grid's
+/// `gridname`, which Firestorm reads from the grid's `get_grid_info`
+/// (LLGridManager::gridInfoResponderCB, newview/fsgridhandler.cpp) as
+/// Aurora does (`grids::parse_info`), and the grid's id, which Firestorm
+/// uses when the grid gives no name: its login address without the scheme,
+/// the final `/` nor a Hypergrid region (LLGridManager::addGrid and
+/// trimHypergrid), taken here as the address's `host[:port]` (`address`,
+/// `grids::authority`), which a folder name can hold. Firestorm keeps a port
+/// typed in the address, even the scheme's default one, which Aurora's list
+/// no longer holds (`grids::service`): an address without a port also gives
+/// the label with its scheme's default one. `name` is the grid's
+/// name in Aurora's grid list: without it the grid's `gridname` is not
+/// known, and no label is given rather than one that would miss the
+/// folder. Alchemy and the Second Life viewer add no label: their files on
+/// another grid share the Second Life folder, never taken for another grid.
+pub fn legacy_labels(name: &str, address: Option<&str>) -> Vec<String> {
+    let mut labels = Vec::new();
+    let names = std::iter::once(name.to_owned()).chain(address.map(address_labels).unwrap_or_default());
+    for label in names.map(|name| folder_label(&name)) {
+        if !label.is_empty() && !is_beta_label(&label) && !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels
+}
+
+/// The labels of a grid's login address (`legacy_labels`): its `host[:port]`,
+/// and with no port, also `host:80` (`:443` for https) as Firestorm keeps it
+/// when it was typed.
+fn address_labels(address: &str) -> Vec<String> {
+    let Some(authority) = crate::grids::authority(address) else {
+        return Vec::new();
+    };
+    let has_port = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    if has_port {
+        return vec![authority];
+    }
+    let secure = crate::grids::service(address).is_ok_and(|service| service.starts_with("https://"));
+    let port = if secure { 443 } else { 80 };
+    vec![authority.clone(), format!("{authority}:{port}")]
 }
 
 /// `<user folder>/<application>` for a home folder and the system's folder
@@ -339,7 +427,7 @@ pub fn account_folders(apps: &[PathBuf], account: &Account) -> Vec<PathBuf> {
         };
         let mut here: Vec<PathBuf> = entries
             .flatten()
-            .filter(|e| e.file_name().to_str().is_some_and(|n| account.owns(n)))
+            .filter(|e| e.file_name().to_str().is_some_and(|n| account.listed(n)))
             .map(|e| e.path())
             .filter(|p| p.is_dir())
             .collect();
@@ -358,6 +446,7 @@ mod tests {
             first: "Jane".into(),
             last: "Doe".into(),
             grid: grid.into(),
+            labels: Vec::new(),
         }
     }
 
@@ -409,8 +498,76 @@ mod tests {
             first: "JaneDoe".into(),
             last: "Resident".into(),
             grid: "agni".into(),
+            labels: Vec::new(),
         };
         assert!(resident.owns("janedoe_resident"));
+    }
+
+    #[test]
+    fn another_grids_labels_as_firestorm_writes_them() {
+        // the grid's name, then its login address's host and port; with no
+        // port, the scheme's default one too, which Firestorm keeps when it
+        // was typed and Aurora's list does not
+        assert_eq!(
+            legacy_labels("OSGrid", Some("http://login.osgrid.org/")),
+            ["osgrid", "login.osgrid.org", "login.osgrid.org:80"]
+        );
+        assert_eq!(
+            legacy_labels("My Grid", Some("https://Grid.Example:8002/")),
+            ["my_grid", "grid.example:8002"]
+        );
+        assert_eq!(
+            legacy_labels("Secure", Some("https://grid.example/")),
+            ["secure", "grid.example", "grid.example:443"]
+        );
+        // the address as Aurora's list stores one typed with `:80`
+        let typed = crate::grids::service("http://grid.example:80/").unwrap();
+        assert_eq!(legacy_labels("Typed", Some(&typed)), ["typed", "grid.example", "grid.example:80"]);
+        // a grid that gives no name: Aurora names it by its address too
+        assert_eq!(legacy_labels("127.0.0.1:9000", Some("http://127.0.0.1:9000/")), ["127.0.0.1:9000"]);
+        // never Second Life's main grid (no label) nor its beta grid's
+        let other = Some("http://grid.example/");
+        assert_eq!(legacy_labels("Second Life", other), ["grid.example", "grid.example:80"]);
+        assert_eq!(legacy_labels("Second Life Beta", other), ["grid.example", "grid.example:80"]);
+        assert!(legacy_labels(" ", None).is_empty());
+        // only ASCII letters are lowered, as Firestorm's byte-wise tolower does
+        assert_eq!(legacy_labels("Étoile Grid", None), ["Étoile_grid"]);
+    }
+
+    #[test]
+    fn another_grids_folders_found_by_its_labels() {
+        let mut osgrid = account("custom_http___login_osgrid_org");
+        // without its labels: any other grid's folder, for the user to choose
+        assert!(!osgrid.grid_known());
+        assert!(osgrid.listed("jane_doe.osgrid") && osgrid.listed("jane_doe.metropolis"));
+        osgrid.labels = legacy_labels("OSGrid", Some("login.osgrid.org"));
+        assert!(osgrid.grid_known());
+        assert!(osgrid.listed("jane_doe.osgrid"));
+        assert!(osgrid.listed("Jane_Doe.OSGrid"));
+        assert!(osgrid.listed("jane_doe.login.osgrid.org"));
+        assert!(osgrid.listed("jane_doe.login.osgrid.org:80"));
+        assert!(!osgrid.listed("jane_doe.metropolis"));
+        assert!(!osgrid.listed("jane_doe"));
+        assert!(!osgrid.listed("jane_doe.second_life_beta"));
+        assert!(!osgrid.listed("john_doe.osgrid"));
+        // a folder picked by hand is still taken as it is
+        assert!(osgrid.owns("jane_doe.metropolis"));
+        // a name with other letters than ASCII, as Firestorm writes it
+        let mut star = account("custom_http___grid_example");
+        star.labels = legacy_labels("Étoile", Some("http://grid.example/"));
+        assert!(star.listed("jane_doe.Étoile") && star.listed("JANE_DOE.Étoile"));
+        assert!(!star.listed("jane_doe.étoile"));
+        // a Legacy Viewer's folder is shared on Second Life's grids only
+        assert_eq!(osgrid.chat_folder(Path::new("/data/Firestorm_x64")), None);
+        assert!(!osgrid.is_account_dir(Path::new("/data/Firestorm_x64/jane_doe.osgrid")));
+
+        let custom = std::env::temp_dir().join(format!("aurora-legacy-profile-{}", uuid::Uuid::new_v4()));
+        let app = custom.join("Firestorm_x64");
+        for name in ["jane_doe", "jane_doe.osgrid", "jane_doe.metropolis", "jane_doe.second_life_beta"] {
+            std::fs::create_dir_all(app.join(name)).expect("account folder");
+        }
+        assert_eq!(account_folders(std::slice::from_ref(&app), &osgrid), [app.join("jane_doe.osgrid")]);
+        std::fs::remove_dir_all(&custom).expect("clean");
     }
 
     #[test]

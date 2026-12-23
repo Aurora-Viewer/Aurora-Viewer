@@ -31,6 +31,7 @@
 mod globe;
 mod overlay;
 mod projection;
+mod sectors;
 mod sky;
 
 use super::map_tiles::{MAP_LEVELS, MapTiles, scale_to_level, tile_origin};
@@ -74,6 +75,24 @@ const JUMP_M: f64 = 32.0;
 const TELEPORT_SETTLE: u32 = 30;
 /// Items clickable within this many points.
 const ITEM_PICK: f32 = 6.0;
+/// What makes the map fluid, Aurora's own (the reference viewers show
+/// tiles, names and icons at once, and stop a drag where it is let go);
+/// none of the timed ones with "Reduce animations":
+/// - a tile that has just come fades in over this long (seconds);
+const TILE_FADE: f32 = 0.25;
+/// - a drag let go faster than this (points a second) carries on, slowing
+///   with this time constant (seconds; it runs speed × TAU further), up to
+///   that speed, and stops below the last;
+const FLING_MIN: f32 = 150.0;
+const FLING_TAU: f32 = 0.3;
+const FLING_MAX: f32 = 5000.0;
+const FLING_STOP: f32 = 10.0;
+/// - the regions' names fade in from this zoom (pixels per region) up to
+///   DRAW_TEXT_THRESHOLD, where the reference viewers show them;
+const TEXT_FADE_FROM: f32 = 80.0;
+/// - the icons and people, shown from DRAW_SIMINFO_THRESHOLD's level (more
+///   than 32 pixels per region), fade in up to this zoom.
+const INFO_FADE_TO: f32 = 48.0;
 
 /// Kinds of map items drawn as icons.
 #[derive(Clone, Copy, PartialEq)]
@@ -92,6 +111,13 @@ pub struct WorldMapUi {
     pan: Vec2,
     target_pan: Vec2,
     pan_tau: f32,
+    /// A drag let go fast, still going: points a second, slowing down
+    /// (FLING_TAU); it slides the flat map or turns the globe.
+    fling: Vec2,
+    /// The map's body was drawn this frame: a fling stops when it was not
+    /// (the map minimized or hidden with the interface), so that it does not
+    /// carry on when the map shows again.
+    body_drawn: bool,
     /// The global position the pan is relative to (the camera's) last
     /// frame, while the map is open (`keep_place`).
     anchor: Option<(f64, f64)>,
@@ -134,6 +160,10 @@ pub struct WorldMapUi {
     /// frame: the globe seen whole is then around the mainland, on another
     /// grid around the place the map shows (`globe::middle_for`).
     pub second_life: bool,
+    /// The session's grid is Second Life's main grid (Agni), set by the app
+    /// before each frame: the only one the sectors' atlas maps
+    /// (`sectors.rs`).
+    pub agni: bool,
     /// The globe, shown in place of the flat map once zoomed out past its
     /// widest view (`globe.rs`); `globe_pending` opens it at the next frame.
     globe: Option<globe::Globe>,
@@ -161,6 +191,8 @@ impl Default for WorldMapUi {
             pan: Vec2::ZERO,
             target_pan: Vec2::ZERO,
             pan_tau: PAN_TAU,
+            fling: Vec2::ZERO,
+            body_drawn: false,
             anchor: None,
             teleports_seen: 0,
             settling: 0,
@@ -183,6 +215,8 @@ impl Default for WorldMapUi {
             demo_scale: None,
             history_zone: crate::settings::HistoryZone::default(),
             second_life: true,
+            // the app says so before each frame; no atlas built until then
+            agni: false,
             globe: None,
             globe_pending: false,
             demo_whole: false,
@@ -293,6 +327,7 @@ impl WorldMapUi {
             if teleport_done {
                 self.pan = Vec2::ZERO;
                 self.target_pan = Vec2::ZERO;
+                self.fling = Vec2::ZERO;
             }
             return;
         }
@@ -368,6 +403,7 @@ impl WorldMapUi {
     /// "Center on my position" (the overlay's button): the globe turns to
     /// face us; the flat map pans back.
     fn center_on_me(&mut self, world: &World) {
+        self.fling = Vec2::ZERO;
         if let Some(g) = self.globe.as_mut() {
             let (x, y) = to_global(world, world.agent.position);
             g.turn_to(glam::DVec2::new(x, y) / 256.0, self.target_zoom);
@@ -379,6 +415,7 @@ impl WorldMapUi {
 
     /// Center the map on a global position (centerOnTarget).
     fn center_on(&mut self, world: &World, cam: &MapCamera, x: f64, y: f64) {
+        self.fling = Vec2::ZERO;
         if let Some(g) = self.globe.as_mut() {
             // the globe flies to it, landing at the zoom asked for (a
             // search's -1, else the zoom of the moment)
@@ -425,6 +462,7 @@ impl WorldMapUi {
         if !*open {
             self.was_open = false;
             self.focus_search = false;
+            self.fling = Vec2::ZERO;
             widgets::take_floater_quiet(ctx, "worldmap");
             widgets::take_floater_shown(ctx, "worldmap");
             widgets::take_floater_keyboard(ctx, "worldmap");
@@ -483,14 +521,17 @@ impl WorldMapUi {
                 "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
             ));
             floater.min_size = vec2(330.0, 300.0);
+            self.body_drawn = false;
             floater.show(ctx, p, open, |ui| {
                 self.full_frame(ui, p, world, tiles, cam, opts, pictures, &mut actions);
             });
+            self.stop_fling_unless_drawn();
             return actions;
         }
         let default_pos = pos2((screen.width() - 700.0).max(0.0) * 0.5, 60.0);
         let mut floater = Floater::new("worldmap", aurora_i18n::tr!("common-world-map"), default_pos, vec2(700.0, 600.0));
         floater.min_size = side_panel_min_size(ctx);
+        self.body_drawn = false;
         floater
             .help(aurora_i18n::tr!(
                 "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
@@ -517,7 +558,7 @@ impl WorldMapUi {
                         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                         let footer_height = side_footer_height(ui.ctx());
                         let scroll_height = (avail.y - footer_height - ui.spacing().item_spacing.y).max(0.0);
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt("worldmap-side")
                             .auto_shrink([false, false])
                             .max_height(scroll_height)
@@ -530,7 +571,17 @@ impl WorldMapUi {
                     });
                 });
             });
+        self.stop_fling_unless_drawn();
         actions
+    }
+
+    /// A fling stops on a frame the map's body was not drawn (the map
+    /// minimized, or hidden with the interface): `map` slows it down only
+    /// while it draws, and it would carry on when the map shows again.
+    fn stop_fling_unless_drawn(&mut self) {
+        if !self.body_drawn {
+            self.fling = Vec2::ZERO;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -549,8 +600,26 @@ impl WorldMapUi {
         let aurora = full_frame.is_some();
         let pins = full_frame.unwrap_or(&[]);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        self.body_drawn = true;
         let painter = ui.painter_at(rect);
         let dt = ui.input(|i| i.stable_dt).min(0.1);
+        // "Reduce animations" (`theme::apply_motion`): no fade in time, no fling
+        let still = ui.style().animation_time <= 0.0;
+        let had_globe = self.globe.is_some();
+        // a press on the map stops a fling; a drag let go fast starts one,
+        // at the pointer's speed as it was let go
+        if resp.is_pointer_button_down_on() || still {
+            self.fling = Vec2::ZERO;
+        }
+        if resp.drag_stopped() && !still {
+            let v = ui.input(|i| i.pointer.velocity());
+            let speed = v.length();
+            self.fling = if speed >= FLING_MIN {
+                v * (FLING_MAX / speed).min(1.0)
+            } else {
+                Vec2::ZERO
+            };
+        }
 
         // --- zoom (wheel around the pointer, animated) and pan ---
         let zoom_min = {
@@ -629,7 +698,12 @@ impl WorldMapUi {
             self.zoom = z.clamp(lo, ZOOM_MAX);
             self.target_zoom = self.zoom;
             self.zoom_pivot = None;
+            self.fling = Vec2::ZERO;
             ui.ctx().request_repaint();
+        }
+        if self.globe.is_some() != had_globe {
+            // a fling's points do not carry from the flat map to the globe
+            self.fling = Vec2::ZERO;
         }
         let old_zoom = self.zoom;
         let old_scale = 256.0 * self.zoom.exp2();
@@ -654,6 +728,10 @@ impl WorldMapUi {
             if resp.dragged() {
                 let v = g.view(rect, self.zoom);
                 g.drag(&v, resp.drag_delta());
+            } else if self.fling != Vec2::ZERO {
+                // let go fast: it keeps turning, slowing down
+                let v = g.view(rect, self.zoom);
+                g.drag(&v, self.fling * dt);
             }
             if self.demo_scale.is_none() {
                 opts.world_scale = scale.max(256.0 * zoom_min.exp2());
@@ -673,10 +751,18 @@ impl WorldMapUi {
                 self.pan += resp.drag_delta();
                 self.target_pan = self.pan;
                 self.pan_tau = PAN_TAU;
+            } else if self.fling != Vec2::ZERO {
+                // let go fast: it keeps sliding, slowing down
+                self.pan += self.fling * dt;
+                self.target_pan = self.pan;
             } else {
                 let k = 1.0 - (-dt / self.pan_tau).exp2();
                 self.pan += (self.target_pan - self.pan) * k;
             }
+        }
+        if self.fling != Vec2::ZERO {
+            self.fling = fling_after(self.fling, dt);
+            ui.ctx().request_repaint();
         }
         if scale != self.last_scale {
             self.tiles_complete = false;
@@ -711,18 +797,25 @@ impl WorldMapUi {
         };
         let level = scale_to_level(scale);
         let info = level <= DRAW_SIMINFO_THRESHOLD;
+        // the regions' names, and the icons and people, fade in with the
+        // zoom (TEXT_FADE_FROM, INFO_FADE_TO)
+        let text_fade = zoom_in_fade(scale, TEXT_FADE_FROM, DRAW_TEXT_THRESHOLD);
+        let mut info_painter = painter.clone();
+        info_painter.multiply_opacity(zoom_in_fade(scale, 32.0, INFO_FADE_TO));
 
-        // --- tiles (coarser levels under the loading one) ---
+        // --- tiles (coarser levels under the loading one, and under one
+        // still fading in) ---
         if let Some((gmin, gmax)) = proj.bounds(rect) {
+            let fade = if still { 0.0 } else { TILE_FADE };
             if !self.tiles_complete {
                 for l in (level + 1..=MAP_LEVELS).rev() {
-                    draw_level(&painter, tiles, &proj, gmin, gmax, l, false);
+                    draw_level(&painter, tiles, &proj, gmin, gmax, l, false, fade);
                 }
                 if level > 1 {
-                    draw_level(&painter, tiles, &proj, gmin, gmax, level - 1, false);
+                    draw_level(&painter, tiles, &proj, gmin, gmax, level - 1, false, fade);
                 }
             }
-            self.tiles_complete = draw_level(&painter, tiles, &proj, gmin, gmax, level, true);
+            self.tiles_complete = draw_level(&painter, tiles, &proj, gmin, gmax, level, true, fade);
         }
 
         // --- regions: down ones, labels, people counts ---
@@ -731,6 +824,7 @@ impl WorldMapUi {
             world.map.sim_at_global(g.0, g.1).map(|(k, _)| k)
         };
         let mut visible = Vec::new();
+        let mut shown = Vec::new();
         for (key, s) in &world.map.sims {
             let x0 = key.0 as f64 * 256.0;
             let y0 = key.1 as f64 * 256.0;
@@ -741,15 +835,36 @@ impl WorldMapUi {
                 continue;
             }
             visible.push(*key);
+            shown.push((*key, r));
+        }
+        // --- the regions' faint borders, then the sectors of Agni's
+        // community atlas, under the regions' names and the marks ---
+        if opts.world_region_borders {
+            sectors::paint_region_borders(&painter, &proj, &visible, &world.map.sims, scale);
+        }
+        if self.agni
+            && opts.world_sectors
+            && let Some(atlas) = sectors::agni(painter.ctx())
+        {
+            sectors::paint_sectors(&painter, &proj, rect, atlas, scale, !world.rlva.has("showloc"));
+        }
+        for (key, r) in shown.iter().map(|(k, r)| (k, *r)) {
+            let Some(s) = world.map.sims.get(key) else {
+                continue;
+            };
             if s.is_down() {
                 painter.rect_filled(r, 0.0, DOWN_FILL);
             }
-            if scale >= DRAW_TEXT_THRESHOLD && aurora && !world.rlva.has("showloc") {
+            if text_fade <= 0.0 || world.rlva.has("showloc") {
+                continue;
+            }
+            let mut lp = painter.with_clip_rect(r.intersect(rect));
+            lp.multiply_opacity(text_fade);
+            if aurora {
                 let n: i32 = world.map.agents.get(key).map(|v| v.iter().map(|a| a.2).sum()).unwrap_or(0) + i32::from(my_sim == Some(*key));
                 let coords = opts.world_grid_coords.then_some(*key);
-                region_label(&painter.with_clip_rect(r.intersect(rect)), p, r, s, n, coords);
-            } else if scale >= DRAW_TEXT_THRESHOLD && !world.rlva.has("showloc") {
-                let lp = painter.with_clip_rect(r.intersect(rect));
+                region_label(&lp, p, r, s, n, coords);
+            } else {
                 let mut y = r.bottom() - 2.0;
                 if opts.world_grid_coords {
                     text_shadow(
@@ -841,7 +956,7 @@ impl WorldMapUi {
                         continue;
                     }
                     let (icon, col) = item_icon(kind, p);
-                    draw_icon(&painter, icon, sp, 16.0, col);
+                    draw_icon(&info_painter, icon, sp, 16.0, col);
                     hits.push((sp, kind, i));
                 }
             }
@@ -892,7 +1007,7 @@ impl WorldMapUi {
                         continue;
                     };
                     for i in 0..(*n).clamp(1, 20) {
-                        painter.circle(
+                        info_painter.circle(
                             sp - vec2(0.0, 3.0 * i as f32),
                             3.0,
                             col,
@@ -998,7 +1113,12 @@ impl WorldMapUi {
             } else if let Some((_, kind, i)) = item {
                 world_ref_items(&world.map.items, item_type(kind), i).map(|it| item_tooltip_of(it, kind))
             } else {
-                proj.to_global(m).and_then(|g| world.map.sim_at_global(g.0, g.1)).map(|(key, s)| {
+                let at = proj.to_global(m);
+                // the sector's name, over the sea too (not under RLVa @showloc)
+                let sector = at
+                    .filter(|_| self.agni && opts.world_sectors && !world.rlva.has("showloc"))
+                    .and_then(|g| sectors::agni(painter.ctx()).and_then(|a| sectors::tooltip(a, g.0 / 256.0, g.1 / 256.0)));
+                let region = at.and_then(|g| world.map.sim_at_global(g.0, g.1)).map(|(key, s)| {
                     let name = if world.rlva.has("showloc") {
                         aurora_i18n::tr!("rlva-hidden-region")
                     } else {
@@ -1018,7 +1138,11 @@ impl WorldMapUi {
                         t.push_str(f);
                     }
                     t
-                })
+                });
+                match (region, sector) {
+                    (Some(region), Some(sector)) => Some(format!("{region}\n{sector}")),
+                    (region, sector) => region.or(sector),
+                }
             };
             if let Some(t) = text {
                 resp.clone().on_hover_text_at_pointer(t);
@@ -1266,6 +1390,29 @@ impl WorldMapUi {
                 });
             });
         });
+        // the sectors of Agni's community atlas (sectors.rs), greyed on
+        // another grid
+        ui.add_enabled_ui(self.agni, |ui| {
+            legend_check(
+                ui,
+                p,
+                &mut opts.world_sectors,
+                aurora_i18n::tr!("ui-worldmap-sectors"),
+                Some("polygon"),
+                p.violet_light,
+            );
+        })
+        .response
+        .on_hover_text(aurora_i18n::tr!("ui-worldmap-sectors-hint"))
+        .on_disabled_hover_text(aurora_i18n::tr!("ui-worldmap-sectors-agni-only"));
+        legend_check(
+            ui,
+            p,
+            &mut opts.world_region_borders,
+            aurora_i18n::tr!("ui-worldmap-region-borders"),
+            Some("border-inner"),
+            p.ink,
+        );
         legend_check(
             ui,
             p,
@@ -1379,7 +1526,7 @@ impl WorldMapUi {
                     self.select_region(world, cam, r.0);
                 }
             }
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("worldmap-results")
                 .max_height(120.0)
                 .show(ui, |ui| {
@@ -1719,7 +1866,11 @@ fn draw_pin(painter: &egui::Painter, p: &Palette, at: Pos2) -> Pos2 {
 }
 
 /// Draw the tiles of one mip level over the view; true when every one is
-/// loaded or known missing (LLWorldMapView::drawMipmapLevel).
+/// loaded or known missing (LLWorldMapView::drawMipmapLevel), and whole: a
+/// tile that came less than `fade` seconds ago fades in over the coarser
+/// levels, which stay drawn under it until then (Aurora's own: the
+/// reference viewers show a tile at once; `fade` 0 does too).
+#[allow(clippy::too_many_arguments)]
 fn draw_level(
     painter: &egui::Painter,
     tiles: &mut MapTiles,
@@ -1728,6 +1879,7 @@ fn draw_level(
     gmax: (f64, f64),
     level: u32,
     load: bool,
+    fade: f32,
 ) -> bool {
     let tile_m = 256.0 * (1u32 << (level - 1)) as f64;
     let mut complete = true;
@@ -1743,8 +1895,19 @@ fn draw_level(
                 continue;
             }
             let (gx, gy) = tile_origin((x / 256.0) as u32, (y / 256.0) as u32, level);
-            match tiles.get(level, gx, gy, load) {
-                Ok(t) => proj.paint_tile(painter, t.id(), x, y, tile_m),
+            match tiles.get_with_age(level, gx, gy, load) {
+                Ok((t, age)) => {
+                    let a = fade_in(age.as_secs_f32(), fade);
+                    if a >= 1.0 {
+                        proj.paint_tile(painter, t.id(), x, y, tile_m);
+                    } else {
+                        complete = false;
+                        let mut faded = painter.clone();
+                        faded.multiply_opacity(a);
+                        proj.paint_tile(&faded, t.id(), x, y, tile_m);
+                        painter.ctx().request_repaint();
+                    }
+                }
                 Err(missing) => complete &= missing,
             }
             x += tile_m;
@@ -1752,6 +1915,35 @@ fn draw_level(
         y += tile_m;
     }
     complete
+}
+
+/// The opacity of something `age` seconds old that fades in over `time`
+/// seconds, eased at both ends; whole (exactly 1) once past it, or at once
+/// when `time` is 0.
+fn fade_in(age: f32, time: f32) -> f32 {
+    if time <= 0.0 || age >= time {
+        return 1.0;
+    }
+    ease((age / time).max(0.0))
+}
+
+/// A fling's speed (points a second) `dt` seconds on: slowed by FLING_TAU,
+/// stopped below FLING_STOP.
+fn fling_after(v: Vec2, dt: f32) -> Vec2 {
+    let v = v * (-dt / FLING_TAU).exp();
+    if v.length() < FLING_STOP { Vec2::ZERO } else { v }
+}
+
+/// Smoothstep of `t` in 0..1.
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 0 below `lo`, 1 from `hi`, eased between: what appears with the zoom
+/// (pixels per region) fades in over that range instead of at one step.
+fn zoom_in_fade(scale: f32, lo: f32, hi: f32) -> f32 {
+    ease((scale - lo) / (hi - lo))
 }
 
 fn item_type(kind: ItemKind) -> u32 {
@@ -1844,7 +2036,10 @@ fn legend_check(ui: &mut egui::Ui, p: &Palette, on: &mut bool, label: &str, icon
                     .circle(r.center(), 4.0, col, Stroke::new(1.0, Color32::from_black_alpha(160)));
             }
         }
-        ui.label(RichText::new(label).size(12.5).color(p.ink));
+        // cut to the column, whose width is fixed (SIDE_W): a longer label
+        // (a translation, a larger text) widened the side list past its
+        // window; egui shows the whole label on hover
+        ui.add(egui::Label::new(RichText::new(label).size(12.5).color(p.ink)).truncate());
     });
 }
 
@@ -2202,7 +2397,11 @@ mod size_tests {
                 ui: WorldMapUi::default(),
                 world,
                 tiles: MapTiles::new(),
-                opts: MapSettings::default(),
+                // the flat map (the globe has its own tests)
+                opts: MapSettings {
+                    world_globe: false,
+                    ..MapSettings::default()
+                },
             }
         }
 
@@ -2256,7 +2455,8 @@ mod size_tests {
 
     #[test]
     fn the_full_frame_layout_keeps_its_size() {
-        assert_steady(WorldMapStyle::Aurora, aurora_i18n::tr!("common-copy-slurl"));
+        // the place card's bottom line: Copy SLurl is an icon there
+        assert_steady(WorldMapStyle::Aurora, aurora_i18n::tr!("region-tracker-track-region"));
     }
 
     /// With no place selected, both layouts still offer the SLURL of our own
@@ -2282,20 +2482,29 @@ mod size_tests {
                 size_y: 256,
             }]);
             let mut frames = Frames::new();
+            // the full-frame layout's button is an icon: found by its name
+            frames.ctx.enable_accesskit();
             let theme = crate::theme::Theme::default();
             theme.apply(&frames.ctx, 1.0);
             crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
             let p = theme.palette();
-            let mut texts = Vec::new();
+            let mut platform = egui::PlatformOutput::default();
             for _ in 0..3 {
-                texts = frames.run(vec![], |ui| map.show(ui.ctx(), &p, style));
+                platform = frames.run_with_output(vec![], |ui| map.show(ui.ctx(), &p, style)).1;
             }
             let label = aurora_i18n::tr!("common-copy-slurl");
-            let button = texts
-                .iter()
-                .find(|t| t.source == label)
-                .unwrap_or_else(|| panic!("{style:?}: {label:?} is drawn"));
-            let pos = button.rect.center();
+            let pos = platform
+                .accesskit_update
+                .as_ref()
+                .and_then(|update| {
+                    update.nodes.iter().find_map(|(_, n)| {
+                        let b = n
+                            .bounds()
+                            .filter(|_| n.role() == egui::accesskit::Role::Button && n.label() == Some(label))?;
+                        Some(pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+                    })
+                })
+                .unwrap_or_else(|| panic!("{style:?}: {label:?} is shown"));
             let press = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -2543,7 +2752,11 @@ mod focus_tests {
                     far: 128.0,
                     detached: false,
                 },
-                settings: MapSettings::default(),
+                // the flat map (the globe has its own tests)
+                settings: MapSettings {
+                    world_globe: false,
+                    ..MapSettings::default()
+                },
                 images: HashMap::new(),
                 avatars: HashMap::new(),
                 style,
@@ -3101,5 +3314,73 @@ mod reshow_tests {
         widgets::show_floater_quietly(&ctx, "worldmap", &mut open);
         assert!(map.take_show(&ctx));
         assert!(!map.focus_search);
+    }
+}
+
+#[cfg(test)]
+mod fluid_tests {
+    use super::*;
+
+    /// A tile that has just come fades in over TILE_FADE, eased, and is
+    /// whole from then on; with no fade time ("Reduce animations") at once.
+    #[test]
+    fn a_tile_fades_in_once() {
+        assert_eq!(fade_in(0.0, TILE_FADE), 0.0);
+        assert!((fade_in(TILE_FADE / 2.0, TILE_FADE) - 0.5).abs() < 1e-6);
+        assert_eq!(fade_in(TILE_FADE, TILE_FADE), 1.0);
+        assert_eq!(fade_in(f32::MAX, TILE_FADE), 1.0);
+        assert_eq!(fade_in(0.0, 0.0), 1.0);
+    }
+
+    /// The regions' names are whole from DRAW_TEXT_THRESHOLD, where the
+    /// reference viewers show them, and fade in below it from
+    /// TEXT_FADE_FROM; the icons and people, shown above 32 pixels per
+    /// region (DRAW_SIMINFO_THRESHOLD's level), are whole from INFO_FADE_TO.
+    #[test]
+    fn names_and_icons_fade_in_with_the_zoom() {
+        assert_eq!(zoom_in_fade(TEXT_FADE_FROM, TEXT_FADE_FROM, DRAW_TEXT_THRESHOLD), 0.0);
+        let between = zoom_in_fade(88.0, TEXT_FADE_FROM, DRAW_TEXT_THRESHOLD);
+        assert!(between > 0.0 && between < 1.0, "{between}");
+        assert_eq!(zoom_in_fade(DRAW_TEXT_THRESHOLD, TEXT_FADE_FROM, DRAW_TEXT_THRESHOLD), 1.0);
+        assert_eq!(scale_to_level(32.0), DRAW_SIMINFO_THRESHOLD + 1);
+        assert_eq!(scale_to_level(32.5), DRAW_SIMINFO_THRESHOLD);
+        assert!(zoom_in_fade(32.5, 32.0, INFO_FADE_TO) > 0.0);
+        assert_eq!(zoom_in_fade(INFO_FADE_TO, 32.0, INFO_FADE_TO), 1.0);
+    }
+
+    /// A drag let go at 1,000 points a second carries on about speed ×
+    /// FLING_TAU further, slowing down, and stops within two seconds.
+    #[test]
+    fn a_fling_slows_down_and_stops() {
+        let dt = 1.0 / 120.0;
+        let mut v = vec2(1000.0, 0.0);
+        let (mut run, mut frames) = (0.0f32, 0u32);
+        while v != Vec2::ZERO {
+            run += v.x * dt;
+            v = fling_after(v, dt);
+            frames += 1;
+            assert!(frames < 10_000, "it stops");
+        }
+        let expected = 1000.0 * FLING_TAU;
+        assert!((run - expected).abs() < 0.05 * expected, "{run} points");
+        assert!(frames as f32 * dt < 2.0, "{frames} frames");
+        assert_eq!(fling_after(vec2(FLING_STOP * 0.9, 0.0), dt), Vec2::ZERO);
+    }
+
+    /// A fling stops on a frame the map's body is not drawn (the map
+    /// minimized during it), instead of carrying on when the map shows
+    /// again; it goes on while the body draws.
+    #[test]
+    fn a_fling_stops_when_the_map_is_not_drawn() {
+        let mut map = WorldMapUi {
+            fling: vec2(800.0, 0.0),
+            body_drawn: true,
+            ..Default::default()
+        };
+        map.stop_fling_unless_drawn();
+        assert_eq!(map.fling, vec2(800.0, 0.0));
+        map.body_drawn = false;
+        map.stop_fling_unless_drawn();
+        assert_eq!(map.fling, Vec2::ZERO);
     }
 }

@@ -503,7 +503,7 @@ pub fn menu_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
         let height = (rows.len().clamp(1, MENU_ROWS)) as f32 * (ROW_H + ROW_GAP);
         let dragging = egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx());
         let mut rects = Vec::with_capacity(rows.len());
-        let shown = egui::ScrollArea::vertical()
+        let shown = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("bars_favorites_list")
             .max_height(height)
             .auto_shrink([false, true])
@@ -807,7 +807,7 @@ pub fn grid_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
         let height = lines.min(4) as f32 * (TILE.y + 4.0);
         let dragging = egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx());
         let mut rects = Vec::with_capacity(view.list.len());
-        let shown = egui::ScrollArea::vertical()
+        let shown = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("bars_favorites_grid")
             .max_height(height)
             .auto_shrink([false, true])

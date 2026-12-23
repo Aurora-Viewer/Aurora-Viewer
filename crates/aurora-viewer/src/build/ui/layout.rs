@@ -266,7 +266,7 @@ pub(super) fn row(
             }
             if response.clicked() && child.is_enabled() {
                 if let Some(block) = detached {
-                    super::detach::toggle(tool, s, block);
+                    super::detach::press(ui.ctx(), tool, s, block);
                 } else if let Some(tab) = section(item) {
                     if tool.tool != Tool::Edit {
                         tool.set_tool(Tool::Edit);
@@ -282,7 +282,7 @@ pub(super) fn row(
                     } else {
                         // a window of its own, opened or closed
                         let can_build = world.rlva_can_build();
-                        tool.bar_click(Some(mode), true, can_build, world, s);
+                        super::tool_floaters::user_step(ui.ctx(), tool, |tool| tool.bar_click(Some(mode), true, can_build, world, s));
                     }
                 }
             }
@@ -1282,7 +1282,7 @@ pub(super) fn settings(
             common::typography(ui);
             ui.set_width((width - 24.0).max(1.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("construction-settings-scroll")
                 .max_height((bottom - work.top() - 24.0).max(80.0))
                 .auto_shrink([false, true])

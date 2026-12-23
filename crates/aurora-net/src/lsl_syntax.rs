@@ -1,10 +1,17 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
 //   llui/llkeywords.cpp, llui/llkeywords.h, newview/llsyntaxid.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ima Mechanique (STORM-1831, the region's LSL syntax)
+//     and Cinder Roxley (STORM-1831, its simplified form)
+//   [Alchemy] newview/llsyntaxid.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Rye (a region's keyword files read from their bytes)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -99,6 +106,20 @@ async fn write_cache(dir: &Path, file: &Path, doc: &Llsd) {
     }
 }
 
+/// A keyword file as the region sent it: ScriptDefinitions gives every file
+/// as its bytes, read here as a file of the cache is (keywordsFrom, Alchemy
+/// viewer, indra/newview/llsyntaxid.cpp; the Second Life viewer reads them
+/// only from its cache, at the next login). Undefined when it does not read.
+fn keyword_file(name: &str, contents: &Llsd) -> Llsd {
+    let Llsd::Binary(bytes) = contents else {
+        return contents.clone();
+    };
+    aurora_llsd::deserialize(bytes).unwrap_or_else(|e| {
+        log::warn!("lsl syntax: {name} of {} bytes cannot be read ({e})", bytes.len());
+        Llsd::Undef
+    })
+}
+
 /// The syntax `id` through ScriptDefinitions: from the cache, else from the
 /// capability, whose `files` map holds `lsl_keywords.xml` and
 /// `lua_keywords.xml` (LLSyntaxDefCache::fetchKeywordsDefsCoro). A file of
@@ -133,10 +154,10 @@ pub async fn load_definitions(http: &reqwest::Client, cap_url: &str, dir: &Path,
         ("lsl_keywords.xml", &lsl_file, &mut defs.lsl),
         ("lua_keywords.xml", &lua_file, &mut defs.lua),
     ] {
-        let doc = &files[name];
-        if is_supported(doc) {
-            write_cache(dir, file, doc).await;
-            *slot = Some(doc.clone());
+        let doc = keyword_file(name, &files[name]);
+        if is_supported(&doc) {
+            write_cache(dir, file, &doc).await;
+            *slot = Some(doc);
         } else if !doc.is_undef() {
             log::warn!(
                 "lsl syntax: {name} of unsupported version {}",
@@ -314,22 +335,31 @@ mod tests {
         assert_eq!(keywords(&Llsd::Undef), None);
     }
 
-    #[tokio::test]
-    async fn script_definitions_give_both_languages_and_are_cached() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test listener");
-        let url = format!("http://{}", listener.local_addr().expect("test address"));
+    /// A ScriptDefinitions reply with both languages, each file put in it by
+    /// `file`.
+    fn definitions(file: fn(Llsd) -> Llsd) -> Llsd {
         let mut lua = doc();
         if let Llsd::Map(lua) = &mut lua {
             let functions = aurora_llsd::from_xml(b"<llsd><map><key>ll.Say</key><map/></map></llsd>").expect("map");
             lua.insert("functions".into(), functions);
         }
         let mut files = aurora_llsd::Map::new();
-        files.insert("lsl_keywords.xml".into(), doc());
-        files.insert("lua_keywords.xml".into(), lua);
+        files.insert("lsl_keywords.xml".into(), file(doc()));
+        files.insert("lua_keywords.xml".into(), file(lua));
+        files.insert(
+            "builtins.txt".into(),
+            Llsd::Binary(b"void llSay( integer Channel, string Text )".to_vec()),
+        );
         let mut reply = aurora_llsd::Map::new();
         reply.insert("files".into(), Llsd::Map(files));
-        let body = aurora_llsd::to_xml(&Llsd::Map(reply));
+        Llsd::Map(reply)
+    }
+
+    /// Answers one request with `body`.
+    async fn serve_once(body: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test listener");
+        let url = format!("http://{}", listener.local_addr().expect("test address"));
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("definitions request");
             let mut data = Vec::new();
@@ -347,18 +377,69 @@ mod tests {
             socket.write_all(&body).await.expect("reply body");
             crate::test_http::finish(socket);
         });
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn script_definitions_give_both_languages_and_are_cached() {
+        let binary = |reply: &Llsd| [b"<? LLSD/Binary ?>\n".as_slice(), &aurora_llsd::to_binary(reply)].concat();
+        // what the grid sends: each file as its bytes, in binary LLSD, gzipped
+        let grid = definitions(|file| Llsd::Binary(aurora_llsd::to_xml(&file)));
+        let plain = definitions(|file| file);
+        for body in [
+            crate::http_body::gzip(&binary(&grid)),
+            aurora_llsd::to_xml(&grid),
+            binary(&plain),
+            aurora_llsd::to_xml(&plain),
+            aurora_llsd::to_notation(&plain).into_bytes(),
+        ] {
+            let (url, server) = serve_once(body).await;
+            let dir = std::env::temp_dir().join(format!("aurora-defs-{}", Uuid::new_v4()));
+            let id = Uuid::from_u128(0xdef);
+            let http = crate::test_http_client();
+            let defs = load_definitions(&http, &url, &dir, id).await.expect("definitions");
+            server.await.expect("server");
+            assert!(keywords(defs.lsl.as_ref().expect("LSL")).is_some_and(|k| k.iter().any(|k| k.name == "llSay")));
+            let lua = keywords(defs.lua.as_ref().expect("SLua")).expect("SLua keywords");
+            assert!(lua.iter().any(|k| k.name == "ll.Say" && k.group == Group::Function));
+            // the second time comes from the cache: no server any more
+            let cached = load_definitions(&http, "http://127.0.0.1:9/none", &dir, id).await.expect("cached");
+            assert_eq!((cached.lsl, cached.lua), (defs.lsl, defs.lua));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_keyword_file_that_does_not_read_is_left_out() {
+        let reply = definitions(|_| Llsd::Binary(b"not a keyword file".to_vec()));
+        let (url, server) = serve_once(aurora_llsd::to_xml(&reply)).await;
         let dir = std::env::temp_dir().join(format!("aurora-defs-{}", Uuid::new_v4()));
-        let id = Uuid::from_u128(0xdef);
-        let http = crate::test_http_client();
-        let defs = load_definitions(&http, &url, &dir, id).await.expect("definitions");
+        let defs = load_definitions(&crate::test_http_client(), &url, &dir, Uuid::from_u128(0xdec))
+            .await
+            .expect("definitions");
         server.await.expect("server");
-        assert!(keywords(defs.lsl.as_ref().expect("LSL")).is_some_and(|k| k.iter().any(|k| k.name == "llSay")));
-        let lua = keywords(defs.lua.as_ref().expect("SLua")).expect("SLua keywords");
-        assert!(lua.iter().any(|k| k.name == "ll.Say" && k.group == Group::Function));
-        // the second time comes from the cache: no server any more
-        let cached = load_definitions(&http, "http://127.0.0.1:9/none", &dir, id).await.expect("cached");
-        assert!(cached.lsl.is_some() && cached.lua.is_some());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(defs.lsl.is_none() && defs.lua.is_none());
+        assert!(!dir.exists(), "nothing is cached");
+    }
+
+    #[tokio::test]
+    async fn an_empty_reply_is_undefined_gzipped_or_not() {
+        for body in [Vec::new(), crate::http_body::gzip(b"")] {
+            let (url, server) = serve_once(body).await;
+            let reply = crate::caps::get_llsd(&crate::test_http_client(), &url).await;
+            server.await.expect("server");
+            assert!(reply.expect("reply").is_undef());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_no_llsd_is_an_error() {
+        let (url, server) = serve_once(b"Service unavailable".to_vec()).await;
+        let dir = std::env::temp_dir().join(format!("aurora-defs-{}", Uuid::new_v4()));
+        let got = load_definitions(&crate::test_http_client(), &url, &dir, Uuid::from_u128(0xded)).await;
+        server.await.expect("server");
+        assert!(got.is_err());
+        assert!(!dir.exists(), "nothing is cached");
     }
 
     #[tokio::test]

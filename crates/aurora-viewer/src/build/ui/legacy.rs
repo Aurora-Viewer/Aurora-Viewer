@@ -4,6 +4,7 @@
 //   llui/lltabcontainer.cpp, llui/lltabcontainer.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, linkset cycle buttons)
 //   newview/skins/default/xui/en/floater_tools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -262,7 +263,7 @@ fn selection(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut W
         )
         .clicked()
     {
-        tool.ui.weights_open = !tool.ui.weights_open;
+        widgets::flip_floater(ui.ctx(), "object_weights", &mut tool.ui.weights_open);
     }
     if let Some((_, remaining)) = tool.costs.capacity(world) {
         common::small(ui, p, &aurora_i18n::tr!("build-c3-remaining", remaining = remaining));
@@ -363,7 +364,7 @@ pub(super) fn body(
                 }
                 let height = (ui.available_height() - 17.0).max(30.0);
                 let width = widgets::scrolled_width(ui).max(1.0);
-                let _scrolled = egui::ScrollArea::vertical()
+                let _scrolled = crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(("legacy-build-body", tool.tool as u8, tool.tab))
                     .max_height(height)
                     .auto_shrink([false, false])
