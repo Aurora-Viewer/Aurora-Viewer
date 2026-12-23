@@ -450,7 +450,6 @@ mod tests {
                 history: &history,
                 access: aurora_net::search::AgentAccess { max: 42, preferred: 42 },
                 here: Some("Lantern Isle"),
-                map: None,
                 me: None,
             },
         };
@@ -556,7 +555,6 @@ mod tests {
                         history: &history,
                         access: aurora_net::search::AgentAccess { max: 42, preferred: 42 },
                         here: Some("Lantern Isle"),
-                        map: None,
                         me: None,
                     },
                 };

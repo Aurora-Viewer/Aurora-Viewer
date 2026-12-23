@@ -5,7 +5,7 @@
 // See NOTICE.md.
 
 //! Demo of the one place search without a grid or a network:
-//! `AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet|earth|map|quick` serves the
+//! `AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet[-cold]|earth[-cold]|map[-cold]|quick` serves the
 //! made-up Destination Guide of `AURORA_DEMO_DESTINATIONS` (its pictures
 //! drawn here), puts the guide's regions on the world map (at made-up grid
 //! squares, a few with people), gives the planet made-up continents, and
@@ -26,13 +26,16 @@
 //! - `earth`, `map`: a category (Nature & Beaches), then "Show on Earth" or
 //!   "Show on map" over its list: its places on the planet, or marked on the
 //!   world map.
+//! - `planet-cold`, `earth-cold`, `map-cold`: the same with three of the
+//!   regions on the map as it starts: the others are looked up one after
+//!   another (the demo grid answers each by name) and the places come in.
 //! - `quick`: the quick place search (Ctrl+J), "amberhld" typed.
 //! - `theme`: Search on Destinations, "ruhiger japanischer Garten" (a quiet
 //!   Japanese garden) read by the dictionary of themes: Saiko Gardens.
 //! - `all`: Search on "All" with "lantern": the places first.
 //!
 //! Nothing is asked while typing; Enter or "Find regions named …" ask the
-//! demo grid, which answers nothing (Enter then opens Destinations).
+//! demo grid, which has no such region (Enter then opens Destinations).
 
 use std::sync::OnceLock;
 
@@ -60,26 +63,34 @@ pub enum Mode {
 }
 
 pub fn mode() -> Option<Mode> {
-    static MODE: OnceLock<Option<Mode>> = OnceLock::new();
-    *MODE.get_or_init(|| parse(&std::env::var("AURORA_DEMO_PLACE_SEARCH").ok()?))
+    setup().map(|(mode, _)| mode)
 }
 
-fn parse(value: &str) -> Option<Mode> {
-    match value.trim() {
-        "bar" | "1" => Some(Mode::Bar),
-        "menu" => Some(Mode::Menu),
-        "typo" => Some(Mode::Typo),
-        "find" => Some(Mode::Find),
-        "discover" => Some(Mode::Discover),
-        "place" => Some(Mode::Place),
-        "planet" => Some(Mode::Planet),
-        "earth" => Some(Mode::Earth),
-        "map" => Some(Mode::Map),
-        "quick" => Some(Mode::Quick),
-        "theme" => Some(Mode::Theme),
-        "all" => Some(Mode::All),
-        _ => None,
-    }
+/// The mode, and whether it starts `-cold`.
+fn setup() -> Option<(Mode, bool)> {
+    static SETUP: OnceLock<Option<(Mode, bool)>> = OnceLock::new();
+    *SETUP.get_or_init(|| parse(&std::env::var("AURORA_DEMO_PLACE_SEARCH").ok()?))
+}
+
+fn parse(value: &str) -> Option<(Mode, bool)> {
+    Some(match value.trim() {
+        "bar" | "1" => (Mode::Bar, false),
+        "menu" => (Mode::Menu, false),
+        "typo" => (Mode::Typo, false),
+        "find" => (Mode::Find, false),
+        "discover" => (Mode::Discover, false),
+        "place" => (Mode::Place, false),
+        "planet" => (Mode::Planet, false),
+        "planet-cold" => (Mode::Planet, true),
+        "earth" => (Mode::Earth, false),
+        "earth-cold" => (Mode::Earth, true),
+        "map" => (Mode::Map, false),
+        "map-cold" => (Mode::Map, true),
+        "quick" => (Mode::Quick, false),
+        "theme" => (Mode::Theme, false),
+        "all" => (Mode::All, false),
+        _ => return None,
+    })
 }
 
 /// What a mode types, and where.
@@ -131,6 +142,13 @@ pub fn regions() -> &'static [(&'static str, (u32, u32), u8, i32)] {
     ]
 }
 
+/// The regions the map has as the demo starts: all of them, or the first
+/// three of a `-cold` mode.
+pub fn known_at_start() -> &'static [(&'static str, (u32, u32), u8, i32)] {
+    let cold = setup().is_some_and(|(_, cold)| cold);
+    if cold { &regions()[..3] } else { regions() }
+}
+
 /// Made-up continents for the planet: (centre, radii in squares).
 const CONTINENTS: [((f64, f64), (f64, f64)); 8] = [
     ((1000.0, 1000.0), (150.0, 110.0)),
@@ -170,9 +188,10 @@ mod tests {
 
     #[test]
     fn modes_parse_and_type_their_text() {
-        assert_eq!(parse("bar"), Some(Mode::Bar));
-        assert_eq!(parse(" planet "), Some(Mode::Planet));
-        assert_eq!(parse("map"), Some(Mode::Map));
+        assert_eq!(parse("bar"), Some((Mode::Bar, false)));
+        assert_eq!(parse(" planet "), Some((Mode::Planet, false)));
+        assert_eq!(parse("map-cold"), Some((Mode::Map, true)));
+        assert_eq!(parse("bar-cold"), None);
         assert_eq!(parse("nope"), None);
         assert_eq!(typed(Mode::Typo), "harbormor");
     }

@@ -35,6 +35,7 @@
 //! pictures of the rows and cards on screen.
 
 use crate::destination_guide::{self as guide, Category, DestinationGuide, Load, Place};
+use crate::place_search::regions::KeptRegions;
 use crate::theme::Palette;
 use crate::ui::context::{CtxAction, request, request as request_ctx};
 use crate::ui::menu;
@@ -65,9 +66,7 @@ pub struct Env<'a> {
     pub access: AgentAccess,
     /// The agent's region, None before it has one.
     pub here: Option<&'a str>,
-    /// The regions the world map knows (the distance to a place, the places
-    /// on the map), and where the agent is in grid squares.
-    pub map: Option<&'a crate::world::worldmap::WorldMap>,
+    /// Where the agent is in grid squares (the distance to a place).
     pub me: Option<(f64, f64)>,
 }
 
@@ -102,10 +101,10 @@ impl People {
     }
 }
 
-/// The squares of the regions the map knows, by lower-case name, and the
-/// agent's square: the distance to a place.
+/// The squares of the regions known, by lower-case name, and the agent's:
+/// the distance to a place.
 struct Near<'a> {
-    grids: &'a HashMap<String, (u32, u32)>,
+    squares: &'a HashMap<String, (u32, u32)>,
     me: (f64, f64),
 }
 
@@ -115,7 +114,7 @@ fn region_key(place: &Place) -> String {
 }
 
 fn distance_to(near: &Near, place: &Place) -> f64 {
-    match near.grids.get(&region_key(place)) {
+    match near.squares.get(&region_key(place)) {
         Some(&(gx, gy)) => {
             let (x, y) = (gx as f64 + place.pos.x as f64 / 256.0, gy as f64 + place.pos.y as f64 / 256.0);
             ((x - near.me.0).powi(2) + (y - near.me.1).powi(2)).sqrt()
@@ -253,9 +252,13 @@ pub struct AuroraState {
     on_map: bool,
     /// The list, or the regions known, changed since they were marked.
     marks_stale: bool,
-    /// The squares of the regions the map knows (lower-case names), and how
-    /// many regions the map knew when they were taken.
-    grids: (usize, HashMap<String, (u32, u32)>),
+    /// The window's list was drawn since `look_up_places`.
+    drawn: bool,
+    /// Where the regions are, the guide's kept on the PC, and the lookups of
+    /// those still missing (`lookup.rs`).
+    squares: lookup::Squares,
+    regions: KeptRegions,
+    lookups: lookup::Lookups,
     /// Where the agent stands may be used ("Nearest first"): not under
     /// RLVa @showloc, which hides where we are (the app gives no position).
     distance_ok: bool,
@@ -295,7 +298,10 @@ impl Default for AuroraState {
             people: People::Any,
             on_map: false,
             marks_stale: false,
-            grids: (usize::MAX, HashMap::new()),
+            drawn: false,
+            squares: Default::default(),
+            regions: KeptRegions::default(),
+            lookups: Default::default(),
             distance_ok: false,
         }
     }
@@ -507,12 +513,12 @@ fn build_with(categories: &[Category], key: Key, filter: &str, visited: &HashSet
     }
 }
 
-/// The places of `items` whose region the map knows (`grids`), as the world
-/// map marks them.
-fn list_marks(categories: &[Category], items: &[Item], grids: &HashMap<String, (u32, u32)>) -> Vec<crate::place_search::MapMark> {
+/// The places of `items` whose region is known (`squares`), as the world map
+/// marks them.
+fn list_marks(categories: &[Category], items: &[Item], squares: &HashMap<String, (u32, u32)>) -> Vec<crate::place_search::MapMark> {
     let place = |i: &Item| {
         let place = &categories[i.cat].places[i.idx];
-        let &(gx, gy) = grids.get(&region_key(place))?;
+        let &(gx, gy) = squares.get(&region_key(place))?;
         Some(crate::place_search::MapMark {
             name: place.name.clone(),
             x: gx as f64 * 256.0 + place.pos.x as f64,
@@ -819,27 +825,27 @@ impl AuroraState {
                 self.show_on_earth();
             }
             if on_map {
-                self.show_list_on_map(ui.ctx(), categories, cache, action);
+                self.show_list_on_map(ui.ctx(), action);
             }
         }
         let at = Pos2::new(row.left(), row.center().y);
         widgets::paint_elided(ui, &cache.count_line, at, (end - row.left()).max(20.0), font, ink);
     }
 
-    /// `tip`, and how many of the places listed it can show while the map
-    /// does not know every region.
+    /// `tip`, and how many of the places listed it can show at once while
+    /// some regions are still to be looked up.
     fn known_tip(&self, tip: &str, categories: &[Category], cache: &Cache) -> String {
         let known = cache
             .items
             .iter()
-            .filter(|i| self.grids.1.contains_key(&region_key(&categories[i.cat].places[i.idx])))
+            .filter(|i| self.squares.by_name.contains_key(&region_key(&categories[i.cat].places[i.idx])))
             .count();
         let total = cache.items.len();
         if known == total {
             return tip.to_owned();
         }
         let count = aurora_i18n::tr!("planet-on-map", known = known as i64, total = total as i64);
-        format!("{tip}\n{count}\n{}", aurora_i18n::tr!("planet-known-tip"))
+        format!("{tip}\n{count}\n{}", aurora_i18n::tr!("planet-lookup-tip"))
     }
 
     /// On the planet with a list: back to its cards.
@@ -850,34 +856,14 @@ impl AuroraState {
     }
 
     /// "Show on map" over the list: the world map, with every place listed
-    /// whose region it knows. Nothing is asked of the grid for the others: a
-    /// region is looked up only for one place (its own "Show on map",
-    /// LLFloaterWorldMap::trackURL), never in bulk. With none known, the map
-    /// goes to the first place, as from that place's button.
-    fn show_list_on_map(&mut self, ctx: &egui::Context, categories: &[Category], cache: &Cache, action: &mut Option<Action>) {
-        let marks = list_marks(categories, &cache.items, &self.grids.1);
-        if !marks.is_empty() {
-            crate::place_search::fit_map_marks(ctx);
-        } else if let Some(first) = cache.items.first() {
-            show_on_map(ctx, &categories[first.cat].places[first.idx]);
-        }
-        crate::place_search::publish_map_marks(ctx, marks);
+    /// whose region is known (`look_up_places` marks them), the others as
+    /// their regions are looked up.
+    fn show_list_on_map(&mut self, ctx: &egui::Context, action: &mut Option<Action>) {
+        crate::place_search::publish_map_marks(ctx, Default::default());
+        crate::place_search::fit_map_marks(ctx);
         self.on_map = true;
-        self.marks_stale = false;
+        self.marks_stale = true;
         *action = Some(Action::WorldMap);
-    }
-
-    /// The marks follow the list (another category, a filter, a region the
-    /// map has loaded since) until the world map closes and drops them.
-    fn follow_list_on_map(&mut self, ctx: &egui::Context, categories: &[Category]) {
-        self.on_map &= crate::place_search::map_marks(ctx).is_some();
-        if self.on_map
-            && self.marks_stale
-            && let Some(cache) = &self.cache
-        {
-            crate::place_search::publish_map_marks(ctx, list_marks(categories, &cache.items, &self.grids.1));
-            self.marks_stale = false;
-        }
     }
 
     /// AURORA_DEMO_PLACE_SEARCH=earth or map: a category, then its list on
@@ -895,7 +881,7 @@ impl AuroraState {
             self.demo_list = None;
             match place {
                 DemoList::Earth => self.show_on_earth(),
-                DemoList::Map => self.show_list_on_map(ctx, categories, &cache, action),
+                DemoList::Map => self.show_list_on_map(ctx, action),
             }
         }
         self.cache = Some(cache);
@@ -906,7 +892,6 @@ impl AuroraState {
         let wide = ui.max_rect().width() >= WIDE;
         self.prepare(guide, env, wide);
         let mut action = None;
-        self.follow_list_on_map(ui.ctx(), &guide.categories);
         self.show_demo_list(ui.ctx(), &guide.categories, &mut action);
         let (mut list, foot) = widgets::above_footer(ui);
         if wide {
@@ -941,18 +926,13 @@ impl AuroraState {
             visited: stamp,
             language: aurora_i18n::language(),
         };
-        // the regions the map knows, for the distance and the map
-        if let Some(map) = env.map
-            && map.sims.len() != self.grids.0
-        {
-            self.grids = (
-                map.sims.len(),
-                map.sims.iter().map(|(k, s)| (s.name.trim().to_lowercase(), *k)).collect(),
-            );
-        }
+        self.drawn = true;
         self.distance_ok = env.me.is_some();
-        let near = env.me.map(|me| Near { grids: &self.grids.1, me });
-        let extra = (self.people, self.grids.0, near.is_some());
+        let near = env.me.map(|me| Near {
+            squares: &self.squares.by_name,
+            me,
+        });
+        let extra = (self.people, self.squares.revision, near.is_some());
         let fresh = self
             .cache
             .as_ref()
@@ -1878,6 +1858,7 @@ fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env
     earth
 }
 
+pub mod lookup;
 pub mod planet;
 #[cfg(test)]
 mod tests;

@@ -40,6 +40,7 @@
 
 pub mod fuzzy;
 pub mod planet;
+pub mod regions;
 #[cfg(test)]
 mod tests;
 pub mod themes;
@@ -49,6 +50,7 @@ use aurora_net::RegionHandle;
 use fuzzy::{Field, Outcome, Query, Text};
 use glam::{DVec3, Vec3};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// The sections, in the order they are shown.
@@ -605,6 +607,39 @@ impl Index {
     }
 }
 
+/// The app's index, and what it was last made from.
+#[derive(Default)]
+pub struct Latest {
+    pub index: Arc<Index>,
+    /// A hash of its sources other than the regions.
+    sources: u64,
+    /// The map's `regions_stamp`.
+    regions: (u64, usize, usize),
+    made: Option<Instant>,
+}
+
+impl Latest {
+    /// The map's answers alone make the index again at most this often: they
+    /// come several a second while regions are looked up, and it holds every
+    /// region the map knows.
+    const REGIONS_EVERY: Duration = Duration::from_secs(1);
+
+    /// Whether the index has to be made again.
+    pub fn stale(&self, sources: u64, regions: (u64, usize, usize), now: Instant) -> bool {
+        let rested = |t: Instant| now.saturating_duration_since(t) >= Self::REGIONS_EVERY;
+        self.made.is_none() || self.sources != sources || (self.regions != regions && self.made.is_none_or(rested))
+    }
+
+    pub fn put(&mut self, candidates: Vec<Candidate>, sources: u64, regions: (u64, usize, usize), now: Instant) {
+        *self = Latest {
+            index: Arc::new(Index::new(candidates, self.index.revision + 1)),
+            sources,
+            regions,
+            made: Some(now),
+        };
+    }
+}
+
 /// A place of a list shown on the world map ("Show on map" above the
 /// Destinations' list): its name and global position, in metres.
 #[derive(Debug, Clone, PartialEq)]
@@ -612,6 +647,15 @@ pub struct MapMark {
     pub name: String,
     pub x: f64,
     pub y: f64,
+}
+
+/// The places of a list shown on the world map.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MapMarks {
+    /// Those whose region is known.
+    pub places: Vec<MapMark>,
+    /// Others are being looked up.
+    pub coming: bool,
 }
 
 fn marks_id() -> egui::Id {
@@ -623,24 +667,25 @@ fn fit_id() -> egui::Id {
 }
 
 /// Marks a list's places on the world map, until the map closes.
-pub fn publish_map_marks(ctx: &egui::Context, marks: Vec<MapMark>) {
+pub fn publish_map_marks(ctx: &egui::Context, marks: MapMarks) {
     ctx.data_mut(|d| d.insert_temp(marks_id(), Arc::new(marks)));
 }
 
 /// The places marked on the world map; None: no list is shown there.
-pub fn map_marks(ctx: &egui::Context) -> Option<Arc<Vec<MapMark>>> {
+pub fn map_marks(ctx: &egui::Context) -> Option<Arc<MapMarks>> {
     ctx.data(|d| d.get_temp(marks_id()))
 }
 
 /// The world map closed: the marks go with it.
 pub fn clear_map_marks(ctx: &egui::Context) {
     ctx.data_mut(|d| {
-        d.remove::<Arc<Vec<MapMark>>>(marks_id());
+        d.remove::<Arc<MapMarks>>(marks_id());
         d.remove::<bool>(fit_id());
     });
 }
 
-/// Asks the world map for a view that holds every mark.
+/// Asks the world map for a view that holds every mark, those still to come
+/// included.
 pub fn fit_map_marks(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(fit_id(), true));
 }

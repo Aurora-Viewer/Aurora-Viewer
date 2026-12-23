@@ -13,15 +13,17 @@
 //! beside it the picked place (Teleport, Details) and the busiest places.
 //!
 //! The network follows the viewer's own ways. The places drawn are those
-//! whose region the viewer already knows (the world map's regions, from its
-//! own browsing, the place search's lookups, teleports); nothing is looked
-//! up in bulk. A place picked in the side list whose region is not known
-//! yet is looked up once by name (MapNameRequest, as the world map's
+//! whose region is known: the world map's regions, from its own browsing,
+//! the place search's lookups and teleports, and the guide's found earlier.
+//! The others come in one after another while the planet is drawn
+//! (`lookup.rs`). A place picked in the side list whose region is not known
+//! yet is looked up at once by name (MapNameRequest, as the world map's
 //! trackURL does for a place shown on it), then the globe turns to it. The
 //! land comes from the world map's level-8 tiles, through its tile cache,
 //! only while the planet is drawn, and is kept per grid in the cache folder
 //! for the next start.
 
+use super::lookup::Squares;
 use super::{Category, Place, guide, teleport};
 use crate::place_search::planet::{self, CELL, Heat, Land, MAP_H, MAP_W, Spread, TILE_LEVEL, TILE_SPAN, TILES, View};
 use crate::theme::Palette;
@@ -35,6 +37,9 @@ const IDLE: Duration = Duration::from_secs(3);
 /// Tiles looked at, and decoded, per frame.
 const TILES_PER_FRAME: usize = 24;
 const DECODES_PER_FRAME: usize = 2;
+/// The shader's map is made again at most this often: the places come in
+/// several a second while their regions are looked up.
+const MAP_EVERY: Duration = Duration::from_secs(1);
 const BUSIEST: usize = 8;
 
 /// The category of the guide that holds its events.
@@ -61,11 +66,12 @@ pub struct PlanetUi {
     tiles: Vec<TileState>,
     tiles_done: usize,
     cursor: usize,
-    /// The regions the map knows (lower case): grid square and people
-    /// (none for a region whose rating the account may not see).
+    /// The regions known (lower case): grid square and people (none for a
+    /// region whose rating the account may not see, or found earlier).
     regions: HashMap<String, (u32, u32, Option<u32>)>,
-    /// The map's `regions_stamp` they were taken at.
-    regions_seen: Option<(u64, usize, usize)>,
+    /// The map's `regions_stamp` and the squares' revision they were taken
+    /// at.
+    regions_seen: Option<((u64, usize, usize), usize)>,
     /// The region of a place picked in the side list, to look up once.
     lookup: Option<String>,
     /// The grid the land belongs to (its file in the cache folder).
@@ -88,13 +94,14 @@ pub struct PlanetUi {
     /// The shader's map and what it was made of; the one being made.
     map: Option<(u64, std::sync::Arc<aurora_render::planet::Image>)>,
     map_asked: u64,
+    map_asked_at: Option<Instant>,
     building: Option<crossbeam_channel::Receiver<(u64, Vec<u8>)>>,
     /// When the planet was first drawn: the clock of its lights.
     started: Option<Instant>,
     /// The globe still has to turn to the picked place once it is found.
     autofocus: bool,
-    /// "Show on Earth" was just asked: turn to the first listed place the
-    /// map knows.
+    /// "Show on Earth" was just asked: turn to the first listed place whose
+    /// region is known.
     turn_to_list: bool,
 }
 
@@ -124,6 +131,7 @@ impl Default for PlanetUi {
             spread_key: (usize::MAX, usize::MAX),
             map: None,
             map_asked: 0,
+            map_asked_at: None,
             building: None,
             started: None,
             autofocus: true,
@@ -359,13 +367,15 @@ impl PlanetUi {
     }
 
     /// The regions and tiles it needs, each frame while it is drawn: the
-    /// map's regions taken in (again whenever the map learns something),
-    /// the picked place's region looked up, the next tiles read. `me`: the
-    /// agent's grid position (none under RLVa @showloc); `access`: the
-    /// ratings the account may see, for the regions' crowds.
+    /// map's regions and the guide's found earlier (`squares`) taken in
+    /// (again whenever one is learnt), the picked place's region looked up,
+    /// the next tiles read. `me`: the agent's grid position (none under RLVa
+    /// @showloc); `access`: the ratings the account may see, for the
+    /// regions' crowds.
     pub fn serve(
         &mut self,
         map: &mut crate::world::worldmap::WorldMap,
+        squares: &Squares,
         tiles: &mut crate::ui::map_tiles::MapTiles,
         me: Option<(f64, f64)>,
         access: aurora_net::search::AgentAccess,
@@ -384,12 +394,17 @@ impl PlanetUi {
                 self.land = land;
             }
         }
-        // the regions the map knows: land, where the places are, and their
-        // people, taken again whenever a reply changed them
-        let stamp = map.regions_stamp();
+        // the regions known: land, where the places are, and their people,
+        // taken again whenever a reply changed them
+        let stamp = (map.regions_stamp(), squares.revision);
         if self.regions_seen != Some(stamp) {
             self.regions_seen = Some(stamp);
             self.regions = region_table(map, access);
+            for (region, &(gx, gy)) in &squares.by_name {
+                if !self.regions.contains_key(region) {
+                    self.regions.insert(region.clone(), (gx, gy, None));
+                }
+            }
             for &(gx, gy, _) in self.regions.values() {
                 self.land.mark_region(gx, gy);
             }
@@ -481,7 +496,7 @@ impl PlanetUi {
     }
 
     /// "Show on Earth": the listed places are drawn (destinations and
-    /// events), and the globe turns to the first one the map knows.
+    /// events), and the globe turns to the first one whose region is known.
     pub fn reveal(&mut self) {
         self.show_destinations = true;
         self.show_events = true;
@@ -517,13 +532,14 @@ impl PlanetUi {
                     .size(11.5)
                     .color(p.muted),
             )
-            .on_hover_text(aurora_i18n::tr!("planet-known-tip"));
+            .on_hover_text(aurora_i18n::tr!("planet-lookup-tip"));
         });
     }
 
-    /// The map for the shader, made again (off the frame) when the land,
-    /// the spread or the places' people changed.
-    fn update_map(&mut self, list: &[&Place]) {
+    /// The map for the shader, made again (off the frame, and not at every
+    /// place that comes in) when the land, the spread or the places' people
+    /// changed.
+    fn update_map(&mut self, ctx: &egui::Context, list: &[&Place], now: Instant) {
         use std::hash::{Hash, Hasher};
         if let Some(rx) = &self.building
             && let Ok((key, rgba)) = rx.try_recv()
@@ -561,6 +577,13 @@ impl PlanetUi {
         if self.building.is_some() || self.map.as_ref().is_some_and(|(k, _)| *k == key) || self.map_asked == key {
             return;
         }
+        if let Some(wait) = self.map_asked_at.and_then(|t| (t + MAP_EVERY).checked_duration_since(now))
+            && !wait.is_zero()
+        {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        self.map_asked_at = Some(now);
         self.map_asked = key;
         let land = self.land.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -617,7 +640,8 @@ impl PlanetUi {
             }
         }
         self.update_spread(categories);
-        // "Show on Earth": the first listed place the map knows, in front
+        // "Show on Earth": the first listed place whose region is known, in
+        // front
         if self.turn_to_list
             && !self.regions.is_empty()
             && let Some((place, (gx, gy))) = list.iter().find_map(|pl| self.grid_of(pl).map(|at| (pl, at)))
@@ -637,7 +661,7 @@ impl PlanetUi {
             self.view.focus(lat, lon);
         }
         let moving = self.view.tick(dt, still);
-        self.update_map(list);
+        self.update_map(ui.ctx(), list, now);
         let spread = self.spread;
         let view = self.view;
         let c = globe_area.center();
@@ -1005,7 +1029,8 @@ mod tests {
     }
 
     #[test]
-    fn new_people_show_with_as_many_regions_and_nothing_is_asked_by_itself() {
+    fn new_people_show_with_as_many_regions_and_a_picked_place_is_asked_once() {
+        let none = Squares::default();
         let mut ui = PlanetUi::default();
         ui.land_read = true;
         ui.tiles_done = ui.tiles.len();
@@ -1015,7 +1040,7 @@ mod tests {
         let access = aurora_net::search::AgentAccess::from_login("A", "A");
         map.sims.insert((1, 1), sim("Calm", 13));
         map.agents.insert((1, 1), vec![(300, 300, 2)]);
-        ui.serve(&mut map, &mut tiles, None, access);
+        ui.serve(&mut map, &none, &mut tiles, None, access);
         assert_eq!(ui.regions["calm"].2, Some(2));
         // the same region, more people (a MapItemReply)
         map.apply_items(
@@ -1029,9 +1054,9 @@ mod tests {
                 name: String::new(),
             }],
         );
-        ui.serve(&mut map, &mut tiles, None, access);
+        ui.serve(&mut map, &none, &mut tiles, None, access);
         assert_eq!(ui.regions["calm"].2, Some(11));
-        assert!(map.take_commands().is_empty(), "no region looked up by itself");
+        assert!(map.take_commands().is_empty(), "the planet itself looks nothing up");
         // a place picked whose region is unknown: one lookup, once
         let place = Place {
             slug: "far".into(),
@@ -1047,8 +1072,8 @@ mod tests {
             photo: None,
         };
         ui.pick(&place);
-        ui.serve(&mut map, &mut tiles, None, access);
-        ui.serve(&mut map, &mut tiles, None, access);
+        ui.serve(&mut map, &none, &mut tiles, None, access);
+        ui.serve(&mut map, &none, &mut tiles, None, access);
         let asked = map.take_commands();
         assert!(matches!(asked.as_slice(), [aurora_net::NetCommand::MapNameRequest { name }] if name == "faraway"));
         // picked from a list before the planet read the map: nothing asked
@@ -1061,10 +1086,44 @@ mod tests {
         };
         fresh.pick(&Place {
             region: "Calm".into(),
-            ..place
+            ..place.clone()
         });
-        fresh.serve(&mut map, &mut tiles, None, access);
+        fresh.serve(&mut map, &none, &mut tiles, None, access);
         assert!(map.take_commands().is_empty());
+        // nor for one found earlier: it is drawn where it was, with no crowd,
+        // and where the map says once it has it
+        let mut found = Squares::default();
+        found.revision = 1;
+        found.by_name.insert("faraway".into(), (7, 8));
+        found.by_name.insert("calm".into(), (9, 9));
+        fresh.pick(&place);
+        fresh.serve(&mut map, &found, &mut tiles, None, access);
+        assert!(map.take_commands().is_empty());
+        assert_eq!(fresh.regions["faraway"], (7, 8, None));
+        assert_eq!(fresh.regions["calm"], (1, 1, Some(11)));
+    }
+
+    /// The places come in several a second: the shader's map waits for its
+    /// second, the first one after a quiet time is made at once.
+    #[test]
+    fn the_shaders_map_is_made_once_a_second_at_most() {
+        let ctx = egui::Context::default();
+        let mut ui = PlanetUi::default();
+        let t0 = Instant::now();
+        let mut asked = Vec::new();
+        for quarter in 0..9u32 {
+            // another region at every step
+            ui.land.mark_region(quarter * 100, 0);
+            if let Some(rx) = ui.building.take() {
+                let _ = rx.recv();
+            }
+            let before = ui.map_asked;
+            ui.update_map(&ctx, &[], t0 + Duration::from_millis(250) * quarter);
+            if ui.map_asked != before {
+                asked.push(quarter);
+            }
+        }
+        assert_eq!(asked, [0, 4, 8]);
     }
 
     #[test]

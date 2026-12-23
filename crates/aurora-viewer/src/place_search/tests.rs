@@ -443,3 +443,22 @@ fn a_region_lookup_sends_what_the_world_map_sends() {
     assert_eq!(map_search_name(&"a".repeat(36)), None, "longer than any region name");
     assert!(could_be_region("Lantern Isle") && !could_be_region("1, 2, 3"));
 }
+
+/// The regions come in several a second while places are looked up: the index
+/// follows them once a second, and everything else at once.
+#[test]
+fn the_index_follows_the_maps_answers_once_a_second() {
+    let mut latest = Latest::default();
+    let t0 = Instant::now();
+    assert!(latest.stale(1, (0, 0, 0), t0), "never made");
+    latest.put(Vec::new(), 1, (0, 0, 0), t0);
+    assert_eq!(latest.index.revision, 1);
+    let at = |ms| t0 + Duration::from_millis(ms);
+    assert!(!latest.stale(1, (0, 0, 0), at(5000)), "nothing new");
+    assert!(!latest.stale(1, (1, 1, 0), at(250)) && latest.stale(1, (1, 1, 0), at(1000)));
+    assert!(latest.stale(2, (0, 0, 0), at(250)), "another source");
+    latest.put(Vec::new(), 2, (1, 1, 0), at(1000));
+    assert_eq!(latest.index.revision, 2);
+    // after a quiet time the first answer shows at once
+    assert!(latest.stale(2, (2, 2, 0), at(9000)));
+}

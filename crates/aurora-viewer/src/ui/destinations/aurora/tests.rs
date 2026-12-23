@@ -1,6 +1,8 @@
 use super::*;
 use crate::demo::destinations::{Fixture, history};
 use crate::destination_guide::Source;
+use crate::place_search::regions::today;
+use std::time::Duration;
 
 const ADULT: AgentAccess = AgentAccess { max: 42, preferred: 42 };
 const GENERAL: AgentAccess = AgentAccess { max: 13, preferred: 13 };
@@ -164,7 +166,6 @@ fn a_landmark_waits_for_the_places_region() {
         history: &history,
         access: ADULT,
         here,
-        map: None,
         me: None,
     };
     let upper = place.region.to_uppercase();
@@ -208,17 +209,23 @@ fn the_planet_shows_the_list_it_was_asked_for() {
     assert_eq!(listed(state.planet_places(&g.categories, &cache)), names(&g, &cache));
 }
 
-/// The window's body inside Search, its field's text beside it.
+/// The window's body inside Search, its field's text beside it, and what
+/// the app does after it.
 struct Bench {
     ctx: egui::Context,
     p: Palette,
     state: AuroraState,
     guide: DestinationGuide,
     map: crate::world::worldmap::WorldMap,
+    tiles: crate::ui::map_tiles::MapTiles,
     text: String,
     action: Option<Action>,
     size: Vec2,
+    start: Instant,
     time: f64,
+    /// The world map is drawn; the agent is in a region.
+    map_drawn: bool,
+    in_region: bool,
 }
 
 impl Bench {
@@ -233,10 +240,14 @@ impl Bench {
             state: AuroraState::default(),
             guide: demo_guide(ADULT),
             map: Default::default(),
+            tiles: crate::ui::map_tiles::MapTiles::new(),
             text: String::new(),
             action: None,
             size,
+            start: Instant::now(),
             time: 0.0,
+            map_drawn: false,
+            in_region: true,
         };
         bench.frame(Vec::new());
         bench
@@ -249,7 +260,6 @@ impl Bench {
             history: &[],
             access: ADULT,
             here: None,
-            map: Some(&self.map),
             me: None,
         };
         let (state, guide, text, p) = (&mut self.state, &mut self.guide, &mut self.text, &self.p);
@@ -267,7 +277,53 @@ impl Bench {
             },
         );
         self.action = action.or(self.action);
+        self.serve();
         crate::ui::login::test_output(out)
+    }
+
+    /// What the app does each frame, the window drawn or not.
+    fn serve(&mut self) {
+        let frame = lookup::Frame {
+            grid: "test",
+            keep: false,
+            map_drawn: self.map_drawn,
+            in_region: self.in_region,
+            me: None,
+            access: ADULT,
+            now: self.start + Duration::from_secs_f64(self.time),
+        };
+        self.state.serve(&self.ctx, &mut self.map, &mut self.tiles, &self.guide, &frame);
+    }
+
+    /// Half a second, the window drawn: what the map learnt is taken in.
+    fn wait(&mut self) {
+        for _ in 0..5 {
+            self.frame(Vec::new());
+        }
+    }
+
+    /// The regions looked up over `frames` frames, a tenth of a second each,
+    /// and when.
+    fn looked_up(&mut self, frames: usize) -> Vec<(f64, String)> {
+        let _ = self.map.take_commands();
+        let mut asked = Vec::new();
+        for _ in 0..frames {
+            self.frame(Vec::new());
+            for command in self.map.take_commands() {
+                if let aurora_net::NetCommand::MapNameRequest { name } = command {
+                    asked.push((self.time, name));
+                }
+            }
+        }
+        asked
+    }
+
+    /// The regions of these places, the busiest place's first, each once.
+    fn regions(&self, places: impl Fn(&Place) -> bool) -> Vec<String> {
+        let mut places: Vec<&Place> = self.guide.categories.iter().flat_map(|c| &c.places).filter(|p| places(p)).collect();
+        places.sort_by(|a, b| b.population.cmp(&a.population).then_with(|| region_key(a).cmp(&region_key(b))));
+        let mut seen = HashSet::new();
+        places.into_iter().map(region_key).filter(|r| seen.insert(r.clone())).collect()
     }
 
     /// Clicks the first text `label` drawn, then draws the result.
@@ -331,7 +387,12 @@ impl Bench {
 
     /// The places marked on the world map.
     fn marked(&self) -> Option<Vec<String>> {
-        crate::place_search::map_marks(&self.ctx).map(|marks| marks.iter().map(|m| m.name.clone()).collect())
+        crate::place_search::map_marks(&self.ctx).map(|marks| marks.places.iter().map(|m| m.name.clone()).collect())
+    }
+
+    /// More of them are still being looked up.
+    fn coming(&self) -> bool {
+        crate::place_search::map_marks(&self.ctx).is_some_and(|marks| marks.coming)
     }
 }
 
@@ -392,27 +453,23 @@ fn show_on_map_marks_the_list_until_the_map_closes() {
             .map(|i| &b.guide.categories[i.cat].places[i.idx])
             .map(|p| (p.name.clone(), p.region.clone()))
             .collect();
-        // no region known: the first place, looked up as from its own button
+        // no region known yet: the map opens for the whole list, never for
+        // one of its places
         let _ = crate::ui::context::take_requests(&b.ctx);
         b.click(show);
         assert_eq!(b.action, Some(Action::WorldMap));
         assert_eq!(b.marked(), Some(Vec::new()));
-        let asked = crate::ui::context::take_requests(&b.ctx);
-        assert!(
-            matches!(&asked[..], [CtxAction::ShowPlace(r, _)] if *r == regions[0].1),
-            "{asked:?}"
-        );
-        // its region answers: the mark comes by itself
-        b.know(&regions[0].1, (1000, 1000));
-        b.frame(Vec::new());
-        assert_eq!(b.marked(), Some(vec![regions[0].0.clone()]));
-        // asked again with regions known: the map shows them together, and
-        // nothing is looked up
-        b.know(&regions[1].1.to_uppercase(), (1200, 900));
-        b.click(show);
-        assert_eq!(b.marked().map(|m| m.len()), Some(2));
-        assert!(crate::place_search::take_map_fit(&b.ctx));
+        assert!(b.coming() && crate::place_search::take_map_fit(&b.ctx));
         assert!(crate::ui::context::take_requests(&b.ctx).is_empty());
+        // a region answers: the mark comes by itself, the window drawn or not
+        b.know(&regions[0].1, (1000, 1000));
+        b.wait();
+        assert_eq!(b.marked(), Some(vec![regions[0].0.clone()]));
+        b.know(&regions[1].1.to_uppercase(), (1200, 900));
+        b.map_drawn = true;
+        b.time += 1.0;
+        b.serve();
+        assert_eq!(b.marked().map(|m| m.len()), Some(2));
         // another list: its own places
         b.text = regions[1].0.clone();
         b.frame(Vec::new());
@@ -445,4 +502,122 @@ fn the_list_buttons_keep_their_icons_where_their_names_do_not_fit() {
         assert_eq!(drawn.iter().any(|t| t == show), named, "{width}: {drawn:?}");
         assert!(drawn.contains(&b.cache().count_line), "{width}: the count is whole");
     }
+}
+
+#[test]
+fn the_places_shown_are_looked_up_a_few_a_second_the_busiest_first() {
+    let mut b = Bench::new(SIZES[0]);
+    // the guide's list alone asks nothing, nor anything on the way elsewhere
+    assert!(b.looked_up(20).is_empty());
+    b.in_region = false;
+    b.click(aurora_i18n::tr!("planet-all"));
+    assert!(b.looked_up(20).is_empty());
+    b.in_region = true;
+    // the map has the busiest one already; a place rated Adult is not shown
+    let regions = b.regions(|p| p.rating < 42);
+    let adult = b.regions(|p| p.rating == 42);
+    assert!(adult.iter().any(|r| !regions.contains(r)));
+    b.know(&regions[0].to_uppercase(), (1000, 1000));
+    let asked = b.looked_up(60);
+    let names: Vec<&str> = asked.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, regions[1..].iter().collect::<Vec<_>>());
+    for (i, (from, _)) in asked.iter().enumerate() {
+        let second = asked[i..].iter().filter(|(at, _)| at - from < 1.0).count();
+        assert!(second <= 4, "{asked:?}");
+    }
+    // each once: the grid did not answer, nothing asks again
+    assert!(b.looked_up(20).is_empty());
+}
+
+#[test]
+fn a_list_on_the_map_is_looked_up_while_the_map_is_drawn() {
+    let mut b = Bench::new(SIZES[0]);
+    let (editors, places) = b.category("editor");
+    b.click(&editors);
+    b.click(aurora_i18n::tr!("common-show-on-map"));
+    assert!(b.looked_up(10).is_empty(), "the map is not open yet");
+    b.map_drawn = true;
+    let first = b.looked_up(3);
+    assert_eq!(first.len(), 1);
+    // minimized: it waits, and goes on where it stopped
+    b.map_drawn = false;
+    assert!(b.looked_up(10).is_empty());
+    b.map_drawn = true;
+    let asked: Vec<String> = first.into_iter().chain(b.looked_up(12)).map(|(_, name)| name).collect();
+    let regions = b.regions(|p| places.contains(&p.name));
+    assert_eq!(asked, regions);
+    // the answers may still come, and all but the last one do: that one is
+    // waited for a little longer
+    assert!(b.coming());
+    for (i, region) in regions[..regions.len() - 1].iter().enumerate() {
+        b.know(region, (1000 + i as u32, 1000));
+    }
+    b.looked_up(3);
+    assert!(b.coming());
+    b.looked_up(20);
+    assert!(!b.coming());
+    // asked for again: nothing is still to come
+    b.click(aurora_i18n::tr!("common-show-on-map"));
+    assert!(!b.coming() && b.marked().is_some_and(|m| m.len() == places.len() - 1));
+    // the map closed
+    crate::place_search::clear_map_marks(&b.ctx);
+    b.click(&b.category("nature").0);
+    assert!(b.looked_up(10).is_empty());
+}
+
+#[test]
+fn a_region_found_earlier_is_shown_at_once_and_let_go_when_the_grid_says_so() {
+    let mut b = Bench::new(SIZES[0]);
+    let regions = b.regions(|p| p.rating < 42);
+    let old = today() - 40;
+    for (i, region) in regions.iter().enumerate() {
+        let day = if i < 3 { old } else { today() };
+        b.state.regions.learn(region, (900 + i as u32, 1000), day);
+    }
+    // (as if read from the file)
+    b.state.regions.revision += 1;
+    b.click(aurora_i18n::tr!("planet-all"));
+    let shown = |b: &Bench, region: &str| b.state.squares.by_name.get(region).copied();
+    assert!(
+        regions
+            .iter()
+            .enumerate()
+            .all(|(i, r)| shown(&b, r) == Some((900 + i as u32, 1000)))
+    );
+    // only those last seen over a month ago are looked up again
+    let asked: Vec<String> = b.looked_up(30).into_iter().map(|(_, name)| name).collect();
+    assert_eq!(asked, regions[..3]);
+    // one answers from elsewhere, one is gone, another region is in the
+    // third one's square
+    b.know(&regions[0], (1500, 1200));
+    b.map.names_not_found.insert(regions[1].clone(), Instant::now());
+    b.know("Newcomer", (902, 1000));
+    b.wait();
+    assert_eq!(shown(&b, &regions[0]), Some((1500, 1200)));
+    assert_eq!((shown(&b, &regions[1]), shown(&b, &regions[2])), (None, None));
+    assert_eq!(b.state.regions.squares().count(), regions.len() - 2);
+    assert!(b.state.regions.fresh(&regions[0], today()));
+}
+
+/// The guide is read again with the window minimized: the list on the map is
+/// the old guide's, whose places are not where it says any more.
+#[test]
+fn a_guide_read_again_waits_for_its_list() {
+    let mut b = Bench::new(SIZES[0]);
+    let (editors, _) = b.category("editor");
+    b.click(&editors);
+    let region = b.regions(|p| p.rating < 42)[0].clone();
+    b.click(aurora_i18n::tr!("common-show-on-map"));
+    b.map_drawn = true;
+    let marked = b.marked();
+    b.guide.categories.truncate(1);
+    b.guide.categories[0].places.truncate(1);
+    b.guide.generation += 1;
+    b.know(&region, (1000, 1000));
+    b.time += 1.0;
+    b.serve();
+    assert_eq!(b.marked(), marked);
+    b.frame(Vec::new());
+    b.serve();
+    assert_ne!(b.marked(), None);
 }

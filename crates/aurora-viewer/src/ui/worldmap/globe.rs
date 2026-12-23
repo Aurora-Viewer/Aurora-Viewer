@@ -247,6 +247,11 @@ impl Globe {
         }
     }
 
+    /// Whether it is on its way to a place.
+    pub fn flying(&self) -> bool {
+        self.pending.is_some() || self.flight.is_some()
+    }
+
     /// The wheel, the zoom buttons or a drag take over from a flight.
     pub fn cancel_flight(&mut self) {
         self.pending = None;

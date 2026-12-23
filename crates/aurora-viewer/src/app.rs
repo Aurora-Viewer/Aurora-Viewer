@@ -1306,7 +1306,7 @@ pub struct App {
     /// The quick place search (Ctrl+J, `ui/place_search.rs`).
     quick_place: ui::place_search::QuickPlace,
     /// The one place search's candidates, and what they were made from.
-    place_index: (u64, std::sync::Arc<crate::place_search::Index>),
+    place_index: crate::place_search::Latest,
     /// Enter on a name in the place search, waiting for the grid's answer
     /// (`poll_place_lookup`).
     place_lookup: Option<PlaceLookup>,
@@ -9087,7 +9087,7 @@ impl App {
     fn demo_place_search(&mut self, mode: crate::demo::place_search::Mode) {
         use crate::demo::place_search::{Mode, typed};
         use ui::destinations::aurora::DemoList;
-        for &(name, (gx, gy), access, people) in crate::demo::place_search::regions() {
+        for &(name, (gx, gy), access, people) in crate::demo::place_search::known_at_start() {
             self.world.map.sims.insert(
                 (gx, gy),
                 crate::world::worldmap::SimInfo {
@@ -9189,13 +9189,14 @@ impl App {
             e.parcel.hash(&mut h);
         }
         (std::sync::Arc::as_ptr(&landmarks).cast::<u8>() as usize).hash(&mut h);
-        // any reply that changed the regions or their people (not only
-        // their number: a new count of people, a rating)
-        self.world.map.regions_stamp().hash(&mut h);
         self.destinations_ui.guide.generation.hash(&mut h);
         (access.can_access_mature(), access.can_access_adult()).hash(&mut h);
-        let stamp = h.finish();
-        if stamp != self.place_index.0 || self.place_index.1.revision == 0 {
+        let sources = h.finish();
+        // any reply that changed the regions or their people (not only
+        // their number: a new count of people, a rating)
+        let stamp = self.world.map.regions_stamp();
+        let now = Instant::now();
+        if self.place_index.stale(sources, stamp, now) {
             let regions = self
                 .world
                 .map
@@ -9214,10 +9215,9 @@ impl App {
                 guide: &self.destinations_ui.guide.categories,
                 access,
             });
-            let revision = self.place_index.1.revision + 1;
-            self.place_index = (stamp, std::sync::Arc::new(crate::place_search::Index::new(candidates, revision)));
+            self.place_index.put(candidates, sources, stamp, now);
         }
-        crate::place_search::publish(ctx, self.place_index.1.clone());
+        crate::place_search::publish(ctx, self.place_index.index.clone());
         ui::place_search::publish_gate(ctx, ui::place_search::gate_of(&self.world));
     }
 
@@ -24946,7 +24946,6 @@ impl App {
                         history: &self.world.tp_storage.items,
                         access: self.world.agent_access(),
                         here: self.world.main().map(|r| r.name.as_str()),
-                        map: Some(&self.world.map),
                         me: dest_me,
                     },
                 });
@@ -24975,14 +24974,23 @@ impl App {
                 if let Some(pick) = self.quick_place.show(&ctx, &p) {
                     ui::place_search::request(&ctx, pick);
                 }
-                // Discover's planet: the regions the map knows, the land of
-                // the map tiles (this grid's), where the agent is
-                let me = self.agent_grid();
-                let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
-                let access = self.world.agent_access();
-                let planet = &mut self.destinations_ui.aurora.planet;
-                planet.set_grid(&grid);
-                planet.serve(&mut self.world.map, &mut self.map_tiles, me, access);
+                // Discover's planet, and a list's pins on the world map: the
+                // regions the map knows (the places' missing ones looked
+                // up), the land of the map tiles (this grid's), where the
+                // agent is
+                let frame = ui::destinations::aurora::lookup::Frame {
+                    grid: &crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri),
+                    keep: !self.demo,
+                    map_drawn: self.worldmap_ui.drawn(),
+                    in_region: self.world.main_region.is_some() && !self.world.teleporting,
+                    me: self.agent_grid(),
+                    access: self.world.agent_access(),
+                    now: Instant::now(),
+                };
+                let places = &mut self.destinations_ui;
+                places
+                    .aurora
+                    .serve(&ctx, &mut self.world.map, &mut self.map_tiles, &places.guide, &frame);
                 if let Some(action) = asked {
                     self.destinations_action(action);
                 }
@@ -25246,7 +25254,6 @@ impl App {
                         history: &self.world.tp_storage.items,
                         access: self.world.agent_access(),
                         here: self.world.main().map(|r| r.name.as_str()),
-                        map: Some(&self.world.map),
                         me: search_me,
                     },
                     action: None,

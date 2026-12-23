@@ -614,7 +614,9 @@ pub struct WorldMap {
 /// a link (only when it is clicked, LLURLDispatcher → sendNamedRegionRequest):
 /// a region not known yet is asked once per session with MapNameRequest,
 /// at most `RATING_REQUESTS_PER_SECOND` names a second, and only for the
-/// links shown on screen.
+/// links shown on screen. The regions of the places shown on the planet or
+/// marked on the map share that pace, and come after the links
+/// (`WorldMap::look_up_place`).
 #[derive(Default)]
 pub struct RegionRatings {
     by_name: HashMap<String, u8>,
@@ -661,10 +663,15 @@ impl RegionRatings {
         None
     }
 
+    /// Whether the rate allows a lookup now.
+    fn paced(&self, now: Instant) -> bool {
+        let interval = std::time::Duration::from_secs(1) / RATING_REQUESTS_PER_SECOND;
+        self.last_sent.is_none_or(|t| now.duration_since(t) >= interval)
+    }
+
     /// The next lookup to send, when the rate allows it.
     pub fn next_request(&mut self, now: Instant) -> Option<NetCommand> {
-        let interval = std::time::Duration::from_secs(1) / RATING_REQUESTS_PER_SECOND;
-        if self.last_sent.is_some_and(|t| now.duration_since(t) < interval) {
+        if !self.paced(now) {
             return None;
         }
         let name = self.queue.pop_front()?;
@@ -1040,6 +1047,32 @@ impl WorldMap {
         }
         self.named_region_asked.insert(lower.clone(), now);
         self.out.push(NetCommand::MapNameRequest { name: lower });
+    }
+
+    /// Whether the region of a place may be looked up now
+    /// (`look_up_place`): at the pace of the links' lookups, and once none
+    /// of them waits.
+    pub fn may_look_up(&self, now: Instant) -> bool {
+        self.ratings.queue.is_empty() && self.ratings.paced(now)
+    }
+
+    /// Whether a region (lower case) was looked up by name this session, for
+    /// a link, a place or the Region Tracker.
+    pub fn looked_up(&self, region: &str) -> bool {
+        self.ratings.asked.contains(region) || self.named_region_asked.contains_key(region)
+    }
+
+    /// Looks up where the region (lower case) of a place of the Destination
+    /// Guide is, with the message of the world map's search. The callers ask
+    /// `may_look_up` first, and each region once (`looked_up`).
+    pub fn look_up_place(&mut self, region: &str, now: Instant) {
+        // also one the search could not send: it must not hold up the others
+        self.ratings.asked.insert(region.to_owned());
+        let Some(name) = crate::place_search::map_search_name(region) else {
+            return;
+        };
+        self.ratings.last_sent = Some(now);
+        self.out.push(NetCommand::MapNameRequest { name });
     }
 
     /// LLFloaterWorldMap::trackAvatar: follow a friend who lets us see them
@@ -2411,6 +2444,42 @@ mod tests {
             panic!("the queue keeps its order");
         };
         assert_eq!(name, format!("region {}", RATING_REQUESTS_PER_SECOND + 1));
+    }
+
+    #[test]
+    fn the_places_share_the_links_pace_and_come_after_them() {
+        let mut m = WorldMap::default();
+        let t0 = Instant::now();
+        let step = Duration::from_secs(1) / RATING_REQUESTS_PER_SECOND;
+        assert!(m.may_look_up(t0) && !m.looked_up("neonvale"));
+        m.look_up_place("neonvale", t0);
+        assert!(m.looked_up("neonvale"));
+        // four a second, whoever asks
+        assert!(!m.may_look_up(t0 + step / 2) && m.may_look_up(t0 + step));
+        m.ratings.want("Harbourmoor");
+        assert!(m.ratings.next_request(t0 + step / 2).is_none());
+        // the link waiting goes first
+        assert!(!m.may_look_up(t0 + step));
+        assert!(m.ratings.next_request(t0 + step).is_some());
+        assert!(!m.may_look_up(t0 + step) && m.may_look_up(t0 + step * 2));
+        // a link to a region looked up for a place asks nothing more
+        assert_eq!(m.ratings.want("Neonvale"), None);
+        assert!(m.may_look_up(t0 + step * 2));
+        // one that is no region's name is not sent, nor picked again
+        m.look_up_place("no/region", t0 + step * 2);
+        assert!(m.looked_up("no/region") && m.may_look_up(t0 + step * 2));
+        // a short name goes as the map's search sends it
+        m.look_up_place("ra", t0 + step * 2);
+        m.want_named_region("Ahern");
+        assert!(m.looked_up("ahern") && m.looked_up("ra"));
+        let sent: Vec<String> = std::mem::take(&mut m.out)
+            .into_iter()
+            .filter_map(|c| match c {
+                NetCommand::MapNameRequest { name } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["neonvale", "ra#", "ahern"]);
     }
 
     #[test]
