@@ -452,7 +452,7 @@ pub(super) fn pickers_follow_view(st: &mut ChatUi) {
 }
 
 /// `conversation:<uuid>`, or `conversation:nearby` for the nearby chat.
-pub(super) fn floater_id(conversation: Option<Uuid>) -> String {
+pub(crate) fn floater_id(conversation: Option<Uuid>) -> String {
     match conversation {
         Some(id) => format!("conversation:{id}"),
         None => "conversation:nearby".to_owned(),
@@ -1473,6 +1473,33 @@ mod tests {
             settle(&mut frames, &mut kit);
             assert!(!kit.main_open && kit.st.popped.shown(None), "{style:?}: asked by the user");
             close(&mut frames, &mut kit, &floater_id(None), true);
+            // closed and opened again by the shortcut, still before it is drawn
+            kit.st.open_unasked(&ctx, &mut kit.main_open);
+            for _ in 0..2 {
+                crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
+            }
+            settle(&mut frames, &mut kit);
+            assert!(!kit.main_open && kit.st.popped.shown(None), "{style:?}: the shortcut twice");
+            close(&mut frames, &mut kit, &floater_id(None), true);
+            // opened, then closed: nothing is left of it
+            kit.st.open_asked(&ctx, &mut kit.main_open);
+            crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
+            kit.st.open_unasked(&ctx, &mut kit.main_open);
+            settle(&mut frames, &mut kit);
+            assert!(!kit.main_open && !kit.st.popped.shown(None), "{style:?}: closed by the user");
+            // a call on Jane's detached conversation, alone then with the user
+            for asked in [false, true] {
+                kit.world.social.focus_im = Some(JANE);
+                kit.st.open_unasked(&ctx, &mut kit.main_open);
+                if asked {
+                    kit.st.open_asked(&ctx, &mut kit.main_open);
+                }
+                settle(&mut frames, &mut kit);
+                assert_eq!((kit.main_open, kit.st.popped.shown(None)), (false, asked), "{style:?}: a call");
+            }
+            // (Ctrl+W: the call left Jane's window above it)
+            close(&mut frames, &mut kit, &floater_id(None), false);
+            assert!(!kit.st.popped.shown(None) && kit.st.popped.shown(Some(JANE)), "{style:?}");
             // pressed: the nearby chat, ready to type in
             crate::ui::widgets::toggle_floater(&ctx, "conversations", &mut kit.main_open);
             settle(&mut frames, &mut kit);

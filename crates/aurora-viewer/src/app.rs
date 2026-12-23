@@ -4353,8 +4353,7 @@ impl App {
         // the login screen and Preferences say "L$" again, not the last grid's money
         aurora_i18n::set_currency("");
         // Capture the layout before replacing account-specific UI state.
-        self.chat_ui.remember_layout(&mut self.settings);
-        self.settings.contacts.remember_window(self.panels.contacts);
+        self.remember_chat_windows();
         self.settings.show_camera_controls = self.panels.camera_controls;
         self.settings.show_movement_controls = self.panels.movement_controls;
         self.settings.save();
@@ -8759,6 +8758,19 @@ impl App {
         event_loop.exit();
     }
 
+    /// Keeps the nearby chat's and Contacts' own windows as they are now.
+    fn remember_chat_windows(&mut self) {
+        self.chat_ui.remember_layout(&mut self.settings);
+        // a window outside closed while the interface is not drawn: its
+        // code, which records it, has not run yet
+        let closing = |id: &str| ui::widgets::close_waits(&self.egui_ctx, id);
+        if closing(&ui::chat::popout::floater_id(None)) && self.settings.nearby_chat_window == crate::settings::NearbyChatWindow::Detached {
+            self.settings.nearby_chat_window = crate::settings::NearbyChatWindow::Hidden;
+        }
+        let contacts = self.panels.contacts && !closing("contacts");
+        self.settings.contacts.remember_window(contacts);
+    }
+
     /// Hide as soon as Quit is confirmed. A hidden native window may lose its
     /// reported geometry, so capture it before hiding either recovery window.
     fn hide_windows_for_exit(&mut self) {
@@ -8766,6 +8778,11 @@ impl App {
             return;
         }
         self.exit_windows_hidden = true;
+        // opened or closed by a shortcut or their own windows while the
+        // interface was not drawn (after a logout, `back_to_login` did it)
+        if self.in_world() {
+            self.remember_chat_windows();
+        }
         if let Some(window) = self.current_window.upgrade() {
             if forced_window_size().is_none() && window.fullscreen().is_none() {
                 self.settings.window_maximized = window.is_maximized();
@@ -25123,8 +25140,7 @@ impl App {
                 crate::frame_profile::step("env_windows", t);
                 self.draw_options(&ctx, &p, &mut a);
                 self.startup_windows.remember(&self.panels, &mut self.settings);
-                self.chat_ui.remember_layout(&mut self.settings);
-                self.settings.contacts.remember_window(self.panels.contacts);
+                self.remember_chat_windows();
                 self.settings.show_camera_controls = self.panels.camera_controls;
                 self.settings.show_movement_controls = self.panels.movement_controls;
                 self.settings.audio.stream_title_window = self.panels.stream_title;

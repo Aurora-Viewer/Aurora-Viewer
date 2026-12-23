@@ -89,7 +89,7 @@ pub mod moderation;
 mod object_row;
 mod offer_card;
 mod payment_card;
-mod popout;
+pub(crate) mod popout;
 pub mod previews;
 mod reorder;
 pub(crate) mod shortcuts;
@@ -408,8 +408,6 @@ pub struct ChatUi {
     /// The Conversations window was opened by the viewer (`open_unasked`),
     /// until it is drawn.
     opened_unasked: bool,
-    /// The user opened it (`open_asked`), until it is drawn.
-    opened_asked: bool,
     /// The window whose emoji picker is open (`popout::one_picker`).
     picker_window: Option<popout::WindowKey>,
     /// The conversation shown, and the Contacts tab, last frame
@@ -930,7 +928,7 @@ impl ChatUi {
     /// window has nothing to show.
     pub fn open_unasked(&mut self, ctx: &egui::Context, open: &mut bool) {
         // (a call and offline messages can both ask before it is drawn)
-        self.opened_unasked |= !*open && !self.opened_asked;
+        self.opened_unasked |= !*open;
         super::notifications::open_conversations(ctx, open);
     }
 
@@ -938,8 +936,7 @@ impl ChatUi {
     /// brings the nearby chat back, even when the viewer opened it as well
     /// before it is drawn ([`Self::open_unasked`]).
     pub fn open_asked(&mut self, ctx: &egui::Context, open: &mut bool) {
-        self.opened_unasked = false;
-        self.opened_asked = true;
+        super::widgets::asked_open(ctx, "conversations", true);
         super::widgets::open_floater(ctx, "conversations", open);
     }
 
@@ -4555,6 +4552,9 @@ pub fn show(
     } else {
         st.previews.lightbox_keys(ctx);
     }
+    // opened by the user as well: theirs wins, whatever the order
+    let asked = super::widgets::take_asked_open(ctx, "conversations");
+    st.opened_unasked &= !asked;
     st.reorder.begin(ctx, world);
     // what the thumbnails' menus asked, drawn with the bars before
     let mut actions = std::mem::take(&mut st.thumbnails.actions);
@@ -4582,7 +4582,8 @@ pub fn show(
                 let focus = std::mem::take(&mut st.conv_focus_request) || take_keyboard;
                 st.popped.pop_out(conversation, st.members_open, st.stage_mini, focus);
                 // and the Conversations window, opened for it, stays closed
-                if !st.main_open {
+                // (unless the user opened it too: `select_main` answers)
+                if !st.main_open && !asked {
                     *open = false;
                 }
             } else {
@@ -4948,7 +4949,6 @@ pub fn show(
     st.main_open = *open;
     st.drawn_once = true;
     st.opened_unasked = false;
-    st.opened_asked = false;
     st.main_was_minimized = minimized;
     // the column's "+" and search: one resident for an IM, several for a
     // conference (LLAvatarActions::startIM / startConference)

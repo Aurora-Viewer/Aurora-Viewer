@@ -3600,9 +3600,30 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
         closed_by_user(ctx, id);
     }
     unminimize_quietly(ctx, id);
+    asked_open(ctx, id, *open);
     if *open {
         queue_floater_front(ctx, id);
     }
+}
+
+/// Notes that the user opened the floater `id` (or closed it: `asked`
+/// false), for a window that does more for the user than for the viewer
+/// opening it by itself ([`take_asked_open`]).
+pub fn asked_open(ctx: &egui::Context, id: &str, asked: bool) {
+    let id = egui::Id::unique(id).with("asked_open");
+    ctx.data_mut(|d| {
+        if asked {
+            d.insert_temp(id, true);
+        } else {
+            d.remove_temp::<bool>(id);
+        }
+    });
+}
+
+/// The user opened the floater `id` since the last call ([`asked_open`]).
+pub fn take_asked_open(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with("asked_open")))
+        .unwrap_or_default()
 }
 
 /// The user closed the floater `id` other than by its cross, Ctrl+W or
@@ -3680,6 +3701,14 @@ pub(crate) fn keep_close_asked(ctx: &egui::Context, window: egui::Id) -> bool {
         }
         waits
     })
+}
+
+/// A close asked of the floater `id` still waits: its window outside is
+/// closed, but its code has not run since (the interface not drawn).
+pub fn close_waits(ctx: &egui::Context, id: &str) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(id).with(CLOSE)))
+        .is_some_and(|at| at + 1 >= frame)
 }
 
 /// The floater `id` was asked to close ([`close_floater`]), once.

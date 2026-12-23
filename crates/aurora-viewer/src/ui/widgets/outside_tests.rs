@@ -311,10 +311,13 @@ fn a_close_asked_of_a_window_left_as_it_is_waits_for_it() {
         frames.run(Vec::new(), |_| {});
         assert!(keep_close_asked(&ctx, window), "one waits: its window outside goes at once");
         assert!(!keep_close_asked(&ctx, egui::Id::unique("another window")));
+        // what is saved meanwhile knows of it, and leaves it waiting
+        assert!(close_waits(&ctx, name) && !close_waits(&ctx, "another window"));
     }
     assert!(!close_asked(&ctx, "another window"));
     show(&mut frames, &mut open);
     assert!(!open, "closed when its code ran again");
+    assert!(!close_waits(&ctx, name));
     // without it, the request is dropped
     open = true;
     show(&mut frames, &mut open);
