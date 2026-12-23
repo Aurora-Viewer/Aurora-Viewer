@@ -13073,8 +13073,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Aurora window (`friend:narrow`), another resident's status ("Online ·
   region") shares the birth date's line while both fit, goes under it
   otherwise, and is cut with "…" when even that is too long, never drawn
-  under the Conversation button (#6729); our own profile (`self:narrow`)
-  shows no status there, the top bar has it. In the classic window
+  under the Conversation button (#6729). The region shows only for a
+  resident around us: add `AURORA_DEMO_MAP=mini,marks`, which places this
+  friend nearby (without it the status is "Online" alone). Our own profile
+  (`self:narrow`) shows no status there, the top bar has it. In the classic window
   (`friend:classic:narrow`) the status ("Connected", "Disconnected") ends
   the Key row, above the birth date: as wide as its text, at most half the
   row, cut with "…" past it. `:stack`

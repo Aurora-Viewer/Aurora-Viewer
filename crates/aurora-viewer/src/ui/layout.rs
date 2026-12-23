@@ -316,6 +316,18 @@ pub(crate) fn drop_stale_reset(ctx: &egui::Context, id: Id) {
     });
 }
 
+/// The window `id` is open but kept off screen at this frame: its own reset,
+/// if it has one to take, is as fresh as one just pressed, so that it takes
+/// it when it shows again (`drop_stale_reset`).
+pub(crate) fn hold_reset(ctx: &egui::Context, id: Id) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    windows(ctx, |w| {
+        if let Some(pressed) = w.live.reset_one.get_mut(&id.value()) {
+            *pressed = frame;
+        }
+    });
+}
+
 /// `take_reset` would answer true for `id`, without taking it: a window
 /// outside the viewer's comes back inside before it takes its default
 /// place.
@@ -717,8 +729,9 @@ struct Live {
     /// wait until Slot::shown has recorded their actual result.
     reanchor_after_show: BTreeSet<u64>,
     /// Windows whose own reset button was pressed (`reset_window`), and the
-    /// frame of the press, until their next frame takes it: the window is
-    /// open at the press, so the session is enough.
+    /// frame of the press (or the last one kept off screen, `hold_reset`),
+    /// until their next frame takes it: the window is open at the press, so
+    /// the session is enough.
     reset_one: BTreeMap<u64, u64>,
 }
 

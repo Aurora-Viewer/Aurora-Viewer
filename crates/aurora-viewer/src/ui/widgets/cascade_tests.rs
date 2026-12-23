@@ -740,6 +740,40 @@ fn a_window_its_group_does_not_know_takes_its_own_reset() {
     same(f.rect(back).min.to_vec2(), egui::vec2(100.0, 80.0));
 }
 
+/// A window outside the viewer's since the session started, which its group
+/// does not know, reset while the interface is hidden: it waits for the
+/// interface, then comes back inside at its default place. Closed meanwhile,
+/// it forgets that reset and opens outside again, as it was left.
+#[test]
+fn a_window_outside_reset_with_the_interface_hidden_takes_it_afterwards() {
+    let size = egui::vec2(300.0, 250.0);
+    let group = CascadeGroup::Person { classic: false };
+    for closed in [false, true] {
+        let mut f = Fixture::default();
+        let first = f.open(group, size);
+        f.move_to(first, egui::pos2(240.0, 180.0));
+        let back = f.push(group, size, None, 0.0);
+        let id = Id::unique(&f.windows[back].id);
+        crate::outside::want(&f.ctx, id, true);
+        hide_windows(&f.ctx, true, HideKeep::None);
+        f.settle();
+        assert!(!cascade::known(&f.ctx, id), "drawn outside only");
+        reset_window(&f.ctx, &f.windows[back].id);
+        f.settle();
+        if closed {
+            f.windows[back].gone = true;
+            f.settle();
+            f.windows[back].gone = false;
+        }
+        hide_windows(&f.ctx, false, HideKeep::None);
+        f.settle();
+        assert_eq!(crate::outside::wanted(&f.ctx, id), closed);
+        if !closed {
+            same(f.rect(back).min.to_vec2(), egui::vec2(100.0, 80.0));
+        }
+    }
+}
+
 /// A profile its content keeps taller than its step leaves makes the next
 /// one start a new column, but not once it is about to be reset.
 #[test]

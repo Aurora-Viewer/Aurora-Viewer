@@ -1305,6 +1305,9 @@ impl<'a> Floater<'a> {
             }
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
+                // (its group may not know it: one outside the viewer's since
+                // the session started, whose reset waits for the interface)
+                super::layout::hold_reset(ctx, window_id);
             }
             // still open: no close sound, nor an open one when it comes back
             if !self.silent {
