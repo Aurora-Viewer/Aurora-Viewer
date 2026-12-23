@@ -204,24 +204,14 @@ impl Fetch {
                 if slot.region != w.region {
                     // The avatar's new simulator is asked at once, not at the
                     // next lazy flush, and the old one is told to stop
-                    // (an unfinished bake follows its avatar).
-                    if !slot.done {
-                        if slot.sent_discard.is_some() {
-                            self.cancels.push((slot.region, w.image));
-                        }
-                        // From packet 0: two simulators need not serve the
-                        // same bytes for an id (OpenSim sends its MissingImage
-                        // under the id asked, J2KImage), so the old one's
-                        // packets are not joined to the new one's. The Legacy
-                        // Viewer starts over too (LLTextureFetch::createRequest
-                        // removes a request whose host changed).
-                        *slot = Slot::new(w);
-                        continue;
+                    // (an unfinished bake follows its avatar). A completed
+                    // transfer is reset too: its queued reply may belong to
+                    // the old region and must not be joined to the new one.
+                    if !slot.done && slot.sent_discard.is_some() {
+                        self.cancels.push((slot.region, w.image));
                     }
-                    slot.region = w.region;
-                    slot.generation = w.generation;
-                    slot.sent_discard = None;
-                    slot.not_before = None;
+                    *slot = Slot::new(w);
+                    continue;
                 }
                 slot.discard = w.discard;
                 slot.priority = w.priority;
@@ -850,6 +840,26 @@ mod tests {
             fetch.header(id, 8, 1, 300, vec![5u8; 300], t0),
             Some(Arrival::Complete(vec![5u8; 300]))
         );
+    }
+
+    #[test]
+    fn a_completed_transfer_moves_region_and_requests_again() {
+        let mut fetch = Fetch::default();
+        let id = Uuid::from_u128(20);
+        fetch.sync(&[want(20)]);
+        let t0 = Instant::now();
+        assert_eq!(
+            fetch.header(id, 7, 1, 300, vec![5u8; 300], t0),
+            Some(Arrival::Complete(vec![5u8; 300]))
+        );
+        assert!(fetch.slots[&id].done);
+        let moved = Want { region: 8, ..want(20) };
+        fetch.sync(std::slice::from_ref(&moved));
+        assert!(!fetch.slots[&id].done);
+        let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| true);
+        assert!(out.iter().any(|batch| {
+            batch.region == 8 && batch.items.iter().any(|item| item.packet == 0)
+        }));
     }
 
     #[test]
