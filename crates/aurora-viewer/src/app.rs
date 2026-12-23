@@ -21793,7 +21793,9 @@ impl App {
                         &self.scene,
                         projector,
                         self.camera.position,
-                        show_own,
+                        // (the Studio frames us: our own tag would lie on
+                        // its camera lock)
+                        show_own && !self.shape_studio_owns_camera(),
                         avatar_tags,
                         &self.settings,
                         &mut self.name_tag_visibility,

@@ -635,6 +635,19 @@ impl App {
             let yaw = crate::shape_editor::camera::facing(&self.world, now, turned);
             let lens = target.lens_deg();
             let lens_fov_y = |deg: f32| 2.0 * ((deg.to_radians() * 0.5).tan() / aspect.max(0.1)).atan();
+            // the avatar in the middle of what the panel leaves free, and
+            // the views that fill the picture clear of the bars
+            let free = ui::shape_studio::free_area(ctx);
+            let shift = studio::screen_shift(screen.width(), free.left() - screen.left(), screen.right() - free.right());
+            let band = ui::shape_studio::clear_band(ctx);
+            let tall = screen.height().max(1.0);
+            let (fit, rise) = studio::clear_of_bars(
+                base_height,
+                (band.top() - screen.top()) / tall,
+                (screen.bottom() - band.bottom()) / tall,
+            );
+            let base_height = base_height * fit;
+            let aim = point - glam::Vec3::Z * (rise * base_height);
             // walls (a house): a few times a second the line from the avatar
             // to the wanted eye is checked against the scene; blocked, the
             // camera turns to a free side, else comes closer than the wall
@@ -646,7 +659,8 @@ impl App {
                 f0.frame_height = base_height;
                 let (vfov0, hfov0) = (lens_fov_y(lens), lens.to_radians());
                 let orbit = s.orbit_deg;
-                let eye_at = |extra: f32| studio::frame_camera(&f0, point, yaw, height, vfov0, hfov0, 0.0, orbit + extra).0;
+                // (the eye as the view will have it, moved aside for the panel)
+                let eye_at = |extra: f32| studio::frame_camera(&f0, aim, yaw, height, vfov0, hfov0, shift, orbit + extra).0;
                 let block = |eye: glam::Vec3| {
                     let dir = (eye - point).normalize_or_zero();
                     self.scene.segment_block(&self.world, point + dir * 0.3, eye, now)
@@ -689,9 +703,7 @@ impl App {
             f.frame_height = base_height * studio::tightening(lens, s.dist_scale);
             let vfov = lens_fov_y(wide);
             let hfov = wide.to_radians();
-            let free = ui::shape_studio::free_area(ctx);
-            let shift = studio::screen_shift(screen.width(), free.left() - screen.left(), screen.right() - free.right());
-            let (eye, focus) = studio::frame_camera(&f, point, yaw, height, vfov, hfov, shift, s.orbit_deg + s.auto_orbit);
+            let (eye, focus) = studio::frame_camera(&f, aim, yaw, height, vfov, hfov, shift, s.orbit_deg + s.auto_orbit);
             // while a slider is dragged the view holds still: the body
             // changes in a calm picture, the camera follows once it is let
             // go (measured: re-framed every frame, it moved up to 3 cm a

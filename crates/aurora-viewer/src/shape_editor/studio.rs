@@ -201,14 +201,16 @@ impl CamTarget {
         };
         match self {
             CamTarget::Full => f(None, 0.0, 0.0, 0.0, 5.0),
-            CamTarget::Upper => f(Some("mChest"), 0.05, 0.95, 0.0, 5.0),
+            // (the chest views aim 0.1 m over the chest joint, not MCD's 0.05
+            // and 0: the head stays clear of the camera lock)
+            CamTarget::Upper => f(Some("mChest"), 0.1, 0.95, 0.0, 5.0),
             CamTarget::Face => f(Some("mHead"), 0.08, 0.42, 0.0, 3.0),
             CamTarget::Eyes => f(Some("mHead"), 0.10, 0.24, 0.0, 2.0),
             CamTarget::Ears => f(Some("mHead"), 0.08, 0.36, 50.0, 3.0),
             CamTarget::Nose => f(Some("mHead"), 0.06, 0.30, 0.0, 2.0),
             CamTarget::Mouth => f(Some("mHead"), 0.02, 0.30, 0.0, 2.0),
             CamTarget::Chin => f(Some("mHead"), -0.01, 0.34, 0.0, 0.0),
-            CamTarget::Torso => f(Some("mChest"), 0.0, 0.95, 0.0, 4.0),
+            CamTarget::Torso => f(Some("mChest"), 0.1, 0.95, 0.0, 4.0),
             CamTarget::Legs => f(Some("mPelvis"), -0.45, 1.25, 0.0, 0.0),
         }
     }
@@ -298,6 +300,18 @@ pub fn screen_shift(width: f32, left: f32, right: f32) -> f32 {
         return 0.0;
     }
     ((left + (width - right)) * 0.5 - width * 0.5) / (width * 0.5)
+}
+
+/// Room for the Studio's bars over and under the picture, for the views that
+/// fill it (the whole body, the trunk, the legs): the factor the framed
+/// height grows by, and how far the avatar moves up, as a share of that
+/// height. `top` and `bottom` are the shares of the screen's height the bars
+/// take. A face has room around it and keeps MCD's framing; the zoom crosses
+/// from one to the other smoothly.
+pub fn clear_of_bars(frame_height: f32, top: f32, bottom: f32) -> (f32, f32) {
+    let fills = ((frame_height - 0.6) / 0.3).clamp(0.0, 1.0);
+    let clear = (1.0 - top - bottom).clamp(0.6, 1.0);
+    (1.0 + fills * (1.0 / clear - 1.0), fills * ((bottom - top) * 0.5).clamp(-0.2, 0.2))
 }
 
 /// MCD `CameraGlide`: a critically damped follow, the camera glides to a
@@ -1415,4 +1429,16 @@ mod tests {
         assert_eq!(draft.edited.params[&33], weight);
     }
 
+    #[test]
+    fn a_view_that_fills_the_picture_stands_clear_of_the_bars() {
+        // bars over 10 % of the top and 20 % of the bottom
+        let (fit, rise) = clear_of_bars(2.3, 0.1, 0.2);
+        // the framed height fits the 70 % between them, in its middle
+        assert!((fit - 1.0 / 0.7).abs() < 1e-4 && (rise - 0.05).abs() < 1e-4);
+        // a face keeps its framing
+        assert_eq!(clear_of_bars(0.42, 0.1, 0.2), (1.0, 0.0));
+        // between the two the zoom glides
+        let (between, _) = clear_of_bars(0.75, 0.1, 0.2);
+        assert!(between > 1.0 && between < fit);
+    }
 }

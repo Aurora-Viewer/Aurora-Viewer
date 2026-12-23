@@ -88,6 +88,20 @@ pub fn free_area(ctx: &egui::Context) -> Rect {
     Rect::from_min_max(Pos2::new(left, work.top()), Pos2::new(right, work.bottom()))
 }
 
+/// What of the free area the Studio's own bars leave clear: under the camera
+/// lock and over the turn slider, as last shown (the free area before that).
+pub fn clear_band(ctx: &egui::Context) -> Rect {
+    let free = free_area(ctx);
+    let shown = |id: &'static str| {
+        egui::AreaState::load(ctx, Id::unique(id))
+            .filter(|a| a.size.is_some())
+            .map(|a| a.rect())
+    };
+    let top = shown("shape_studio_lock").map_or(free.top(), |r| r.bottom());
+    let bottom = shown("shape_studio_turn").map_or(free.bottom(), |r| r.top());
+    Rect::from_x_y_ranges(free.x_range(), top..=bottom.max(top))
+}
+
 /// The avatar's stature as the editor shows it: the body size of the
 /// draft's shape plus LLPanelEditWearable's 0.195 m (as the Legacy style).
 pub fn stature(world: &World, params: &std::collections::BTreeMap<i32, f32>) -> f32 {

@@ -104,6 +104,8 @@ const IN_SIGHT_MAX: f32 = 0.2;
 const TERRAIN_STEP: f32 = 2.0;
 const TERRAIN_MARGIN: f32 = 0.3;
 const TERRAIN_SAMPLES: usize = 128;
+/// How far over the land the Shape Studio's camera keeps its way (m).
+const CAMERA_CLEARANCE: f32 = 0.1;
 /// The spacing of the terrain's samples for the ways around (m); they are
 /// kept while the listener stays within half of it, at most this long.
 const GROUND_STEP: f32 = 4.0;
@@ -884,7 +886,12 @@ impl Scene {
             .iter()
             .filter_map(|&(idx, _)| nearest_hit(&self.surface_of(world, idx, now, |_, _| true)?, from, to - from, true))
             .reduce(f32::min);
-        let hidden = |end: Vec3| terrain_blocks(from, end, |p| world.ground_height(p));
+        // the land, for the camera: from the very start of the way to its
+        // end (a sound's way leaves both ends out), the eye kept a little
+        // above it; not from a point already down in it
+        let land = |p: Vec3| world.ground_height(p);
+        let open = land(from).is_none_or(|z| z <= from.z - CAMERA_CLEARANCE);
+        let hidden = |end: Vec3| open && terrain_over(from, end, 0.0, -CAMERA_CLEARANCE, land);
         let ground = hidden(to).then(|| {
             // where the land first hides the way, to a few centimetres
             let (mut lo, mut hi) = (0.0f32, 1.0f32);
@@ -954,15 +961,20 @@ fn linkset_root(world: &World, mut idx: usize) -> usize {
 /// The terrain (`ground`: its height under a point) rises above the
 /// segment `from`..`to`, away from its ends.
 fn terrain_blocks(from: Vec3, to: Vec3, ground: impl Fn(Vec3) -> Option<f32>) -> bool {
+    terrain_over(from, to, 1.5, TERRAIN_MARGIN, ground)
+}
+
+/// Whether the land comes more than `margin` over the segment, its first and
+/// last `edge` m left out.
+fn terrain_over(from: Vec3, to: Vec3, edge: f32, margin: f32, ground: impl Fn(Vec3) -> Option<f32>) -> bool {
     let len = from.distance(to);
-    let edge = 1.5;
     if len <= 2.0 * edge {
         return false;
     }
     let steps = (((len - 2.0 * edge) / TERRAIN_STEP).ceil() as usize).clamp(1, TERRAIN_SAMPLES);
     (0..=steps).any(|i| {
         let p = from.lerp(to, (edge + (len - 2.0 * edge) * i as f32 / steps as f32) / len);
-        ground(p).is_some_and(|z| z > p.z + TERRAIN_MARGIN)
+        ground(p).is_some_and(|z| z > p.z + margin)
     })
 }
 
@@ -1708,6 +1720,13 @@ mod tests {
         let flat = |_: Vec3| Some(20.0);
         assert!(!terrain_blocks(Vec3::new(0.0, 0.0, 20.05), Vec3::new(30.0, 0.0, 19.9), flat));
         assert!(!terrain_blocks(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), flat));
+        // the camera's way is short: a bank 2 m away stops it, though a
+        // sound's way, its ends left out, hears nothing of it
+        let bank = |p: Vec3| Some(p.x);
+        let (near, far) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(2.0, 0.0, 1.0));
+        assert!(terrain_over(near, far, 0.0, -CAMERA_CLEARANCE, bank));
+        assert!(!terrain_blocks(near, far, bank));
+        assert!(!terrain_over(near, far, 0.0, -CAMERA_CLEARANCE, |_| Some(0.0)));
         // off the regions: nothing known, nothing blocks
         assert!(!terrain_blocks(Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0), |_| None));
         let request = Request {
