@@ -738,6 +738,21 @@ impl Editor {
                     accent: true,
                     enabled: true,
                 },
+                Status::Always => Consent {
+                    icon: "checks",
+                    label: aurora_i18n::text("poser-always"),
+                    tip: aurora_i18n::text("poser-consent-always"),
+                    accent: true,
+                    enabled: true,
+                },
+                // their Stop is not heard yet: not to be posed before
+                Status::AlwaysWaiting => Consent {
+                    icon: "checks",
+                    label: aurora_i18n::text("poser-always"),
+                    tip: aurora_i18n::text("poser-consent-always-waiting"),
+                    accent: false,
+                    enabled: false,
+                },
                 Status::Refused => Consent {
                     icon: "x",
                     label: aurora_i18n::text("poser-refused"),
@@ -768,7 +783,7 @@ impl Editor {
             match status {
                 Status::Ask if button => self.poser.requests.push(Request::Ask(peer)),
                 Status::Pending if button => self.poser.requests.push(Request::Cancel(peer)),
-                Status::Accepted if button || row => pick = Some(peer),
+                Status::Accepted | Status::Always if button || row => pick = Some(peer),
                 _ => {}
             }
         }
@@ -794,17 +809,90 @@ impl Editor {
                 self.poser.requests.push(Request::RepairBridge);
             }
         }
+        self.always_menu(ui, p, world);
         if let Some(id) = pick {
             self.pick_subject(world, id);
             ui.close();
         }
     }
+    /// Who answered "Yes, always", here or away, each with a button that
+    /// removes their permission.
+    fn always_menu(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {
+        let people = world.poser_consent.saved.people();
+        if people.is_empty() {
+            return;
+        }
+        // AURORA_DEMO_POSER=consent-saved: the list opens by itself
+        let demo = egui::Id::unique("poser-always-open");
+        let label = aurora_i18n::tr!("poser-always-list", count = people.len()).to_string();
+        let mut remove = None;
+        let row = menu::submenu_heading(ui, p, "checks", &label, true, |ui| {
+            ui.set_width(MENU_W);
+            menu::section(ui, p, aurora_i18n::text("poser-always-hint"));
+            let now = chrono::Utc::now().timestamp();
+            // the latest first
+            let mut people: Vec<_> = people.iter().collect();
+            people.sort_by_key(|person| std::cmp::Reverse(person.since));
+            egui::ScrollArea::vertical().max_height(ALWAYS_H).show(ui, |ui| {
+                for person in people {
+                    if always_row(ui, p, world, person, now) {
+                        remove = Some(person.id);
+                    }
+                }
+            });
+        });
+        if ui.ctx().data_mut(|d| d.remove_temp::<bool>(demo)).unwrap_or(false) {
+            use egui::containers::menu::{MenuState, SubMenu};
+            let id = SubMenu::id_from_widget_id(row.id);
+            // egui closes an item it did not see shown in the last frame
+            MenuState::mark_shown(ui.ctx(), id);
+            MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+        }
+        if let Some(id) = remove {
+            self.poser.requests.push(Request::ForgetAlways(id));
+        }
+    }
+}
+
+/// The height of the "Always allowed" list before it scrolls: seven rows.
+const ALWAYS_H: f32 = 7.0 * (ROW_H + ROW_GAP);
+
+/// One resident of the "Always allowed" list: their name over the date they
+/// accepted, and the button that removes them (true when pressed).
+fn always_row(ui: &mut egui::Ui, p: &Palette, world: &World, person: &poser_consent::saved::Person, now: i64) -> bool {
+    let name = world
+        .social
+        .avatar_names
+        .complete(&person.id)
+        .unwrap_or_else(|| person.name.clone());
+    let since = crate::ui::inventory::short_date(person.since, now);
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), ROW_H));
+    ui.add_space(ROW_GAP - ui.spacing().item_spacing.y);
+    ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.field);
+    let side = 24.0;
+    let left = rect.left() + 10.0;
+    let width = (rect.right() - side - 16.0 - left).max(0.0);
+    let title = egui::FontId::new(13.0, crate::ui::fonts::semibold(ui.ctx()));
+    widgets::paint_elided(ui, &name, egui::pos2(left, rect.center().y - 8.0), width, title, p.ink);
+    if !since.is_empty() {
+        let since = aurora_i18n::tr!("poser-always-since", date = since).to_string();
+        let small = egui::FontId::proportional(11.0);
+        widgets::paint_elided(ui, &since, egui::pos2(left, rect.center().y + 9.0), width, small, p.muted);
+    }
+    let at = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 8.0 - side * 0.5, rect.center().y),
+        egui::Vec2::splat(side),
+    );
+    let tip = aurora_i18n::tr!("poser-always-remove", name = name).to_string();
+    // (a child of its own: a scope would bring the next row back under it)
+    let mut button = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("poser-always", person.id)));
+    widgets::icon_button_sized(&mut button, p, "trash-filled", &tip, true, side)
 }
 
 /// The subject menu's width: a People row's.
 pub(super) const MENU_W: f32 = 270.0;
 /// A row's height and the gap between two, as Near you's rich rows.
-const ROW_H: f32 = 42.0;
+pub(super) const ROW_H: f32 = 42.0;
 const ROW_GAP: f32 = 3.0;
 /// The consent button: square-ish, over both lines of the row.
 const CONSENT: egui::Vec2 = egui::vec2(58.0, 34.0);

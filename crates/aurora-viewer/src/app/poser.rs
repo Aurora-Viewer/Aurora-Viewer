@@ -1,6 +1,10 @@
 //! Consent transport and UI remain independent of whether the editor is open.
 use super::*;
-use crate::{theme::Palette, ui::widgets, world::bridge::QueryState};
+use crate::{
+    theme::Palette,
+    ui::widgets,
+    world::{bridge::QueryState, poser_consent::saved},
+};
 
 impl App {
     /// AURORA_DEMO_COUPLE: Nova stands beside you and accepts an Ask from
@@ -199,8 +203,14 @@ impl App {
                     self.egui_ctx
                         .data_mut(|d| d.insert_temp(egui::Id::unique("poser-subjects-open"), true));
                 }
+                // consent-saved: the list of the saved permissions
+                if mode == "consent-saved" && self.frame_count == 470 {
+                    self.egui_ctx
+                        .data_mut(|d| d.insert_temp(egui::Id::unique("poser-always-open"), true));
+                }
                 if self.frame_count == 490
-                    && (mode == "consent-accept" || mode == "consent-withdraw" || mode == "compact-accept" || mode == "compact-long")
+                    && (matches!(mode, "consent-accept" | "consent-always" | "consent-saved" | "consent-withdraw")
+                        || matches!(mode, "compact-accept" | "compact-long"))
                 {
                     self.ik_editor.select_pose_subject(&self.world, peer);
                 }
@@ -273,9 +283,39 @@ impl App {
                 .data_mut(|d| d.insert_temp(egui::Id::unique("poser-subjects-open"), true));
         }
     }
+    /// Who answered "Yes, always" on this account and grid. The demo keeps
+    /// its own in memory: AURORA_DEMO_POSER=consent-saved has Nova's from an
+    /// earlier meeting, and those of two residents who are away.
+    pub(super) fn load_posing_permissions(&mut self, agent: uuid::Uuid) {
+        self.world.poser_consent.saved = if self.demo {
+            let person = |id, name: &str, days: i64| saved::Person {
+                id,
+                name: name.into(),
+                since: chrono::Utc::now().timestamp() - days * 86400,
+            };
+            use crate::demo::poser::{CROWD, PEER, crowd_id};
+            let people = if std::env::var("AURORA_DEMO_POSER").is_ok_and(|m| m == "consent-saved") {
+                vec![
+                    person(crowd_id(2), CROWD[2].0, 400),
+                    person(PEER, "Nova Aurora", 12),
+                    person(crowd_id(0), CROWD[0].0, 3),
+                ]
+            } else {
+                Vec::new()
+            };
+            saved::Permissions::in_memory(people)
+        } else {
+            let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, false);
+            saved::Permissions::load(crate::settings::account_dir(&agent).join(saved::file_name(&grid)))
+        };
+    }
     pub(super) fn tick_poser_consent(&mut self) {
+        let now = Instant::now();
         let mut consent = std::mem::take(&mut self.world.poser_consent);
-        consent.sync(&self.world, Instant::now());
+        consent.sync(&self.world, now);
+        // whoever is posed, is Person B or looks at the camera for a photo
+        let posed = self.ik_editor.poser_subjects().chain(self.world.couple_partner);
+        consent.in_use(posed.chain(self.world.look_at.photo.others.iter().copied()), now);
         let bridge = match self.demo.then(|| std::env::var("AURORA_DEMO_POSER").ok()).flatten() {
             // The demo has no worn bridge: its poser fixtures stand for a
             // ready one, unless a bridge-* mode shows a waiting state.
@@ -286,10 +326,16 @@ impl App {
                 "bridge-off" => QueryState::Detached,
                 _ => QueryState::Ready,
             },
-            None => self.bridge_runtime.query_state(Instant::now()),
+            None => self.bridge_runtime.query_state(now),
         };
         self.ik_editor.set_poser_bridge(bridge);
-        for command in consent.commands(self.bridge_runtime.query_endpoint()) {
+        if self.demo && bridge == QueryState::Ready {
+            for (peer, notice) in consent.demo_bridge(&self.world, now) {
+                let name = crate::world::poser_consent::name(&self.world, peer);
+                log::info!("demo poser: {name} would read (frame {}): {notice}", self.frame_count);
+            }
+        }
+        for command in consent.commands(&self.world, self.bridge_runtime.query_endpoint(), now) {
             self.net.send(command);
         }
         self.world.poser_consent = consent;
@@ -309,6 +355,7 @@ impl App {
                     consent.request(&self.world, peer, Instant::now());
                 }
                 crate::ik_edit::poser::Request::Cancel(peer) => consent.cancel(peer),
+                crate::ik_edit::poser::Request::ForgetAlways(peer) => consent.forget_always(peer),
                 // The Movelock window's Repair: recompile and restart both scripts.
                 crate::ik_edit::poser::Request::RepairBridge => self.bridge_runtime.retry(Instant::now()),
                 crate::ik_edit::poser::Request::ObjectName(object) => {

@@ -4620,7 +4620,9 @@ impl App {
         }
         if let NetEvent::BridgeQueryReply { request, result } = ev {
             let _ = self.sync_bridge_queries();
-            if self.bridge_services.owns(request) {
+            // a posing consent handed to the bridge
+            let posing = self.world.poser_consent.reply(request, result.is_ok(), Instant::now());
+            if posing || self.bridge_services.owns(request) {
                 let error = result.as_ref().err().map(String::as_str);
                 self.bridge_runtime.query_reply(&self.world, error, Instant::now());
             }
@@ -5373,6 +5375,7 @@ impl App {
                     )
                 };
                 self.load_region_titles(l.agent_id);
+                self.load_posing_permissions(l.agent_id);
                 self.script_recovery_login(l.agent_id);
                 self.chat_ui.recent_emojis = if self.demo {
                     let mut recent = ui::emoji::recent::Recent::demo(&crate::demo::recent_emojis());

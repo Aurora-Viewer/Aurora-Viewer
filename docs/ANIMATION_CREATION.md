@@ -301,9 +301,10 @@ in one timeline:
    position and turn from A, for the sit targets. **Prepare .anim import**
    uploads the person being edited.
 
-A request reaches Person B only if they wear the Aurora bridge, stand in
-your region, and their posing privacy allows you (Friends by default): the
-Clip page says when your own bridge is not ready.
+**Ask** shows Person B a question on their screen, whatever viewer they use.
+They need to be in your region, within 50 m, and you need the Aurora bridge:
+the Clip page says when it is not ready. Someone who answered "Yes, always"
+once does not have to be asked again ([details](POSER.md#consent)).
 
 If Person B teleports away or logs off, they stay drawn as they were and can
 still be posed until couple mode ends. If they withdraw their consent, couple

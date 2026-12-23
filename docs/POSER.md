@@ -334,8 +334,9 @@ same consent.
 
 The consent is asked the way any posing HUD asks it, whatever viewer the
 resident uses: our bridge shows them a standard script dialog (`llDialog`),
-in our language, with **Yes** and **No**. It says the pose is on our screen
-only and how to stop. Once they accept, a second dialog explains how to stop
+in our language, with **Yes**, **Yes, always** and **No**. It says the pose is
+on our screen only, how to stop, and what "Yes, always" adds. Once they
+accept, a second dialog explains how to stop
 at any time, and the same text comes to them in an IM, which stays in their
 history: the dialog's **Stop** button, or `/2525 stop` in nearby chat (the stop
 channel, `POSE_STOP_CHANNEL`; not 99, which many HUDs use). Chat is heard
@@ -352,6 +353,35 @@ expires the request; refusal and timeout impose a 10-minute cooldown. Muted
 residents cannot be asked. Their Stop, our Cancel, either leaving the region,
 a teleport or a logout end the consent; the bridge forgets every consent on
 a region change too.
+
+### "Yes, always"
+
+A plain Yes lasts while both stay in the region. **Yes, always** keeps the
+permission: only the resident can choose it, in their dialog. Firestorm and
+Alchemy never pose another resident
+(`FSFloaterPoser::havePermissionToAnimateOtherAvatar` says no), so these rules
+are Aurora's own.
+
+- **Where it is kept**: on the poser's computer only, in the account's folder,
+  one file per grid (`posing_permissions-<grid>.json`: their id, their name,
+  the date). Nothing is written on the grid.
+- **At the next meeting**, the viewer has the bridge hold the permission again
+  as soon as both are in the region, without a word to the resident. Their row
+  shows **Always**, greyed until the bridge has confirmed it: before that,
+  their Stop would not be heard, so they cannot be posed.
+- **The first time it is used** at a meeting (posed, Person B of the animation
+  editor, or turned to the camera by "Others look at camera"), the bridge tells
+  them so in a dialog with a **Stop** button. A meeting ends after 10 minutes
+  apart: a teleport together shows them nothing new.
+- **Taking it back**: Stop, or `/2525 stop` in nearby chat, deletes the saved
+  permission for good, whether they are posed or not. The poser's bridge has to
+  be worn to hear them: in the same region for the button, within 20 m for the
+  chat command.
+- **The poser's list**: **Always allowed**, at the bottom of the subject menu,
+  names everyone who said so, here or away, with a button that removes them.
+
+A bridge that restarts in the middle of a session (taken off and worn again,
+repaired) is handed every consent in force the same way, a plain Yes included.
 
 ## Settings and validation
 
@@ -395,7 +425,8 @@ This does not validate real two-client LSL delivery.
 
 Offline demos use `AURORA_DEMO=1` and `AURORA_DEMO_POSER=` with `self`, `frame`,
 `connected`, `camera`, `scale`, `hands`, `face`, `misc`, `physics`, `library`, `settings`, `arm`, `bvh`, `bvh-move`, `animesh`,
-`consent-accept`, `consent-refuse`, `consent-timeout` or `consent-withdraw`.
+`consent-accept`, `consent-always`, `consent-saved`, `consent-refuse`,
+`consent-timeout` or `consent-withdraw`.
 Capture frame 620. The synthetic answers exercise the real consent state
 machine; they are not a substitute for the real dialog between two
 residents.

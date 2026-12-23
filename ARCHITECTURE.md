@@ -2057,10 +2057,15 @@ over a newer one. `renderer::part_tests` exercises the production shaders
 and shared pipeline states on the GPU; `part_pick` also tests slot reuse.
 `world/poser_consent.rs` owns the region-scoped consent we ask (request,
 accept, refuse, stop, cancel), nonces, timeouts and cooldowns, and the texts
-of the dialog. `app/poser.rs` drives the transport and the ended notice. The
+of the dialog. `world/poser_consent/saved.rs` keeps who answered "Yes,
+always" (one local file per account and grid); the consent state hands those
+consents back to the bridge at each meeting, and any its script forgot when it
+restarted, and lets nobody be posed before the bridge confirmed it.
+`app/poser.rs` drives the transport and the ended notice. The
 dialog itself is shown by our bridge (`world/bridge/query.lsl`, through the
 private HTTPS query service): a standard `llDialog` to the resident, answered
-with its buttons or `stop` in nearby chat, whatever viewer they use. No
+with its buttons or `stop` in nearby chat, whatever viewer they use (bridge
+1.46 adds the "Yes, always" button and the `hold` query). No
 message goes to another viewer (AGENTS.md, "No data of our own in shared
 places").
 See [the local trial and validation](docs/POSER.md).

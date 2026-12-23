@@ -1524,6 +1524,45 @@ fn poser_whole_pose_actions_work_from_their_new_group() {
         1
     );
 }
+/// "Always allowed" in the subject menu: one row each, the latest first, and
+/// the button at its end removes that resident's permission, no other.
+#[test]
+fn the_saved_permissions_are_listed_and_removed_one_by_one() {
+    use crate::ui::widgets::elide_tests::{Frames, painted};
+    use crate::world::poser_consent::saved::{Permissions, Person};
+    let (mut world, mut editor) = fixture();
+    let person = |n: u128, since: i64| Person {
+        id: Uuid::from_u128(0x5a_0000 + n),
+        name: format!("Saved resident {n}"),
+        since,
+    };
+    world.poser_consent.saved = Permissions::in_memory(vec![person(1, 1_780_000_000), person(2, 1_790_000_000)]);
+    let mut frames = Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    crate::ui::widgets::place_floater(&frames.ctx, "poser", egui::pos2(30.0, 30.0), egui::vec2(880.0, 760.0));
+    let frame = editor.editor_frame(&world).unwrap();
+    editor.set_poser_bridge(crate::world::bridge::QueryState::Ready);
+    let mut draw = |ui: &mut egui::Ui| editor.poser_ui(ui.ctx(), &p, &world, &frame);
+    for _ in 0..3 {
+        frames.run(Vec::new(), &mut draw);
+    }
+    for flag in ["poser-subjects-open", "poser-always-open"] {
+        frames.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(flag), true));
+        for _ in 0..3 {
+            frames.run(Vec::new(), &mut draw);
+        }
+    }
+    let texts = frames.run(Vec::new(), &mut draw);
+    let (latest, oldest) = (painted(&texts, "Saved resident 2").rect, painted(&texts, "Saved resident 1").rect);
+    assert!(
+        oldest.top() - latest.top() >= subjects::ROW_H,
+        "a row each, the latest first: {latest:?} {oldest:?}"
+    );
+    // the remove button, at the right end of the oldest one's row
+    let remove = egui::pos2(oldest.left() - 10.0 + subjects::MENU_W - 20.0, oldest.center().y + 8.0);
+    frames.run(click(remove), &mut draw);
+    assert_eq!(editor.take_poser_requests(), vec![Request::ForgetAlways(person(1, 0).id)]);
+}
 #[test]
 fn poser_subject_menu_queues_consent_actions_for_the_app_and_waits_for_the_bridge() {
     use crate::ui::widgets::elide_tests::{Frames, painted};
