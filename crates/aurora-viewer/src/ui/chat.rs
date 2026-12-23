@@ -20,10 +20,14 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, group chat snooze; typing
+//     chevron prefix), Kitty Barnett (Catznip viewer, group chat snooze) and
+//     Zi Ree (FS:Zi, redirect chat channel messages, FIRE-24133)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Satomi Ahn (patch provided, MU* poses and OOC closing)
 //   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
@@ -33,6 +37,7 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (typing animation during emotes)
 //   [Firestorm] newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     Copyright (c) 2015 Ansariel Hiller
@@ -40,6 +45,9 @@
 //   [Firestorm] newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Second Life viewer] newview/skins/default/xui/en/menu_url_http.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Alchemy] newview/llchathistory.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -894,7 +902,10 @@ impl ChatUi {
                 super::widgets::open_floater(ctx, "conversations", conversations_open);
                 super::widgets::bring_floater_front(ctx, "conversations");
             }
-            NearbyChatShortcut::CloseDocked => *conversations_open = false,
+            NearbyChatShortcut::CloseDocked => {
+                *conversations_open = false;
+                super::widgets::closed_by_user(ctx, "conversations");
+            }
         }
     }
 
@@ -1191,6 +1202,24 @@ pub fn parse_channel(text: &str) -> (i32, String) {
         }
     }
     (0, text.to_owned())
+}
+
+/// The channel and message of a conversation line that opens with a channel
+/// ("/1 hello", "/-5 ping"): FSFloaterIM::sendMsgFromInputEditor
+/// (fsfloaterim.cpp, FIRE-24133) says such a line in nearby chat on that
+/// channel, through FSNearbyChat::sendChatFromViewer, instead of sending it
+/// to the conversation, in a 1:1 conversation as in a group. It is checked
+/// after the Alt+Enter OOC wrap, which hides the channel behind "((", and
+/// before the OOC close and the MU* pose, which the line does not take. A
+/// number too long for a channel is not redirected and stays in the
+/// conversation, where Firestorm would say it on channel 0 in public:
+/// Aurora's own, safer rule. The line is trimmed first, as
+/// sendMsgFromInputEditor trims it.
+pub fn im_channel_redirect(text: &str) -> Option<(i32, String)> {
+    let text = text.trim();
+    let (channel, message) = parse_channel(text);
+    // parse_channel gives the text back unchanged when it has no `/n`
+    (message != text).then_some((channel, message))
 }
 
 /// The nearby chat's chat-type triggers (sChatTypeTriggers), in the
@@ -3075,6 +3104,15 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
             .add(egui::epaint::TextShape::new(origin, galley.clone(), color).with_underline(underline));
     }
     select::atom_end_rows(ui, behind, text, select::row_rects(&galley, origin));
+    super::menu::context_menu(&r, p, |ui| {
+        if super::menu::item(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open")) {
+            open_web_link(ui.ctx(), url);
+        }
+        if super::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
+            ui.ctx().copy_text(web_target(url).into_owned());
+        }
+    });
+    line_menu::inline(&r);
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.on_hover_text(url).clicked() {
         open_web_link(ui.ctx(), url);
@@ -3800,7 +3838,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     let mut opened_fold = None;
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
-    let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    let area = super::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), ("conv", st.selected));
     // our own live line brings the end back; others stay put (#5590)
     let mut follow_own = false;
     let out = area
@@ -4413,7 +4451,7 @@ fn list_entry(
 /// shows at its right edge reaches the others. An entry asked into view
 /// (`scroll_to_me`) is there at once, the window may just have opened.
 fn scrolling_list<R>(ui: &mut egui::Ui, height: f32, entries: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("conversation_list")
         .max_height(height.max(LIST_ENTRY_H))
         .animated(false)
@@ -4971,7 +5009,7 @@ fn classic_pane(
                             .color(p.muted),
                     );
                 }
-                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (id, n, moderator) in names {
                             let t = RichText::new(n).size(12.0).color(if moderator { p.violet_light } else { p.ink });
@@ -5327,7 +5365,10 @@ pub fn local_chat_shown(ctx: &egui::Context, st: &ChatUi) -> bool {
 /// LLFloaterIMNearbyChatHandler::processChat likewise tests the history's
 /// visibility before showing nearby chat toasts.
 pub fn nearby_chat_shown(ctx: &egui::Context, st: &ChatUi, conversations_open: bool) -> bool {
-    st.nearby_window_shown(ctx) || (conversations_open && !st.nearby_apart() && local_chat_shown(ctx, st))
+    if st.nearby_apart() {
+        return st.nearby_window_shown(ctx) && !super::widgets::chat_hidden_by_mouselook(ctx, &popout::floater_id(None));
+    }
+    conversations_open && local_chat_shown(ctx, st) && !super::widgets::chat_hidden_by_mouselook(ctx, "conversations")
 }
 
 /// A demo's window of its own for `conversation`, at `pos` (whatever the
@@ -6810,6 +6851,64 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn only_mouselook_hiding_nearby_history_restores_toasts() {
+        use crate::ui::{interface::Interface, widgets::Floater};
+        let palette = crate::theme::Theme::default().palette();
+        for detached in [false, true] {
+            let ctx = egui::Context::default();
+            let mut interface = Interface::default();
+            let mut st = ChatUi::default();
+            let id = if detached {
+                st.popped.pop_out(None, false, false, false);
+                popout::floater_id(None)
+            } else {
+                "conversations".to_owned()
+            };
+            let frame = |visible, suppress_toasts| {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    // The overlay is decided before the chat window draws.
+                    assert_eq!(nearby_chat_shown(ui.ctx(), &st, !detached), suppress_toasts);
+                    let mut open = true;
+                    let drawn = Floater::new(&id, "Chat", egui::pos2(10.0, 10.0), egui::vec2(320.0, 240.0))
+                        .chat()
+                        .show(ui.ctx(), &palette, &mut open, |_| ())
+                        .is_some();
+                    assert_eq!(drawn, visible);
+                    assert!(open);
+                });
+                output.textures_delta.clear();
+            };
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, false);
+            frame(false, false);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, true);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, false, true);
+            // Hiding the interface manually preserves the old suppression,
+            // even if we enter and leave mouselook while it stays hidden.
+            interface.set_hidden(&ctx, true);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(false, true);
+            interface.set_hidden(&ctx, false);
+            frame(true, true);
+            interface.set_immersive(&ctx);
+            frame(true, true);
+            interface.set_hidden(&ctx, false);
+            let window = egui::Id::unique(id.as_str());
+            crate::outside::want(&ctx, window, true);
+            crate::outside::set_native(&ctx, window, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            assert!(nearby_chat_shown(&ctx, &st, !detached), "outside chat remains visible");
+        }
+    }
+
     /// A detached nearby window hides the overlay independently of the
     /// container; hidden or minimized nearby windows never do (#2546).
     #[test]
@@ -7847,6 +7946,36 @@ mod tests {
         assert_eq!(parse_channel("/5-3"), (5, "-3".into()), "the sign only before the digits");
         assert_eq!(parse_channel("/-"), (0, "/-".into()));
         assert_eq!(parse_channel("/--5 x"), (0, "/--5 x".into()));
+    }
+
+    /// FIRE-24133: a conversation line opening with `/n` is said on channel
+    /// n in nearby chat; any other line stays in the conversation.
+    #[test]
+    fn a_conversation_line_with_a_channel_goes_to_that_channel() {
+        assert_eq!(im_channel_redirect("/1 example"), Some((1, "example".into())));
+        assert_eq!(im_channel_redirect("/-42 ping"), Some((-42, "ping".into())));
+        assert_eq!(im_channel_redirect("/7cmd"), Some((7, "cmd".into())));
+        assert_eq!(im_channel_redirect("/0 hello"), Some((0, "hello".into())));
+        // a bare channel says an empty line on it, as in nearby chat
+        assert_eq!(im_channel_redirect("/5"), Some((5, String::new())));
+        assert_eq!(im_channel_redirect("/2147483647 max"), Some((i32::MAX, "max".into())));
+        assert_eq!(im_channel_redirect("/-2147483648 min"), Some((i32::MIN, "min".into())));
+        // trimmed first, as sendMsgFromInputEditor does
+        assert_eq!(im_channel_redirect(" /5 hi \n"), Some((5, "hi".into())));
+        for stays in [
+            "hello",
+            "/me waves",
+            "/sysinfo",
+            "/-",
+            "//5 again",
+            "(( /5 hi ))",
+            "/99999999999 too long",
+            "/2147483648 too long",
+            "/-2147483649 too long",
+            "/--5 x",
+        ] {
+            assert_eq!(im_channel_redirect(stays), None, "{stays}");
+        }
     }
 
     /// A line that is only a channel says an empty line on it, as the Legacy

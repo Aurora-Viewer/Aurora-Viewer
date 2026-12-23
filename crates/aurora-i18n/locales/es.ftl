@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Spanish localization based on the draft by SmurfCat1234 (branch localization-review of their fork, Aurora-Viewer/Aurora-Viewer#4220).
 
 language-name = Español
@@ -1096,7 +1103,6 @@ import-suffix-games = Estándar de motores de juego
 import-suffix-words = Sufijos descriptivos
 import-show-payment = Mostrar los pagos de subida
 import-preview-weights = Pesos de piel
-import-preview-joints = Articulaciones
 import-preview-overrides = Posiciones de articulaciones importadas
 import-explode-hulls = Separar los cascos
 import-local-free = Vista previa local gratuita
@@ -1343,7 +1349,6 @@ inventory-tile-small = Pequeño
 inventory-tile-medium = Mediano
 inventory-tile-large = Grande
 inventory-folder-empty = La carpeta está vacía.
-inventory-column-modified = Modificado
 inventory-pill-link = Enlace
 inventory-pill-protected = Bloqueado
 inventory-take-off = Quitarme
@@ -4783,7 +4788,6 @@ media-plugins-page-waiting = Descargando los complementos multimedia: { $percent
 media-plugins-page-failed = Todavía no se pudieron descargar los complementos multimedia (Preferencias › Sonido y voz › Multimedia)
 media-plugins-page-offer = Las páginas web y el multimedia necesitan el soporte web y multimedia de Aurora (unos { $size } MB).
 media-plugins-consent-title = ¿Descargar el soporte web y multimedia?
-media-plugins-consent = Las páginas web (perfiles, búsqueda, el navegador web) y el multimedia de los objetos necesitan el soporte web y multimedia de Aurora: unos { $size } MB, descargados una vez desde GitHub y guardados en este equipo.
 media-plugins-consent-later = Ahora no
 media-plugins-consent-later-hint = Puede descargarlo más tarde en Preferencias › Sonido y voz › Multimedia, o donde se mostraría una página web o un contenido multimedia.
 common-inventory = Inventario
@@ -6286,7 +6290,6 @@ ui-options-private-edit-beam = Ocultar haz de edición
 ui-options-private-edit-beam-help = Oculta por completo el haz mientras usted edita o agarra objetos, tanto en su pantalla como para los demás. No afecta a las indicaciones del objetivo ni a los haces al entregar o soltar objetos.
 ui-options-private-look-at-help = Los demás le ven mirando al frente en lugar de hacia donde usted mira
 ui-options-private-local-look-at = No enviar ningún punto, ni siquiera a mí
-ui-options-private-local-look-at-help = La cabeza y los ojos de su avatar miran al frente en lugar de hacia lo que usted mira, también en su propia vista. Con la opción anterior, no se envía nada en absoluto.
 ui-options-limit-look-at-distance = Limitar la distancia desde la cabeza
 ui-options-head-follows-mouse = La cabeza sigue al puntero
 ui-options-head-vertical-range = Ángulo vertical
@@ -6600,7 +6603,6 @@ ui-options-network = Red
 ui-options-maximum-bandwidth = Ancho de banda máximo
 ui-options-maximum-bandwidth-hint = Limita lo que pueden enviar los simuladores. Con un valor más alto se cargan antes los objetos, los avatares y lo que llevan puesto. Si se pierden paquetes, Aurora pide automáticamente menos datos.
 ui-options-download-connections = Conexiones de descarga
-ui-options-download-connections-hint = Controla cuántas texturas y mallas se descargan a la vez. El modo automático se adapta a la conexión. El modo limitado ayuda si la conexión se corta al cargar una región. Si se detecta un adaptador que pierde la conexión con muchas descargas, se usará siempre el modo limitado. Se aplica al volver a abrir Aurora.
 ui-options-download-connections-detected = Las descargas están limitadas en este equipo porque se detectó { $adapter }.
 ui-options-download-connections-blocked = Opción no disponible en este equipo. { $adapter } pierde la conexión si hay demasiadas descargas simultáneas.
 ui-options-download-connections-automatic = Automático
@@ -6662,10 +6664,6 @@ appearance-xml-export-failed = No se pudo guardar el archivo de apariencia.
 appearance-xml-export-refused = Para exportar se necesitan permisos de modificación sobre este ítem.
 appearance-xml-export-mine = Exportar mi apariencia en XML…
 appearance-xml-saved = Apariencia guardada en { $file }.
-appearance-xml-left-out = { $count ->
-    [one] Se omitió { $count } ítem puesto: para exportarlo se necesitan permisos de modificación.
-   *[other] Se omitieron { $count } ítems puestos: para exportarlos se necesitan permisos de modificación.
-    }
 common-unmute = Desbloquear
 ui-options-restore-default-shortcuts = Restaurar los atajos predeterminados
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restaurar el entorno local (cielo, agua y ciclo del día seleccionados) en el próximo inicio de sesión
@@ -7540,7 +7538,6 @@ login-camera-limits-title = Límites de la cámara reactivados
 login-camera-limits = Como en el Legacy Viewer, la cámara vuelve a mantenerse dentro de la distancia de dibujo y se detiene ante paredes y objetos. Para volver a desactivarlo: Preferencias › Cámara › Comportamiento, «Cámara sin restricciones» y «Desactivar colisiones de la cámara».
 login-camera-limits-ok = Aceptar
 login-camera-limits-preferences = Preferencias de cámara
-ui-perf-downloaded = Descargado
 common-teleport-2 = Teleportar
 common-teleport-accepted = Teleporte aceptado…
 world-mod-teleporting = Teleportando…
@@ -7633,7 +7630,6 @@ common-empty-trash = Vaciar la Papelera
 ui-options-clear-cache = Vaciar la caché
 ui-options-cache-folder = Ubicación
 ui-options-cache-folder-help = La carpeta de la caché. Una carpeta nueva se aplica en el próximo inicio; la caché de la anterior se elimina entonces y se vuelve a descargar según se necesite.
-ui-options-cache-folder-next-start = En el próximo inicio: { $path } (se eliminará la caché actual)
 ui-options-change-folder = Cambiar la carpeta
 ui-options-default-folder = Carpeta predeterminada
 ui-profile-real-life = Vida real
@@ -8829,7 +8825,6 @@ ui-bars-conversations-open = Abrir las conversaciones
 ui-bars-conversations-no-nearby-flash = No parpadear con el chat local
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " sin leer)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB de memoria de vídeo detectados" }
-ui-perf-active-queued = { $value0 }{ " activas · " }{ $value1 }{ " en cola" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " cielos · " }{ $value1 }{ " aguas · " }{ $value2 }{ " ciclos del día" }
 ui-land-access-entries-imported = { $value0 }{ " entradas importadas." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " objeto(s) enviado(s) a la Papelera" }
@@ -11220,8 +11215,6 @@ search-aurora-remind = Avisarme
 ui-context-do-not-show-again = No volver a mostrar
 ui-options-confirm-teleports = Confirmar los teleportes
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Preguntar antes de teleportarse a un hito, una entrada del historial o un enlace de teleporte
-ui-options-confirm-inventory-delete = Confirmar la eliminación de ítems del inventario
-ui-options-confirm-inventory-delete-help = Pregunta antes de mover ítems a la Papelera. La eliminación definitiva desde la Papelera siempre pregunta.
 ui-options-warn-hypergrid-suitcase = Avisar de los ítems puestos que se quedan atrás
 ui-options-warn-hypergrid-suitcase-help = Antes de un teleporte por Hypergrid, nombra los ítems puestos que no están en Mi maleta: la otra red no puede cargarlos
 ui-hypergrid-suitcase-title = Parte de lo que lleva puesto se queda aquí
@@ -14101,10 +14094,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Identificador de objeto en vivo no válido o duplicado.
 blender-live-connection = Conexión
 blender-live-objects = Objetos
-blender-live-plugins = Plugins
-blender-shape-send = Añadir un esqueleto con mi anatomía
 import-preview-bend = Flexión de prueba (°)
-blender-shape-apply = Aplicar mi anatomía al esqueleto seleccionado
 blender-shape-missing = La anatomía puesta y sus permisos de inventario deben cargarse primero.
 blender-shape-no-modify = Esta anatomía no se puede modificar en Second Life. La transferencia no está disponible.
 blender-shape-sending = Transfiriendo la anatomía…
@@ -14112,9 +14102,7 @@ blender-shape-changed = La anatomía puesta o su permiso de Modificar cambió. T
 blender-shape-failed = Falló la transferencia de la anatomía: { $error }
 blender-shape-invalid = Esta anatomía no contiene una definición de avatar válida y utilizable.
 blender-shape-too-large = Esta anatomía supera el límite de transferencia de 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Buscar Blender
-blender-live-choose-blender = Instalar en Blender…
 blender-live-choose-executable = Elija el ejecutable de Blender para instalar el plug-in
 blender-live-choosing = Elija el ejecutable de Blender…
 blender-live-checking = Comprobando el Blender seleccionado…
@@ -14139,7 +14127,6 @@ blender-live-invalid-executable = Elija el ejecutable de Blender (blender.exe en
 blender-live-installer-timeout = Blender no terminó a tiempo. Vuelva a intentar la operación. Los archivos anteriores se guardan como copia de seguridad durante la instalación.
 blender-live-installer-no-report = Blender no pudo completar esta operación. Compruebe que este ejecutable se inicia con normalidad e inténtelo de nuevo.
 blender-live-empty = No hay objetos en esta vista previa.
-blender-live-visible = Mostrar este objeto en mi avatar
 blender-live-upload = Importar
 blender-live-restore = Restaurar objetos eliminados
 blender-live-upload-frozen = Instantánea de LiveMesh. Las ediciones en vivo posteriores no cambian este borrador. Use Importar de nuevo para una nueva instantánea.
@@ -14166,7 +14153,6 @@ blender-live-invalid-color = Superficie vacía o color de material no válido.
 blender-live-invalid-weights = Vértice sin pesos, normal no válida o índice de articulación no válido.
 blender-live-invalid-revision = Las revisiones deben aumentar dentro de una conexión.
 blender-live-port = Puerto
-blender-live-addon-outdated = El plug-in de Blender está desactualizado y no puede conectarse. Actualícelo en la pestaña Plugins y luego reinicie Blender.
 blender-live-stopped = Vista previa desactivada
 blender-live-start = Activar la vista previa
 blender-live-stop = Detener y quitar
@@ -14179,7 +14165,6 @@ blender-live-counts =
         [one] { $triangles } triángulo
        *[other] { $triangles } triángulos
     }
-blender-live-revision = Revisión { $revision }
 blender-live-error = Vista previa: { $error }
 blender-live-no-avatar = Su avatar aún no está disponible. Vuelva a enviar cuando aparezca.
 blender-live-instructions = En Blender, instale Aurora LiveMesh, seleccione sus mallas y abra Sidebar › Aurora › Connect to Aurora.
@@ -14243,17 +14228,6 @@ blender-live-invalid-link = Jerarquía de objetos en vivo no válida.
 blender-object-root = { $name } (raíz)
 blender-object-child = { $name } — enlazado a { $root }
 blender-object-child-frame = Posición y rotación relativas a la raíz: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } objeto
-       *[other] { $objects } objetos
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prims
-    } · { $triangles ->
-        [one] { $triangles } triángulo
-       *[other] { $triangles } triángulos
-    }
 blender-object-linkset = { $name } — raíz #1 · { $prims } prims
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Permisos en lote

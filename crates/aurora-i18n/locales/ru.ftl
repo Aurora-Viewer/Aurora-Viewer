@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Russian localization based on the contribution by deontodi-ctrl in Aurora-Viewer/Aurora-Viewer#3878.
 
 language-name = Русский
@@ -1124,7 +1131,6 @@ import-suffix-games = Стандарт игровых движков
 import-suffix-words = Понятные суффиксы
 import-show-payment = Показывать платежи за загрузку
 import-preview-weights = Веса привязки
-import-preview-joints = Суставы
 import-preview-overrides = Импортированные положения суставов
 import-explode-hulls = Раздвинуть оболочки
 import-local-free = Бесплатный локальный предпросмотр
@@ -1381,7 +1387,6 @@ inventory-tile-small = Маленькие
 inventory-tile-medium = Средние
 inventory-tile-large = Большие
 inventory-folder-empty = Папка пуста.
-inventory-column-modified = Изменено
 inventory-pill-link = Ссылка
 inventory-pill-protected = Заблокировано
 inventory-take-off = Снять
@@ -4888,7 +4893,6 @@ media-plugins-page-waiting = Загрузка медиаплагинов: { $per
 media-plugins-page-failed = Медиаплагины пока не удалось загрузить («Настройки → Звук и голос → Медиа»)
 media-plugins-page-offer = Для веб-страниц и медиа нужны плагины Aurora, около { $size } МБ.
 media-plugins-consent-title = Загрузить поддержку веб-страниц и медиа?
-media-plugins-consent = Для веб-страниц (профилей, поиска, браузера) и медиа на объектах нужны плагины Aurora. Один раз загрузится около { $size } МБ с GitHub, затем плагины будут храниться на компьютере.
 media-plugins-consent-later = Не сейчас
 media-plugins-consent-later-hint = Плагины можно загрузить позже в разделе «Настройки → Звук и голос → Медиа» или при открытии веб-страницы или медиа.
 common-inventory = Инвентарь
@@ -6426,7 +6430,6 @@ ui-options-private-edit-beam = Скрыть луч редактирования
 ui-options-private-edit-beam-help = Полностью скрывает луч при редактировании или захвате объектов как на вашем экране, так и для других. Не влияет на подсказки цели выбора и лучи передачи или сброса предметов.
 ui-options-private-look-at-help = Другие жители видят, что аватар смотрит прямо перед собой.
 ui-options-private-local-look-at = Отключить точку взгляда и на своём экране
-ui-options-private-local-look-at-help = Голова и глаза аватара смотрят прямо перед собой даже на вашем экране. Если включён и параметр выше, точка взгляда не отправляется совсем.
 ui-options-limit-look-at-distance = Ограничить расстояние от головы
 ui-options-head-follows-mouse = Голова следует за мышью
 ui-options-head-vertical-range = Вертикальный диапазон
@@ -6745,7 +6748,6 @@ ui-options-network = Сеть
 ui-options-maximum-bandwidth = Максимальная пропускная способность
 ui-options-maximum-bandwidth-hint = Ограничивает объём данных от симуляторов. При большем значении объекты, аватары и надетые предметы загружаются быстрее. При потерях пакетов вьюер автоматически запрашивает меньше.
 ui-options-download-connections = Подключения для загрузки
-ui-options-download-connections-hint = Сколько текстур и мешей скачивается одновременно. Автоматический режим подстраивается под подключение. Ограниченный помогает, если при загрузке региона пропадает сеть. Если обнаружен адаптер, который теряет связь при большом числе загрузок, ограничение действует всегда. Применяется при следующем запуске.
 ui-options-download-connections-detected = На этом компьютере действует ограничение загрузок, поскольку обнаружен { $adapter }.
 ui-options-download-connections-blocked = Недоступно. Адаптер { $adapter } теряет связь при большом числе одновременных загрузок.
 ui-options-download-connections-automatic = Автоматически
@@ -6816,13 +6818,6 @@ appearance-xml-export-failed = Не удалось сохранить файл �
 appearance-xml-export-refused = Для экспорта нужно право изменения предмета.
 appearance-xml-export-mine = Экспортировать мою внешность в XML…
 appearance-xml-saved = Внешность сохранена в { $file }.
-appearance-xml-left-out =
-    { $count ->
-        [one] Пропущен { $count } надетый предмет. Для экспорта нужно право изменения.
-        [few] Пропущены { $count } надетых предмета. Для экспорта нужно право изменения.
-        [many] Пропущено { $count } надетых предметов. Для экспорта нужно право изменения.
-       *[other] Пропущено надетых предметов: { $count }. Для экспорта нужно право изменения.
-    }
 common-unmute = Включить звук
 ui-options-restore-default-shortcuts = Восстановить стандартные сочетания клавиш
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Восстановить локальную среду (выбранное небо, воду и суточный цикл) при следующем входе
@@ -7700,7 +7695,6 @@ login-camera-limits-title = Ограничения камеры восстано
 login-camera-limits = Как в классическом вьюере, камера снова остаётся в пределах дальности прорисовки и останавливается перед стенами и объектами. Чтобы снять ограничения, откройте «Настройки → Камера → Поведение» и включите «Камера без ограничений» и «Отключить столкновения камеры».
 login-camera-limits-ok = ОК
 login-camera-limits-preferences = Настройки камеры
-ui-perf-downloaded = Загружено
 common-teleport-2 = Телепортироваться
 common-teleport-accepted = Телепорт принят…
 world-mod-teleporting = Телепортация…
@@ -7793,7 +7787,6 @@ common-empty-trash = Очистить корзину
 ui-options-clear-cache = Очистить кеш
 ui-options-cache-folder = Расположение
 ui-options-cache-folder-help = Папка кеша. Новая папка используется со следующего запуска. Кеш в старой папке будет удалён, данные загрузятся заново по мере необходимости.
-ui-options-cache-folder-next-start = При следующем запуске: { $path } (текущий кеш будет удалён)
 ui-options-change-folder = Сменить папку
 ui-options-default-folder = Папка по умолчанию
 ui-profile-real-life = Реальная жизнь
@@ -8997,7 +8990,6 @@ ui-bars-conversations-open = Открыть разговоры
 ui-bars-conversations-no-nearby-flash = Не подсвечивать для общего чата
 ui-bars-unread = { $value0 }{ " (не прочитано: " }{ $unread }{ ")" }
 ui-options-mb-of-video-memory-detected = { "Обнаружено видеопамяти: " }{ $value0 }{ " МБ" }
-ui-perf-active-queued = { "Активно: " }{ $value0 }{ " · в очереди: " }{ $value1 }
 ui-environment-skies-waters-day-cycles = { "Небо: " }{ $value0 }{ " · вода: " }{ $value1 }{ " · суточные циклы: " }{ $value2 }
 ui-land-access-entries-imported = { "Импортировано записей: " }{ $value0 }.
 build-mod-object-s-sent-to-trash = { "Перемещено в корзину объектов: " }{ $value0 }
@@ -11505,8 +11497,6 @@ search-aurora-remind = Напомнить
 ui-context-do-not-show-again = Больше не показывать
 ui-options-confirm-teleports = Подтверждать телепорты
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Спрашивать перед телепортом по закладке, записи истории или ссылке
-ui-options-confirm-inventory-delete = Подтверждать удаление предметов инвентаря
-ui-options-confirm-inventory-delete-help = Спрашивать перед перемещением в корзину. Окончательное удаление из корзины всегда требует подтверждения.
 ui-options-warn-hypergrid-suitcase = Предупреждать о надетых предметах, которые останутся здесь
 ui-options-warn-hypergrid-suitcase-help = Перед телепортом через Hypergrid перечислить надетые предметы вне папки My Suitcase. Другой грид не сможет их загрузить.
 ui-hypergrid-suitcase-title = Некоторые надетые предметы останутся здесь
@@ -14500,10 +14490,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Неверный или повторяющийся идентификатор объекта LiveMesh.
 blender-live-connection = Подключение
 blender-live-objects = Объекты
-blender-live-plugins = Плагины
-blender-shape-send = Добавить скелет с моей фигурой
 import-preview-bend = Проверка сгиба (°)
-blender-shape-apply = Применить мою фигуру к выбранному скелету
 blender-shape-missing = Сначала должны загрузиться надетая фигура и её права в инвентаре.
 blender-shape-no-modify = Эту фигуру нельзя изменять в Second Life. Передача недоступна.
 blender-shape-sending = Передача фигуры…
@@ -14511,9 +14498,7 @@ blender-shape-changed = Надетая фигура или право на её 
 blender-shape-failed = Не удалось передать фигуру: { $error }
 blender-shape-invalid = Фигура не содержит пригодного определения аватара.
 blender-shape-too-large = Размер этой фигуры превышает допустимые для передачи 8 МиБ.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Найти Blender
-blender-live-choose-blender = Установить в Blender…
 blender-live-choose-executable = Выберите исполняемый файл Blender для установки плагина
 blender-live-choosing = Выбрать исполняемый файл Blender…
 blender-live-checking = Проверка выбранной установки Blender…
@@ -14538,7 +14523,6 @@ blender-live-invalid-executable = Выберите исполняемый фай
 blender-live-installer-timeout = Blender не завершил операцию вовремя. Повторите попытку. При установке сохраняются резервные копии прежних файлов.
 blender-live-installer-no-report = Blender не смог завершить операцию. Проверьте, что выбранный файл запускается, и повторите попытку.
 blender-live-empty = В предпросмотре нет объектов.
-blender-live-visible = Показать этот объект на моём аватаре
 blender-live-upload = Импортировать
 blender-live-restore = Восстановить убранные объекты
 blender-live-upload-frozen = Снимок LiveMesh. Дальнейшие изменения в Blender не повлияют на этот черновик. Снова нажмите «Импортировать», чтобы получить новый снимок.
@@ -14565,7 +14549,6 @@ blender-live-invalid-color = Пустая поверхность или недо
 blender-live-invalid-weights = Вершина без весов, недопустимая нормаль или неверный индекс сустава.
 blender-live-invalid-revision = В рамках одного подключения номера ревизий должны возрастать.
 blender-live-port = Порт
-blender-live-addon-outdated = Устаревший плагин Blender не может подключиться. Обновите его на вкладке «Плагины» и перезапустите Blender.
 blender-live-stopped = Предпросмотр выключен
 blender-live-start = Включить предпросмотр
 blender-live-stop = Остановить и удалить
@@ -14582,7 +14565,6 @@ blender-live-counts =
         [many] { $triangles } треугольников
        *[other] { $triangles } треугольника
     }
-blender-live-revision = Ревизия { $revision }
 blender-live-error = Предпросмотр: { $error }
 blender-live-no-avatar = Ваш аватар ещё недоступен. Повторите отправку, когда он появится.
 blender-live-instructions = Установите Aurora LiveMesh в Blender, выделите меши и выберите «Боковая панель › Aurora › Connect to Aurora».
@@ -14646,23 +14628,6 @@ blender-live-invalid-link = Недопустимая иерархия объек
 blender-object-root = { $name } (корневой прим)
 blender-object-child = { $name } · Связан с { $root }
 blender-object-child-frame = Положение и вращение относительно корневого прима: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } объект
-        [few] { $objects } объекта
-        [many] { $objects } объектов
-       *[other] { $objects } объекта
-    } · { $prims ->
-        [one] { $prims } прим
-        [few] { $prims } прима
-        [many] { $prims } примов
-       *[other] { $prims } прима
-    } · { $triangles ->
-        [one] { $triangles } треугольник
-        [few] { $triangles } треугольника
-        [many] { $triangles } треугольников
-       *[other] { $triangles } треугольника
-    }
 blender-object-linkset = { $name } · Корневой прим № 1 · Всего примов: { $prims }
 blender-object-linked-prim = № { $number } · { $name }
 inventory-bulk-permissions = Массовое изменение прав

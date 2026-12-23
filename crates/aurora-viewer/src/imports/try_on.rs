@@ -39,12 +39,25 @@ pub enum Way {
 impl Way {
     pub fn of(entry: &Entry) -> Option<Self> {
         match &entry.source {
-            Some(Source::Mesh(draft)) if draft.options.skin && draft.scene.models.iter().any(|model| model.skin.is_some()) => {
-                Some(Self::WearOn)
-            }
+            Some(Source::Mesh(draft)) if draft.options.skin && Self::rigged(entry, draft) => Some(Self::WearOn),
             Some(Source::Mesh(_)) => Some(Self::Place),
-            Some(Source::Texture(_) | Source::Material { .. }) => Some(Self::Faces),
+            Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. }) => Some(Self::Faces),
             _ => None,
+        }
+    }
+
+    /// Whether what the row shows is rigged: the instance chosen in a local
+    /// preview's list when it shows one (the model `target_local` places),
+    /// else any model of the file.
+    fn rigged(entry: &Entry, draft: &mesh::Draft) -> bool {
+        if entry.local && !(entry.local_scene && local::scene::supported(draft)) {
+            draft
+                .scene
+                .models
+                .get(local::instance_model(entry))
+                .is_some_and(|model| model.skin.is_some())
+        } else {
+            draft.scene.models.iter().any(|model| model.skin.is_some())
         }
     }
 }
@@ -95,6 +108,9 @@ impl Imports {
         twin.local_use_scale = row.local_use_scale;
         twin.local_scene = row.local_scene;
         twin.full_look = row.full_look;
+        // its source is the row's, read when the row's was
+        twin.read_stamp.clone_from(&row.read_stamp);
+        twin.fingerprint.clone_from(&row.fingerprint);
         twin.local = true;
         twin.selected = false;
         twin.twin_of = Some(id);
@@ -111,7 +127,14 @@ impl Imports {
     /// preview, which becomes one of its own again (`stage::unstage`).
     pub fn sync_twins(&mut self) -> Vec<Uuid> {
         let mut orphans = Vec::new();
-        let rows: HashMap<Uuid, (u64, Option<Source>, (usize, bool, bool, bool), import_texture::Options)> = self
+        type Row = (
+            u64,
+            Option<Source>,
+            (usize, bool, bool, bool),
+            import_texture::Options,
+            (local::Stamp, Option<stored::Fingerprint>),
+        );
+        let rows: HashMap<Uuid, Row> = self
             .entries
             .iter()
             .filter(|e| e.twin_of.is_none() && self.entries.iter().any(|t| t.twin_of == Some(e.id)))
@@ -123,21 +146,25 @@ impl Imports {
                         e.source.as_ref().map(detached),
                         (e.local_model, e.local_use_scale, e.local_scene, e.full_look),
                         e.options,
+                        (e.read_stamp.clone(), e.fingerprint.clone()),
                     ),
                 )
             })
             .collect();
         for twin in self.entries.iter_mut() {
             let Some(row) = twin.twin_of else { continue };
-            let Some((generation, source, (model, use_scale, scene, full_look), options)) = rows.get(&row) else {
+            let Some((generation, source, (model, use_scale, scene, full_look), options, (read, fingerprint))) = rows.get(&row) else {
                 // a local preview of its own before Add to the upload stays
                 // one when its row is gone by any way (uploaded and retired)
                 if twin.staged {
                     twin.twin_of = None;
                     twin.staged = false;
-                    // the file's watch went with the row: a new one, its
-                    // refresh off until turned on again
-                    twin.watch = Some(super::local::Watch::new(super::files::watch_paths(twin)));
+                    // the file's watch went with the row: a new one from
+                    // the stamps of what the twin shows (read when the row
+                    // last gave it its source), so a version saved since
+                    // is loaded at the next check; its refresh off until
+                    // turned on again
+                    twin.watch = Some(super::local::Watch::new(super::files::watch_paths(twin), &twin.read_stamp));
                     twin.local_live = false;
                 } else {
                     orphans.push(twin.id);
@@ -154,9 +181,12 @@ impl Imports {
             twin.twin_synced = *generation;
             if let Some(source) = source {
                 twin.source = Some(source.clone());
+                twin.read_stamp.clone_from(read);
+                twin.fingerprint.clone_from(fingerprint);
                 twin.options = *options;
                 twin.preview_generation += 1;
                 twin.local_failed_generation = None;
+                twin.preview_error = None;
             }
         }
         orphans

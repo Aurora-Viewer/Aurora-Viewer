@@ -3,7 +3,7 @@
 //! shown again at the next login (`world/friend_offers.rs`), but the
 //! resident waits meanwhile. Before a quit, a logout or a restart goes
 //! ahead, this dialog names
-//! the residents waiting for an answer: "Answer them" stays in world with
+//! the residents waiting for an answer: "Answer now" stays in world with
 //! the notification centre open, "Quit anyway" / "Log out anyway" goes on
 //! with the same exit (its restart included). An unattended quit (away for
 //! too long) does not ask.
@@ -61,6 +61,12 @@ impl FriendExit {
         self.held.is_some()
     }
 
+    /// The session ended under the dialog (a lost connection): the exit it
+    /// held is dropped, not taken, and the offers were already kept.
+    pub fn cancel(&mut self) {
+        self.held = None;
+    }
+
     /// The dialog, over everything, naming `names`.
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette, names: &[String]) -> Option<Choice> {
         let held = self.held?;
@@ -96,7 +102,7 @@ impl FriendExit {
                 )
                 .wrap(),
             );
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .max_height(140.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -208,7 +214,7 @@ mod tests {
         frame(ctx, f, names, vec![button(false)]).0
     }
 
-    /// The dialog names who waits; "Answer them" stays, "Quit anyway" goes
+    /// The dialog names who waits; "Answer now" stays, "Quit anyway" goes
     /// on with the exit as it was asked, its restart included.
     #[test]
     fn the_dialog_answers_or_leaves_with_the_held_exit() {

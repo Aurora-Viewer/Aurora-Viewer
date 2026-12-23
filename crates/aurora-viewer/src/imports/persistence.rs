@@ -88,7 +88,7 @@ pub struct Asset {
 impl Asset {
     pub fn capture(entry: &Entry) -> Self {
         let parameters = match &entry.source {
-            Some(Source::Texture(_)) => Some(Parameters::Texture),
+            Some(Source::Texture(_) | Source::Stored(..)) => Some(Parameters::Texture),
             Some(Source::Material { value, images }) => Some(Parameters::Material {
                 asset: value.encode_asset().unwrap_or_default(),
                 maps: std::array::from_fn(|slot| match &images[slot] {
@@ -183,7 +183,12 @@ impl Asset {
         // keeps how to build it again once its files are back
         entry.loose_maps.clone_from(&self.loose_maps);
         let paths = entry.watch.take().map_or_else(Vec::new, |watch| watch.paths);
-        entry.watch = Some(local::Watch::new(paths.into_iter().chain(self.watched.iter().cloned()).collect()));
+        // stamped from its read (`files::stamp_read` on the worker after
+        // this), never from the disk here
+        entry.watch = Some(local::Watch::new(
+            paths.into_iter().chain(self.watched.iter().cloned()).collect(),
+            &entry.read_stamp,
+        ));
         entry.local_saved = Some(self.clone());
     }
     fn image_size_limit(&self) -> ImageSizeLimit {
@@ -202,6 +207,7 @@ impl Asset {
         })
     }
     pub fn restore(&self, prefs: &Preferences) -> Result<Entry, String> {
+        let started = std::time::SystemTime::now();
         let maximum = self.image_size_limit().maximum(prefs.limit_texture_size);
         let options = import_texture::Options {
             max_width: maximum,
@@ -231,26 +237,35 @@ impl Asset {
         if wanted[0] && !self.path.is_file() {
             return Err(aurora_i18n::tr!("import-local-file-missing").into());
         }
-        let mut entry = if self.loose_maps.is_empty() {
-            let mut loaded = files::load(&self.path, choice, options, 30, &prefs, true).map_err(files::load_error)?;
-            if self.material_index >= loaded.len() {
-                return Err(aurora_i18n::tr!("import-reload-material-count").into());
+        // every file read, the chosen ones applied over the load included,
+        // as it was just before its read
+        let (entry, read) = files::recording(|| -> Result<Entry, String> {
+            let mut entry = if self.loose_maps.is_empty() {
+                let mut loaded = files::load(&self.path, choice, options, 30, &prefs, true).map_err(files::load_error)?;
+                if self.material_index >= loaded.len() {
+                    return Err(aurora_i18n::tr!("import-reload-material-count").into());
+                }
+                loaded.remove(self.material_index)
+            } else {
+                files::loose_material_slots(&self.loose_maps, options, wanted)?
+            };
+            match (&self.parameters, &mut entry.source) {
+                (Some(parameters @ Parameters::Material { .. }), Some(Source::Material { .. })) => {
+                    apply_material(parameters, &mut entry)?;
+                }
+                (Some(parameters @ Parameters::Mesh { .. }), Some(Source::Mesh(_))) => {
+                    apply_mesh(parameters, &mut entry, self.meters, prefs.mesh_model_limit)?;
+                }
+                _ => {}
             }
-            loaded.remove(self.material_index)
-        } else {
-            files::loose_material_slots(&self.loose_maps, options, wanted)?
-        };
-        match (&self.parameters, &mut entry.source) {
-            (Some(parameters @ Parameters::Material { .. }), Some(Source::Material { .. })) => {
-                apply_material(parameters, &mut entry)?;
-            }
-            (Some(parameters @ Parameters::Mesh { .. }), Some(Source::Mesh(_))) => {
-                apply_mesh(parameters, &mut entry, self.meters, prefs.mesh_model_limit)?;
-            }
-            _ => {}
-        }
+            Ok(entry)
+        });
+        let mut entry = entry?;
         files::localize(std::slice::from_mut(&mut entry), &prefs);
         self.metadata(&mut entry);
+        // every file it watches, as it was just before its read here on
+        // the worker; one read elsewhere as `stamp_read` says
+        files::stamp_read(&mut entry, &read, started);
         Ok(entry)
     }
     fn unavailable(&self, message: String) -> Entry {
@@ -322,6 +337,9 @@ fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_li
             error_mode: saved.error_mode,
         };
     }
+    // a saved target over a level file that shrank meanwhile fits under it,
+    // as choosing that file caps it; targets that still fit stay
+    draft.fit_lod_targets();
     if let Some(path) = physics {
         match files::read(path).and_then(|bytes| files::mesh_scene(path, &bytes, meters, None, model_limit)) {
             Ok((scene, _)) => {
@@ -332,8 +350,14 @@ fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_li
             // the shape is the file (5) or the preset's file (8): it must load
             Err(error) if matches!(options.physics_source, 5 | 8) => return Err(error.to_string()),
             // a collision file the chosen shape does not use: unreadable, it
-            // is forgotten; File asks for one again
-            Err(error) => log::info!("import: unused collision file {} not loaded: {error}", path.display()),
+            // is forgotten, with any file found beside the High one while
+            // loading it, so that File asks for one again
+            Err(error) => {
+                log::info!("import: unused collision file {} not loaded: {error}", path.display());
+                draft.physics_file = None;
+                draft.physics_path = None;
+                draft.physics_preset = false;
+            }
         }
     }
     [
@@ -367,12 +391,7 @@ fn apply_material(parameters: &Parameters, entry: &mut Entry) -> Result<(), Stri
             // a file chosen for the slot, even the group's own
             // file: read as chosen
             Map::File(path) => {
-                let pixels = files::read(path)
-                    .and_then(|bytes| import_texture::decode_map(&bytes))
-                    .map_err(|error| error.to_string())?;
-                let mut image = files::local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-                image.path = Some(path.clone());
-                images[slot] = Some(image);
+                images[slot] = Some(chosen_map(path)?);
                 maps::set(value, slot, None);
             }
             Map::Asset(id) => {
@@ -409,6 +428,63 @@ impl LooseChoices {
     }
     pub(super) fn apply(&self, entry: &mut Entry) -> Result<(), String> {
         apply_material(&self.0, entry)
+    }
+}
+
+/// A map file chosen for a material slot, read again as chosen.
+fn chosen_map(path: &Path) -> Result<LocalImage, String> {
+    let pixels = files::read(path)
+        .and_then(|bytes| import_texture::decode_map(&bytes))
+        .map_err(|error| error.to_string())?;
+    let mut image = files::local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+    image.path = Some(path.to_owned());
+    Ok(image)
+}
+
+/// What a glTF material of the queue keeps across a reload (Reload, or
+/// Refresh noticing a save of one of its files): the map files chosen for
+/// its slots, read again. Its document's own maps (which have no file of
+/// their own here) and its values come from the document as it is now.
+pub(super) struct MaterialChoices {
+    material: usize,
+    files: Vec<(usize, PathBuf)>,
+}
+impl MaterialChoices {
+    pub(super) fn capture(entry: &Entry) -> Option<Self> {
+        let Some(Source::Material { images, .. }) = &entry.source else {
+            return None;
+        };
+        if !entry.loose_maps.is_empty() {
+            return None;
+        }
+        let files: Vec<_> = images
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, image)| {
+                let image = image.as_ref().filter(|image| image.asset.is_none() && !image.from_group)?;
+                Some((slot, image.path.clone()?))
+            })
+            .collect();
+        (!files.is_empty()).then_some(Self {
+            material: entry.material_index,
+            files,
+        })
+    }
+    /// Over the materials the document gives again: the row's one.
+    pub(super) fn apply(&self, entries: &mut [Entry]) -> Result<(), String> {
+        let index = if entries.len() == 1 { 0 } else { self.material };
+        let Some(Entry {
+            source: Some(Source::Material { value, images }),
+            ..
+        }) = entries.get_mut(index)
+        else {
+            return Ok(());
+        };
+        for (slot, path) in &self.files {
+            images[*slot] = Some(chosen_map(path)?);
+            maps::set(value, *slot, None);
+        }
+        Ok(())
     }
 }
 
@@ -1228,6 +1304,87 @@ mod tests {
         assert_eq!(other.local_appearance_targets.len(), 1);
         assert!(files.0.join("texture-demo.png").is_file());
         assert!(files.0.join("material-demo.gltf").is_file());
+    }
+
+    /// A restore stamps every file it reads just before reading it, the
+    /// map file chosen for a slot and applied over the load included: one
+    /// saved just before the restore is the version read, and the next
+    /// watch check reloads once it is replaced, even by a file with an
+    /// older time.
+    #[test]
+    fn a_restore_stamps_the_chosen_files_it_reads_before_reading_them() {
+        // A fast reload can already have finished when poll returns.
+        // Complete it here and check the content instead of a transient flag.
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let files = Files::new();
+        let mut entry = files.entry("material-demo.gltf");
+        let custom = files.0.join("custom-roughness.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([90; 3]))
+            .save(&custom)
+            .expect("custom map");
+        let Some(Source::Material { value, images }) = &mut entry.source else {
+            panic!("material")
+        };
+        let pixels = import_texture::decode_map(&files::read(&custom).expect("read")).expect("decode");
+        let mut image = files::local_image(pixels, "custom".into());
+        image.path = Some(custom.clone());
+        images[2] = Some(image);
+        maps::set(value, 2, None);
+        // saved just now: a stamp after the read could not stand for it
+        let restored = Asset::capture(&entry).restore(&Preferences::default()).expect("restored");
+        let stamp = restored
+            .read_stamp
+            .iter()
+            .find(|(path, _)| *path == custom)
+            .map(|(_, stamp)| *stamp);
+        let now = local::stamp(std::slice::from_ref(&custom))[0].1;
+        assert!(now.is_some());
+        assert_eq!(stamp, Some(now), "the chosen map's own stamp: {:?}", restored.read_stamp);
+        assert_eq!(
+            restored
+                .watch
+                .as_ref()
+                .map(|watch| watch.stamp.iter().any(|(path, kept)| *path == custom && *kept == now)),
+            Some(true)
+        );
+        // the next watch checks, through the watch answer's own handler:
+        // nothing changed, nothing reloads; the map replaced by a file with
+        // an older time, it reloads
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let id = restored.id;
+        let paths = restored.watch.as_ref().expect("watched").paths.clone();
+        let mut imports = Imports {
+            entries: vec![restored],
+            ..Default::default()
+        };
+        imports.entries[0].local_live = true;
+        let generation = imports.entries[0].preview_generation;
+        imports.tx.send(Worker::Watch(id, local::stamp(&paths))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert!(!imports.entries[0].reloading, "nothing changed");
+        assert_eq!(imports.entries[0].preview_generation, generation);
+        image::RgbImage::from_pixel(4, 4, image::Rgb([10; 3]))
+            .save(&custom)
+            .expect("replaced");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&custom)
+            .and_then(|file| file.set_modified(old))
+            .expect("time");
+        imports.tx.send(Worker::Watch(id, local::stamp(&paths))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        let entry = &imports.entries[0];
+        assert!(!entry.reloading);
+        let Some(Source::Material { images, .. }) = &entry.source else {
+            panic!("expected the reloaded material")
+        };
+        let pixels = &images[2].as_ref().expect("reloaded roughness").pixels;
+        assert_eq!((pixels.width, pixels.height), (4, 4), "the replacement, older in time, reloads");
+        let replacement = local::stamp(std::slice::from_ref(&custom));
+        assert!(entry.watch.as_ref().expect("watched").stamp.contains(&replacement[0]));
     }
 
     #[test]

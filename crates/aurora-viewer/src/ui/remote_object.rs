@@ -4,6 +4,7 @@
 //   newview/llviewermenu.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, remote object name hiding)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -18,7 +19,7 @@
 //! originally LGPL 2.1), in a small window instead of a hover inspector.
 
 use super::context::{CtxAction, request};
-use super::widgets::{ActionKind, Floater, action_button_if};
+use super::widgets::{ActionKind, Floater, action_button_if, closed_by_user};
 use crate::slapp::RemoteObject;
 use crate::theme::Palette;
 use crate::world::World;
@@ -180,6 +181,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &World, shown: &mut Option<
         });
     });
     if !open || close {
+        closed_by_user(ctx, "remote_object");
         *shown = None;
     }
 }

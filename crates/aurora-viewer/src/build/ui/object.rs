@@ -5,9 +5,13 @@
 //     newview/llselectmgr.h, llmath/v3math.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tonya Souther (FS:TS, attachment position limits), Zi
+//     Ree (FS:Zi, attachment spinners), Cinder Roxley (FS:CR, decimal
+//     precision) and Dan Threebeards (patch, exact position copy)
 //   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -735,7 +739,7 @@ pub fn show_transform_arranged(
         if local {
             [-reach..=reach, -reach..=reach, -reach..=reach]
         } else {
-            [0.0..=region.0, 0.0..=region.1, 0.0..=4096.0]
+            [0.0..=region.0, 0.0..=region.1, 0.0..=world.max_object_height()]
         },
         decimals,
         can_move,

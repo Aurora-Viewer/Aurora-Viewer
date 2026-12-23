@@ -10,6 +10,8 @@
 //   newview/llagent.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (FS:LO, script dialogs in mouselook) and
+//     Ansariel Hiller (FS:Ansariel, no Block for own objects)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -589,7 +591,7 @@ pub(super) fn card(
                     // Firestorm's rule for a script's dialog: the symbols
                     // its text fonts have stay text (#6686, `Emoji::has`)
                     emoji.script_dialog(|emoji| {
-                        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                             ui.set_width(text_w);
                             let scope = world.notifications.text_of(n);
                             if shown.chars().any(|c| emoji.has(c)) {
@@ -994,6 +996,20 @@ pub(super) fn close_script_prompt(ctx: &egui::Context, n: &Notification, window:
     false
 }
 
+/// The card of `n` drawn at `rect`: a click in a script prompt's own card
+/// makes it the one Close Window takes (#6032), not the others beside it.
+/// Only its visible part counts: while the notification center unrolls,
+/// the cards are laid out whole but clipped, and egui finds the layer under
+/// the pointer by its whole area, not its clip.
+pub(super) fn script_prompt_drawn(ui: &egui::Ui, n: &Notification, rect: egui::Rect) {
+    if n.stays_until_answered() {
+        let id = egui::Id::NULL.with(("script_prompt", n.id));
+        let visible = rect.intersect(ui.clip_rect());
+        let visible = if visible.is_positive() { visible } else { egui::Rect::NOTHING };
+        super::close_key::prompt_rect(ui.ctx(), id, ui.layer_id(), visible);
+    }
+}
+
 /// Lines of an llTextBox reply shown before it scrolls: the 50 pixels of the
 /// "message" editor of panel_notify_textbox.xml.
 const TEXT_BOX_ROWS: usize = 3;
@@ -1040,7 +1056,7 @@ fn text_box_field(ui: &mut egui::Ui, id: u64, text: &mut String) -> (egui::Rect,
     );
     let shown = frame.show(&mut child, |ui| {
         ui.set_width(ui.available_width());
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(edit_id)
             .min_scrolled_height(rows)
             .max_height(rows)
@@ -1286,7 +1302,7 @@ pub fn show(
                             ui.add_space(14.0);
                             return;
                         }
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .max_height(ctx.content_rect().height() * 0.7)
                             .min_scrolled_height(ctx.content_rect().height() * 0.5)
                             .show(ui, |ui| {
@@ -1341,15 +1357,16 @@ pub fn show(
                         } else {
                             // the card keeps its own row spacing; the stack's
                             // spacing stands only between the cards
-                            ui.scope(|ui| {
+                            let drawn = ui.scope(|ui| {
                                 ui.spacing_mut().item_spacing.y = CARD_ROW_SPACING;
                                 if matches!(n.data, Data::Presence { .. } | Data::Message { .. }) {
                                     person_card(ui, p, icons, world, env, &mut nui.wanted_pics, n, true)
                                 } else {
                                     card(ui, p, icons, world, env.images, env.emoji, &mut nui.wanted_images, n, true, false)
                                 }
-                            })
-                            .inner
+                            });
+                            script_prompt_drawn(ui, n, drawn.response.rect);
+                            drawn.inner
                         };
                         match r {
                             // closing a toast only hides it: the offer waits in

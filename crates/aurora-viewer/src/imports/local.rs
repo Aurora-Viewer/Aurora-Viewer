@@ -675,6 +675,38 @@ pub fn stamp(paths: &[PathBuf]) -> Stamp {
         })
         .collect()
 }
+/// How long before a read a file must have been saved for its stamp taken
+/// after the read to stand for the version read: file times can be coarse
+/// (two seconds on FAT), and a save can still be landing.
+const SETTLED: Duration = Duration::from_secs(2);
+/// Stamps taken after a read that began at `started`, of files that had no
+/// stamp before it (found while reading: a mesh's textures, a glTF's
+/// buffers, a document's maps). A file last saved well before the read is
+/// the version read; one saved since may have changed during the read, so
+/// it has no stamp and is loaded again at the next check.
+pub fn stamp_since(paths: &[PathBuf], started: SystemTime) -> Stamp {
+    stamp(paths)
+        .into_iter()
+        .map(|(path, value)| {
+            let settled = value.filter(|(modified, _)| modified.checked_add(SETTLED).is_some_and(|settled| settled <= started));
+            (path, settled)
+        })
+        .collect()
+}
+/// The stamps of two sets of reads together: a file both read with
+/// different stamps is held in an older version by one of them, so it has
+/// no stamp and is loaded again at the next check.
+pub fn merge(first: &Stamp, second: &Stamp) -> Stamp {
+    let mut merged = first.clone();
+    for (path, value) in second {
+        match merged.iter_mut().find(|(seen, _)| seen == path) {
+            Some((_, kept)) if kept != value => *kept = None,
+            Some(_) => {}
+            None => merged.push((path.clone(), *value)),
+        }
+    }
+    merged
+}
 /// Reloads of a changed file that may fail in a row before the watch gives
 /// up until the file changes again (LL_LOCAL_UPDATE_RETRIES,
 /// indra/newview/lllocalbitmaps.cpp): painting programs lock or rewrite the
@@ -704,11 +736,23 @@ impl Watch {
         self.next = Instant::now();
         self
     }
-    pub fn new(mut paths: Vec<PathBuf>) -> Self {
+    /// A watch over `paths` whose stamps are those `known` has for them
+    /// (the stamps of their read): a file with none gets none, so the first
+    /// check loads it again. Asks nothing of the disk, so it is built on the
+    /// frame loop too: a folder on a network share can take seconds to
+    /// answer.
+    pub fn new(mut paths: Vec<PathBuf>, known: &Stamp) -> Self {
         paths.sort();
         paths.dedup();
+        let stamp = paths
+            .iter()
+            .map(|path| {
+                let seen = known.iter().find(|(seen, _)| seen == path).and_then(|(_, value)| *value);
+                (path.clone(), seen)
+            })
+            .collect();
         Self {
-            stamp: stamp(&paths),
+            stamp,
             paths,
             next: Instant::now() + Duration::from_secs(3),
             pending: false,
@@ -727,6 +771,25 @@ impl Watch {
             *value = kept.iter().find(|(seen, _)| seen == path).and_then(|(_, before)| *before);
         }
         self.failures = 0;
+    }
+    /// A watch stamped from the disk now, as a test sets the scene up.
+    #[cfg(test)]
+    pub fn stamped(paths: Vec<PathBuf>) -> Self {
+        let now = stamp(&paths);
+        Self::new(paths, &now)
+    }
+    /// A local preview's watch over one more file (a map set from a file),
+    /// read with `read` (its stamp from before its read, or the one its
+    /// own row holds): a file the watch already has with another stamp is
+    /// held in two versions and is loaded again (`merge`); the entry's
+    /// `read_stamp` takes the new one. Nothing is asked of the disk.
+    /// `watch` and `read_stamp` are the entry's.
+    pub fn add(watch: &mut Option<Self>, read_stamp: &mut Stamp, path: PathBuf, read: &Stamp) {
+        let (mut paths, known) = watch.take().map_or_else(Default::default, |watch| (watch.paths, watch.stamp));
+        paths.push(path);
+        read_stamp.retain(|(seen, _)| !read.iter().any(|(new, _)| new == seen));
+        read_stamp.extend(read.iter().cloned());
+        *watch = Some(Self::new(paths, &merge(&known, read)));
     }
     /// After a failed reload: true while the next check should try again.
     /// The last stamp tried is forgotten so that the unchanged file still
@@ -762,6 +825,7 @@ fn prepare(
     let mut textures = Vec::new();
     match source {
         Source::Texture(image) => textures.push((id, image.clone())),
+        Source::Stored(_, stored) => textures.push((id, stored.read()?)),
         Source::Material { value, images } => {
             let mut value = value.clone();
             let mut ids = [
@@ -1031,7 +1095,7 @@ impl Imports {
                 );
                 return;
             }
-            Some(Source::Texture(_)) => LocalAppearance::Texture(entry_id),
+            Some(Source::Texture(_) | Source::Stored(..)) => LocalAppearance::Texture(entry_id),
             Some(Source::Material { .. }) => LocalAppearance::Material(entry_id),
             _ => return,
         };
@@ -1153,18 +1217,28 @@ impl Imports {
             return;
         };
         entry.sync_image_size(self.load_preferences.limit_texture_size);
-        let Some(source) = entry.source.clone() else {
+        let Some(mut source) = entry.source.clone() else {
             return;
         };
         entry.local_pending = true;
+        entry.local_again = false;
         entry.local_failed_generation = None;
         let generation = entry.preview_generation;
+        entry.local_job_generation = generation;
         let options = entry.options;
         let tx = self.tx.clone();
         let wake = ctx.clone();
         jobs.execute(move || {
-            let result = prepare(id, generation, &source, options, pool.as_deref());
+            // a twin of a row that let go of its pixels (`try_on`)
+            let read = source.load_pixels();
+            let unreadable = read.as_ref().err().cloned();
+            let result = read
+                .map_err(String::from)
+                .and_then(|()| prepare(id, generation, &source, options, pool.as_deref()));
             let _ = tx.send(Worker::Local(id, generation, result));
+            if let Some(error) = unreadable {
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+            }
             wake.request_repaint();
         });
     }
@@ -1191,7 +1265,7 @@ impl Imports {
                 continue;
             };
             if entry.preview_generation != prepared.generation {
-                entry.local_pending = false;
+                entry.local_outdated(prepared.generation);
                 jobs.discard(prepared);
                 continue;
             }
@@ -1316,6 +1390,7 @@ mod tests {
             asset: None,
             empty_alpha: false,
             from_group: false,
+            stored: None,
         };
         let material = |max: u32| {
             let source = Source::Material {
@@ -1356,6 +1431,7 @@ mod tests {
                 asset: Some(asset),
                 empty_alpha: false,
                 from_group: false,
+                stored: None,
             },
         );
         let id = Uuid::new_v4();
@@ -1414,6 +1490,7 @@ mod tests {
                     asset: Some(*asset),
                     empty_alpha: false,
                     from_group: false,
+                    stored: None,
                 },
             );
         }
@@ -1831,6 +1908,18 @@ mod tests {
         };
         imports.publish_local(id, &jobs, &ctx, None);
         assert!(imports.entries[0].local_pending);
+        // a first one dropped on the way (the preview's wearer or level
+        // changed) is asked for again, once
+        receive(&mut imports);
+        assert!(!imports.entries[0].wants_local(), "on its way");
+        imports.entries[0].invalidate_preview();
+        assert!(!imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
+        assert!(!imports.entries[0].local_published && imports.entries[0].wants_local());
+        imports.publish_local(id, &jobs, &ctx, None);
+        // (an older one coming back late leaves the new one its place)
+        let older = imports.entries[0].preview_generation - 1;
+        imports.entries[0].local_outdated(older);
+        assert!(imports.entries[0].local_pending && !imports.entries[0].local_again);
         receive(&mut imports);
         assert!(imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         let original = imports.entries[0].local_mesh_ids[0];
@@ -1846,7 +1935,7 @@ mod tests {
         assert!(!original_looks.is_empty() && original_looks.iter().all(|id| looks.peek(id).is_some()));
         assert!(streamer.meta(&original).is_some());
         assert!(imports.entries[0].local_published);
-        assert!(!imports.entries[0].local_pending);
+        assert!(!imports.entries[0].local_pending && !imports.entries[0].wants_local());
 
         imports.publish_local(id, &jobs, &ctx, None);
         receive(&mut imports);

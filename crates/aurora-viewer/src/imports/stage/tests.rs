@@ -62,6 +62,10 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
         });
         draft.progress.store(19, Ordering::Relaxed);
     }
+    let read_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    mesh.read_stamp = vec![(mesh.path.clone(), Some((read_at, 3)))];
+    let first = Arc::new(Preferences::default());
+    mesh.loaded_with = Some(first.clone());
     let mesh_id = mesh.id;
     let mut unchecked = local(Source::Texture(crate::imports::tests::image(16, 16)));
     unchecked.selected = false;
@@ -99,6 +103,15 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
         assert!(matches!(copy.status, Status::Ready));
     }
     assert_eq!(imports.entries[4].name, "Edited mesh");
+    // Refresh and Reset settings on the row it becomes: what it was read
+    // from, and the preferences of its first load
+    assert_eq!(imports.entries[4].read_stamp, imports.entries[0].read_stamp);
+    assert!(
+        imports.entries[4]
+            .loaded_with
+            .as_ref()
+            .is_some_and(|prefs| Arc::ptr_eq(prefs, &first))
+    );
     assert_eq!(imports.entries[4].description, "Keep this description");
     assert_eq!(imports.entries[5].name, "Edited material");
     assert_eq!(imports.entries[5].material_index, 2);
@@ -281,7 +294,7 @@ fn add_to_the_upload_moves_a_local_row_into_the_queue_and_keeps_its_world_previe
     mesh.local_use_scale = true;
     mesh.preview_generation = 7;
     mesh.local_live = true;
-    mesh.watch = Some(crate::imports::local::Watch::new(vec![mesh.path.clone()]));
+    mesh.watch = Some(crate::imports::local::Watch::stamped(vec![mesh.path.clone()]));
     let local_id = mesh.id;
     let mut imports = Imports {
         entries: vec![mesh],
@@ -356,7 +369,7 @@ fn a_staged_local_preview_comes_back_when_its_row_leaves() {
     // a check running when the watch moves is not waited for: the new
     // owner checks again at once
     if let Some(local) = imports.entries.iter_mut().find(|entry| entry.id == id) {
-        let mut watch = local::Watch::new(vec![local.path.clone()]);
+        let mut watch = local::Watch::stamped(vec![local.path.clone()]);
         watch.pending = true;
         local.watch = Some(watch);
     }

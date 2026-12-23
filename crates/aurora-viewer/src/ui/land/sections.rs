@@ -7,6 +7,9 @@
 //   llinventory/llparcel.cpp, llinventory/llparcel.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Testicular Slingshot (FS:Testy, rejected stream URL
+//     cleanup), Ansariel Hiller (FS:Ansariel, teleport to landing point) and
+//     Cinder Roxley (FS:CR, saved stream URLs)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

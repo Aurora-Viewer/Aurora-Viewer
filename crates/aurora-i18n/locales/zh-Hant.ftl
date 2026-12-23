@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Unofficial Aurora Viewer translation preview.
 ## Adapted from Aurora Viewer PR #2678 via OpenCC; Taiwan terminology requires review.
 ## Missing messages use the viewer's English catalog.
@@ -1093,7 +1100,6 @@ import-suffix-games = 遊戲引擎標準
 import-suffix-words = 描述性字尾
 import-show-payment = 顯示上傳費用
 import-preview-weights = 蒙皮權重
-import-preview-joints = 關節
 import-preview-overrides = 匯入的關節位置
 import-explode-hulls = 展開凸包
 import-local-free = 免費本地預覽
@@ -1339,7 +1345,6 @@ inventory-tile-small = 小
 inventory-tile-medium = 中
 inventory-tile-large = 大
 inventory-folder-empty = 資料夾是空的。
-inventory-column-modified = 修改時間
 inventory-pill-link = 聯結
 inventory-pill-protected = 鎖定
 inventory-take-off = 脫下
@@ -4748,7 +4753,6 @@ media-plugins-page-waiting = 正在下載媒體外掛：{ $percent } %
 media-plugins-page-failed = 媒體外掛尚未下載完成（偏好設定 › 聲音與語音 › 媒體）
 media-plugins-page-offer = 網頁與媒體需要 Aurora 的網頁與媒體支援（約 { $size } MB）。
 media-plugins-consent-title = 下載網頁與媒體支援？
-media-plugins-consent = 網頁（個人檔案、搜尋、網頁瀏覽器）與物件上的媒體需要 Aurora 的網頁與媒體支援：約 { $size } MB，從 GitHub 下載一次並儲存在本機。
 media-plugins-consent-later = 以後再說
 media-plugins-consent-later-hint = 您可以稍後在“偏好設定 › 聲音與語音 › 媒體”中下載，或在網頁/媒體要顯示的位置下載。
 common-inventory = 庫存
@@ -6248,7 +6252,6 @@ ui-options-private-edit-beam = 隱藏編輯光束
 ui-options-private-edit-beam-help = 編輯或抓取物件時徹底隱藏編輯光束，自己與其他人都看不到，也不會傳送。不影響選取目標提示以及給予或放下物品時的光束。
 ui-options-private-look-at-help = 他人看到您直視前方，而非看您所看之處
 ui-options-private-local-look-at = 完全不傳送注視目標，連我自己也不例外
-ui-options-private-local-look-at-help = 在您自己的檢視中，化身的頭和眼睛也直視前方，而不朝向您注視的對象。配合上方設定，將完全不傳送任何注視目標
 ui-options-limit-look-at-distance = 限制距頭部距離
 ui-options-head-follows-mouse = 頭部跟隨滑鼠
 ui-options-head-vertical-range = 垂直範圍
@@ -6561,7 +6564,6 @@ ui-options-network = 網路
 ui-options-maximum-bandwidth = 最大頻寬
 ui-options-maximum-bandwidth-hint = 模擬主機最多可傳送的量。調高後物件、化身及其裝扮載入更快；丟包時會自動降低需求。
 ui-options-download-connections = 下載連線數
-ui-options-download-connections-hint = 同時下載多少紋理與網格。“自動”會跟隨連線情況；“限制”在區域載入時網路掉線的場合更穩。若偵測到在大量下載時會掉線的網路卡，則始終保持限制。下次啟動時生效。
 ui-options-download-connections-detected = 在這臺電腦上，下載將保持受限：偵測到 { $adapter }。
 ui-options-download-connections-blocked = 在此電腦上不可用：{ $adapter } 在同時執行過多下載時會斷線。
 ui-options-download-connections-automatic = 自動
@@ -6623,10 +6625,6 @@ appearance-xml-export-failed = 無法儲存外觀檔案。
 appearance-xml-export-refused = 匯出需要此項目的修改權限。
 appearance-xml-export-mine = 匯出我的外觀 XML…
 appearance-xml-saved = 外觀已儲存到 { $file }。
-appearance-xml-left-out = { $count ->
-    [one] 有 1 個穿戴項目被排除：匯出需要其修改權限。
-   *[other] 有 { $count } 個穿戴項目被排除：匯出需要其修改權限。
-    }
 common-unmute = 取消靜音
 ui-options-restore-default-shortcuts = 恢復預設快速鍵
 ui-options-restore-the-local-environment-selected-sky-water-and-day = 下次登入時恢復本地環境（所選天空、水與晝夜循環）
@@ -7493,7 +7491,6 @@ login-camera-limits-title = 相機限制已恢復
 login-camera-limits = 與傳統檢視器一樣，相機再次限制在繪製距離內，並會在牆壁與物件前停下。若要再次關閉：偏好設定 › 相機 › 行為，“相機無限制”與“停用相機碰撞”。
 login-camera-limits-ok = 確定
 login-camera-limits-preferences = 相機偏好設定
-ui-perf-downloaded = 已下載
 common-teleport-2 = 瞬間傳送
 common-teleport-accepted = 已接受瞬間傳送…
 world-mod-teleporting = 正在瞬間傳送…
@@ -7586,7 +7583,6 @@ common-empty-trash = 清空垃圾桶
 ui-options-clear-cache = 清除快取
 ui-options-cache-folder = 位置
 ui-options-cache-folder-help = 快取所在的資料夾。新資料夾在下次啟動時生效；舊資料夾中的快取隨後被刪除，並按需重新下載。
-ui-options-cache-folder-next-start = 下次啟動時：{ $path }（目前快取將被刪除）
 ui-options-change-folder = 更改資料夾
 ui-options-default-folder = 預設資料夾
 ui-profile-real-life = 現實生活
@@ -8777,7 +8773,6 @@ ui-bars-conversations-open = 開啟對話
 ui-bars-conversations-no-nearby-flash = 附近聊天不閃爍
 ui-bars-unread = { $value0 }{ "（" }{ $unread }{ " 條未讀）" }
 ui-options-mb-of-video-memory-detected = 偵測到 { $value0 } MB 顯示記憶體
-ui-perf-active-queued = { $value0 } 進行中 · { $value1 } 等待
 ui-environment-skies-waters-day-cycles = { $value0 }{ " 天空 · " }{ $value1 }{ " 水體 · " }{ $value2 }{ " 晝夜循環" }
 ui-land-access-entries-imported = { $value0 }{ " 條項目已匯入。" }
 build-mod-object-s-sent-to-trash = { $value0 }{ " 個物件已送入垃圾桶" }
@@ -11135,8 +11130,6 @@ search-aurora-remind = 提醒我
 ui-context-do-not-show-again = 不再顯示
 ui-options-confirm-teleports = 確認瞬間傳送
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = 瞬間傳送到地標、歷史記錄或瞬間傳送連結前詢問
-ui-options-confirm-inventory-delete = 確認刪除庫存項目
-ui-options-confirm-inventory-delete-help = 把項目移到垃圾桶前先詢問。從垃圾桶永久刪除時始終詢問。
 ui-options-warn-hypergrid-suitcase = 提醒未攜帶的已穿戴物件
 ui-options-warn-hypergrid-suitcase-help = 在進行 Hypergrid 跨伺服器瞬間傳送前，列出未放入“我的行李箱”的已穿戴物件：因為其他伺服器將無法載入它們
 ui-hypergrid-suitcase-title = 您穿戴的部分物件會留在這裡
@@ -14007,10 +14000,7 @@ blender-live-title = 即時模型預覽
 blender-live-invalid-source = 即時物件識別碼無效或重複。
 blender-live-connection = 連線
 blender-live-objects = 物件
-blender-live-plugins = 外掛
-blender-shape-send = 以我的身形新增骨架
 import-preview-bend = 測試彎曲（°）
-blender-shape-apply = 將我的身形套用到所選骨架
 blender-shape-missing = 必須先載入所穿戴的身形及其庫存權限。
 blender-shape-no-modify = 此身形在 Second Life 中無法修改。無法傳輸。
 blender-shape-sending = 正在傳輸身形…
@@ -14018,9 +14008,7 @@ blender-shape-changed = 所穿戴的身形或其修改權限已改變。傳輸�
 blender-shape-failed = 身形傳輸失敗：{ $error }
 blender-shape-invalid = 此身形不含有效可用的化身定義。
 blender-shape-too-large = 此身形超出 8 MiB 傳輸上限。
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = 搜尋 Blender
-blender-live-choose-blender = 安裝到 Blender…
 blender-live-choose-executable = 選擇要安裝外掛的 Blender 執行檔
 blender-live-choosing = 正在選擇 Blender 執行檔…
 blender-live-checking = 正在檢查所選的 Blender…
@@ -14045,7 +14033,6 @@ blender-live-invalid-executable = 請選擇 Blender 執行檔（Windows 上為 b
 blender-live-installer-timeout = Blender 未能及時完成。請重試。安裝時之前的檔案會被備份。
 blender-live-installer-no-report = Blender 無法完成此操作。請確認該執行檔能正常啟動後重試。
 blender-live-empty = 此預覽中沒有物件。
-blender-live-visible = 在我的化身上顯示此物件
 blender-live-upload = 匯入
 blender-live-restore = 恢復已移除的物件
 blender-live-upload-frozen = 即時模型快照。後續即時編輯不會改變此草稿。再次匯入可生成新快照。
@@ -14072,7 +14059,6 @@ blender-live-invalid-color = 表面為空或材質顏色無效。
 blender-live-invalid-weights = 頂點未加權、法線無效或關節索引無效。
 blender-live-invalid-revision = 同一次連線內修訂號必須遞增。
 blender-live-port = 埠
-blender-live-addon-outdated = Blender 外掛已過時，無法連線。請在“外掛”分頁更新，然後重啟 Blender。
 blender-live-stopped = 預覽已停用
 blender-live-start = 啟用預覽
 blender-live-stop = 停止並移除
@@ -14085,7 +14071,6 @@ blender-live-counts =
         [one] { $triangles } 個三角面
        *[other] { $triangles } 個三角面
     }
-blender-live-revision = 修訂 { $revision }
 blender-live-error = 預覽：{ $error }
 blender-live-no-avatar = 您的化身尚不可用。請等其出現後重新發送。
 blender-live-instructions = 在 Blender 中安裝 Aurora LiveMesh，選擇網格模型，然後開啟側邊欄 › Aurora › Connect to Aurora。
@@ -14149,17 +14134,6 @@ blender-live-invalid-link = 即時物件的父子關係無效。
 blender-object-root = { $name }（根）
 blender-object-child = { $name } — 聯結到 { $root }
 blender-object-child-frame = 相對根部的位置與旋轉：{ $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } 個物件
-       *[other] { $objects } 個物件
-    } · { $prims ->
-        [one] { $prims } 個元素
-       *[other] { $prims } 個元素
-    } · { $triangles ->
-        [one] { $triangles } 個三角面
-       *[other] { $triangles } 個三角面
-    }
 blender-object-linkset = { $name } — 根部 #1 · { $prims } 個元素
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = 批次權限

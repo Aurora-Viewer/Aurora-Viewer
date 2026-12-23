@@ -50,7 +50,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, open: &mut bool
             refresh = true;
         }
         widgets::divider(ui, p);
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
             let list = world.group_money.get(&Uuid::nil()).and_then(|g| g.parcels.as_ref());
             if let Some(list) = list {
                 let mut order: Vec<_> = list.iter().collect();

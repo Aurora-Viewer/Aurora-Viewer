@@ -1,3 +1,11 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface are
+### translated here from their English text, taken from those viewers'
+### indra/newview/skins/default/xui/en/ files (neither viewer has a translation
+### in this language) (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Norwegian Bokmål localization, translated from English.
 
 language-name = Norsk bokmål
@@ -1094,7 +1102,6 @@ import-suffix-games = Spillmotorstandard
 import-suffix-words = Beskrivende suffikser
 import-show-payment = Vis opplastingsbetalinger
 import-preview-weights = Hudvekter
-import-preview-joints = Ledd
 import-preview-overrides = Importerte leddposisjoner
 import-explode-hulls = Spre hylstrene
 import-local-free = Frigi lokal forhåndsvisning
@@ -1341,7 +1348,6 @@ inventory-tile-small = Små
 inventory-tile-medium = Middels
 inventory-tile-large = Store
 inventory-folder-empty = Mappen er tom.
-inventory-column-modified = Endret
 inventory-pill-link = Lenke
 inventory-pill-protected = Låst
 inventory-take-off = Ta av
@@ -4759,7 +4765,6 @@ media-plugins-page-waiting = Laster ned medietilleggene: { $percent } %
 media-plugins-page-failed = Medietilleggene kunne ikke lastes ned ennå (Innstillinger › Lyd og tale › Medier)
 media-plugins-page-offer = Nettsider og medier krever nett- og mediestøtten til Aurora (omtrent { $size } MB).
 media-plugins-consent-title = Vil du laste ned nett- og mediestøtte?
-media-plugins-consent = Nettsider (profiler, søk, nettleseren) og medier på objekter krever nett- og mediestøtten til Aurora: omtrent { $size } MB, lastet ned én gang fra GitHub og lagret på denne datamaskinen.
 media-plugins-consent-later = Ikke nå
 media-plugins-consent-later-hint = Du kan laste den ned senere under Innstillinger › Lyd og tale › Medier, eller der en nettside eller et medium skal vises.
 common-inventory = Beholdning
@@ -6259,7 +6264,6 @@ ui-options-private-edit-beam = Skjul redigeringsstråle
 ui-options-private-edit-beam-help = Skjuler strålen helt mens du redigerer eller griper objekter, både på din skjerm og for andre. Valgmålhint og stråler ved overlevering eller slipp påvirkes ikke.
 ui-options-private-look-at-help = Andre ser at du ser rett frem i stedet for dit du ser
 ui-options-private-local-look-at = Ikke send noe mål i det hele tatt, heller ikke til meg
-ui-options-private-local-look-at-help = Hodet og øynene til avataren din ser rett frem i stedet for mot det du ser på, også i din egen visning. Med innstillingen over sendes ingenting i det hele tatt
 ui-options-limit-look-at-distance = Begrens avstanden fra hodet
 ui-options-head-follows-mouse = Hodet følger musen
 ui-options-head-vertical-range = Vertikalt utslag
@@ -6572,7 +6576,6 @@ ui-options-network = Nettverk
 ui-options-maximum-bandwidth = Maksimal båndbredde
 ui-options-maximum-bandwidth-hint = Hva simulatorene kan sende. Objekter, avatarer og det de har på seg kommer raskere med mer; det bes automatisk om mindre når pakker går tapt.
 ui-options-download-connections = Nedlastingstilkoblinger
-ui-options-download-connections-hint = Hvor mange teksturer og mesh som lastes ned samtidig. Automatisk følger tilkoblingen; Begrenset hjelper når nettverket faller ut mens en region lastes inn. Med en nettverksadapter som er kjent for å miste forbindelsen ved mange nedlastinger, forblir de alltid begrenset. Trer i kraft ved neste oppstart.
 ui-options-download-connections-detected = På denne datamaskinen forblir nedlastingene begrenset: { $adapter } ble funnet.
 ui-options-download-connections-blocked = Ikke tilgjengelig på denne datamaskinen: { $adapter } mister forbindelsen når for mange nedlastinger kjører samtidig.
 ui-options-download-connections-automatic = Automatisk
@@ -6634,10 +6637,6 @@ appearance-xml-export-failed = Utseendefilen kunne ikke lagres.
 appearance-xml-export-refused = Eksport krever endringstillatelse for denne gjenstanden.
 appearance-xml-export-mine = Eksporter min utseende-XML…
 appearance-xml-saved = Utseendet er lagret i { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 gjenstand du har på deg ble utelatt: eksport krever endringstillatelse for den.
-   *[other] { $count } gjenstander du har på deg ble utelatt: eksport krever endringstillatelse for dem.
-    }
 common-unmute = Opphev demping
 ui-options-restore-default-shortcuts = Gjenopprett standardsnarveiene
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Gjenopprett de lokale omgivelsene (valgt himmel, vann og døgnsyklus) ved neste pålogging
@@ -7504,7 +7503,6 @@ login-camera-limits-title = Kameragrensene er på igjen
 login-camera-limits = Som i Legacy Viewer holder kameraet seg igjen innenfor visningsavstanden og stopper foran vegger og objekter. For å slå dette av igjen: Innstillinger › Kamera › Atferd, «Ubegrenset kamera» og «Slå av kamerakollisjoner».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Kamerainnstillinger
-ui-perf-downloaded = Lastet ned
 common-teleport-2 = Teleporter
 common-teleport-accepted = Teleport godtatt…
 world-mod-teleporting = Teleporterer…
@@ -7597,7 +7595,6 @@ common-empty-trash = Tøm papirkurven
 ui-options-clear-cache = Tøm hurtigbufferen
 ui-options-cache-folder = Plassering
 ui-options-cache-folder-help = Mappen for hurtigbufferen. En ny mappe tas i bruk ved neste oppstart; hurtigbufferen i den gamle fjernes da og lastes ned på nytt etter behov.
-ui-options-cache-folder-next-start = Ved neste oppstart: { $path } (den nåværende hurtigbufferen fjernes)
 ui-options-change-folder = Bytt mappe
 ui-options-default-folder = Standardmappe
 ui-profile-real-life = Det virkelige liv
@@ -8788,7 +8785,6 @@ ui-bars-conversations-open = Åpne samtaler
 ui-bars-conversations-no-nearby-flash = Ikke blink for chat i nærheten
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " uleste)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB videominne oppdaget" }
-ui-perf-active-queued = { $value0 }{ " aktive · " }{ $value1 }{ " i kø" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " himler · " }{ $value1 }{ " vann · " }{ $value2 }{ " døgnsykluser" }
 ui-land-access-entries-imported = { $value0 }{ " oppføringer importert." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " objekt(er) sendt til papirkurven" }
@@ -11150,8 +11146,6 @@ search-aurora-remind = Påminn meg
 ui-context-do-not-show-again = Ikke vis igjen
 ui-options-confirm-teleports = Bekreft teleporter
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Spør før teleportering til et landemerke, en historikkoppføring eller en teleportlenke
-ui-options-confirm-inventory-delete = Bekreft sletting av gjenstander i beholdningen
-ui-options-confirm-inventory-delete-help = Spør før gjenstander flyttes til papirkurven. Permanent sletting fra papirkurven spør alltid.
 ui-options-warn-hypergrid-suitcase = Advar om gjenstander du har på deg som blir igjen
 ui-options-warn-hypergrid-suitcase-help = Før en Hypergrid-teleport vises gjenstandene du har på deg som ikke ligger i My Suitcase: det andre gridet kan ikke laste dem inn
 ui-hypergrid-suitcase-title = Noe av det du har på deg, blir igjen her
@@ -14025,10 +14019,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Ugyldig eller duplisert identifikator for liveobjekt.
 blender-live-connection = Tilkobling
 blender-live-objects = Objekter
-blender-live-plugins = Programtillegg
-blender-shape-send = Legg til et skjelett med figuren min
 import-preview-bend = Testbøying (°)
-blender-shape-apply = Bruk figuren min på det valgte skjelettet
 blender-shape-missing = Figuren du har på, og tillatelsene for den i beholdningen må lastes inn først.
 blender-shape-no-modify = Denne figuren kan ikke endres i Second Life. Overføring er ikke tilgjengelig.
 blender-shape-sending = Overfører figur…
@@ -14036,9 +14027,7 @@ blender-shape-changed = Figuren du har på, eller endretillatelsen for den, er e
 blender-shape-failed = Overføringen av figuren mislyktes: { $error }
 blender-shape-invalid = Denne figuren inneholder ikke en gyldig, brukbar avatardefinisjon.
 blender-shape-too-large = Denne figuren overskrider overføringsgrensen på 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Søk etter Blender
-blender-live-choose-blender = Installer i Blender…
 blender-live-choose-executable = Velg den kjørbare Blender-filen for å installere programtillegget
 blender-live-choosing = Velg den kjørbare Blender-filen…
 blender-live-checking = Kontrollerer den valgte Blender-installasjonen…
@@ -14063,7 +14052,6 @@ blender-live-invalid-executable = Velg den kjørbare Blender-filen (blender.exe 
 blender-live-installer-timeout = Blender ble ikke ferdig i tide. Prøv operasjonen på nytt. Tidligere filer sikkerhetskopieres under installasjonen.
 blender-live-installer-no-report = Blender kunne ikke fullføre denne operasjonen. Kontroller at denne kjørbare filen starter normalt, og prøv igjen.
 blender-live-empty = Ingen objekter i denne forhåndsvisningen.
-blender-live-visible = Vis dette objektet på avataren min
 blender-live-upload = Importer
 blender-live-restore = Gjenopprett fjernede objekter
 blender-live-upload-frozen = Øyeblikksbilde fra LiveMesh. Senere endringer i sanntid endrer ikke dette utkastet. Bruk «Importer» igjen for et nytt øyeblikksbilde.
@@ -14090,7 +14078,6 @@ blender-live-invalid-color = Tom flate eller ugyldig materialfarge.
 blender-live-invalid-weights = Hjørnepunkt uten vekt, ugyldig normal eller ugyldig leddindeks.
 blender-live-invalid-revision = Revisjonene må øke innenfor en tilkobling.
 blender-live-port = Port
-blender-live-addon-outdated = Blender-programtillegget er utdatert og kan ikke koble til. Oppdater det i fanen «Programtillegg», og start Blender på nytt.
 blender-live-stopped = Forhåndsvisning deaktivert
 blender-live-start = Aktiver forhåndsvisning
 blender-live-stop = Stopp og fjern
@@ -14103,7 +14090,6 @@ blender-live-counts =
         [one] { $triangles } trekant
        *[other] { $triangles } trekanter
     }
-blender-live-revision = Revisjon { $revision }
 blender-live-error = Forhåndsvisning: { $error }
 blender-live-no-avatar = Avataren din er ikke tilgjengelig ennå. Send på nytt når den har dukket opp.
 blender-live-instructions = I Blender installerer du Aurora LiveMesh, velger meshene dine og åpner deretter Sidebar › Aurora › Connect to Aurora.
@@ -14167,17 +14153,6 @@ blender-live-invalid-link = Ugyldig hierarki for liveobjekt.
 blender-object-root = { $name } (rot)
 blender-object-child = { $name } — koblet til { $root }
 blender-object-child-frame = Posisjon og rotasjon i forhold til roten: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } objekt
-       *[other] { $objects } objekter
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } primer
-    } · { $triangles ->
-        [one] { $triangles } trekant
-       *[other] { $triangles } trekanter
-    }
 blender-object-linkset = { $name } — rot #1 · { $prims } primer
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Massetillatelser
