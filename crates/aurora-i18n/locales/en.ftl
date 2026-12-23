@@ -18796,7 +18796,7 @@ wardrobe-review-apply-again = { $count ->
 }
 wardrobe-categories-main = main
 wardrobe-categories-make-main = Make main
-wardrobe-categories-caps = Click a type to choose it; Ctrl or Shift + click adds a second one. Up to four categories. The main one names the item in the grid.
+wardrobe-categories-caps = Click a type to choose it; Shift + click adds a second one. Up to four categories. The main one names the item in the grid.
 wardrobe-reset-card = Back to the card
 wardrobe-fits-field = Created for (bodies, heads or parts, separated by commas; empty: everyone)
 wardrobe-fits-hint = fits: Aster, Nova

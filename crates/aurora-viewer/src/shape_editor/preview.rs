@@ -271,6 +271,13 @@ impl Input {
         out
     }
 
+    /// The tints, glow and texture placement of what is worn, which `key`
+    /// leaves out (`Face::hash_look`): for a view that takes them up once
+    /// they hold still.
+    pub fn tint(&self) -> u64 {
+        self.ignored[1]
+    }
+
     pub fn prepare(self, previous: Option<Arc<Snapshot>>) -> Snapshot {
         let revisions = self.textures.iter().map(|(id, source)| (*id, source.image_revision())).collect();
         let textures = self

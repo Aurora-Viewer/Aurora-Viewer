@@ -1970,6 +1970,8 @@ impl InventoryUi {
     /// `id` selected and revealed on the tab and filters in use, where
     /// `show_original` moves to the All tab and clears them.
     fn select_here(&mut self, inv: &Inventory, id: Uuid) {
+        // its row is in the list
+        self.wardrobe.leave = true;
         self.pending_select = None;
         self.copied_pin = None;
         self.keyboard_selection = false;
@@ -2311,6 +2313,8 @@ impl InventoryUi {
     /// Find similar: like Find all links, the filters in place come back
     /// when its chip is removed.
     pub(crate) fn find_similar(&mut self, query: smart::SmartQuery) {
+        // what it finds is in the list
+        self.wardrobe.leave = true;
         self.switch_filter_tab(0);
         if self.saved_filters.is_none() {
             self.saved_filters = Some(self.filters.clone());
@@ -4245,6 +4249,8 @@ pub fn show(
         || st.detach_delete.is_some()
         || st.move_to.is_some()
         || st.demo_menu.is_some()
+        // a try goes on in the list and with the window closed
+        || st.wardrobe.follows_outfit()
         || st.windows.iter().any(|w| {
             !w.hosted()
                 || w.state.dialog.is_some()
@@ -4513,6 +4519,7 @@ pub fn show(
         super::widgets::Floater::new("inventory", aurora_i18n::tr!("common-inventory"), default_position, default_size).compact_header();
     let (mut widen, mut narrow) = (false, false);
     let dual_layout = dual.is_some();
+    wardrobe::step(st, inv, &facts, &mut actions);
     // the menus offer "Show in Wardrobe" only where there is one (the
     // window closed too, whose right pane is left out of `dual`)
     crate::world::wardrobe::with(|shared| shared.no_mode = classic || st.dual_layout);
@@ -7610,6 +7617,12 @@ mod tests {
         st.show_notified(&inv, Uuid::from_u128(1));
         assert!(std::mem::take(&mut st.wardrobe.leave));
         st.show_copied_folder(&inv, &InventoryPreferences::default(), Uuid::from_u128(1));
+        assert!(std::mem::take(&mut st.wardrobe.leave));
+        // an upload on Recent Items keeps the tab, and shows the list too
+        st.tab = RECENT_TAB;
+        st.show_uploaded(&inv, Uuid::from_u128(1), true);
+        assert!(std::mem::take(&mut st.wardrobe.leave));
+        st.find_similar(smart::SmartQuery::default());
         assert!(st.wardrobe.leave);
     }
 

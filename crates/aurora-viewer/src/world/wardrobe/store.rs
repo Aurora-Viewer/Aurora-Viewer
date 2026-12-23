@@ -197,26 +197,28 @@ impl Catalogue {
         Ok(bytes)
     }
 
-    /// Adds what `other` has and this one lacks: the records another
-    /// account of the PC wrote since this one read the file. `removed`
-    /// names what this session deleted, which must not come back.
-    pub fn merge_missing(&mut self, other: Catalogue, removed: &Removed) {
-        for (key, store) in other.stores {
-            if !removed.stores.contains(&key) {
-                self.stores.entry(key).or_insert(store);
+    /// Takes what the file has now: the records another viewer or account
+    /// of the PC added or changed since this one read it. `edits` names
+    /// what this session changed, which stays as it is, and what it
+    /// deleted, which must not come back.
+    pub fn merge(&mut self, disk: Catalogue, edits: &Edits) {
+        let Edits { removed, changed } = edits;
+        for (key, store) in disk.stores {
+            if !removed.stores.contains(&key) && !changed.stores.contains(&key) {
+                self.stores.insert(key, store);
             }
         }
-        for (key, pack) in other.packs {
-            if !removed.packs.contains(&key) {
-                self.packs.entry(key).or_insert(pack);
+        for (key, pack) in disk.packs {
+            if !removed.packs.contains(&key) && !changed.packs.contains(&key) {
+                self.packs.insert(key, pack);
             }
         }
-        for (key, product) in other.products {
-            if !removed.products.contains(&key) {
-                self.products.entry(key).or_insert(product);
+        for (key, product) in disk.products {
+            if !removed.products.contains(&key) && !changed.products.contains(&key) {
+                self.products.insert(key, product);
             }
         }
-        for kit in other.kits_known {
+        for kit in disk.kits_known {
             if !self
                 .kits_known
                 .iter()
@@ -225,19 +227,28 @@ impl Catalogue {
                 self.kits_known.push(kit);
             }
         }
-        for (creator, store) in other.creator_stores {
-            if !removed.links.contains(&creator) {
-                self.creator_stores.entry(creator).or_insert(store);
+        for (creator, store) in disk.creator_stores {
+            if !removed.links.contains(&creator) && !changed.links.contains(&creator) {
+                self.creator_stores.insert(creator, store);
             }
         }
     }
 }
 
-/// Catalogue records deleted this session (an undo, a removed store link).
+/// What this session did to the catalogue, record by record.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Removed {
+pub struct Edits {
+    /// Deleted (an undo, a removed store link).
+    pub removed: Records,
+    /// Made or edited.
+    pub changed: Records,
+}
+
+/// Catalogue records, by key.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Records {
     pub stores: BTreeSet<Uuid>,
-    /// Creators whose link to a store was taken away.
+    /// Creators, for their link to a store.
     pub links: BTreeSet<Uuid>,
     pub packs: BTreeSet<String>,
     pub products: BTreeSet<String>,
@@ -520,7 +531,7 @@ fn write(path: &std::path::Path, bytes: Result<Vec<u8>, String>) -> std::io::Res
 pub struct Storage {
     loaded_catalogue: Receiver<Catalogue>,
     loaded_account: Receiver<Account>,
-    catalogue: Option<Sender<(Catalogue, Removed)>>,
+    catalogue: Option<Sender<(Catalogue, Edits)>>,
     account: Option<Sender<Account>>,
     /// The storage is going: a file still waited for is given up.
     closing: Arc<AtomicBool>,
@@ -538,25 +549,59 @@ impl Drop for Storage {
     }
 }
 
+/// How long a save waits for another viewer's to end.
+const LOCK_WAITS: u32 = 8;
+
+/// One viewer of the PC at a time reads the catalogue, merges it and writes
+/// it: a store another one adds between the read and the write would be
+/// lost. Held until the file is dropped (or its viewer gone). An error: the
+/// save is tried again later. A system without file locks goes without.
+fn lock_catalogue(path: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let lock = std::fs::File::create(path.with_extension("lock"))?;
+    for waited in 0.. {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if waited < LOCK_WAITS => std::thread::sleep(HELD_WAIT),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(std::io::ErrorKind::WouldBlock.into()),
+            Err(std::fs::TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    Ok(Some(lock))
+}
+
 impl Storage {
-    pub fn open(catalogue_path: PathBuf, account_path: PathBuf) -> Option<Self> {
+    /// `after` closes when the previous account's last saves are made: the
+    /// files are read then, so that a login again to the same account
+    /// reads its last change.
+    pub fn open(catalogue_path: PathBuf, account_path: PathBuf, after: Option<Receiver<()>>) -> Option<Self> {
         let (catalogue_tx, loaded_catalogue) = mpsc::unbounded();
         let (account_tx, loaded_account) = mpsc::unbounded();
-        let (catalogue, catalogue_writes) = mpsc::unbounded::<(Catalogue, Removed)>();
+        let (catalogue, catalogue_writes) = mpsc::unbounded::<(Catalogue, Edits)>();
         let (account, account_writes) = mpsc::unbounded::<Account>();
         let closing = Arc::new(AtomicBool::new(false));
-        let gone = closing.clone();
+        let wait = move |after: &Option<Receiver<()>>| {
+            if let Some(after) = after {
+                let _ = after.recv();
+            }
+        };
+        let (gone, before) = (closing.clone(), after.clone());
         let first = std::thread::Builder::new().name("aurora-wardrobe-catalogue".into()).spawn(move || {
+            wait(&before);
             let Some(read_first) = read_at_login(&catalogue_path, "catalogue", &gone, Catalogue::parse) else {
                 return;
             };
             let _ = catalogue_tx.send(read_first);
-            crate::save_retry::write_latest("Wardrobe catalogue", &catalogue_writes, |(catalogue, removed)| {
+            crate::save_retry::write_latest("Wardrobe catalogue", &catalogue_writes, |(catalogue, edits)| {
+                let _lock = lock_catalogue(&catalogue_path)?;
                 // another account of the PC may have written since: keep
-                // what it added
+                // what it added or changed
                 let mut merged = catalogue.clone();
                 match read(&catalogue_path, "catalogue", Catalogue::parse) {
-                    Read::Found(on_disk) => merged.merge_missing(on_disk, removed),
+                    Read::Found(on_disk) => merged.merge(on_disk, edits),
                     Read::Empty => {}
                     // written now, it would drop what the others added: the
                     // save stays owed and is tried again
@@ -567,6 +612,7 @@ impl Storage {
         });
         let gone = closing.clone();
         let second = std::thread::Builder::new().name("aurora-wardrobe-account".into()).spawn(move || {
+            wait(&after);
             let Some(account) = read_at_login(&account_path, "account file", &gone, Account::parse) else {
                 return;
             };
@@ -601,9 +647,9 @@ impl Storage {
         self.loaded_account.try_recv().ok()
     }
 
-    pub fn save_catalogue(&self, catalogue: &Catalogue, removed: &Removed) {
+    pub fn save_catalogue(&self, catalogue: &Catalogue, edits: &Edits) {
         if let Some(writer) = &self.catalogue {
-            let _ = writer.send((catalogue.clone(), removed.clone()));
+            let _ = writer.send((catalogue.clone(), edits.clone()));
         }
     }
 
@@ -720,12 +766,23 @@ mod tests {
                 ..Product::default()
             },
         );
-        let removed = Removed {
-            products: ["p/gone".to_owned()].into(),
-            ..Removed::default()
+        let creator = Uuid::from_u128(1);
+        theirs.stores.get_mut(&creator).expect("the store").name = "Renamed".into();
+        let edits = Edits {
+            removed: Records {
+                products: ["p/gone".to_owned()].into(),
+                ..Records::default()
+            },
+            changed: Records {
+                products: ["p/tee".to_owned()].into(),
+                ..Records::default()
+            },
         };
-        ours.merge_missing(theirs, &removed);
+        ours.merge(theirs, &edits);
+        // what this session edited stays, what it left alone follows the
+        // other viewer's edit
         assert_eq!(ours.products["p/tee"].name, "Oversized band tee");
+        assert_eq!(ours.stores[&creator].name, "Renamed");
         assert!(ours.products.contains_key("p/new"));
         assert!(!ours.products.contains_key("p/gone"));
         assert_eq!(ours.kits_known.len(), 1);

@@ -505,8 +505,10 @@ pub fn same_product(txn: &mut Txn, item: &InvItem, other: &InvItem) -> bool {
         Some(key) => key,
         None => {
             // no card describes `other`: a record of the user's own, so
-            // that the two (and later copies) stand as one product
-            let key = format!("{}/user/{}", other.creator, slug(&other.name));
+            // that the two (and later copies) stand as one product. Its key
+            // is `other`'s alone: two items of one creator may share a name
+            // ("Object") without being one product
+            let key = format!("{}/user/{}-{}", other.creator, slug(&other.name), other.id.simple());
             if !txn.catalogue().products.contains_key(&key) {
                 let categories = txn
                     .account()
@@ -544,7 +546,9 @@ pub fn separate(txn: &mut Txn, item: Uuid) {
     let shown = txn.catalogue().products.get(&key).map(|p| p.categories.clone()).unwrap_or_default();
     let binding = txn.binding(item);
     binding.product = None;
-    if binding.categories.is_none() && binding.sorted.is_empty() {
+    // what the card showed: the product's, over what Auto-sort had said
+    // (`Entry::categories`)
+    if binding.categories.is_none() && !shown.is_empty() {
         binding.sorted = shown;
     }
 }

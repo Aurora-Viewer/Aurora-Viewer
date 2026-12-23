@@ -130,6 +130,61 @@ fn picture_of(inv: &Inventory, binding: &crate::world::wardrobe::store::Binding,
         .map(Picture::Asset)
 }
 
+/// The card of one item, as if it had no other copy.
+fn tile(
+    shared: &Shared,
+    inv: &Inventory,
+    worn: &HashSet<Uuid>,
+    item: &aurora_net::inventory::InvItem,
+    entry: &crate::world::wardrobe::Entry,
+) -> Tile {
+    use aurora_net::build::perm;
+    let store = shared.wardrobe.store_of(Some(entry), item.creator);
+    let held = crate::world::inventory::actions::held(inv, item);
+    Tile {
+        item: item.id,
+        copies: vec![item.id],
+        original: entry
+            .product
+            .is_some_and(|p| p.asset_ids.contains(&item.asset_id))
+            .then_some(item.id),
+        name: item.name.clone(),
+        lower: item.name.to_lowercase(),
+        asset_type: item.asset_type,
+        tags: entry.categories().to_vec(),
+        creator: item.creator,
+        store: store.map(|s| s.name.clone()),
+        store_key: store.map(|s| s.key),
+        logo_file: store.and_then(|s| s.logo_file.clone()),
+        store_by_user: store.is_some_and(|s| s.source == crate::world::wardrobe::store::Source::User),
+        logo: store.and_then(|s| s.logo),
+        marketplace: store.and_then(|s| s.marketplace.clone()),
+        mainstore: store.and_then(|s| s.mainstore.clone()),
+        pack: entry.pack.map(|p| p.name.clone()),
+        pack_key: entry.pack.map(|p| p.key.clone()),
+        event: entry.event().map(str::to_owned),
+        version: entry.version().map(str::to_owned),
+        note: entry.note().map(str::to_owned),
+        demo: entry.demo(crate::world::wardrobe::matching::names_demo(&item.name)),
+        trusted: entry.product.is_some_and(|p| p.trusted),
+        folder: item.parent,
+        folder_name: inv.folders.get(&item.parent).map(|f| f.info.name.clone()).unwrap_or_default(),
+        desc: item.desc.clone(),
+        worn: worn.contains(&item.id),
+        new: entry.binding.new,
+        favorite: entry.binding.favorite,
+        huds: shared.index.huds_of(&item.id).to_vec(),
+        picture: picture_of(inv, entry.binding, item.id),
+        product: entry.product.map(|p| p.key.clone()),
+        added: entry.binding.added,
+        last_worn: entry.binding.last_worn,
+        fits: entry.fits().to_vec(),
+        kit: entry.kit().to_vec(),
+        fit: shared.index.fit_of(&item.id).clone(),
+        rights: [held & perm::MODIFY == 0, held & perm::COPY == 0, held & perm::TRANSFER == 0],
+    }
+}
+
 /// A kit of the "Created for" chip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KitRow {
@@ -148,6 +203,9 @@ pub struct Model {
     pub tiles: Vec<Tile>,
     /// Any copy → its tile.
     pub by_item: HashMap<Uuid, usize>,
+    /// The card of each copy of a stack on its own: its note, rights and
+    /// picture are not those of the copy the stack acts on.
+    own: HashMap<Uuid, Tile>,
     /// Category key → tiles in it, and the categories holding a new item.
     pub counts: HashMap<String, usize>,
     pub new_in: HashSet<String>,
@@ -189,104 +247,52 @@ impl Model {
             let (Some(item), Some(entry)) = (inv.items.get(id), wardrobe.entry(*id)) else {
                 continue;
             };
-            let is_worn = worn.contains(id);
-            if stacks
-                && let Some(product) = entry.product
-                && let Some(at) = stack_of.get(product.key.as_str()).copied()
-            {
-                // another copy of a product already shown: it joins the stack
-                let tile = &mut tiles[at];
-                tile.copies.push(*id);
-                tile.worn |= is_worn;
-                tile.new |= entry.binding.new;
-                tile.favorite |= entry.binding.favorite;
-                tile.last_worn = tile.last_worn.max(entry.binding.last_worn);
-                if product.asset_ids.contains(&item.asset_id) {
-                    tile.original = Some(*id);
-                }
-                continue;
-            }
-            let store = wardrobe.store_of(Some(&entry), item.creator);
-            let held = crate::world::inventory::actions::held(inv, item);
-            let picture = picture_of(inv, entry.binding, *id);
-            use aurora_net::build::perm;
-            let tile = Tile {
-                item: *id,
-                copies: vec![*id],
-                original: entry.product.is_some_and(|p| p.asset_ids.contains(&item.asset_id)).then_some(*id),
-                name: item.name.clone(),
-                lower: item.name.to_lowercase(),
-                asset_type: item.asset_type,
-                tags: entry.categories().to_vec(),
-                creator: item.creator,
-                store: store.map(|s| s.name.clone()),
-                store_key: store.map(|s| s.key),
-                logo_file: store.and_then(|s| s.logo_file.clone()),
-                store_by_user: store.is_some_and(|s| s.source == crate::world::wardrobe::store::Source::User),
-                logo: store.and_then(|s| s.logo),
-                marketplace: store.and_then(|s| s.marketplace.clone()),
-                mainstore: store.and_then(|s| s.mainstore.clone()),
-                pack: entry.pack.map(|p| p.name.clone()),
-                pack_key: entry.pack.map(|p| p.key.clone()),
-                event: entry.event().map(str::to_owned),
-                version: entry.version().map(str::to_owned),
-                note: entry.note().map(str::to_owned),
-                demo: entry.demo(crate::world::wardrobe::matching::names_demo(&item.name)),
-                trusted: entry.product.is_some_and(|p| p.trusted),
-                folder: item.parent,
-                folder_name: inv.folders.get(&item.parent).map(|f| f.info.name.clone()).unwrap_or_default(),
-                desc: item.desc.clone(),
-                worn: is_worn,
-                new: entry.binding.new,
-                favorite: entry.binding.favorite,
-                huds: shared.index.huds_of(id).to_vec(),
-                picture,
-                product: entry.product.map(|p| p.key.clone()),
-                added: entry.binding.added,
-                last_worn: entry.binding.last_worn,
-                fits: entry.fits().to_vec(),
-                kit: entry.kit().to_vec(),
-                fit: shared.index.fit_of(id).clone(),
-                rights: [held & perm::MODIFY == 0, held & perm::COPY == 0, held & perm::TRANSFER == 0],
-            };
             if stacks && let Some(product) = entry.product {
+                if let Some(at) = stack_of.get(product.key.as_str()).copied() {
+                    // another copy of a product already shown: it joins the
+                    // stack
+                    let tile: &mut Tile = &mut tiles[at];
+                    tile.copies.push(*id);
+                    if product.asset_ids.contains(&item.asset_id) {
+                        tile.original = Some(*id);
+                    }
+                    continue;
+                }
                 stack_of.insert(product.key.as_str(), tiles.len());
             }
-            tiles.push(tile);
+            tiles.push(tile(shared, inv, worn, item, &entry));
         }
-        // the copy a stack acts on: the worn one, else the newest
+        // the copy a stack acts on: the worn one, else the newest. The card
+        // is that copy's, with what the stack adds up
+        self.own.clear();
         for tile in tiles.iter_mut().filter(|t| t.copies.len() > 1) {
             let created = |id: &Uuid| inv.items.get(id).map_or(0, |it| it.created_at);
-            tile.copies.sort_by_key(|id| std::cmp::Reverse(created(id)));
-            let main = tile
-                .copies
+            let (mut copies, original) = (std::mem::take(&mut tile.copies), tile.original);
+            copies.sort_by_key(|id| std::cmp::Reverse(created(id)));
+            let mut own: Vec<Tile> = copies
                 .iter()
-                .find(|id| worn.contains(id))
-                .or(tile.copies.first())
-                .copied()
-                .unwrap_or(tile.item);
-            if main != tile.item
-                && let (Some(item), Some(entry)) = (inv.items.get(&main), wardrobe.entry(main))
-            {
-                tile.item = main;
-                tile.name = item.name.clone();
-                tile.lower = item.name.to_lowercase();
-                tile.tags = entry.categories().to_vec();
-                tile.huds = shared.index.huds_of(&main).to_vec();
-                tile.fit = shared.index.fit_of(&main).clone();
-                tile.fits = entry.fits().to_vec();
-                tile.folder = item.parent;
+                .filter_map(|id| Some(self::tile(shared, inv, worn, inv.items.get(id)?, &wardrobe.entry(*id)?)))
+                .collect();
+            let Some(main) = own.iter().find(|t| t.worn).or(own.first()) else {
+                continue;
+            };
+            *tile = Tile {
+                original,
+                worn: own.iter().any(|t| t.worn),
+                new: own.iter().any(|t| t.new),
+                favorite: own.iter().any(|t| t.favorite),
+                added: own.iter().map(|t| t.added).max().unwrap_or_default(),
+                last_worn: own.iter().map(|t| t.last_worn).max().unwrap_or_default(),
+                // its picture, else the first of the copies' that has one:
+                // never whichever copy the inventory happened to list first
+                picture: std::iter::once(main).chain(&own).find_map(|t| t.picture.clone()),
+                copies,
+                ..main.clone()
+            };
+            for copy in &mut own {
+                copy.original = original.filter(|id| *id == copy.item);
             }
-            // the stack shows the picture of the copy it acts on, else the
-            // first of its copies that has one: never whichever copy the
-            // inventory happened to list first
-            tile.picture = std::iter::once(tile.item).chain(tile.copies.iter().copied()).find_map(|copy| {
-                wardrobe
-                    .account
-                    .bindings
-                    .get(&copy)
-                    .and_then(|binding| picture_of(inv, binding, copy))
-            });
+            self.own.extend(own.into_iter().map(|copy| (copy.item, copy)));
         }
         self.by_item = tiles
             .iter()
@@ -345,6 +351,18 @@ impl Model {
 
     pub fn tile_of(&self, item: &Uuid) -> Option<&Tile> {
         self.by_item.get(item).map(|n| &self.tiles[*n])
+    }
+
+    /// The card of one copy, alone in a stack or not.
+    pub fn own(&self, item: &Uuid) -> Option<&Tile> {
+        self.own.get(item).or_else(|| self.tile_of(item))
+    }
+
+    /// The card shown for `item`: its own while its stack is `open` (the
+    /// copy that stack acts on), else its stack's.
+    pub fn shown(&self, item: &Uuid, open: Option<Uuid>) -> Option<&Tile> {
+        let tile = self.tile_of(item)?;
+        if open == Some(tile.item) { self.own(item) } else { Some(tile) }
     }
 
     /// [`groups`], kept until the tiles, the way of browsing or the known
@@ -736,6 +754,69 @@ mod tests {
         assert_eq!(picture_of(&inv, &binding, item), Some(Picture::Kept("kept.png".into())));
         binding.picture_file = Some("mine.png".into());
         assert_eq!(picture_of(&inv, &binding, item), Some(Picture::File("mine.png".into())));
+    }
+
+    /// Each copy of a stack keeps its own note, rights and picture; the
+    /// closed stack shows those of the copy it acts on.
+    #[test]
+    fn a_copy_in_a_stack_has_a_card_of_its_own() {
+        use crate::world::wardrobe::store::{Binding, Product};
+        let mut inv = super::super::super::tests::view_inventory(false);
+        let (parent, agent) = (inv.root, Uuid::from_u128(2));
+        inv.owner = agent;
+        let (old, new) = (Uuid::from_u128(0xA1), Uuid::from_u128(0xA2));
+        for (id, name, created_at, owner_mask) in [(old, "Cap", 1, u32::MAX), (new, "Cap (blue)", 2, 0x8000)] {
+            inv.items.insert(
+                id,
+                aurora_net::inventory::InvItem {
+                    id,
+                    parent,
+                    name: name.into(),
+                    asset_type: 6,
+                    created_at,
+                    owner: agent,
+                    owner_mask,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut shared = Shared {
+            wardrobe: crate::world::wardrobe::Wardrobe::in_memory(),
+            ..Shared::default()
+        };
+        shared.wardrobe.change(false, |txn| {
+            txn.set_product(Product {
+                key: "cap".into(),
+                ..Product::default()
+            });
+            for (id, note, file) in [(old, "Old note", Some("old.png")), (new, "New note", None)] {
+                *txn.binding(id) = Binding {
+                    product: Some("cap".into()),
+                    note: Some(note.into()),
+                    picture_file: file.map(str::to_owned),
+                    ..Binding::default()
+                };
+            }
+        });
+        shared.index.update(&shared.wardrobe, &inv, &HashSet::new());
+        let mut model = Model::default();
+        assert!(model.update(&shared, &inv, &HashSet::new(), true));
+        assert_eq!(model.tiles.len(), 1);
+        let tile = &model.tiles[0];
+        assert_eq!((tile.item, tile.copies.as_slice()), (new, [new, old].as_slice()));
+        assert_eq!(tile.note.as_deref(), Some("New note"), "never the note of another copy");
+        assert!(tile.rights[0], "no modify, as the newest is");
+        // the stack shows the picture one of its copies has
+        assert_eq!(tile.picture, Some(Picture::File("old.png".into())));
+        // closed, a copy is the stack; open, it is itself
+        assert_eq!(model.shown(&old, None).map(|t| t.item), Some(new));
+        let copy = model.shown(&old, Some(new)).expect("the copy");
+        assert_eq!(
+            (copy.item, copy.name.as_str(), copy.note.as_deref()),
+            (old, "Cap", Some("Old note"))
+        );
+        assert!(!copy.rights[0]);
+        assert_eq!(model.shown(&new, Some(new)).expect("the copy").picture, None);
     }
 
     /// RLVa's @viewtexture takes the texture the user chose as a picture,

@@ -175,20 +175,20 @@ impl Index {
             // one product: one creator, and one item once its copies and
             // its HUDs are set aside
             let creators: HashSet<Uuid> = siblings.iter().map(|it| it.creator).collect();
-            let products: HashSet<String> = siblings.iter().filter(|it| !names_hud(&it.name)).map(|it| fold(&it.name)).collect();
+            // (a HUD without the word in its name is known once it was worn)
+            let products: HashSet<String> = siblings
+                .iter()
+                .filter(|it| !names_hud(&it.name) && !wardrobe.account.worn_huds.contains(&it.id))
+                .map(|it| fold(&it.name))
+                .collect();
             let one_product = creators.len() == 1 && products.len() == 1;
+            let around = Around::new(siblings, &hud_folder, one_product, &wardrobe.account);
             for item in bound.iter().filter(|it| it.asset_type == ASSET_OBJECT) {
                 let declared = wardrobe
                     .entry(item.id)
                     .and_then(|e| e.product.map(|p| p.huds.as_slice()))
                     .unwrap_or_default();
-                let around = Around {
-                    siblings,
-                    hud_folder: &hud_folder,
-                    one_product,
-                    declared,
-                };
-                let (found, _) = huds::huds_of(item, &around, &wardrobe.account);
+                let (found, _) = huds::huds_of(item, &around, declared, &wardrobe.account);
                 if !found.is_empty() {
                     self.own_huds.extend(found.iter().copied());
                     self.huds.insert(item.id, found);

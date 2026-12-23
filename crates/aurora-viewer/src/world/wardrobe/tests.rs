@@ -324,7 +324,10 @@ fn a_renamed_copy_binds_by_its_asset_or_by_the_users_word() {
     let (first, second) = (object(30, "Plain cap", CREATOR), object(31, "Plain cap (blue)", CREATOR));
     wardrobe.change(false, |txn| txn.binding(id(30)).sorted = vec![Tag::new("accessories", "hat")]);
     assert!(wardrobe.change(true, |txn| matching::same_product(txn, &second, &first)));
-    let key = format!("{CREATOR}/user/plain-cap");
+    let key = wardrobe
+        .entry(id(30))
+        .and_then(|e| e.product.map(|p| p.key.clone()))
+        .expect("a product");
     assert_eq!(wardrobe.copies()[key.as_str()].len(), 2);
     assert_eq!(wardrobe.entry(id(31)).expect("copy").categories(), [Tag::new("accessories", "hat")]);
     assert!(!wardrobe.catalogue.products[&key].trusted);
@@ -332,11 +335,89 @@ fn a_renamed_copy_binds_by_its_asset_or_by_the_users_word() {
     wardrobe.change(true, |txn| matching::separate(txn, id(31)));
     assert_eq!(wardrobe.entry(id(31)).and_then(|e| e.product.map(|p| p.key.clone())), None);
     assert_eq!(wardrobe.entry(id(31)).expect("copy").categories(), [Tag::new("accessories", "hat")]);
+    // two items of one creator and one name are not one product: each
+    // makes its own when a copy joins it
+    let (other, blue) = (object(32, "Plain cap", CREATOR), object(33, "Plain cap (red)", CREATOR));
+    wardrobe.change(false, |txn| {
+        txn.binding(id(32)).sorted = vec![Tag::new("accessories", "hat")];
+        txn.binding(id(33)).sorted = vec![Tag::new("tops", "shirt")];
+    });
+    assert!(wardrobe.change(true, |txn| matching::same_product(txn, &blue, &other)));
+    let theirs = wardrobe
+        .entry(id(32))
+        .and_then(|e| e.product.map(|p| p.key.clone()))
+        .expect("a product");
+    assert_ne!(theirs, key);
+    assert_eq!(wardrobe.copies()[theirs.as_str()].len(), 2);
+    // apart again, it keeps the category it showed, not the one Auto-sort
+    // had given it before
+    assert_eq!(wardrobe.entry(id(33)).expect("copy").categories(), [Tag::new("accessories", "hat")]);
+    wardrobe.change(true, |txn| matching::separate(txn, id(33)));
+    assert_eq!(wardrobe.entry(id(33)).expect("copy").categories(), [Tag::new("accessories", "hat")]);
     // removing an item from the Wardrobe removes its binding only
     wardrobe.change(true, |txn| txn.remove_binding(id(21)));
     assert!(!wardrobe.contains(&id(21)));
     assert!(wardrobe.undo());
     assert!(wardrobe.contains(&id(21)));
+}
+
+/// The part of a kit follows its category while none is said: a new
+/// category is a new index. A favourite is not.
+#[test]
+fn the_index_follows_the_category_of_a_kit() {
+    let mut wardrobe = Wardrobe::in_memory();
+    wardrobe.change(false, |txn| {
+        let binding = txn.binding(id(1));
+        binding.kit = Some(vec!["Aster".into()]);
+        binding.categories = Some(vec![Tag::new("body-parts", "mesh-body")]);
+    });
+    let before = wardrobe.index_key();
+    wardrobe.change(false, |txn| txn.binding(id(1)).favorite = true);
+    assert_eq!(wardrobe.index_key(), before);
+    wardrobe.change(false, |txn| {
+        txn.binding(id(1)).categories = Some(vec![Tag::new("heads", "mesh-head")])
+    });
+    assert_ne!(wardrobe.index_key(), before);
+}
+
+/// A HUD without the word in its name is known once it was worn: it does
+/// not count as another product of its folder, and is found by that.
+#[test]
+fn a_remembered_hud_is_not_another_product_of_its_folder() {
+    let parent = id(900);
+    let mut inv = crate::world::inventory::Inventory {
+        root: id(899),
+        ..Default::default()
+    };
+    for (folder, name) in [(inv.root, "My inventory"), (parent, "Sora")] {
+        inv.folders.insert(
+            folder,
+            crate::world::inventory::Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: folder,
+                    name: name.into(),
+                    parent: if folder == parent { id(899) } else { Uuid::nil() },
+                    type_default: if folder == parent { -1 } else { 8 },
+                    ..Default::default()
+                },
+                children: if folder == parent { vec![] } else { vec![parent] },
+                items: if folder == parent { vec![id(1), id(2)] } else { vec![] },
+                state: crate::world::inventory::FetchState::Fetched,
+                library: false,
+            },
+        );
+    }
+    for item in [object(1, "Sora head", CREATOR), object(2, "Controller", CREATOR)] {
+        inv.items.insert(item.id, InvItem { parent, ..item });
+    }
+    let mut wardrobe = Wardrobe::in_memory();
+    wardrobe.change(false, |txn| {
+        txn.binding(id(1)).sorted = vec![Tag::new("heads", "mesh-head")];
+        txn.account_mut().worn_huds.insert(id(2));
+    });
+    let mut index = scan::Index::default();
+    assert!(index.update(&wardrobe, &inv, &Default::default()));
+    assert_eq!(index.huds_of(&id(1)), [id(2)]);
 }
 
 #[test]
@@ -481,6 +562,46 @@ fn a_demo_is_the_users_word_then_the_cards_then_the_name() {
     assert_eq!(wardrobe.entry(id(1)).expect("item").part(), Part::Ears);
 }
 
+/// Two viewers of one PC write the same catalogue: each keeps what the
+/// other added, and a store one renamed is not named back by the other,
+/// which had read its old name.
+#[test]
+fn two_viewers_keep_each_others_stores() {
+    let dir = std::env::temp_dir().join(format!("aurora-wardrobe-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("catalogue.json");
+    let open = |account: &str| {
+        let mut wardrobe = Wardrobe::load(path.clone(), dir.join(account), None);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !wardrobe.ready() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            wardrobe.poll();
+        }
+        assert!(wardrobe.ready());
+        wardrobe
+    };
+    let store = |n: u128, name: &str| Store {
+        key: id(n),
+        name: name.into(),
+        ..Store::default()
+    };
+    let (mut one, mut two) = (open("one.json"), open("two.json"));
+    one.change(false, |txn| txn.set_store(store(1, "Old name")));
+    two.change(false, |txn| txn.set_store(store(2, "Second")));
+    // (the last saves are made when the storage goes)
+    drop((one, two));
+    let (mut one, mut two) = (open("one.json"), open("two.json"));
+    assert_eq!(one.catalogue.stores.len(), 2);
+    one.change(false, |txn| txn.set_store(store(1, "New name")));
+    drop(one);
+    two.change(false, |txn| txn.set_store(store(3, "Third")));
+    drop(two);
+    let read = store::Catalogue::parse(&std::fs::read(&path).expect("read back")).expect("a catalogue");
+    let names: Vec<&str> = read.stores.values().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["New name", "Second", "Third"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The account file held by another program for longer than one read tries
 /// (here a folder in its place, which no system reads as a file): the
 /// Wardrobe waits for it instead of starting from an empty one, whose next
@@ -491,7 +612,7 @@ fn a_file_held_at_login_is_waited_for_and_never_replaced() {
     let path = dir.join("account.json");
     std::fs::create_dir_all(&path).expect("the folder in the file's place");
     let (kept, early) = (Uuid::from_u128(1), Uuid::from_u128(2));
-    let mut wardrobe = Wardrobe::load(dir.join("catalogue.json"), path.clone());
+    let mut wardrobe = Wardrobe::load(dir.join("catalogue.json"), path.clone(), None);
     std::thread::sleep(std::time::Duration::from_millis(1600));
     wardrobe.poll();
     assert!(!wardrobe.ready(), "a file that cannot be read is not an empty one");

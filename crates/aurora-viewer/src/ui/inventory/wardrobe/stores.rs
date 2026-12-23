@@ -11,6 +11,8 @@ use crate::world::wardrobe::store::{Source, Store};
 
 /// A store being made or edited.
 pub(super) struct Edit {
+    /// This sheet alone, for the pictures on their way to it.
+    pub(super) session: u64,
     /// The record edited; `None` makes a new one.
     key: Option<Uuid>,
     /// The item the sheet was opened from, and its creator: what Save
@@ -40,7 +42,9 @@ impl Edit {
     }
 
     fn blank(item: Option<Uuid>, creator: Uuid) -> Self {
+        static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Edit {
+            session: SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             key: None,
             item,
             creator,
@@ -157,19 +161,24 @@ pub(super) fn list(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, image
                             .color(p.muted),
                     );
                 }
+                // two lines, as tall as the interface's text size
+                let (name_font, sub_font) = (egui::FontId::proportional(12.5), egui::FontId::proportional(10.5));
+                let (name_h, sub_h) = ui.fonts_mut(|f| (f.row_height(&name_font), f.row_height(&sub_font)));
+                let row_h = (name_h + sub_h + 5.0).max(34.0);
                 for store in shown {
                     let count = st.wardrobe.model.tiles.iter().filter(|t| t.store_key == Some(store.key)).count();
-                    let (row, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+                    let (row, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
                     if response.hovered() {
                         ui.painter().rect_filled(row, ui.visuals().widgets.inactive.corner_radius, p.raised);
                     }
                     let at = Rect::from_min_size(row.left_center() + Vec2::new(4.0, -12.0), Vec2::splat(24.0));
                     mark(ui, p, at, &store.name, store.logo, store.logo_file.as_ref(), st, images);
+                    let between = row.center().y + (name_h - sub_h) / 2.0;
                     ui.painter().text(
-                        egui::pos2(at.right() + 8.0, row.center().y - 7.0),
-                        egui::Align2::LEFT_CENTER,
+                        egui::pos2(at.right() + 8.0, between),
+                        egui::Align2::LEFT_BOTTOM,
                         &store.name,
-                        egui::FontId::proportional(12.5),
+                        name_font.clone(),
                         p.ink,
                     );
                     let source = if store.source == Source::Card {
@@ -178,10 +187,10 @@ pub(super) fn list(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, image
                         aurora_i18n::tr!("wardrobe-stores-yours")
                     };
                     ui.painter().text(
-                        egui::pos2(at.right() + 8.0, row.center().y + 8.0),
-                        egui::Align2::LEFT_CENTER,
+                        egui::pos2(at.right() + 8.0, between),
+                        egui::Align2::LEFT_TOP,
                         format!("{source} · {}", aurora_i18n::tr!("wardrobe-count", count = count)),
-                        egui::FontId::proportional(10.5),
+                        sub_font.clone(),
                         p.muted,
                     );
                     if response.clicked() {
@@ -235,8 +244,11 @@ pub(super) fn sheet(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, fact
     if !edit.creator.is_nil() {
         st.wardrobe.wanted_names.insert(edit.creator);
     }
-    // a sheet under the framing dialog waits for it
-    let framing = st.wardrobe.framing.is_some() || st.wardrobe.picture_job.is_some();
+    // a sheet under the framing dialog waits for it, and for the logo on
+    // its way to its file: saved before it, the sheet would keep the old one
+    let framing = st.wardrobe.framing.is_some()
+        || st.wardrobe.picture_job.is_some()
+        || matches!(&st.wardrobe.save_job, Some((Target::Logo(session), _)) if *session == edit.session);
     let known: Vec<Store> = wardrobe::with(|shared| {
         let mut stores: Vec<Store> = shared
             .wardrobe
@@ -249,10 +261,14 @@ pub(super) fn sheet(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, fact
         stores.sort_by_key(|s| s.name.to_lowercase());
         stores
     });
+    // (the link the choice below names: the creator's, or this item's own)
     let linked = edit.item.is_some_and(|item| {
         wardrobe::with(|shared| {
-            shared.wardrobe.account.bindings.get(&item).is_some_and(|b| b.store.is_some())
-                || shared.wardrobe.catalogue.creator_stores.contains_key(&edit.creator)
+            if edit.all {
+                shared.wardrobe.catalogue.creator_stores.contains_key(&edit.creator)
+            } else {
+                shared.wardrobe.account.bindings.get(&item).is_some_and(|b| b.store.is_some())
+            }
         })
     });
     let modal = widgets::Modal::new(egui::Id::unique("wardrobe_store")).show(ctx, |ui| {
@@ -285,11 +301,16 @@ pub(super) fn sheet(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, fact
         if edit.item.is_some() && !known.is_empty() {
             let button = egui::Button::new(egui::RichText::new(format!("{}  ⏷", aurora_i18n::tr!("wardrobe-store-existing"))).size(12.0));
             menu::button(ui, p, button, |ui| {
-                for store in known.iter().take(80) {
-                    if menu::item(ui, p, "building-store", &store.name) {
-                        edit.fill(store);
-                    }
-                }
+                crate::ui::scroll_area::ScrollArea::vertical()
+                    .id_salt("wardrobe_known_stores")
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for store in &known {
+                            if menu::item(ui, p, "building-store", &store.name) {
+                                edit.fill(store);
+                            }
+                        }
+                    });
             });
             ui.add_space(4.0);
         }
@@ -316,7 +337,7 @@ pub(super) fn sheet(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, fact
                                 .add_enabled(!framing, egui::Button::new(egui::RichText::new(aurora_i18n::text(key)).size(12.0)))
                                 .clicked()
                             {
-                                st.wardrobe.picture_job = Some((Target::Logo, pictures::choose(ui.ctx(), from)));
+                                st.wardrobe.picture_job = Some((Target::Logo(edit.session), pictures::choose(ui.ctx(), from)));
                             }
                         }
                         if (edit.logo_file.is_some() || edit.logo.is_some())
@@ -450,17 +471,7 @@ pub(super) fn sheet(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, fact
         Answer::Close => {}
         Answer::Save => save(st, edit),
         Answer::Unlink => {
-            wardrobe::with(|shared| {
-                shared.wardrobe.change(false, |txn| {
-                    if let Some(item) = edit.item
-                        && txn.account().bindings.get(&item).is_some_and(|b| b.store.is_some())
-                    {
-                        txn.binding(item).store = None;
-                    } else {
-                        txn.link_creator(edit.creator, None);
-                    }
-                })
-            });
+            wardrobe::with(|shared| shared.wardrobe.change(false, |txn| unlink(txn, &edit)));
         }
         Answer::Delete => {
             if let Some(key) = edit.key {
@@ -469,6 +480,18 @@ pub(super) fn sheet(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, fact
                     .say(aurora_i18n::tr!("wardrobe-store-deleted", name = edit.name.trim()), true);
             }
         }
+    }
+}
+
+/// Takes away the link the sheet names: every item of the creator, or this
+/// one alone, never the other's.
+fn unlink(txn: &mut wardrobe::Txn, edit: &Edit) {
+    if edit.all {
+        txn.link_creator(edit.creator, None);
+    } else if let Some(item) = edit.item
+        && txn.account().bindings.contains_key(&item)
+    {
+        txn.binding(item).store = None;
     }
 }
 
@@ -518,4 +541,36 @@ fn save(st: &mut InventoryUi, edit: Edit) {
     }
     st.wardrobe
         .say(aurora_i18n::tr!("wardrobe-store-saved", name = name.as_str()), false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unlink takes away the link the sheet names: "this item only" never
+    /// unlinks the creator's other items.
+    #[test]
+    fn unlink_follows_the_scope_of_the_sheet() {
+        let (creator, store, item) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut wardrobe = wardrobe::Wardrobe::in_memory();
+        let link = |wardrobe: &mut wardrobe::Wardrobe| {
+            wardrobe.change(false, |txn| {
+                txn.link_creator(creator, Some(store));
+                txn.binding(item).store = Some(store);
+            });
+        };
+        link(&mut wardrobe);
+        let mut edit = Edit::blank(Some(item), creator);
+        edit.all = false;
+        wardrobe.change(false, |txn| unlink(txn, &edit));
+        assert_eq!(wardrobe.account.bindings[&item].store, None);
+        assert_eq!(wardrobe.catalogue.creator_stores.get(&creator), Some(&store));
+        link(&mut wardrobe);
+        edit.all = true;
+        wardrobe.change(false, |txn| unlink(txn, &edit));
+        assert_eq!(wardrobe.account.bindings[&item].store, Some(store));
+        assert!(wardrobe.catalogue.creator_stores.is_empty());
+        // and each sheet is its own, for a logo that comes late
+        assert_ne!(Edit::blank(None, creator).session, edit.session);
+    }
 }

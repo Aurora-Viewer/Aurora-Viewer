@@ -608,7 +608,7 @@ pub(super) fn show(
             Dialog::LinkHud { item, search } => {
                 widgets::section_header(ui, p, "adjustments-filled", title(aurora_i18n::tr!("wardrobe-menu-link-hud")));
                 let item = *item;
-                let current = st.wardrobe.model.tile_of(&item).map(|t| t.huds.clone()).unwrap_or_default();
+                let current = st.wardrobe.model.own(&item).map(|t| t.huds.clone()).unwrap_or_default();
                 // the HUDs the rules found: each can be said not to be one
                 for hud in &current {
                     ui.horizontal(|ui| {

@@ -18578,7 +18578,7 @@ wardrobe-more = Plus
 wardrobe-undo = Annuler
 wardrobe-new = NOUVEAU
 wardrobe-count = { $count ->
-    [one] 1 article
+    [one] { $count } article
    *[other] { $count } articles
 }
 wardrobe-browse-by = Parcourir par
@@ -18618,7 +18618,7 @@ wardrobe-auto-sort-button = { $count ->
    *[other] Classer { $count } articles
 }
 wardrobe-auto-sort-filed = { $count ->
-    [one] 1 nouvel article classé
+    [one] { $count } nouvel article classé
    *[other] { $count } nouveaux articles classés
 } · { $list }
 wardrobe-try-on = Essayer
@@ -18752,16 +18752,16 @@ wardrobe-group-folders = Dossiers et ensembles
 wardrobe-group-items = Articles
 wardrobe-group-no-set = Sans ensemble
 wardrobe-card-applied = { $count ->
-    [one] 1 article ajouté à votre garde-robe · Lu dans leur carte de garde-robe. Vos propres notes restent telles quelles.
+    [one] { $count } article ajouté à votre garde-robe · Lu dans leur carte de garde-robe. Vos propres notes restent telles quelles.
    *[other] { $count } articles ajoutés à votre garde-robe · Lus dans leur carte de garde-robe. Vos propres notes restent telles quelles.
 }
 wardrobe-card-updated = { $count ->
-    [one] 1 article mis à jour depuis la carte de garde-robe. Vos propres notes restent telles quelles.
+    [one] { $count } article mis à jour depuis la carte de garde-robe. Vos propres notes restent telles quelles.
    *[other] { $count } articles mis à jour depuis la carte de garde-robe. Vos propres notes restent telles quelles.
 }
 wardrobe-cards-title = { $cards } cartes de garde-robe lues
 wardrobe-cards-applied = { $count ->
-    [one] 1 article ajouté ou mis à jour dans votre garde-robe. Vos propres notes restent telles quelles.
+    [one] { $count } article ajouté ou mis à jour dans votre garde-robe. Vos propres notes restent telles quelles.
    *[other] { $count } articles ajoutés ou mis à jour dans votre garde-robe. Vos propres notes restent telles quelles.
 }
 wardrobe-card-replaced-store = La boutique du créateur remplace celle que vous aviez liée.
@@ -18790,14 +18790,14 @@ wardrobe-review-picture = image
 wardrobe-review-pack = Pack et événement
 wardrobe-review-stale = Votre garde-robe a déjà une version plus récente de ce pack : la carte est laissée de côté.
 wardrobe-review-skipped = { $count ->
-    [one] 1 ligne nomme un article absent de ce dossier
+    [one] { $count } ligne nomme un article absent de ce dossier
    *[other] { $count } lignes nomment un article absent de ce dossier
 }
 wardrobe-review-malformed = La ligne { $line } n'a pas pu être lue
 wardrobe-review-unknown-category = Catégorie inconnue « { $written } » : l'article reste non classé
 wardrobe-review-unknown-subtype = Type inconnu « { $written } » : classé dans Autre
 wardrobe-review-too-many = { $count ->
-    [one] 1 ligne au-delà de la limite de 64 a été écartée
+    [one] { $count } ligne au-delà de la limite de 64 a été écartée
    *[other] { $count } lignes au-delà de la limite de 64 ont été écartées
 }
 wardrobe-review-footnote = Vos propres notes l'emportent toujours sur la carte.
@@ -18811,7 +18811,7 @@ wardrobe-review-apply-again = { $count ->
 }
 wardrobe-categories-main = principale
 wardrobe-categories-make-main = Rendre principale
-wardrobe-categories-caps = Cliquez sur un type pour le choisir ; Ctrl ou Maj + clic en ajoute un second. Jusqu'à quatre catégories. La principale nomme l'article dans la grille.
+wardrobe-categories-caps = Cliquez sur un type pour le choisir ; Maj + clic en ajoute un second. Jusqu'à quatre catégories. La principale nomme l'article dans la grille.
 wardrobe-reset-card = Revenir à la carte
 wardrobe-fits-field = Créé pour (kits séparés par des virgules ; vide : tout le monde)
 wardrobe-fits-hint = compatible : Aster, Nova
@@ -18820,7 +18820,7 @@ wardrobe-fits-note = La compatibilité est une indication : porter n'est jamais 
 wardrobe-picture-body = Cliquez sur une texture du dossier de l'article, ou apportez une image de votre ordinateur.
 wardrobe-picture-none = Ce dossier ne contient aucune texture.
 wardrobe-picture-own = Utiliser l'image de l'article
-wardrobe-same-body = Choisissez l'article dont { $name } est une copie : il en prend la boutique, le pack, les kits et les HUD, et garde ses propres notes.
+wardrobe-same-body = Choisissez l'article dont { $name } est une copie : il en prend le pack, les kits et les HUD, et garde ses propres notes.
 wardrobe-same-done = Désormais le même produit que { $name }.
 wardrobe-tip-version = v{ $version }
 wardrobe-tip-demo = Démo

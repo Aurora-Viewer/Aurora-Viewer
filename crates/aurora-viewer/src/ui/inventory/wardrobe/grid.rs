@@ -6,11 +6,31 @@ use super::model::{Browse, Hit, Tile};
 use super::*;
 
 const GAP: f32 = 8.0;
-const NAME_H: f32 = 16.0;
-const SUB_H: f32 = 14.0;
 /// Between the last column and the scroll bar's strip.
 const GRID_MARGIN: f32 = 4.0;
-const HEADING_H: f32 = 26.0;
+const NAME_SIZE: f32 = 12.0;
+const SUB_SIZE: f32 = 10.5;
+const HEADING_SIZE: f32 = 12.5;
+
+/// The heights of the lines of text, as tall as the text size of the
+/// interface makes them (Preferences): at the usual size the first ones.
+#[derive(Clone, Copy)]
+struct Lines {
+    name: f32,
+    sub: f32,
+    heading: f32,
+}
+
+impl Lines {
+    fn of(ui: &egui::Ui) -> Self {
+        let line = |size: f32| ui.fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(size)));
+        Lines {
+            name: line(NAME_SIZE).max(16.0),
+            sub: line(SUB_SIZE).max(14.0),
+            heading: (line(HEADING_SIZE) + 10.0).max(26.0),
+        }
+    }
+}
 
 /// What one place of the grid shows: a tile, or one copy of an open stack.
 #[derive(Clone, Copy)]
@@ -178,26 +198,16 @@ pub(super) fn show(
         0.2 * motion(ui),
     );
     let searching = !model::query(&st.wardrobe.filter.text).words.is_empty();
-    let cell_h = side + 4.0 + NAME_H + SUB_H + 6.0;
+    let lines = Lines::of(ui);
+    let cell_h = side + 4.0 + lines.name + lines.sub + 6.0;
 
     // the cells, an open stack spread into its copies
-    let mut cells: Vec<Cell> = Vec::with_capacity(st.wardrobe.visible.len());
-    for (n, hit) in &st.wardrobe.visible {
-        let tile = &st.wardrobe.model.tiles[*n];
-        if tile.copies.len() > 1 && st.wardrobe.open_stack == Some(tile.item) {
-            cells.extend(tile.copies.iter().map(|copy| Cell {
-                tile: *n,
-                item: *copy,
-                hit: *hit,
-            }));
-        } else {
-            cells.push(Cell {
-                tile: *n,
-                item: tile.item,
-                hit: *hit,
-            });
-        }
-    }
+    let cells: Vec<Cell> = st
+        .wardrobe
+        .order()
+        .into_iter()
+        .map(|(tile, item, hit)| Cell { tile, item, hit })
+        .collect();
     // the rows, under a heading per group when the list is grouped
     let group_of = |cell: &Cell| -> Option<String> {
         let tile = &st.wardrobe.model.tiles[cell.tile];
@@ -243,7 +253,7 @@ pub(super) fn show(
     let heights: Vec<f32> = rows
         .iter()
         .map(|row| match row {
-            Row::Heading(..) => HEADING_H,
+            Row::Heading(..) => lines.heading,
             Row::Cells(_) => cell_h,
         })
         .collect();
@@ -256,6 +266,7 @@ pub(super) fn show(
         request_focus(ui, st);
     }
     keyboard(ui, st, inv, facts, &cells, columns, actions);
+    let open_stack = st.wardrobe.open_stack;
     let reveal = st
         .wardrobe
         .selected
@@ -275,8 +286,10 @@ pub(super) fn show(
                 let in_sight = top - area.top() < viewport.bottom() && y - area.top() > viewport.top();
                 match row {
                     Row::Heading(name, count) if in_sight => {
-                        let pos = egui::pos2(area.left() + 2.0, top + HEADING_H - 8.0);
-                        let galley = ui.painter().layout_no_wrap(name.clone(), egui::FontId::proportional(12.5), p.ink);
+                        let pos = egui::pos2(area.left() + 2.0, top + lines.heading - 8.0);
+                        let galley = ui
+                            .painter()
+                            .layout_no_wrap(name.clone(), egui::FontId::proportional(HEADING_SIZE), p.ink);
                         let end = pos.x + galley.size().x;
                         ui.painter().galley(pos - Vec2::new(0.0, galley.size().y), galley, p.ink);
                         ui.painter().text(
@@ -310,7 +323,8 @@ pub(super) fn show(
                                 selected: st.wardrobe.selected,
                                 open_stack: st.wardrobe.open_stack,
                                 trying: st.wardrobe.trying.as_ref().map(|t| t.item),
-                                names: &st.wardrobe.copy_names,
+                                own: st.wardrobe.model.shown(&cell.item, open_stack).unwrap_or(tile),
+                                lines,
                                 live: &st.wardrobe.live,
                             };
                             let stack = paint_cell(
@@ -329,7 +343,8 @@ pub(super) fn show(
                             // the item card, after the pointer rests; instant
                             // from one card to the next (egui's tooltip grace)
                             if prefs.wardrobe.tips && response.hovered() && st.wardrobe.menu.is_none() {
-                                response.clone().on_hover_ui(|ui| tips::card(ui, p, tile, cell.item, inv, facts));
+                                let own = st.wardrobe.model.shown(&cell.item, open_stack).unwrap_or(tile);
+                                response.clone().on_hover_ui(|ui| tips::card(ui, p, own, cell.item, inv, facts));
                             }
                             let on_stack = stack.is_some_and(|badge| {
                                 ui.input(|i| i.pointer.interact_pos())
@@ -363,7 +378,7 @@ pub(super) fn show(
         egui::Popup::open_id(ui.ctx(), menu_id);
     }
     if let Some((item, pos)) = st.wardrobe.menu {
-        match st.wardrobe.model.tile_of(&item).cloned() {
+        match st.wardrobe.model.shown(&item, open_stack).cloned() {
             Some(tile) => {
                 menu::context_menu_at(ui, menu_id, pos, p, |ui| tile_menu(ui, p, inv, st, facts, &tile, item, actions));
                 if !egui::Popup::is_id_open(ui.ctx(), menu_id) {
@@ -445,8 +460,9 @@ fn paint_cell(
     let worn = facts.worn.contains(&cell.item);
     let opened = tile.copies.len() > 1 && view.open_stack == Some(tile.item);
     // a copy of an open stack shows its own picture and state
-    let dim = if tile.fit.fits() { 1.0 } else { 0.55 };
-    paint_picture(ui, p, picture, tile, images, wanted, dim, worn.then_some(view.live));
+    let own = view.own;
+    let dim = if own.fit.fits() { 1.0 } else { 0.55 };
+    paint_picture(ui, p, picture, own, images, wanted, dim, worn.then_some(view.live));
     let radius = ui.visuals().window_corner_radius;
     let edge = if selected {
         egui::Stroke::new(2.0, p.violet)
@@ -540,17 +556,13 @@ fn paint_cell(
         );
     }
     // the name, and under it the type and the store
-    let name = match view.names.get(&cell.item).filter(|_| opened) {
-        Some(name) => name.as_str(),
-        None => tile.name.as_str(),
-    };
-    let ink = if tile.fit.fits() { p.ink } else { p.muted };
-    let galley = elided(ui, name, 12.0, ink, side);
+    let ink = if own.fit.fits() { p.ink } else { p.muted };
+    let galley = elided(ui, &own.name, NAME_SIZE, ink, side);
     ui.painter().galley(egui::pos2(rect.left(), rect.top() + side + 4.0), galley, ink);
     // the second row: the store's mark and name, then the type; the
     // creator's name stands for a store that is not known
-    let row = rect.top() + side + 4.0 + NAME_H;
-    let kind = tile.main().map(tag_label).unwrap_or_default();
+    let row = rect.top() + side + 4.0 + view.lines.name;
+    let kind = own.main().map(tag_label).unwrap_or_default();
     let mut left = rect.left();
     let text = if opened {
         if tile.original == Some(cell.item) {
@@ -563,7 +575,7 @@ fn paint_cell(
     } else {
         let who = match &tile.store {
             Some(store) => {
-                let at = Rect::from_min_size(egui::pos2(left, row + 1.0), Vec2::splat(SUB_H - 2.0));
+                let at = Rect::from_min_size(egui::pos2(left, row + 1.0), Vec2::splat(view.lines.sub - 2.0));
                 store_mark(ui, p, at, tile, images, wanted);
                 left = at.right() + 4.0;
                 store.as_str()
@@ -576,7 +588,7 @@ fn paint_cell(
             (true, _) => kind,
         }
     };
-    let galley = elided(ui, &text, 10.5, p.muted, (rect.right() - left).max(8.0));
+    let galley = elided(ui, &text, SUB_SIZE, p.muted, (rect.right() - left).max(8.0));
     ui.painter().galley(egui::pos2(left, row), galley, p.muted);
     stack
 }
@@ -594,8 +606,9 @@ struct CellView<'a> {
     selected: Option<Uuid>,
     open_stack: Option<Uuid>,
     trying: Option<Uuid>,
-    /// The names of the copies of an open stack.
-    names: &'a std::collections::HashMap<Uuid, String>,
+    /// The card of the cell's item: a copy's own in an open stack.
+    own: &'a Tile,
+    lines: Lines,
     live: &'a look::Live,
 }
 
@@ -610,15 +623,6 @@ fn keyboard(
     columns: usize,
     actions: &mut Vec<InvAction>,
 ) {
-    // the names of the copies of an open stack, read once per frame
-    st.wardrobe.copy_names.clear();
-    for cell in cells {
-        if st.wardrobe.model.tiles[cell.tile].copies.len() > 1
-            && let Some(item) = inv.items.get(&cell.item)
-        {
-            st.wardrobe.copy_names.insert(cell.item, item.name.clone());
-        }
-    }
     st.wardrobe.moved_by_key = false;
     if st
         .wardrobe

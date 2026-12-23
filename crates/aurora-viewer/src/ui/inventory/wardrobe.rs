@@ -136,7 +136,7 @@ pub struct State {
     pub model: Model,
     pub filter: Filter,
     visible: Vec<(usize, Hit)>,
-    visible_key: Option<(u64, Filter, SortBy, bool, usize)>,
+    visible_key: Option<(u64, Filter, SortBy, bool, usize, i64)>,
     sort: SortBy,
     reversed: bool,
     pub selected: Option<Uuid>,
@@ -148,6 +148,9 @@ pub struct State {
     quick_opened_now: bool,
     try_on: bool,
     trying: Option<Trying>,
+    /// The items asked to be worn and not seen worn yet, with when: "last
+    /// worn" and NEW wait for it, since the wear can be refused.
+    asked: Vec<(Uuid, std::time::Instant)>,
     note: Option<Note>,
     /// The window's message (`InventoryUi::message`: why a wear was
     /// refused) as last seen here, and since when.
@@ -175,8 +178,6 @@ pub struct State {
     stores: stores::List,
     /// The card whose right-click menu is open, and where.
     menu: Option<(Uuid, egui::Pos2)>,
-    /// The names of the copies of an open stack, by item.
-    copy_names: std::collections::HashMap<Uuid, String>,
     /// "Show original in the inventory": the window goes back to its list.
     pub leave: bool,
     /// The frame from which the grid takes the keyboard back, once Quick
@@ -309,9 +310,31 @@ impl State {
         });
     }
 
-    /// The tile of the selection.
+    /// The card of the selection.
     fn chosen(&self) -> Option<&Tile> {
-        self.selected.and_then(|id| self.model.tile_of(&id))
+        self.selected.and_then(|id| self.model.shown(&id, self.open_stack))
+    }
+
+    /// The cards in the order the grid shows them, an open stack spread
+    /// into its copies: the tile of each, the item, and what the search
+    /// found it by.
+    fn order(&self) -> Vec<(usize, Uuid, Hit)> {
+        let mut order = Vec::with_capacity(self.visible.len());
+        for (n, hit) in &self.visible {
+            let tile = &self.model.tiles[*n];
+            if tile.copies.len() > 1 && self.open_stack == Some(tile.item) {
+                order.extend(tile.copies.iter().map(|copy| (*n, *copy, *hit)));
+            } else {
+                order.push((*n, tile.item, *hit));
+            }
+        }
+        order
+    }
+
+    /// Something asked of the outfit is followed: what is worn is read each
+    /// frame, whatever the window shows.
+    pub(super) fn follows_outfit(&self) -> bool {
+        self.trying.is_some() || !self.asked.is_empty()
     }
 }
 
@@ -365,6 +388,9 @@ pub(super) fn fit_text(fit: &Fit) -> String {
 /// (`context_catalog.rs`, LLWearableBridge / LLObjectBridge::buildContextMenu,
 /// indra/newview/llinventorybridge.cpp).
 pub(super) fn can_wear(inv: &Inventory, facts: &Facts, item: Uuid) -> bool {
+    if is_hud(inv, item) {
+        return can_add(inv, facts, item);
+    }
     !facts.appearance_busy
         && !facts.worn.contains(&item)
         && inv.items.get(&item).is_some_and(|it| matches!(it.asset_type, 5 | 6 | 13))
@@ -385,10 +411,53 @@ pub(super) fn can_take_off(inv: &Inventory, facts: &Facts, item: Uuid) -> bool {
         && facts.rlva.can_remove(item)
 }
 
-/// Wears `item` in place of what holds its slot, and notes the wear in the
-/// Wardrobe (last worn, no longer new). A fit mismatch is said, never
-/// refused.
+/// A HUD, by its name or because it was worn on a HUD point before: added
+/// on every path, never worn in place of the HUDs of its point.
+fn is_hud(inv: &Inventory, item: Uuid) -> bool {
+    inv.items
+        .get(&item)
+        .is_some_and(|it| it.asset_type == 6 && wardrobe::matching::names_hud(&it.name))
+        || wardrobe::with(|shared| shared.wardrobe.account.worn_huds.contains(&item))
+}
+
+/// How long an item asked to be worn is waited for (`State::asked`).
+const WORN_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Once a frame, whatever the window shows (the list, or nothing while it
+/// is closed): the try in progress, and the wears that went through noted
+/// in the Wardrobe (last worn, no longer new).
+pub(super) fn step(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &mut Vec<InvAction>) {
+    try_on_step(st, inv, facts, actions);
+    let worn: Vec<Uuid> = st
+        .wardrobe
+        .asked
+        .iter()
+        .map(|(item, _)| *item)
+        .filter(|item| facts.worn.contains(item))
+        .collect();
+    st.wardrobe
+        .asked
+        .retain(|(item, at)| !worn.contains(item) && at.elapsed() < WORN_WAIT);
+    if worn.is_empty() {
+        return;
+    }
+    wardrobe::with(|shared| {
+        shared.wardrobe.change(false, |txn| {
+            for item in worn {
+                if txn.account().bindings.contains_key(&item) {
+                    let binding = txn.binding(item);
+                    binding.last_worn = wardrobe::now();
+                    binding.new = false;
+                }
+            }
+        });
+    });
+}
+
+/// Wears `item` in place of what holds its slot, or adds it (a HUD always).
+/// A fit mismatch is said, never refused.
 pub(super) fn wear(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, item: Uuid, replace: bool, actions: &mut Vec<InvAction>) {
+    let replace = replace && !is_hud(inv, item);
     let allowed = if replace {
         can_wear(inv, facts, item)
     } else {
@@ -398,16 +467,8 @@ pub(super) fn wear(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, item: U
         return;
     }
     actions.push(InvAction::Appearance(Wear::WearItem { item, replace, point: 0 }));
-    wardrobe::with(|shared| {
-        shared.wardrobe.change(false, |txn| {
-            if txn.account().bindings.contains_key(&item) {
-                let binding = txn.binding(item);
-                binding.last_worn = wardrobe::now();
-                binding.new = false;
-            }
-        });
-    });
-    if let Some(Fit::NotFor { kit, part, nothing_worn }) = st.wardrobe.model.tile_of(&item).map(|t| t.fit.clone()) {
+    st.wardrobe.asked.push((item, std::time::Instant::now()));
+    if let Some(Fit::NotFor { kit, part, nothing_worn }) = st.wardrobe.model.own(&item).map(|t| t.fit.clone()) {
         let worn = wardrobe::with(|shared| shared.index.kits.worn().find(|k| k.part == part).map(|k| k.name.clone()));
         let text = match worn.filter(|_| !nothing_worn) {
             Some(worn) => aurora_i18n::tr!("wardrobe-fit-notice", kit = kit.as_str(), worn = worn.as_str()),
@@ -486,13 +547,11 @@ pub(super) fn contents(
             .model
             .tiles
             .iter()
-            .filter(|tile| !tile.picture.as_ref().is_some_and(model::Picture::chosen))
-            .flat_map(|tile| {
-                tile.copies
-                    .iter()
-                    .filter(|copy| facts.worn.contains(*copy))
-                    .map(|copy| (*copy, tile.main().cloned()))
-            })
+            .flat_map(|tile| tile.copies.iter())
+            .filter(|copy| facts.worn.contains(*copy))
+            .filter_map(|copy| st.wardrobe.model.own(copy))
+            .filter(|own| !own.picture.as_ref().is_some_and(model::Picture::chosen))
+            .map(|own| (own.item, own.main().cloned()))
             .collect();
         st.wardrobe.live.keep(ui.ctx(), p, &worn);
     }
@@ -501,7 +560,6 @@ pub(super) fn contents(
         ui.vertical_centered(|ui| ui.label(egui::RichText::new(aurora_i18n::tr!("wardrobe-loading")).color(p.muted)));
         return;
     }
-    try_on_step(st, inv, facts, actions);
     refresh_visible(st, facts);
     // a selection that left the Wardrobe is dropped
     // "Show in Wardrobe": every filter aside, the item selected and in sight
@@ -586,7 +644,10 @@ fn pictures_step(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi) {
     {
         let target = *target;
         st.wardrobe.picture_job = None;
+        let sheet = st.wardrobe.store_edit.as_ref().map(|edit| edit.session);
         match read {
+            // read for a sheet closed meanwhile: nothing to frame it for
+            Ok(Some(_)) if matches!(target, framing::Target::Logo(session) if sheet != Some(session)) => {}
             Ok(Some(image)) => st.wardrobe.framing = Some(framing::Framing::new(ctx, target, image)),
             Ok(None) => {}
             Err(reason) => st.wardrobe.say(reason, false),
@@ -615,10 +676,10 @@ fn pictures_step(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi) {
                     st.wardrobe.dialog = None;
                 }
             }
-            (Ok(file), framing::Target::Logo) => match &mut st.wardrobe.store_edit {
-                Some(edit) => edit.logo_file = Some(file),
+            (Ok(file), framing::Target::Logo(session)) => match &mut st.wardrobe.store_edit {
+                Some(edit) if edit.session == session => edit.logo_file = Some(file),
                 // the sheet was closed meanwhile: the file is nobody's
-                None => pictures::discard(pictures::Kind::Logo, &file),
+                _ => pictures::discard(pictures::Kind::Logo, &file),
             },
             (Err(reason), _) => st.wardrobe.say(reason, false),
         }
@@ -629,7 +690,16 @@ fn pictures_step(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi) {
 /// model changed.
 fn refresh_visible(st: &mut InventoryUi, facts: &Facts) {
     let w = &mut st.wardrobe;
-    let key = (w.model.generation, w.filter.clone(), w.sort, w.reversed, facts.wardrobe_names.len());
+    // "This week" moves with the clock: looked at again each hour
+    let hour = if w.filter.this_week { wardrobe::now() / 3600 } else { 0 };
+    let key = (
+        w.model.generation,
+        w.filter.clone(),
+        w.sort,
+        w.reversed,
+        facts.wardrobe_names.len(),
+        hour,
+    );
     if w.visible_key.as_ref() == Some(&key) {
         return;
     }
@@ -1325,11 +1395,14 @@ fn category_strip(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, facts: &
                     p,
                     "layout-grid-filled",
                     aurora_i18n::tr!("wardrobe-all"),
-                    w.filter.rail == Rail::All,
+                    w.filter.rail == Rail::All && w.filter.pick.is_none(),
                 )
                 .clicked()
                 {
+                    // (a creator or an event picked in a wider window too:
+                    // this one has no list to let go of it)
                     w.filter.rail = Rail::All;
+                    w.filter.pick = None;
                 }
                 if widgets::filter_pill(
                     ui,

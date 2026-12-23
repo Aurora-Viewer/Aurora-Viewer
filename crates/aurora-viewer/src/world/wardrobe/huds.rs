@@ -7,6 +7,7 @@ use super::categories::ASSET_OBJECT;
 use super::matching::{fold, hud_stem, is_link, names_hud};
 use super::store::Account;
 use aurora_net::inventory::InvItem;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// The HUD attachment points (ATTACHMENT_ID_HUD_*: 31 to 38).
@@ -14,17 +15,49 @@ pub fn hud_point(point: u8) -> bool {
     (31..=38).contains(&point)
 }
 
-/// What the rules read around one item.
+/// What the rules read around the items of one folder, sorted out once for
+/// all of them: a folder of thousands of clothes is common, and each item
+/// looking through all the others would hold the frame for seconds.
 pub struct Around<'a> {
-    /// The objects of the item's own folder.
-    pub siblings: &'a [&'a InvItem],
-    /// The objects of a `HUD` or `HUDs` subfolder of that folder.
-    pub hud_folder: &'a [&'a InvItem],
+    /// The objects of the folder, and those of its `HUD` or `HUDs`
+    /// subfolder.
+    siblings: &'a [&'a InvItem],
+    hud_folder: &'a [&'a InvItem],
     /// The folder holds one product: one creator, and one item once its
     /// copies and its HUDs are set aside.
-    pub one_product: bool,
-    /// HUD names the item's card declares (`hud-for`).
-    pub declared: &'a [String],
+    one_product: bool,
+    /// The HUDs of the folder by what their name says they are for.
+    by_stem: HashMap<String, Vec<Uuid>>,
+    /// The objects with HUD in their name, the subfolder's after the
+    /// folder's own, and those worn on a HUD point before.
+    named: Vec<Uuid>,
+    remembered: Vec<Uuid>,
+}
+
+impl<'a> Around<'a> {
+    pub fn new(siblings: &'a [&'a InvItem], hud_folder: &'a [&'a InvItem], one_product: bool, account: &Account) -> Self {
+        let mut by_stem: HashMap<String, Vec<Uuid>> = HashMap::new();
+        for object in objects(siblings) {
+            if let Some(stem) = hud_stem(&object.name) {
+                by_stem.entry(stem).or_default().push(object.id);
+            }
+        }
+        Around {
+            siblings,
+            hud_folder,
+            one_product,
+            by_stem,
+            named: objects(siblings)
+                .chain(objects(hud_folder))
+                .filter(|o| names_hud(&o.name))
+                .map(|o| o.id)
+                .collect(),
+            remembered: objects(siblings)
+                .filter(|o| account.worn_huds.contains(&o.id))
+                .map(|o| o.id)
+                .collect(),
+        }
+    }
 }
 
 /// Which rule found the HUDs, for the tests and the Dev Toolbox.
@@ -38,53 +71,38 @@ pub enum Rule {
     None,
 }
 
-fn objects<'a>(items: &'a [&'a InvItem], item: &InvItem) -> impl Iterator<Item = &'a InvItem> {
-    items
-        .iter()
-        .copied()
-        .filter(move |o| o.asset_type == ASSET_OBJECT && !is_link(o) && o.id != item.id)
+fn objects<'a>(items: &'a [&'a InvItem]) -> impl Iterator<Item = &'a InvItem> {
+    items.iter().copied().filter(|o| o.asset_type == ASSET_OBJECT && !is_link(o))
 }
 
-/// The HUD items of `item`, and the rule that found them.
-pub fn huds_of(item: &InvItem, around: &Around, account: &Account) -> (Vec<Uuid>, Rule) {
+/// The HUD items of `item`, and the rule that found them. `declared`: the
+/// HUD names the item's card declares (`hud-for`).
+pub fn huds_of(item: &InvItem, around: &Around, declared: &[String], account: &Account) -> (Vec<Uuid>, Rule) {
     let excluded = account.hud_excluded.get(&item.id).map(Vec::as_slice).unwrap_or_default();
     let linked = account.hud_links.get(&item.id).map(Vec::as_slice).unwrap_or_default();
     // a HUD has no HUD of its own
     let mut found: Vec<Uuid> = Vec::new();
     let mut rule = Rule::None;
     if !names_hud(&item.name) {
-        let name = fold(&item.name);
-        let steps: [(Rule, Box<dyn Fn(&InvItem) -> bool + '_>, bool); 4] = [
-            (
-                Rule::Card,
-                Box::new(|o: &InvItem| {
-                    let lower = o.name.trim().to_lowercase();
-                    around
-                        .declared
-                        .iter()
-                        .any(|d| d.trim().to_lowercase() == lower || fold(d) == fold(&o.name))
-                }),
-                true,
-            ),
-            (
-                Rule::SameName,
-                Box::new(|o: &InvItem| hud_stem(&o.name).as_deref() == Some(name.as_str())),
-                true,
-            ),
-            (Rule::InFolder, Box::new(|o: &InvItem| names_hud(&o.name)), around.one_product),
-            (
-                Rule::Remembered,
-                Box::new(|o: &InvItem| account.worn_huds.contains(&o.id)),
-                around.one_product,
-            ),
-        ];
-        for (step, test, allowed) in steps {
-            if !allowed || (step == Rule::Card && around.declared.is_empty()) {
-                continue;
-            }
-            let in_sub = matches!(step, Rule::Card | Rule::InFolder);
-            let pool = objects(around.siblings, item).chain(objects(around.hud_folder, item).filter(|_| in_sub));
-            found = pool.filter(|o| test(o)).map(|o| o.id).collect();
+        let others = |ids: &[Uuid]| -> Vec<Uuid> { ids.iter().copied().filter(|id| *id != item.id).collect() };
+        for step in [Rule::Card, Rule::SameName, Rule::InFolder, Rule::Remembered] {
+            found = match step {
+                Rule::Card if !declared.is_empty() => objects(around.siblings)
+                    .chain(objects(around.hud_folder))
+                    .filter(|o| {
+                        let lower = o.name.trim().to_lowercase();
+                        o.id != item.id
+                            && declared
+                                .iter()
+                                .any(|d| d.trim().to_lowercase() == lower || fold(d) == fold(&o.name))
+                    })
+                    .map(|o| o.id)
+                    .collect(),
+                Rule::SameName => around.by_stem.get(&fold(&item.name)).map(|ids| others(ids)).unwrap_or_default(),
+                Rule::InFolder if around.one_product => others(&around.named),
+                Rule::Remembered if around.one_product => others(&around.remembered),
+                _ => Vec::new(),
+            };
             if !found.is_empty() {
                 rule = step;
                 break;
@@ -141,12 +159,41 @@ mod tests {
         }
     }
 
-    fn around<'a>(siblings: &'a [&'a InvItem], hud_folder: &'a [&'a InvItem], one_product: bool, declared: &'a [String]) -> Around<'a> {
-        Around {
-            siblings,
-            hud_folder,
-            one_product,
-            declared,
+    fn around(
+        siblings: &[&InvItem],
+        hud_folder: &[&InvItem],
+        one_product: bool,
+        declared: &[String],
+        item: &InvItem,
+        account: &Account,
+    ) -> (Vec<Uuid>, Rule) {
+        huds_of(item, &Around::new(siblings, hud_folder, one_product, account), declared, account)
+    }
+
+    /// Each item of a folder of many finds its own HUD and no other's.
+    #[test]
+    fn a_big_folder_gives_each_item_its_own_hud() {
+        // (a name of letters alone: a number reads as an edition)
+        let named = |n: u128| -> String { (0..3).map(|place| char::from(b'a' + (n / 26u128.pow(place) % 26) as u8)).collect() };
+        let items: Vec<InvItem> = (0..3000u128)
+            .flat_map(|n| {
+                [
+                    object(2 * n + 1, &format!("Dress {}", named(n))),
+                    object(2 * n + 2, &format!("Dress {} HUD", named(n))),
+                ]
+            })
+            .collect();
+        let all: Vec<&InvItem> = items.iter().collect();
+        let account = Account::default();
+        let folder = Around::new(&all, &[], false, &account);
+        for pair in items.chunks(2) {
+            let (found, rule) = huds_of(&pair[0], &folder, &[], &account);
+            assert!(
+                found == [pair[1].id] && rule == Rule::SameName,
+                "{}: {} found",
+                pair[0].name,
+                found.len()
+            );
         }
     }
 
@@ -165,34 +212,25 @@ mod tests {
         // 1. the card's line wins, even over the same name
         let declared = vec!["Emotes HUD".to_owned()];
         assert_eq!(
-            huds_of(&head, &around(&all, &subfolder, true, &declared), &account),
+            around(&all, &subfolder, true, &declared, &head, &account),
             (vec![other.id], Rule::Card)
         );
         // 2. the same name plus HUD
         assert_eq!(
-            huds_of(&head, &around(&all, &subfolder, true, &[]), &account),
+            around(&all, &subfolder, true, &[], &head, &account),
             (vec![named.id], Rule::SameName)
         );
         // 3. HUD in the name, the folder and its HUD subfolder, one product only
         let rest = [&head, &other, &worn];
         assert_eq!(
-            huds_of(&head, &around(&rest, &subfolder, true, &[]), &account),
+            around(&rest, &subfolder, true, &[], &head, &account),
             (vec![other.id, sub.id], Rule::InFolder)
         );
-        assert_eq!(
-            huds_of(&head, &around(&rest, &subfolder, false, &[]), &account),
-            (vec![], Rule::None)
-        );
+        assert_eq!(around(&rest, &subfolder, false, &[], &head, &account), (vec![], Rule::None));
         // 4. remembered: worn on a HUD point before
         let last = [&head, &worn];
-        assert_eq!(
-            huds_of(&head, &around(&last, &[], true, &[]), &account),
-            (vec![worn.id], Rule::Remembered)
-        );
-        assert_eq!(
-            huds_of(&head, &around(&last, &[], true, &[]), &Account::default()),
-            (vec![], Rule::None)
-        );
+        assert_eq!(around(&last, &[], true, &[], &head, &account), (vec![worn.id], Rule::Remembered));
+        assert_eq!(around(&last, &[], true, &[], &head, &Account::default()), (vec![], Rule::None));
     }
 
     #[test]
@@ -208,14 +246,14 @@ mod tests {
             let hud = object(2, name);
             let all = [&head, &hud];
             assert_eq!(
-                huds_of(&head, &around(&all, &[], false, &[]), &Account::default()).1,
+                around(&all, &[], false, &[], &head, &Account::default()).1,
                 Rule::SameName,
                 "{name}"
             );
         }
         let hud = object(2, "Sora body HUD");
         let all = [&head, &hud];
-        assert_eq!(huds_of(&head, &around(&all, &[], false, &[]), &Account::default()).1, Rule::None);
+        assert_eq!(around(&all, &[], false, &[], &head, &Account::default()).1, Rule::None);
     }
 
     #[test]
@@ -226,17 +264,11 @@ mod tests {
         let all = [&head, &hud, &extra];
         let mut account = Account::default();
         account.hud_excluded.insert(head.id, vec![hud.id]);
-        assert_eq!(huds_of(&head, &around(&all, &[], false, &[]), &account), (vec![], Rule::None));
+        assert_eq!(around(&all, &[], false, &[], &head, &account), (vec![], Rule::None));
         account.hud_links.insert(head.id, vec![extra.id]);
-        assert_eq!(
-            huds_of(&head, &around(&all, &[], false, &[]), &account),
-            (vec![extra.id], Rule::User)
-        );
+        assert_eq!(around(&all, &[], false, &[], &head, &account), (vec![extra.id], Rule::User));
         // a HUD has no HUD of its own
-        assert_eq!(
-            huds_of(&hud, &around(&all, &[], true, &[]), &Account::default()),
-            (vec![], Rule::None)
-        );
+        assert_eq!(around(&all, &[], true, &[], &hud, &Account::default()), (vec![], Rule::None));
     }
 
     #[test]

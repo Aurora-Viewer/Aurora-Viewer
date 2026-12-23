@@ -49,26 +49,73 @@ pub struct Live {
     /// A worn card asked for a picture this frame: the app keeps the look
     /// up to date while it does.
     wanted: Cell<bool>,
-    /// The look each item's picture was kept from, this session.
-    kept: HashMap<Uuid, u64>,
-    keeping: Option<Keeping>,
+    /// The look each item's picture was kept from, this session, and its
+    /// framing: a new category can frame it elsewhere.
+    kept: HashMap<Uuid, (u64, Shot)>,
+    /// The items whose picture could not be drawn or saved: tried again.
+    failed: HashMap<Uuid, Failed>,
+    keeping: Option<(Subject, Keeping)>,
 }
+
+/// What a picture being kept is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Subject {
+    item: Uuid,
+    key: u64,
+    shot: Shot,
+}
+
+/// A frame can be skipped or refused, a disk busy: a few tries, further and
+/// further apart, before the look is given up.
+#[derive(Clone, Copy)]
+struct Failed {
+    of: Subject,
+    tries: u32,
+    next: Instant,
+}
+
+const TRIES: u32 = 4;
+const TRY_AGAIN: Duration = Duration::from_secs(5);
 
 /// The picture of one item on its way to its file.
 enum Keeping {
-    Drawing {
-        item: Uuid,
-        key: u64,
-        answer: std::sync::mpsc::Receiver<Option<Captured>>,
-    },
-    Saving {
-        item: Uuid,
-        key: u64,
-        job: pictures::SaveJob,
-    },
+    Drawing(std::sync::mpsc::Receiver<Option<Captured>>),
+    Saving(pictures::SaveJob),
 }
 
 impl Live {
+    fn done(&mut self, of: Subject) {
+        self.kept.insert(of.item, (of.key, of.shot));
+        self.failed.remove(&of.item);
+    }
+
+    /// `of` was not drawn or not saved: tried again later.
+    fn missed(&mut self, of: Subject, now: Instant) {
+        let tries = self
+            .failed
+            .get(&of.item)
+            .filter(|failed| failed.of == of)
+            .map_or(0, |failed| failed.tries)
+            + 1;
+        self.failed.insert(
+            of.item,
+            Failed {
+                of,
+                tries,
+                next: now + TRY_AGAIN * tries,
+            },
+        );
+    }
+
+    /// The picture of `of` is still to be kept, and may be tried now.
+    fn due(&self, of: Subject, now: Instant) -> bool {
+        self.kept.get(&of.item) != Some(&(of.key, of.shot))
+            && self
+                .failed
+                .get(&of.item)
+                .is_none_or(|failed| failed.of != of || (failed.tries < TRIES && now >= failed.next))
+    }
+
     /// Read and cleared by the app once a frame.
     pub fn take_wanted(&self) -> bool {
         self.wanted.replace(false)
@@ -108,45 +155,35 @@ impl Live {
         self.worn_hash = worn_hash;
         self.last_keep = Some(now);
         match self.keeping.take() {
-            Some(Keeping::Drawing { item, key, answer }) => match answer.try_recv() {
-                Ok(Some(captured)) => match image::RgbaImage::from_raw(captured.size[0], captured.size[1], captured.rgba) {
-                    Some(image) => {
-                        self.keeping = Some(Keeping::Saving {
-                            item,
-                            key,
-                            job: pictures::save_kept(ctx, image),
-                        });
+            Some((of, Keeping::Drawing(answer))) => match answer.try_recv() {
+                Ok(captured) => {
+                    match captured.and_then(|c| image::RgbaImage::from_raw(c.size[0], c.size[1], c.rgba)) {
+                        Some(image) => self.keeping = Some((of, Keeping::Saving(pictures::save_kept(ctx, image)))),
+                        // not drawn (a skipped or refused frame, a lost device…)
+                        None => self.missed(of, now),
                     }
-                    None => {
-                        self.kept.insert(item, key);
-                    }
-                },
-                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    // not drawn (a lost device…): not asked again for this look
-                    self.kept.insert(item, key);
                 }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.missed(of, now),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.keeping = Some(Keeping::Drawing { item, key, answer });
+                    self.keeping = Some((of, Keeping::Drawing(answer)));
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
             },
-            Some(Keeping::Saving { item, key, job }) => match job.try_recv() {
+            Some((of, Keeping::Saving(job))) => match job.try_recv() {
                 Ok(Ok(name)) => {
-                    self.kept.insert(item, key);
+                    self.done(of);
                     log::info!(
                         "Wardrobe: kept the look of a worn item ({} items kept this session)",
                         self.kept.len()
                     );
-                    set_kept(item, name);
+                    set_kept(of.item, name);
                 }
                 Ok(Err(error)) => {
                     log::warn!("Cannot keep the look of a Wardrobe item: {error}");
-                    self.kept.insert(item, key);
+                    self.missed(of, now);
                 }
-                Err(crossbeam_channel::TryRecvError::Empty) => self.keeping = Some(Keeping::Saving { item, key, job }),
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    self.kept.insert(item, key);
-                }
+                Err(crossbeam_channel::TryRecvError::Empty) => self.keeping = Some((of, Keeping::Saving(job))),
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.missed(of, now),
             },
             None => {}
         }
@@ -169,21 +206,22 @@ impl Live {
         }
         let key = self.key;
         let next = worn.iter().find_map(|(item, tag)| {
-            let shot = Shot::of(tag.as_ref())?;
-            (self.kept.get(item) != Some(&key)).then_some((*item, shot))
+            let of = Subject {
+                item: *item,
+                key,
+                shot: Shot::of(tag.as_ref())?,
+            };
+            self.due(of, now).then_some(of)
         });
-        let Some((item, shot)) = next else {
+        let Some(of) = next else {
             return;
         };
-        let Some(model) = looks.get(&shot).cloned() else {
-            self.kept.insert(item, key);
+        let Some(model) = looks.get(&of.shot).cloned() else {
+            self.done(of);
             return;
         };
-        self.keeping = Some(Keeping::Drawing {
-            item,
-            key,
-            answer: aurora_render::preview::capture(model, view(shot, p), pictures::SIDE),
-        });
+        let answer = aurora_render::preview::capture(model, view(of.shot, p), pictures::SIDE);
+        self.keeping = Some((of, Keeping::Drawing(answer)));
         ctx.request_repaint();
     }
 }
@@ -242,4 +280,35 @@ pub fn paint(ui: &egui::Ui, p: &crate::theme::Palette, rect: egui::Rect, tag: Op
     let id = egui::Id::unique(("wardrobe-look", shot, size));
     aurora_render::preview::paint_in(ui.painter(), rect, id, model, view(shot, p));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_that_failed_is_tried_again_and_a_new_framing_is_kept_too() {
+        let mut live = Live::default();
+        let now = Instant::now();
+        let shots = crate::world::wardrobe::look::SHOTS;
+        let of = Subject {
+            item: Uuid::from_u128(1),
+            key: 7,
+            shot: shots[0],
+        };
+        assert!(live.due(of, now));
+        // a skipped frame: not now, but soon
+        live.missed(of, now);
+        assert!(!live.due(of, now) && live.due(of, now + TRY_AGAIN));
+        for _ in 1..TRIES {
+            live.missed(of, now);
+        }
+        assert!(!live.due(of, now + Duration::from_secs(3600)), "given up in the end");
+        // another look starts afresh
+        assert!(live.due(Subject { key: 8, ..of }, now));
+        live.done(of);
+        assert!(!live.due(of, now));
+        // a new category frames the same look elsewhere
+        assert!(live.due(Subject { shot: shots[1], ..of }, now));
+    }
 }

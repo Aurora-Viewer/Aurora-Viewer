@@ -25,6 +25,8 @@ pub(crate) struct Cards {
     not_cards: HashSet<Uuid>,
     scanned: Option<(u64, u64)>,
     scanned_at: Option<Instant>,
+    /// When the worn HUDs were last looked at.
+    huds_at: Option<Instant>,
     /// The demo's window width, given once the window exists, and the
     /// overlay it opens once the Wardrobe is drawn.
     demo_width: Option<f32>,
@@ -40,10 +42,15 @@ pub(crate) struct Cards {
 /// The look is captured again at most this often while worn cards show.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
-/// A look built off the frame thread: its key, the shape it was built
-/// with, the snapshot (kept to reuse its decoded meshes and textures) and
-/// the framings.
+/// A tint or a texture's place that has not moved for this long is taken
+/// up by the look.
+const TINT_STILL: Duration = Duration::from_secs(2);
+
+/// A look built off the frame thread: its key, its tints, the shape it was
+/// built with, the snapshot (kept to reuse its decoded meshes and textures)
+/// and the framings.
 type Built = (
+    u64,
     u64,
     Vec<u8>,
     crate::shape_editor::preview::Snapshot,
@@ -57,7 +64,10 @@ type Built = (
 /// change.
 struct Look {
     snapshot: Option<Arc<crate::shape_editor::preview::Snapshot>>,
-    built: Option<(u64, Vec<u8>)>,
+    /// Its key, its tints (`Input::tint`) and its shape.
+    built: Option<(u64, u64, Vec<u8>)>,
+    /// The tints seen last, and since when they are the same.
+    tint: Option<(u64, Instant)>,
     pending: bool,
     checked: Option<Instant>,
     tx: std::sync::mpsc::Sender<Built>,
@@ -70,6 +80,7 @@ impl Default for Look {
         Self {
             snapshot: None,
             built: None,
+            tint: None,
             pending: false,
             checked: None,
             tx,
@@ -262,6 +273,11 @@ impl App {
         {
             self.wardrobe_cards.not_cards.insert(item);
         }
+        // an attachment arrives without any change of the inventory
+        if self.wardrobe_cards.huds_at.is_none_or(|at| at.elapsed() >= SCAN_EVERY) {
+            self.wardrobe_cards.huds_at = Some(Instant::now());
+            self.wardrobe_remember_huds();
+        }
         let revision = wardrobe::with(|shared| shared.wardrobe.revision);
         let key = (self.world.inventory.generation, revision);
         if self.wardrobe_cards.scanned == Some(key) || self.wardrobe_cards.scanned_at.is_some_and(|at| at.elapsed() < SCAN_EVERY) {
@@ -269,7 +285,6 @@ impl App {
         }
         self.wardrobe_cards.scanned = Some(key);
         self.wardrobe_cards.scanned_at = Some(Instant::now());
-        self.wardrobe_remember_huds();
         // a renamed or redelivered copy joins its product by its asset
         wardrobe::with(|shared| {
             if shared.wardrobe.catalogue.products.values().any(|p| !p.asset_ids.is_empty()) {
@@ -335,16 +350,16 @@ impl App {
     /// Wardrobe is on screen (`ui/inventory/wardrobe/look.rs`).
     pub(crate) fn wardrobe_look_tick(&mut self) {
         let live = &mut self.inventory_ui.wardrobe.live;
-        while let Ok((key, values, snapshot, looks)) = self.wardrobe_cards.look.rx.try_recv() {
+        while let Ok((key, tint, values, snapshot, looks)) = self.wardrobe_cards.look.rx.try_recv() {
             self.wardrobe_cards.look.pending = false;
             let old = self.wardrobe_cards.look.snapshot.replace(Arc::new(snapshot));
             self.scene.jobs.discard(old);
             // the shape is part of the look a picture is kept from
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hash::hash(&(key, &values), &mut hasher);
+            std::hash::Hash::hash(&(key, tint, &values), &mut hasher);
             let old = live.arrived(looks, std::hash::Hasher::finish(&hasher));
             self.scene.jobs.discard(old);
-            self.wardrobe_cards.look.built = Some((key, values));
+            self.wardrobe_cards.look.built = Some((key, tint, values));
         }
         if !live.take_wanted() || self.world.agent_id.is_nil() {
             return;
@@ -356,10 +371,18 @@ impl App {
         look.checked = Some(Instant::now());
         let input = crate::shape_editor::preview::Input::capture(&self.world, &self.scene);
         let values = self.world.server_visual_params().to_vec();
+        // A tint or a texture's place is taken up once it holds still (a
+        // dress coloured by its HUD), never while a script pulses or
+        // scrolls it: the look would be built again at each check
+        let tint = input.tint();
+        if look.tint.is_none_or(|(seen, _)| seen != tint) {
+            look.tint = Some((tint, Instant::now()));
+        }
+        let still = look.tint.is_some_and(|(_, since)| since.elapsed() >= TINT_STILL);
         if look
             .built
             .as_ref()
-            .is_some_and(|(key, built)| *key == input.key && *built == values)
+            .is_some_and(|(key, drawn, built)| *key == input.key && *built == values && (*drawn == tint || !still))
         {
             self.inventory_ui.wardrobe.live.confirm();
             return;
@@ -374,7 +397,7 @@ impl App {
             let snapshot = input.prepare(previous);
             let (parts, joints) = snapshot.build(&lib, &values, &Default::default());
             let looks = frame_look(parts, &joints, &lib.rig);
-            let _ = tx.send((key, values, snapshot, looks));
+            let _ = tx.send((key, tint, values, snapshot, looks));
             ctx.request_repaint();
         });
     }

@@ -99,6 +99,8 @@ pub(in super::super) fn lines(ui: &mut egui::Ui, p: &Palette, tile: &Tile, item:
             p.ink,
         );
     }
+    // (the card's item: copies of one product may have other rights, and
+    // each has its own card, `Model::shown`)
     let rights: Vec<&str> = [
         (tile.rights[0], "wardrobe-right-no-modify"),
         (tile.rights[1], "wardrobe-right-no-copy"),

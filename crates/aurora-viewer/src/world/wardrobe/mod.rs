@@ -26,7 +26,7 @@ pub mod store;
 use categories::{Part, Tag};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use store::{Account, Binding, CardState, Catalogue, KnownKit, Pack, Product, Removed, Storage, Store};
+use store::{Account, Binding, CardState, Catalogue, Edits, KnownKit, Pack, Product, Storage, Store};
 use uuid::Uuid;
 
 /// Changes that can be undone, the newest last.
@@ -68,7 +68,7 @@ impl Undo {
 pub struct Wardrobe {
     pub catalogue: Catalogue,
     pub account: Account,
-    removed: Removed,
+    edits: Edits,
     storage: Option<Storage>,
     /// Both files are read (always true in the demo and the tests).
     catalogue_read: bool,
@@ -90,7 +90,7 @@ pub struct Wardrobe {
 pub struct Txn<'a> {
     catalogue: &'a mut Catalogue,
     account: &'a mut Account,
-    removed: &'a mut Removed,
+    edits: &'a mut Edits,
     undo: Undo,
     /// The keys `undo` already holds: a change of thousands of items
     /// (Auto-sort) checks them in constant time.
@@ -118,7 +118,8 @@ impl Txn<'_> {
             return;
         }
         let before = self.catalogue.stores.insert(store.key, store.clone());
-        self.removed.stores.remove(&store.key);
+        self.edits.removed.stores.remove(&store.key);
+        self.edits.changed.stores.insert(store.key);
         if self.seen.insert((SEEN_STORE, store.key)) {
             self.undo.stores.push((store.key, before));
         }
@@ -127,7 +128,7 @@ impl Txn<'_> {
 
     pub fn remove_store(&mut self, key: Uuid) {
         if let Some(before) = self.catalogue.stores.remove(&key) {
-            self.removed.stores.insert(key);
+            self.edits.removed.stores.insert(key);
             // nothing stays linked to a store that is gone
             let linked: Vec<Uuid> = self
                 .catalogue
@@ -138,7 +139,7 @@ impl Txn<'_> {
                 .collect();
             for creator in linked {
                 self.catalogue.creator_stores.remove(&creator);
-                self.removed.links.insert(creator);
+                self.edits.removed.links.insert(creator);
                 self.undo.links.push((creator, Some(key)));
             }
             let items: Vec<Uuid> = self
@@ -167,11 +168,12 @@ impl Txn<'_> {
         match store.filter(|key| !key.is_nil()) {
             Some(key) => {
                 self.catalogue.creator_stores.insert(creator, key);
-                self.removed.links.remove(&creator);
+                self.edits.removed.links.remove(&creator);
+                self.edits.changed.links.insert(creator);
             }
             None => {
                 self.catalogue.creator_stores.remove(&creator);
-                self.removed.links.insert(creator);
+                self.edits.removed.links.insert(creator);
             }
         }
         self.catalogue_changed = true;
@@ -179,7 +181,8 @@ impl Txn<'_> {
 
     pub fn set_pack(&mut self, pack: Pack) {
         let before = self.catalogue.packs.insert(pack.key.clone(), pack.clone());
-        self.removed.packs.remove(&pack.key);
+        self.edits.removed.packs.remove(&pack.key);
+        self.edits.changed.packs.insert(pack.key.clone());
         if !self.undo.packs.iter().any(|(k, _)| *k == pack.key) {
             self.undo.packs.push((pack.key, before));
         }
@@ -188,7 +191,8 @@ impl Txn<'_> {
 
     pub fn set_product(&mut self, product: Product) {
         let before = self.catalogue.products.insert(product.key.clone(), product.clone());
-        self.removed.products.remove(&product.key);
+        self.edits.removed.products.remove(&product.key);
+        self.edits.changed.products.insert(product.key.clone());
         if !self.undo.products.iter().any(|(k, _)| *k == product.key) {
             self.undo.products.push((product.key, before));
         }
@@ -361,8 +365,9 @@ impl<'a> Entry<'a> {
 impl Wardrobe {
     /// The files of a logged-in account; the demo and the tests keep
     /// everything in memory (`Default`).
-    pub fn load(catalogue: PathBuf, account: PathBuf) -> Self {
-        let storage = Storage::open(catalogue, account);
+    /// `after` closes with the previous account's last saves: read then.
+    pub fn load(catalogue: PathBuf, account: PathBuf, after: Option<crossbeam_channel::Receiver<()>>) -> Self {
+        let storage = Storage::open(catalogue, account, after);
         let unread = storage.is_some();
         Wardrobe {
             storage,
@@ -389,7 +394,7 @@ impl Wardrobe {
         if !self.catalogue_read
             && let Some(read) = storage.take_catalogue()
         {
-            self.catalogue.merge_missing(read, &self.removed);
+            self.catalogue.merge(read, &self.edits);
             self.catalogue_read = true;
             self.revision += 1;
             self.catalogue_revision += 1;
@@ -436,7 +441,7 @@ impl Wardrobe {
         Txn {
             catalogue: &mut self.catalogue,
             account: &mut self.account,
-            removed: &mut self.removed,
+            edits: &mut self.edits,
             undo: Undo::default(),
             seen: HashSet::new(),
             catalogue_changed: false,
@@ -465,7 +470,7 @@ impl Wardrobe {
         }
         if let Some(storage) = &self.storage {
             if catalogue {
-                storage.save_catalogue(&self.catalogue, &self.removed);
+                storage.save_catalogue(&self.catalogue, &self.edits);
             }
             // the account file is written whole: not before it is read,
             // or the early change would replace everything in it
@@ -513,36 +518,39 @@ impl Wardrobe {
         for (key, before) in undo.stores {
             match before {
                 Some(store) => {
-                    self.removed.stores.remove(&key);
+                    self.edits.removed.stores.remove(&key);
+                    self.edits.changed.stores.insert(key);
                     self.catalogue.stores.insert(key, store);
                 }
                 None => {
                     self.catalogue.stores.remove(&key);
-                    self.removed.stores.insert(key);
+                    self.edits.removed.stores.insert(key);
                 }
             }
         }
         for (key, before) in undo.packs {
             match before {
                 Some(pack) => {
-                    self.removed.packs.remove(&key);
+                    self.edits.removed.packs.remove(&key);
+                    self.edits.changed.packs.insert(key.clone());
                     self.catalogue.packs.insert(key, pack);
                 }
                 None => {
                     self.catalogue.packs.remove(&key);
-                    self.removed.packs.insert(key);
+                    self.edits.removed.packs.insert(key);
                 }
             }
         }
         for (key, before) in undo.products {
             match before {
                 Some(product) => {
-                    self.removed.products.remove(&key);
+                    self.edits.removed.products.remove(&key);
+                    self.edits.changed.products.insert(key.clone());
                     self.catalogue.products.insert(key, product);
                 }
                 None => {
                     self.catalogue.products.remove(&key);
-                    self.removed.products.insert(key);
+                    self.edits.removed.products.insert(key);
                 }
             }
         }
@@ -552,12 +560,13 @@ impl Wardrobe {
         for (creator, before) in undo.links {
             match before {
                 Some(store) => {
-                    self.removed.links.remove(&creator);
+                    self.edits.removed.links.remove(&creator);
+                    self.edits.changed.links.insert(creator);
                     self.catalogue.creator_stores.insert(creator, store);
                 }
                 None => {
                     self.catalogue.creator_stores.remove(&creator);
-                    self.removed.links.insert(creator);
+                    self.edits.removed.links.insert(creator);
                 }
             }
         }
@@ -592,7 +601,9 @@ impl Wardrobe {
         // summed: the maps' order does not count
         let mut sum = 0u64;
         for (item, b) in &self.account.bindings {
-            sum = sum.wrapping_add(one(&|h| (item, &b.product, &b.fits, &b.kit, &b.part).hash(h)));
+            // (the part of a kit follows its category while none is said)
+            let part = self.entry(*item).filter(|entry| !entry.kit().is_empty()).map(|entry| entry.part());
+            sum = sum.wrapping_add(one(&|h| (item, &b.product, &b.fits, &b.kit, &b.part, part).hash(h)));
         }
         for (tag, links) in [(1u8, &self.account.hud_links), (2u8, &self.account.hud_excluded)] {
             for (item, huds) in links {
@@ -720,13 +731,25 @@ pub fn open(files: Option<(PathBuf, PathBuf)>) {
         .as_ref()
         .and_then(|(catalogue, _)| catalogue.parent())
         .map(|folder| folder.join(LOGOS_FOLDER));
-    // the previous account's storage writes what it still owes, outside the
-    // lock, before the new one reads: a login again to the same account
-    // reads its last change
+    // the previous account's storage writes what it still owes before the
+    // new one reads: a login again to the same account reads its last
+    // change. On a thread of its own, which the new storage's wait for: a
+    // slow disk or a held file does not hold the login
     let previous = SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
-    drop(previous);
+    let after = previous.map(|previous| {
+        let (running, ended) = crossbeam_channel::bounded::<()>(0);
+        let closing = std::thread::Builder::new().name("aurora-wardrobe-previous".into()).spawn(move || {
+            drop(previous);
+            drop(running);
+        });
+        if let Err(error) = closing {
+            // (the storage was dropped here, its saves made)
+            log::warn!("Cannot close the previous Wardrobe in the background: {error}");
+        }
+        ended
+    });
     let wardrobe = match files {
-        Some((catalogue, account)) => Wardrobe::load(catalogue, account),
+        Some((catalogue, account)) => Wardrobe::load(catalogue, account, after),
         None => Wardrobe::in_memory(),
     };
     let mut guard = SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

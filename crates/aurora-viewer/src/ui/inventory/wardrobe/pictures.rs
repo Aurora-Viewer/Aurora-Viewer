@@ -38,6 +38,23 @@ enum Slot {
     Failed,
 }
 
+impl Slot {
+    /// A read that ended becomes its texture; its thread gone without an
+    /// answer, a failure. Returns whether it did.
+    fn arrive(&mut self, ctx: &egui::Context, name: &str, now: std::time::Instant) -> bool {
+        let Slot::Loading(done) = self else { return false };
+        *self = match done.try_recv() {
+            Ok(Some(image)) => Slot::Ready(
+                ctx.load_texture(format!("wardrobe-picture-{name}"), image, egui::TextureOptions::LINEAR),
+                now,
+            ),
+            Ok(None) | Err(crossbeam_channel::TryRecvError::Disconnected) => Slot::Failed,
+            Err(crossbeam_channel::TryRecvError::Empty) => return false,
+        };
+        true
+    }
+}
+
 /// A picture no card drew for this long is let go (a scroll through a
 /// large Wardrobe, the pictures of the account before a logout); it is
 /// read again if a card shows it again.
@@ -79,20 +96,18 @@ pub(super) fn texture(ctx: &egui::Context, kind: Kind, name: &str) -> Option<egu
             return Some(texture.clone());
         }
         Some(Slot::Failed) => return None,
-        Some(Slot::Loading(done)) => {
-            let Ok(read) = done.try_recv() else { return None };
-            let slot = match read {
-                Some(image) => Slot::Ready(
-                    ctx.load_texture(format!("wardrobe-picture-{name}"), image, egui::TextureOptions::LINEAR),
-                    now,
-                ),
-                None => Slot::Failed,
-            };
-            slots.insert(name.to_owned(), slot);
-            ctx.request_repaint();
+        Some(slot @ Slot::Loading(_)) => {
+            if slot.arrive(ctx, name, now) {
+                ctx.request_repaint();
+            }
             return None;
         }
         None => {}
+    }
+    // the reads whose card left the view end too: nobody asks for them, and
+    // they would hold their places for good
+    for (name, slot) in slots.iter_mut() {
+        slot.arrive(ctx, name, now);
     }
     // the pictures nobody looked at lately go; past a few reads at once,
     // the next ones wait for a later frame
@@ -185,7 +200,14 @@ fn from_file() -> Result<Option<image::DynamicImage>, String> {
         return Err(aurora_i18n::tr!("wardrobe-picture-too-large").to_owned());
     }
     let bytes = std::fs::read(&path).map_err(|_| unreadable())?;
-    image::load_from_memory(&bytes).map(Some).map_err(|_| unreadable())
+    decode(&path, &bytes).map(Some).map_err(|_| unreadable())
+}
+
+/// A picture's format is the one its bytes tell, whatever its name; a TGA
+/// has nothing in its bytes to tell it by, and goes by its name.
+fn decode(path: &std::path::Path, bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let format = image::guess_format(bytes).or_else(|_| image::ImageFormat::from_path(path))?;
+    image::load_from_memory_with_format(bytes, format)
 }
 
 fn from_clipboard() -> Result<Option<image::DynamicImage>, String> {
@@ -305,6 +327,40 @@ pub(super) fn discard(kind: Kind, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tga_goes_by_its_name_and_the_others_by_their_bytes() {
+        let picture = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 2, image::Rgba([10, 20, 30, 255])));
+        let bytes = |format| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            picture.write_to(&mut bytes, format).expect("written");
+            bytes.into_inner()
+        };
+        let read = |name: &str, bytes: &[u8]| decode(std::path::Path::new(name), bytes).map(|image| image.to_rgba8().dimensions());
+        assert_eq!(read("look.TGA", &bytes(image::ImageFormat::Tga)).expect("a TGA"), (4, 2));
+        assert_eq!(
+            read("look.tga", &bytes(image::ImageFormat::Png)).expect("a PNG by another name"),
+            (4, 2)
+        );
+        assert!(read("look.png", b"nothing").is_err());
+    }
+
+    /// A read that ended while its card was out of view gives its place
+    /// back, a dead thread's too.
+    #[test]
+    fn a_read_nobody_waits_for_ends_all_the_same() {
+        let ctx = egui::Context::default();
+        let now = std::time::Instant::now();
+        let (tx, done) = crossbeam_channel::bounded(1);
+        let mut slot = Slot::Loading(done);
+        assert!(!slot.arrive(&ctx, "a", now) && matches!(slot, Slot::Loading(_)));
+        tx.send(Some(egui::ColorImage::filled([1, 1], egui::Color32::BLACK))).expect("sent");
+        assert!(slot.arrive(&ctx, "a", now) && matches!(slot, Slot::Ready(..)));
+        let (tx, done) = crossbeam_channel::bounded::<Option<egui::ColorImage>>(1);
+        drop(tx);
+        let mut slot = Slot::Loading(done);
+        assert!(slot.arrive(&ctx, "b", now) && matches!(slot, Slot::Failed));
+    }
 
     #[test]
     fn only_the_names_this_module_gives_are_read() {

@@ -10,15 +10,17 @@ use super::*;
 pub(super) enum Target {
     /// The picture of a card.
     Item(Uuid),
-    /// The logo of the store being edited.
-    Logo,
+    /// The logo of a store being edited, by the sheet that asked for it
+    /// (`stores::Edit::session`): one closed meanwhile gets nothing, and
+    /// neither does the next.
+    Logo(u64),
 }
 
 impl Target {
     pub(super) fn kind(self) -> pictures::Kind {
         match self {
             Target::Item(_) => pictures::Kind::Item,
-            Target::Logo => pictures::Kind::Logo,
+            Target::Logo(_) => pictures::Kind::Logo,
         }
     }
 }

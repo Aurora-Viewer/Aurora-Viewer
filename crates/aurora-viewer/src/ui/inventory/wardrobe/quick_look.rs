@@ -15,13 +15,16 @@ pub(super) fn show(
     actions: &mut Vec<InvAction>,
 ) {
     let Some(item) = st.wardrobe.quick_look else { return };
-    let Some(tile) = st.wardrobe.model.tile_of(&item).cloned() else {
+    let Some(tile) = st.wardrobe.model.shown(&item, st.wardrobe.open_stack).cloned() else {
         st.wardrobe.quick_look = None;
         return;
     };
     // the cards in the order the grid shows them
-    let order: Vec<Uuid> = st.wardrobe.visible.iter().map(|(n, _)| st.wardrobe.model.tiles[*n].item).collect();
-    let at = order.iter().position(|id| tile.copies.contains(id));
+    let order: Vec<Uuid> = st.wardrobe.order().into_iter().map(|(_, item, _)| item).collect();
+    let at = order
+        .iter()
+        .position(|id| *id == item)
+        .or_else(|| order.iter().position(|id| tile.copies.contains(id)));
     let step = |by: isize| -> Option<Uuid> {
         let at = at? as isize + by;
         (at >= 0).then(|| order.get(at as usize).copied()).flatten()
