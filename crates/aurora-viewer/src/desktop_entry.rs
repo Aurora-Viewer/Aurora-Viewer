@@ -186,6 +186,9 @@ fn apply(data: &Path, exe: &Path, system: bool, release: bool) -> Result<Vec<Str
     let path = data.join("applications").join(format!("{}.desktop", crate::cli::DESKTOP_ID));
     let user = match std::fs::read_to_string(&path) {
         Ok(text) => Some(text),
+        // a link the user made to a file that is not there now (a drive not
+        // mounted) is theirs, not an absent entry
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && path.is_symlink() => return Ok(done),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
@@ -415,6 +418,11 @@ mod tests {
         std::fs::write(&entry, unreadable).unwrap();
         assert!(apply(&data, &exe, false, true).is_err());
         assert_eq!(std::fs::read(&entry).unwrap(), unreadable);
+        // a link of the user's to a file that is not there now is theirs too
+        std::fs::remove_file(&entry).unwrap();
+        std::os::unix::fs::symlink(data.join("away/aurora-viewer.desktop"), &entry).unwrap();
+        assert!(apply(&data, &exe, false, true).unwrap().is_empty());
+        assert!(entry.is_symlink());
         let _ = std::fs::remove_dir_all(&data);
     }
 
