@@ -2117,6 +2117,19 @@ fn shifted_mesh_selection_edits_specular_values_across_different_maps() {
             "the selected mesh {id} should receive the edited environment value"
         );
     }
+    for (object_idx, specular_map) in objects.iter().zip(&specular_maps) {
+        let id = inspector.world.objects.get(*object_idx).unwrap().full_id;
+        assert!(
+            inspector
+                .tool
+                .ui
+                .legacy_pending
+                .iter()
+                .filter(|((object_id, _), _)| *object_id == id)
+                .all(|(_, (_, material))| material.as_ref().is_some_and(|material| material.specular_map == *specular_map)),
+            "the selected mesh {id} should keep its own specular map"
+        );
+    }
 }
 
 #[test]
