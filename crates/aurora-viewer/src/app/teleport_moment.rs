@@ -101,7 +101,7 @@ impl App {
             }
         }
         if self.frame_count >= demo::FIRST_AT && !self.ui_images.contains_key(&crate::demo::TEX_SNAPSHOT) {
-            let (size, rgba) = demo::pixels();
+            let (size, rgba) = demo::pixels(mode == "wide");
             let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
             let texture = self
                 .egui_ctx

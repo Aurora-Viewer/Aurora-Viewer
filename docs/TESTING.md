@@ -8537,7 +8537,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_PRESENCE=<place>` | Friends' online / offline toasts at one of their six places, waiting under the bell's cards and list |
 | `AURORA_DEMO_FRIEND_PROMPT=1\|later` | Friendship offers in the middle of the screen (#465), one waiting behind the other |
 | `AURORA_DEMO_GIFT=1\|several\|far\|plain\|plain-light\|accept\|later\|decline\|all\|look\|sent` | A resident's gift in the middle of the view, with others joining it, without a picture, and each answer |
-| `AURORA_DEMO_TELEPORT_OFFER=1\|plain\|near\|two\|look\|accept\|local\|fail\|cancel\|later\|decline` | A resident's teleport offer in the middle of the view, with a picture of the place, and what follows each answer |
+| `AURORA_DEMO_TELEPORT_OFFER=1\|plain\|wide\|near\|two\|look\|accept\|local\|fail\|cancel\|later\|decline` | A resident's teleport offer in the middle of the view, with a picture of the place, and what follows each answer |
 | `AURORA_DEMO_REGION_MESSAGE=1` | Messages to the whole region in the middle of the screen (#1404), one waiting behind the other |
 | `AURORA_DEMO_SIM_VERSION=1\|on` | The region's simulator version changes during the run: no notice by default, one with `on` |
 | `AURORA_DEMO_OBJECT_IM=off\|region\|parcel\|strict[,returns]` | Objects' messages from near and far, with the filter of Preferences › Privacy set for this run; an object returned, its message hidden with `,returns` |
@@ -10059,7 +10059,8 @@ Viewer's upload window.
 - **`AURORA_DEMO_TELEPORT_OFFER=1|…`**: a resident's teleport offer in the
   middle of the view, turned on for this run only (Preferences › Chat ›
   Teleport offers is not changed). It comes at frame 700, with a drawn
-  picture of the place. `plain`: no picture, a map pin. `near`: a resident of
+  picture of the place. `plain`: no picture, a map pin. `wide`: a
+  picture twice as wide as high instead of a square one. `near`: a resident of
   the plaza invites us, the spark leaves them. `two`: another offer at 1000
   takes its place, the first stays under the bell. `look`: the region and who
   is there show as if the pointer were on the picture. The others answer at

@@ -30,8 +30,11 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// The picture of the place, and the icon that stands for one.
-const PICTURE: Vec2 = vec2(312.0, 156.0);
+/// The picture of the place is this high and as wide as its own shape makes
+/// it: most are square, the sizes a snapshot is saved in for the inventory
+/// (panel_snapshot_inventory.xml), some twice as wide.
+const HEIGHT: f32 = 160.0;
+/// The icon that stands for a picture.
 const ICON: f32 = 116.0;
 const CORNER: f32 = 4.0;
 /// How much larger than its frame the picture is: it slides under it with
@@ -455,7 +458,7 @@ impl TeleportMomentUi {
             return Vec::new();
         }
         let screen = ctx.content_rect();
-        let line = pos2(screen.center().x, (screen.center().y - 26.0).max(screen.top() + PICTURE.y + 70.0)).round();
+        let line = pos2(screen.center().x, (screen.center().y - 26.0).max(screen.top() + HEIGHT + 70.0)).round();
         self.follow(ready, line, screen, env.motion);
         let mut out = Vec::new();
         if !self.active() {
@@ -487,13 +490,16 @@ impl TeleportMomentUi {
     fn draw(&mut self, ctx: &egui::Context, p: &Palette, icons: &Icons, env: &Env<'_>, screen: Rect, line: Pos2, out: &mut Vec<Action>) {
         let now = self.now;
         let still = !env.motion;
-        let frame = Rect::from_center_size(line - vec2(0.0, GAP + PICTURE.y * 0.5), PICTURE);
+        let frame = self
+            .shown
+            .as_ref()
+            .map_or(standing(line, 1.0), |(offer, _)| frame_of(offer, env, line));
         let unit = screen.height().clamp(640.0, 1000.0);
         let half = HALF_LINE.min(screen.width() * 0.42);
         egui::Area::new(egui::Id::unique("teleport_moment"))
             .fade_in(false)
             .order(egui::Order::Foreground)
-            .fixed_pos(pos2(line.x - 190.0, frame.top()))
+            .fixed_pos(pos2(line.x - 190.0, line.y - GAP - HEIGHT))
             .constrain(false)
             .show(ctx, |ui| {
                 let over = ui.painter().with_clip_rect(screen);
@@ -545,12 +551,13 @@ impl TeleportMomentUi {
                     ui_moment::paint(&over, around, moment);
                 }
                 if open {
-                    let sink = PICTURE.y + GAP;
+                    let sink = HEIGHT + GAP;
                     if let Some((offer, at)) = &self.gone {
                         let down = if still { 1.0 } else { progress(now, *at, 0.32).powi(2) };
                         if down < 1.0 {
                             let mut above = above.clone();
                             above.multiply_opacity(1.0 - down * 0.4);
+                            let frame = frame_of(offer, env, line);
                             self.place(&above, p, icons, env, offer, frame.translate(vec2(0.0, down * sink)), 1.0);
                         }
                     }
@@ -565,7 +572,7 @@ impl TeleportMomentUi {
                             self.pictured,
                         );
                         let look = ui.interact(frame, ui.scope_id().with("place"), egui::Sense::hover());
-                        self.details(ui, &over, p, &offer, (look.hovered() || self.look) && up > 0.9, line, still);
+                        self.details(ui, &over, p, &offer, (look.hovered() || self.look) && up > 0.9, frame, line, still);
                         self.words(ui, &over, p, env, &offer, since, line, screen, frame, still, out);
                     } else if let (Some(welcome), Some(stage)) = (self.welcome.clone(), stage) {
                         let mut over = over.clone();
@@ -601,7 +608,7 @@ impl TeleportMomentUi {
     /// The region and who is there, on either side of the picture while the
     /// pointer looks at it.
     #[allow(clippy::too_many_arguments)]
-    fn details(&self, ui: &egui::Ui, over: &egui::Painter, p: &Palette, offer: &Offer, looked: bool, line: Pos2, still: bool) {
+    fn details(&self, ui: &egui::Ui, over: &egui::Painter, p: &Palette, offer: &Offer, looked: bool, frame: Rect, line: Pos2, still: bool) {
         let shown = ui
             .ctx()
             .animate_bool_with_time(ui.scope_id().with(("details", offer.id)), looked, if still { 0.0 } else { 0.22 });
@@ -610,7 +617,7 @@ impl TeleportMomentUi {
         }
         let mut painter = over.clone();
         painter.multiply_opacity(shown);
-        let away = PICTURE.x * 0.5 + 24.0 + (1.0 - shown) * 8.0;
+        let away = frame.width() * 0.5 + 24.0 + (1.0 - shown) * 8.0;
         for (side, title, text) in [
             (-1.0, aurora_i18n::tr!("ui-teleport-moment-region"), &offer.region),
             (1.0, aurora_i18n::tr!("ui-teleport-moment-there"), &offer.there),
@@ -814,6 +821,18 @@ impl TeleportMomentUi {
         );
         over.rect_filled(rect, corner, super::backdrop::shade(p, t * left));
     }
+}
+
+/// A frame standing on the line for a picture of that shape.
+fn standing(line: Pos2, aspect: f32) -> Rect {
+    let size = vec2(HEIGHT * aspect.clamp(0.75, 2.0), HEIGHT);
+    Rect::from_center_size(line - vec2(0.0, GAP + HEIGHT * 0.5), size)
+}
+
+/// Where the picture of `offer` stands; a square until it is here.
+fn frame_of(offer: &Offer, env: &Env<'_>, line: Pos2) -> Rect {
+    let texture = offer.picture.and_then(|id| env.images.get(&id));
+    standing(line, texture.map_or(1.0, |t| t.size()[0] as f32 / t.size()[1].max(1) as f32))
 }
 
 /// The part of a picture of `size` that fills `frame`, `zoom` times larger
@@ -1117,6 +1136,19 @@ mod tests {
         );
         assert_eq!(said("https://example.org is down"), "https://example.org is down");
         assert_eq!(said("secondlife:///app/teleport/Bay/1/2/3"), "");
+    }
+
+    #[test]
+    fn the_frame_takes_the_shape_of_the_picture() {
+        assert_eq!(standing(LINE, 1.0).size(), vec2(HEIGHT, HEIGHT));
+        assert_eq!(standing(LINE, 2.0).size(), vec2(HEIGHT * 2.0, HEIGHT));
+        // (whatever it is, it stands on the line, and stays a picture)
+        for aspect in [0.01, 0.75, 1.0, 40.0] {
+            let frame = standing(LINE, aspect);
+            assert!((frame.bottom() - (LINE.y - GAP)).abs() < 1e-3 && frame.width() <= HEIGHT * 2.0 && frame.width() >= HEIGHT * 0.75);
+        }
+        let size = [512, 512];
+        assert_eq!(crop(size, standing(LINE, 1.0).size(), 1.0, Vec2::ZERO).size(), vec2(1.0, 1.0));
     }
 
     #[test]

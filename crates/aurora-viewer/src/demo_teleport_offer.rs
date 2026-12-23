@@ -1,7 +1,7 @@
 //! AURORA_DEMO_TELEPORT_OFFER=1: a teleport offer in the middle of the view
 //! (`ui::teleport_moment`), turned on for the run without saving it. Someone
 //! away invites us to a place with a picture at `FIRST_AT`. `plain`: the
-//! picture never comes. `near`: a resident of the plaza invites us, the spark
+//! picture never comes. `wide`: it is twice as wide as high, not square. `near`: a resident of the plaza invites us, the spark
 //! leaves them. `two`: another offer comes while the first is open. `look`:
 //! the details show as if the pointer were on the picture. `accept` (to
 //! another region), `local` (in this one), `fail`, `cancel`, `later` and
@@ -50,10 +50,10 @@ pub fn event(mode: &str, frame: u64, agent: Uuid) -> Option<(Uuid, NetEvent)> {
 }
 
 /// A bay under the northern lights: the picture of the place.
-pub fn pixels() -> ([usize; 2], Vec<u8>) {
+pub fn pixels(wide: bool) -> ([usize; 2], Vec<u8>) {
     const WIDE: usize = 512;
-    const DEEP: usize = 288;
-    let mut rgba = Vec::with_capacity(WIDE * DEEP * 4);
+    let deep = if wide { WIDE / 2 } else { WIDE };
+    let mut rgba = Vec::with_capacity(WIDE * deep * 4);
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| std::array::from_fn::<f32, 3, _>(|k| a[k] + (b[k] - a[k]) * t.clamp(0.0, 1.0));
     let sky = |u: f32, v: f32| {
         let mut c = mix([14.0, 16.0, 44.0], [74.0, 62.0, 120.0], v * 1.7);
@@ -68,9 +68,9 @@ pub fn pixels() -> ([usize; 2], Vec<u8>) {
         }
         c
     };
-    for y in 0..DEEP {
+    for y in 0..deep {
         for x in 0..WIDE {
-            let (u, v) = (x as f32 / WIDE as f32, y as f32 / DEEP as f32);
+            let (u, v) = (x as f32 / WIDE as f32, y as f32 / deep as f32);
             let hill =
                 0.56 - 0.13 * (-((u - 0.18) / 0.16).powi(2)).exp() - 0.09 * (-((u - 0.82) / 0.2).powi(2)).exp() - 0.012 * (u * 40.0).sin();
             let c = if v < hill {
@@ -86,5 +86,5 @@ pub fn pixels() -> ([usize; 2], Vec<u8>) {
             rgba.push(255);
         }
     }
-    ([WIDE, DEEP], rgba)
+    ([WIDE, deep], rgba)
 }
