@@ -5888,7 +5888,7 @@ impl App {
             && !self.shift
             && !self.color_pipette()
             && !self.texture_pipette()
-            && !self.exit_prompt.open
+            && !self.exit_asked()
             && !self.cursor_hold.held()
             && self.mouse_mode == MouseMode::None
             && self
@@ -8590,6 +8590,11 @@ impl App {
             self.gpu_stall.close = true;
             return;
         }
+        // the friendship offers' dialog already holds an exit: it is answered
+        // first, and its held restart stays as it was asked
+        if self.friend_exit.open() {
+            return;
+        }
         self.exit_prompt.request();
         self.down.clear();
         self.right_drag = false;
@@ -8711,6 +8716,14 @@ impl App {
         }
     }
 
+    /// An exit is being asked about: the exit prompt or the friendship
+    /// offers' dialog (ui/friend_exit.rs) is open. The world then takes
+    /// neither the cursor (mouselook, the Director's hidden pointer) nor the
+    /// keys and clicks, as under the exit prompt.
+    fn exit_asked(&self) -> bool {
+        self.exit_prompt.open || self.friend_exit.open()
+    }
+
     /// The exit's questions: the exit prompt, then the friendship offers
     /// still waiting (ui/friend_exit.rs). Every frame that can take an exit
     /// draws both, the ones that show the world alone (interface off, the
@@ -8765,6 +8778,11 @@ impl App {
                     if self.viewfinder_on() {
                         self.panels.snapshot = false;
                     }
+                }
+                // mouselook puts the windows away: the conversation opened
+                // below would stay out of sight
+                if self.camera.mouselook() && self.vr_mode.is_none() {
+                    self.toggle_mouselook();
                 }
                 // the offers under the bell, and the first one's card
                 self.notif_ui.open = true;
@@ -8945,7 +8963,7 @@ impl App {
         let Some(update) = &self.dlss_update_dialog else {
             return;
         };
-        if self.exit_prompt.open || self.interface.ui_off {
+        if self.exit_asked() || self.interface.ui_off {
             return;
         }
         let Some(body) = ui::options::dlss_update_line(update) else {
@@ -11136,7 +11154,7 @@ impl App {
         // here); any Alt release lets go, so a sequence never stays held
         if !pressed && matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
             if let Some(text) = self.alt_codes.alt_released(code, ke.text.as_deref())
-                && !self.exit_prompt.open
+                && !self.exit_asked()
                 && self.egui_ctx.egui_wants_keyboard_input()
             {
                 self.alt_text.push(text);
@@ -11176,7 +11194,7 @@ impl App {
             }
             return;
         }
-        if !self.in_world() || !self.vr_focused || self.exit_prompt.open {
+        if !self.in_world() || !self.vr_focused || self.exit_asked() {
             return;
         }
         let mods = self.key_mods(key);
@@ -12833,8 +12851,7 @@ impl App {
         self.mouselook_alt_cursor();
         // (not under a first-person VR entry, mouselook only underneath:
         // the cursor would stay hidden after VR ends)
-        if !self.exit_prompt.open && self.mouselook_capture_enabled() && self.focused && !self.cursor_hold.held() && !self.alt_cursor.free()
-        {
+        if !self.exit_asked() && self.mouselook_capture_enabled() && self.focused && !self.cursor_hold.held() && !self.alt_cursor.free() {
             self.set_mouselook_grab(true);
         }
         // a photo drawn in several frames: from its second part on, the
@@ -14533,7 +14550,7 @@ impl App {
                 let preview = if (self.in_front() || self.demo && self.capture.is_some())
                     && !covered
                     && !self.camera.mouselook()
-                    && !self.exit_prompt.open
+                    && !self.exit_asked()
                     && self.cursor_pos.0 >= 0.0
                     && self.cursor_pos.1 >= 0.0
                     && self.cursor_pos.0 < w as f32
@@ -16083,7 +16100,7 @@ impl App {
         if let Some(anchor) = self.numeric_drag.after(
             &ctx,
             &full.platform_output.events,
-            self.focused && !self.cursor_hold.held() && !self.exit_prompt.open,
+            self.focused && !self.cursor_hold.held() && !self.exit_asked(),
         ) {
             let position = winit::dpi::PhysicalPosition::new(anchor.x * ctx.pixels_per_point(), anchor.y * ctx.pixels_per_point());
             if (self.cursor_pos.0 - position.x).abs() > 0.5 || (self.cursor_pos.1 - position.y).abs() > 0.5 {
@@ -24288,6 +24305,7 @@ impl App {
                         .teleport_invites
                         .pending_notifications()
                         .chain(self.world.inventory_offers.pending_notifications())
+                        .chain(self.world.friend_offers.pending_notifications())
                         .filter(|(_, from)| open.contains(from))
                         .map(|(n, _)| n)
                         .collect();
@@ -29395,7 +29413,7 @@ impl ApplicationHandler for App {
             && self.web_has_focus()
             && !ui::web_view::keyboard_taken(&self.egui_ctx)
             && self.options_ui.capture.is_none()
-            && !self.exit_prompt.open;
+            && !self.exit_asked();
         let lens_shortcut = matches!(bound_key, Some(code)
             if matches!(self.settings.keybinds.triggered(&Input::key(code), key_mods),
                 Some(Action::LensZoomIn | Action::LensZoomOut | Action::LensZoomDefault))
@@ -29403,7 +29421,7 @@ impl ApplicationHandler for App {
                     || shortcut_while_typing(true, key_mods, code, None, true)))
             && self.in_world()
             && self.options_ui.capture.is_none()
-            && !self.exit_prompt.open
+            && !self.exit_asked()
             && !self.web_has_focus()
             && self.media.focus.is_none();
         // the hidden cursor the camera holds is the tool's (cursor_hold.rs):
@@ -29425,7 +29443,7 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event: ke, .. }
                 if ke.state == ElementState::Pressed
                     && !ke.repeat
-                    && !self.exit_prompt.open
+                    && !self.exit_asked()
                     && self.options_ui.capture.is_none()
                     && !matches!(bound_key, Some(code) if self.build_takes_press(&ke.logical_key, code, key_mods))
                     && matches!(bound_key, Some(code)
@@ -29454,7 +29472,7 @@ impl ApplicationHandler for App {
                             || self.media.focus.is_some(),
                         self.options_ui.capture.is_some()
                             || self.options_ui.joystick_capturing()
-                            || self.exit_prompt.open,
+                            || self.exit_asked(),
                         self.altgr_text_input(ke),
                     ))
         );
@@ -29623,7 +29641,7 @@ impl ApplicationHandler for App {
                         self.on_input(Input::key(bound), false);
                     }
                 }
-                if self.exit_prompt.open || held_repeat {
+                if self.exit_asked() || held_repeat {
                     return;
                 }
                 if let PhysicalKey::Code(code) = ke.physical_key {
@@ -29991,7 +30009,7 @@ impl ApplicationHandler for App {
                 if *button == MouseButton::Left {
                     self.alt_cursor.left_button(*state == ElementState::Pressed);
                 }
-                if self.exit_prompt.open {
+                if self.exit_asked() {
                     return;
                 }
                 let pressed = *state == ElementState::Pressed;
@@ -30009,7 +30027,7 @@ impl ApplicationHandler for App {
                 // (in its turn behind a click that waits for its depth)
                 self.mouse_input(*button, pressed, over_ui);
             }
-            WindowEvent::MouseWheel { delta, .. } if !self.exit_prompt.open && !self.ui_takes_pointer() && self.in_world() => {
+            WindowEvent::MouseWheel { delta, .. } if !self.exit_asked() && !self.ui_takes_pointer() && self.in_world() => {
                 let steps = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
@@ -30071,7 +30089,7 @@ impl ApplicationHandler for App {
                 }
                 return;
             }
-            if !self.in_world() || self.exit_prompt.open {
+            if !self.in_world() || self.exit_asked() {
                 return;
             }
             // Behind another window, the mouse is not the viewer's: Wayland

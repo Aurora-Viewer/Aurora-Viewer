@@ -214,6 +214,16 @@ impl FriendOffers {
     pub fn get(&self, id: u64) -> Option<&Offer> {
         self.list.iter().find(|v| v.id == id)
     }
+
+    /// The entries of the pending offers and who offered: one whose
+    /// conversation is in sight raises no toast, as for the other offers
+    /// (LLOfferHandler shows one only when the IM floater is not open).
+    pub fn pending_notifications(&self) -> impl Iterator<Item = (u64, Uuid)> + '_ {
+        self.list
+            .iter()
+            .filter(|v| v.answer == Answer::Pending)
+            .map(|v| (v.notification, v.from))
+    }
 }
 
 impl World {
@@ -710,7 +720,7 @@ mod tests {
         assert!(load(&path).is_empty());
         // answered: nothing kept, and the file goes
         let id = card(&w);
-        w.answer_friend_offer(id, false);
+        let _ = w.answer_friend_offer(id, false);
         assert!(w.kept_friend_offers().is_empty());
         save(&path, w.kept_friend_offers());
         crate::saves::wait_for(&path, std::time::Duration::from_secs(10));
@@ -798,6 +808,19 @@ mod tests {
             matches!(&out[..], [NetCommand::AcceptFriendship { transaction, .. }] if *transaction == Uuid::from_u128(0x20)),
             "{out:?}"
         );
+    }
+
+    /// A pending offer lists its entry and who offered, for the toast
+    /// that a conversation in sight holds back; an answered one does not.
+    #[test]
+    fn a_pending_offer_lists_its_entry_for_the_toast() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        let id = card(&w);
+        let entry = w.friend_offers.get(id).expect("offer").notification;
+        assert_eq!(w.friend_offers.pending_notifications().collect::<Vec<_>>(), [(entry, JIN)]);
+        let _ = w.answer_friend_offer(id, false);
+        assert_eq!(w.friend_offers.pending_notifications().count(), 0);
     }
 
     /// Two offers from one resident left waiting in a session: the next

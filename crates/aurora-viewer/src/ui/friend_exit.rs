@@ -178,6 +178,20 @@ mod tests {
         assert!(f.holds(Action::Quit, 1));
     }
 
+    /// A session ended under the dialog drops its held exit: nothing is
+    /// shown any more, and nothing leaves.
+    #[test]
+    fn a_cancelled_dialog_drops_the_held_exit() {
+        let ctx = egui::Context::default();
+        let mut f = FriendExit::default();
+        f.hold(QUIT);
+        assert!(f.open());
+        f.cancel();
+        assert!(!f.open());
+        let (choice, _) = frame(&ctx, &mut f, &[], Vec::new());
+        assert!(choice.is_none());
+    }
+
     fn frame(ctx: &egui::Context, f: &mut FriendExit, names: &[String], events: Vec<egui::Event>) -> (Option<Choice>, egui::FullOutput) {
         let p = crate::theme::Theme::default().palette();
         let mut choice = None;

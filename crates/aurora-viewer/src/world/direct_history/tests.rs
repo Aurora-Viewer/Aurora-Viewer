@@ -1212,6 +1212,40 @@ fn a_reopened_friendship_card_still_pairs_with_its_service_row() {
     clean(&w, &root);
 }
 
+/// A friendship offer received online in the last session and kept for
+/// this one (friend_offers.rs) comes back with the body the server keeps
+/// (an Omnifilter rule had replaced it) and its first receipt time: its
+/// service row, stored three seconds later, still pairs with the card.
+#[test]
+fn a_kept_friendship_offer_still_pairs_with_its_service_row() {
+    let root = temp();
+    let received = grid_now() - 600;
+    archive(
+        &root,
+        &[
+            row(1, "from the service"),
+            row_at(u64::from(received) + 3, "Club", d::FRIENDSHIP_OFFERED),
+        ],
+    );
+    let mut w = world(&root);
+    w.friend_offers.carried = vec![super::super::friend_offers::Kept {
+        from: JANE,
+        name: "Jane Doe".into(),
+        message: "gift".into(),
+        tx: Uuid::from_u128(0x10),
+        sent: received,
+        raw: Some("Club".into()),
+        received,
+    }];
+    w.record_notification_history();
+    settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "one card, no history line: {live:?}");
+    assert_eq!(live[0].0, "from the service");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::FriendOffer(_))), "{live:?}");
+    clean(&w, &root);
+}
+
 #[test]
 fn our_teleport_offer_and_its_service_row_show_once() {
     let root = temp();
