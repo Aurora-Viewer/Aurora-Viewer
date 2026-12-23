@@ -1621,6 +1621,11 @@ pub struct Settings {
     pub group_snooze_ask: bool,
     /// FSReportBlockToNearbyChat: say in nearby chat when the block list changes.
     pub report_blocks: bool,
+    /// MuteListLimit: how many entries the block list takes before it
+    /// refuses a new one (1000, as in the Second Life viewer, Firestorm and
+    /// Alchemy). Debug Settings only, like theirs; kept within 1000..=5000
+    /// (`world::mutes::clamp_limit`, #6780).
+    pub mute_list_limit: usize,
     /// Show the invitations to a group we are already in (the Legacy
     /// Viewer's FSShowJoinedGroupInvitations, off: they are dropped).
     pub show_joined_group_invitations: bool,
@@ -3290,6 +3295,7 @@ impl Default for Settings {
             former_group_snooze_seconds: None,
             group_snooze_ask: false,
             report_blocks: false,
+            mute_list_limit: crate::world::mutes::MUTE_LIMIT_DEFAULT,
             show_joined_group_invitations: false,
             script_count_alert: false,
             script_count_threshold: 100,
@@ -4115,6 +4121,7 @@ impl Settings {
             }
         }
         self.fps_limit = self.fps_limit.clamp(10, 500);
+        self.mute_list_limit = crate::world::mutes::clamp_limit(self.mute_list_limit);
         self.background_fps_limit = self.background_fps_limit.clamp(1, 120);
         for limit in [&mut self.low_power_fps_limit, &mut self.heat_fps_limit] {
             *limit = (*limit).clamp(crate::power_saving::LIMIT_MIN, crate::power_saving::LIMIT_MAX);
