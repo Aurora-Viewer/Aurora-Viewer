@@ -5741,10 +5741,7 @@ impl TextureStreamer {
         // (Reclaim, or exhausted at the highest pressure step: no cap on
         // what the extra levels may lower, so recovery and the budget cap
         // can bring the pages under the target)
-        self.to_lower = if self.pressure.held()
-            || stage == Recovery::Reclaim
-            || self.pressure.exhausted() > 0
-        {
+        self.to_lower = if self.pressure.held() || stage == Recovery::Reclaim || self.pressure.exhausted() > 0 {
             u64::MAX
         } else {
             texture_budget::lowering_goal(used, live, target)
