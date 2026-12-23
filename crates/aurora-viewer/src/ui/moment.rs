@@ -111,9 +111,113 @@ pub(crate) fn button(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, lab
     .inner
 }
 
+/// What the answers of an offer are drawn with.
+pub(crate) struct Answers<'a> {
+    /// The offer's notification.
+    pub id: u64,
+    /// The top of the row, at its middle.
+    pub top: Pos2,
+    /// The icon and the label of the main one.
+    pub accept: (&'a str, &'a str),
+    /// Asked before a refusal is sent.
+    pub question: &'a str,
+    pub tones: [Color32; 2],
+    pub shown: f32,
+    pub now: f64,
+    pub still: bool,
+}
+
+/// The offer whose refusal is asked about, since when.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Asking(Option<(u64, f64)>);
+
+impl Asking {
+    pub(crate) fn about(&self, id: u64) -> bool {
+        self.0.is_some_and(|(asked, _)| asked == id)
+    }
+
+    /// What a button pressed does: a refusal is asked about first, and
+    /// `settled` keeps the same click from answering.
+    fn answer(&mut self, id: u64, pressed: usize, now: f64, settled: &mut f64) -> Option<usize> {
+        if now < *settled {
+            return None;
+        }
+        match (self.about(id), pressed) {
+            // declined for good, or kept
+            (true, 0) => {
+                self.0 = None;
+                Some(2)
+            }
+            (true, _) => {
+                self.0 = None;
+                *settled = now + ASKED;
+                None
+            }
+            (false, 2) => {
+                self.0 = Some((id, now));
+                *settled = now + ASKED;
+                None
+            }
+            (false, other) => Some(other),
+        }
+    }
+}
+
+/// Nothing is answered this long after the question came or went.
+const ASKED: f64 = 0.3;
+
+/// The answers of an offer, or the question before a refusal. Returns the
+/// one given: 0 accept, 1 later, 2 decline. `press`: a button of the demo.
+pub(crate) fn decide(
+    ui: &mut egui::Ui,
+    over: &egui::Painter,
+    p: &Palette,
+    row: &Answers<'_>,
+    asking: &mut Asking,
+    settled: &mut f64,
+    press: Option<usize>,
+) -> Option<usize> {
+    let since = asking.0.filter(|(id, _)| *id == row.id).map(|(_, since)| since);
+    let pressed = match since {
+        Some(since) => {
+            let shown = if row.still { 1.0 } else { ease_out(progress(row.now, since, 0.25)) };
+            confirm(ui, over, p, row, row.shown * shown)
+        }
+        None => answers(ui, over, p, row.top, row.accept, row.tones, row.shown, row.now, row.still),
+    };
+    asking.answer(row.id, pressed.or(press)?, row.now, settled)
+}
+
+/// "Decline this gift?": decline (0) or not (1).
+fn confirm(ui: &mut egui::Ui, over: &egui::Painter, p: &Palette, row: &Answers<'_>, shown: f32) -> Option<usize> {
+    let mut painter = over.clone();
+    painter.multiply_opacity(shown);
+    let question = painter.layout_no_wrap(row.question.to_owned(), semibold(ui, 15.0), p.ink);
+    let at = row.top - vec2(question.size().x * 0.5, 0.0);
+    painter.galley_with_override_text_color(at + vec2(0.0, 1.0), question.clone(), p.navy.gamma_multiply(0.7));
+    let top = row.top.y + question.size().y + 10.0;
+    painter.galley(at, question, p.ink);
+    let all = [
+        ("x", aurora_i18n::tr!("ui-notifications-decline"), ActionKind::Danger),
+        ("arrow-back-up", aurora_i18n::tr!("common-cancel"), ActionKind::Flat),
+    ];
+    let widths = all.map(|(icon, label, _)| BUTTON.x.max(widgets::action_button_fit(ui, icon, label)));
+    let mut left = row.top.x - (widths[0] + widths[1] + 8.0) * 0.5;
+    let mut pressed = None;
+    for (i, (icon, label, kind)) in all.into_iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(left, top), vec2(widths[i], BUTTON.y));
+        left += widths[i] + 8.0;
+        if button(ui, p, rect, icon, label, kind, shown).clicked() {
+            pressed = Some(i);
+        }
+        rim(&painter, ui, rect, p, false, row.tones, row.now, row.still);
+    }
+    pressed
+}
+
 /// Accept, "Later" and decline, centred under the words; the one pressed.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn answers(
+fn answers(
     ui: &mut egui::Ui,
     over: &egui::Painter,
     p: &Palette,
@@ -402,132 +506,6 @@ impl Note<'_> {
     }
 }
 
-/// How long a refusal can be taken back.
-const UNDO: f64 = 5.0;
-
-/// An offer declined in the middle of the view: nothing is answered until
-/// the time to take it back is over.
-#[derive(Clone, Debug)]
-struct Held {
-    /// Its notification.
-    id: u64,
-    name: String,
-    since: f64,
-    until: f64,
-    /// Something else took the middle: it is told by the inventory's button.
-    aside: bool,
-}
-
-/// What became of a refusal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Undone {
-    /// It is taken back: the offer waits again.
-    Back(u64),
-    /// To be answered now.
-    Decline(u64),
-}
-
-#[derive(Default)]
-pub struct UndoUi {
-    held: Option<Held>,
-    /// The button, for the demo.
-    pub press: bool,
-}
-
-impl UndoUi {
-    /// The offer `id` is declined. Returns the one before it, to be answered
-    /// now: only the last one can be taken back.
-    pub fn hold(&mut self, id: u64, name: String, now: f64) -> Option<u64> {
-        let since = now + 0.55;
-        let held = Held {
-            id,
-            name,
-            since,
-            until: since + UNDO,
-            aside: false,
-        };
-        self.held.replace(held).map(|before| before.id)
-    }
-
-    /// The offer that waits to be answered.
-    pub fn holds(&self) -> Option<u64> {
-        self.held.as_ref().map(|h| h.id)
-    }
-
-    /// It is told by the inventory's button, where a kept gift is.
-    pub fn aside(&self) -> bool {
-        self.held.as_ref().is_some_and(|h| h.aside)
-    }
-
-    /// `waits`: its notification is still there. `allowed`: something may
-    /// cover the view. `busy`: something else has its middle.
-    fn follow(&mut self, now: f64, waits: bool, allowed: bool, busy: bool) -> Option<Undone> {
-        let held = self.held.as_mut()?;
-        held.aside |= busy;
-        let id = held.id;
-        if !waits {
-            // answered from the bell
-            self.held = None;
-            return None;
-        }
-        if !allowed || now >= held.until {
-            self.held = None;
-            return Some(Undone::Decline(id));
-        }
-        if std::mem::take(&mut self.press) {
-            self.held = None;
-            return Some(Undone::Back(id));
-        }
-        None
-    }
-
-    /// "Declined", what was, and "Undo".
-    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, waits: bool, allowed: bool, busy: bool, motion: bool) -> Option<Undone> {
-        let now = ctx.input(|i| i.time);
-        if let Some(over) = self.follow(now, waits, allowed, busy) {
-            return Some(over);
-        }
-        let held = self.held.as_mut()?;
-        ctx.request_repaint_after(std::time::Duration::from_millis(if motion { 0 } else { 100 }));
-        if now < held.since {
-            return None;
-        }
-        let shown = if motion {
-            ease_out(progress(now, held.since, 0.4)) * (1.0 - progress(now, held.until - 0.4, 0.4))
-        } else {
-            1.0
-        };
-        let place = if held.aside {
-            by_inventory(ctx, shown)
-        } else {
-            let middle = ctx.content_rect().center();
-            (Align2::CENTER_TOP, middle + vec2(0.0, 10.0 - shown * 10.0))
-        };
-        let note = Note {
-            id: egui::Id::unique("moment_undo"),
-            place,
-            caps: (aurora_i18n::tr!("ui-notifications-outcome-declined"), p.ink),
-            name: held.name.clone(),
-            button: ("arrow-back-up", aurora_i18n::tr!("inventory-undo")),
-            shown,
-            drawn: if motion {
-                ease_out(progress(now, held.since + 0.1, 0.7))
-            } else {
-                1.0
-            },
-        };
-        let (clicked, looked) = note.show(ctx, p);
-        if looked {
-            // looked at: it stays
-            held.until = held.until.max(now + 2.0);
-        }
-        if !clicked {
-            return None;
-        }
-        self.held.take().map(|held| Undone::Back(held.id))
-    }
-}
-
 /// The name of who gives or invites; it is asked for until it is known.
 pub(crate) fn known_name(world: &World, id: &Uuid) -> String {
     let shown = world.social.display_name_in(NameScope::Roster, id);
@@ -737,32 +715,22 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_answered_once_it_can_no_longer_be_taken_back() {
-        let mut undo = UndoUi::default();
-        assert_eq!(undo.hold(1, "Cardigan".into(), 10.0), None);
-        assert_eq!(undo.holds(), Some(1));
-        assert_eq!(undo.follow(12.0, true, true, false), None);
-        assert_eq!(undo.follow(20.0, true, true, false), Some(Undone::Decline(1)));
-        assert_eq!((undo.holds(), undo.follow(21.0, true, true, false)), (None, None));
-        // another refusal, or the view kept clear: nothing is lost
-        undo.hold(2, "Rings".into(), 30.0);
-        assert_eq!(undo.hold(3, "Shorts".into(), 31.0), Some(2));
-        assert_eq!(undo.follow(31.1, true, false, false), Some(Undone::Decline(3)));
-    }
-
-    #[test]
-    fn a_refusal_taken_back_or_answered_elsewhere_answers_nothing() {
-        let mut undo = UndoUi::default();
-        undo.hold(1, "Cardigan".into(), 10.0);
-        undo.press = true;
-        assert_eq!(undo.follow(12.0, true, true, false), Some(Undone::Back(1)));
-        undo.hold(2, "Rings".into(), 20.0);
-        assert_eq!(undo.follow(21.0, false, true, false), None);
-        assert_eq!(undo.holds(), None);
-        // it makes room for what takes the middle, and stays there
-        undo.hold(3, "Shorts".into(), 30.0);
-        undo.follow(31.0, true, true, true);
-        undo.follow(32.0, true, true, false);
-        assert!(undo.aside());
+    fn a_refusal_is_asked_about_before_it_is_sent() {
+        let (mut asking, mut settled) = (Asking::default(), 0.0);
+        let mut press = |asking: &mut Asking, button, now| asking.answer(1, button, now, &mut settled);
+        assert_eq!(press(&mut asking, 0, 1.0), Some(0));
+        assert_eq!(press(&mut asking, 1, 1.0), Some(1));
+        assert_eq!(press(&mut asking, 2, 10.0), None);
+        assert!(asking.about(1) && !asking.about(2));
+        // the second click of a double click answers nothing
+        assert_eq!(press(&mut asking, 0, 10.1), None);
+        assert_eq!(press(&mut asking, 1, 11.0), None);
+        assert!(!asking.about(1), "kept");
+        assert_eq!(press(&mut asking, 2, 12.0), None);
+        assert_eq!(press(&mut asking, 0, 13.0), Some(2));
+        assert!(!asking.about(1));
+        // asked about one offer, another one is not
+        assert_eq!(press(&mut asking, 2, 14.0), None);
+        assert_eq!(asking.answer(2, 0, 15.0, &mut 0.0), Some(0));
     }
 }

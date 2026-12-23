@@ -1340,7 +1340,6 @@ pub struct App {
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
     gift_moment: ui::gift_moment::GiftMomentUi,
     teleport_moment: ui::teleport_moment::TeleportMomentUi,
-    moment_undo: ui::moment::UndoUi,
     /// The region restart alert (app/region_restart.rs).
     region_restart: region_restart::State,
     /// Taskbar flashes and system notifications (app/attention.rs).
@@ -2868,7 +2867,6 @@ impl App {
             region_message_prompt: Default::default(),
             gift_moment: Default::default(),
             teleport_moment: Default::default(),
-            moment_undo: Default::default(),
             region_restart: Default::default(),
             attention: Default::default(),
             reconnect_place: None,
@@ -4555,7 +4553,6 @@ impl App {
         self.notif_ui.session_ended();
         self.gift_moment.session_ended();
         self.teleport_moment.session_ended();
-        self.moment_undo = Default::default();
         self.power_saving.session_ended();
         // the next session's network starts with the neighbours allowed
         self.neighbours_refused = false;
@@ -24232,7 +24229,6 @@ impl App {
                 let mut moment_answers = self.show_teleport_moment(&ctx, &p, middle, friend_shown);
                 let taken = friend_shown || self.teleport_moment.staged();
                 moment_answers.extend(self.show_gift_moment(&ctx, &p, middle, taken));
-                moment_answers.extend(self.show_moment_undo(&ctx, &p, middle));
                 let restart = self.restart_bell_info(&p);
                 // AURORA_DEMO_PRESENCE: a place for this run only
                 let presence_at = crate::demo::presence::position()

@@ -4232,6 +4232,8 @@ ui-gift-moment-kept-more = { $count ->
    *[other] { $name } et { $count } autres
     }
 ui-gift-moment-open-inventory = Ouvrir l'inventaire
+ui-gift-moment-decline = Refuser ce cadeau ?
+ui-teleport-moment-decline = Refuser cette offre de téléportation ?
 ui-options-prompts = Notifications immersives
 ui-options-prompts-gifts = Cadeaux
 ui-options-prompts-gifts-hint = Les cadeaux des autres résidents s'affichent au centre de l'écran au lieu d'un toast

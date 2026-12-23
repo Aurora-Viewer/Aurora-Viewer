@@ -32,10 +32,6 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 const DOWN: f32 = 0.95;
 const OUT: f32 = 4.5;
 
-fn hash(p: vec3<f32>) -> f32 {
-    return fract(sin(dot(p, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
-}
-
 // A surface of the view: where it is from their feet, its place in the
 // world, its normal, and how much of the world a pixel covers there.
 struct Spot {
@@ -58,49 +54,42 @@ fn lines(s: Spot, step: f32) -> f32 {
     return max(w.x, max(w.y, w.z));
 }
 
-// The light of a pulse on a surface. ui_pulse.rs knows when it ends.
-fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec3<f32> {
-    var light = vec3<f32>(0.0);
-    // down the body: sharp below, and above it the grid of someone rezzing
+// Horizontal lines `step` apart, a pixel wide (`rez_scan` in object.wgsl).
+fn scan(s: Spot, step: f32) -> f32 {
+    let fw = max(s.fw.z / step, 1e-5);
+    let q = abs(fract(s.p.z / step - 0.5) - 0.5);
+    return (1.0 - smoothstep(fw * 0.5, fw * 1.5, q)) * (1.0 - smoothstep(0.12, 0.35, fw));
+}
+
+// The light of a pulse on a surface, in the look things rez in
+// (`rez_hologram` in object.wgsl): the surface darkened, an even grid on it,
+// down the body, then out around the feet. Alpha: how much of the surface is
+// covered.
+fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
+    var light = vec4<f32>(0.0);
     if time < DOWN + 0.7 {
         let t = clamp(time / DOWN, 0.0, 1.0);
         let up = s.apart.z - mix(l.feet.w + 0.25, -0.15, t * t * (3.0 - 2.0 * t));
         let above = max(up, 0.0);
-        let front = smoothstep(-0.07, 0.03, up);
         let beside = 1.0 - smoothstep(0.65, 1.15, length(s.apart.xy));
-        let there = smoothstep(0.0, 0.15, time) * (1.0 - smoothstep(DOWN, DOWN + 0.7, time));
-        let band = mix(first, vec3<f32>(1.0), 0.45 * exp(-above / 0.12)) * exp(-above / 0.3) * 0.85;
-        let grid = first * lines(s, 0.0625) * exp(-above / 0.75) * 0.8;
-        light += (band + grid) * front * beside * there;
+        let there = smoothstep(0.0, 0.15, time) * (1.0 - smoothstep(DOWN, DOWN + 0.7, time)) * beside * smoothstep(-0.03, 0.02, up);
+        let held = exp(-pow(above / 0.7, 2.0));
+        let grid = max(lines(s, 0.125), 0.4 * scan(s, 0.0625));
+        let front = exp(-above / 0.03);
+        light += vec4<f32>(first * (grid * held + 0.06 * held) + mix(first, vec3<f32>(1.0), 0.6) * front * 0.9, max(0.62 * held, max(grid * held, front) * 0.9)) * there;
     }
-    // then around them
     let t = (time - DOWN * 0.88) / OUT;
     if t > 0.0 && t < 1.0 {
         let reach = l.screen.w * (1.0 - pow(1.0 - t, 1.5));
         let behind = reach - length(s.apart);
-        if behind > -1.2 && behind < 14.0 {
-            let tone = mix(first, second, smoothstep(0.0, 0.8, t));
-            let faint = pow(1.0 - t, 1.1);
-            // its edge: a soft line of light
-            let wide = mix(0.14, 0.4, smoothstep(0.0, 0.7, t));
-            let edge = smoothstep(-0.2 * wide, 0.05 * wide, behind) * exp(-max(behind, 0.0) / wide);
-            light += mix(tone, vec3<f32>(1.0), 0.35 * exp(-max(behind, 0.0) / (wide * 0.25))) * edge * 0.6 * faint;
-            // the grid it uncovers, whose tiles light up one by one, each a
-            // little sooner or later than its neighbours, then go out
-            // (a tile is named by its middle, a little inside the surface,
-            // so that a level floor on a boundary has one name)
-            let tile = floor((s.p - s.n * 0.01) / 0.25);
-            let middle = (tile + 0.5) * 0.25 - l.feet.xyz;
-            let chance = hash(tile);
-            let since = reach - length(middle) - (chance - 0.5) * 0.7;
-            let small = 1.0 - smoothstep(0.1, 0.3, max(s.fw.x, max(s.fw.y, s.fw.z)) / 0.25);
-            let lit = smoothstep(0.0, 0.15, since) * exp(-max(since, 0.0) / 0.6) * (0.1 + 0.9 * chance * chance * chance);
-            light += tone * lit * small * 0.9 * faint;
-            let trail = smoothstep(-0.05, 0.1, behind) * exp(-max(behind, 0.0) / mix(0.8, 1.5, t));
-            let shimmer = 0.75 + 0.25 * sin(time * 5.0 + chance * 6.2831853);
-            let grid = max(lines(s, 0.25) * shimmer, lines(s, 1.0));
-            light += mix(tone, vec3<f32>(1.0), 0.25 * exp(-max(behind, 0.0) / 0.5)) * grid * trail * 0.85 * faint;
-        }
+        let tone = mix(first, second, smoothstep(0.0, 0.8, t));
+        let faint = 1.0 - smoothstep(0.45, 1.0, t);
+        let held = smoothstep(-0.02, 0.03, behind) * exp(-pow(max(behind, 0.0) / 1.3, 2.0)) * faint;
+        let grid = max(lines(s, 0.25), 0.4 * lines(s, 0.0625));
+        let climb = exp(-pow((behind - 0.45) * 3.0, 2.0));
+        let front = exp(-abs(behind) / 0.03) * faint;
+        light += vec4<f32>(tone * (grid * (0.55 + 0.7 * climb) + 0.05) * held, max(0.6, grid * 0.85) * held);
+        light += vec4<f32>(mix(tone, vec3<f32>(1.0), 0.5) * front * 0.8, front * 0.5);
     }
     return light;
 }
@@ -127,19 +116,19 @@ fn along(texel: vec2<i32>, by: vec2<i32>, depth: f32, p: vec3<f32>, size: vec2<f
     return p - place(middle - vec2<f32>(by), before, size);
 }
 
-fn shown(at: vec2<f32>) -> vec3<f32> {
+fn shown(at: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(scene_depth));
     let texel = clamp(vec2<i32>(at / l.screen.xy * size), vec2<i32>(0), vec2<i32>(size) - 1);
     let depth = depth_at(texel, size);
     // (reverse-Z: 0 is the sky)
     if depth <= 0.0 {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     var s: Spot;
     s.p = place(vec2<f32>(texel) + 0.5, depth, size);
     s.apart = s.p - l.feet.xyz;
     if length(s.apart) > l.screen.w + 1.5 {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let right = along(texel, vec2<i32>(1, 0), depth, s.p, size);
     let down = along(texel, vec2<i32>(0, 1), depth, s.p, size);
@@ -151,25 +140,26 @@ fn shown(at: vec2<f32>) -> vec3<f32> {
     // towards the camera, for the tiles' side of the surface
     let near = place(vec2<f32>(texel) + 0.5, 1.0, size) - s.p;
     s.n *= select(-1.0, 1.0, dot(s.n, near) >= 0.0);
-    var light = vec3<f32>(0.0);
+    var light = vec4<f32>(0.0);
     for (var k = 0; k < 4; k++) {
         let time = l.waves[k].first.w;
         if time >= 0.0 {
             light += wave(s, l.waves[k].first.rgb, l.waves[k].second.rgb, time);
         }
     }
-    return clamp(light * l.screen.z, vec3<f32>(0.0), vec3<f32>(1.0));
+    return clamp(light * vec4<f32>(vec3<f32>(l.screen.z), 1.0), vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
 @fragment
 fn fs_gamma(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(shown(at.xy), 0.0);
+    return shown(at.xy);
 }
 
 @fragment
 fn fs_linear(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = shown(at.xy);
+    let found = shown(at.xy);
+    let c = found.rgb;
     let low = c / 12.92;
     let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return vec4<f32>(select(high, low, c < vec3<f32>(0.04045)), 0.0);
+    return vec4<f32>(select(high, low, c < vec3<f32>(0.04045)), found.a);
 }

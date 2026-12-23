@@ -78,8 +78,6 @@ pub struct Offer {
 #[derive(Debug, Clone)]
 pub enum Action {
     Answer(u64, Response),
-    /// Its refusal, and the place: it can be taken back for a while.
-    Decline(u64, String),
     Profile(Uuid),
 }
 
@@ -162,8 +160,7 @@ pub struct TeleportMomentUi {
     pictured: f32,
     /// The light on the edge of the picture.
     glint: Glint,
-    /// An offer whose refusal was taken back: it returns without a spark.
-    back: Option<u64>,
+    asking: Asking,
     /// Where the pointer pulls the picture, -1 to 1.
     pull: Vec2,
     now: f64,
@@ -209,16 +206,6 @@ impl TeleportMomentUi {
 
     pub fn press(&mut self, button: Press) {
         self.press = Some(button);
-    }
-
-    /// The refusal of `id` is taken back.
-    pub fn back(&mut self, id: u64) {
-        self.back = Some(id);
-    }
-
-    /// Whether an offer or a welcome is in the middle.
-    pub fn engaged(&self) -> bool {
-        self.shown.is_some() || self.welcome.is_some() || self.going.is_some()
     }
 
     /// Whether it has the middle of the view.
@@ -406,10 +393,7 @@ impl TeleportMomentUi {
         let Some(offer) = offer.filter(|_| self.stage.is_none() && self.flight.is_none()) else {
             return;
         };
-        let back = self.back.take_if(|id| *id == offer.id).is_some();
-        let open = if back {
-            now + 0.05
-        } else if motion {
+        let open = if motion {
             let at = self.places.get(&offer.from).copied().filter(|_| offer.pointed);
             let flight = Flight {
                 from: at.unwrap_or(pos2(screen.right() + 20.0, screen.top() + screen.height() * 0.68)),
@@ -426,7 +410,7 @@ impl TeleportMomentUi {
             now
         };
         self.stage = Some(Stage { open, close: None });
-        self.pulse = (motion && !back).then_some(open);
+        self.pulse = motion.then_some(open);
         self.shown = Some((offer.clone(), open));
         self.pictured = 0.0;
         self.settled = open + 0.9;
@@ -711,13 +695,23 @@ impl TeleportMomentUi {
         let a = appear(0.75);
         let accept = ("plane-departure-filled", aurora_i18n::tr!("common-teleport-3"));
         let top = pos2(line.x, y + 16.0 + (1.0 - a) * 10.0);
-        let mut pressed = answers(ui, over, p, top, accept, [p.teal, p.violet_light], a, now, still).filter(|_| now >= self.settled);
-        match self.press.take() {
-            Some(Press::Accept) => pressed = Some(0),
-            Some(Press::Later) => pressed = Some(1),
-            Some(Press::Decline) => pressed = Some(2),
-            None => {}
-        }
+        let press = self.press.take().map(|press| match press {
+            // (once asked about, the first button declines)
+            Press::Decline if !self.asking.about(offer.id) => 2,
+            Press::Accept | Press::Decline => 0,
+            Press::Later => 1,
+        });
+        let answers = Answers {
+            id: offer.id,
+            top,
+            accept,
+            question: aurora_i18n::tr!("ui-teleport-moment-decline"),
+            tones: [p.teal, p.violet_light],
+            shown: a,
+            now,
+            still,
+        };
+        let pressed = decide(ui, over, p, &answers, &mut self.asking, &mut self.settled, press);
         let Some(pressed) = pressed else {
             return;
         };
@@ -755,7 +749,7 @@ impl TeleportMomentUi {
                 });
             }
             _ => {
-                out.push(Action::Decline(offer.id, offer.place.clone()));
+                out.push(Action::Answer(offer.id, Response::Decline));
                 self.gone = Some((offer.clone(), now));
             }
         }
@@ -1094,17 +1088,6 @@ mod tests {
         ui.now += 3.0;
         ui.follow(None, LINE, screen(), true);
         assert!(ui.shown.is_none() && ui.stage.unwrap().close.is_some());
-    }
-
-    #[test]
-    fn an_offer_whose_refusal_is_taken_back_returns_without_a_spark() {
-        let mut ui = TeleportMomentUi {
-            now: 10.0,
-            ..Default::default()
-        };
-        ui.back(1);
-        ui.follow(Some(&to(1)), LINE, screen(), true);
-        assert!(ui.flight.is_none() && ui.pulse.is_none() && ui.stage.is_some_and(|s| s.open < 10.1));
     }
 
     #[test]

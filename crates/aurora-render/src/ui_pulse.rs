@@ -153,10 +153,11 @@ impl UiPulse {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        // what is bright already takes less of it: nothing turns white
-        let screen = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::OneMinusDst,
-            dst_factor: wgpu::BlendFactor::One,
+        // laid over the surface it darkens, so that the grid shows on a bright
+        // one too
+        let over = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
         let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
@@ -177,7 +178,7 @@ impl UiPulse {
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: Some(wgpu::BlendState {
-                        color: screen,
+                        color: over,
                         alpha: wgpu::BlendComponent::OVER,
                     }),
                     write_mask: wgpu::ColorWrites::COLOR,

@@ -4,8 +4,8 @@
 //! `FIRST_AT`. `far`: the giver is not around, the spark comes from the
 //! edge of the screen. `plain`: the gift has no picture. `several`: two
 //! more come while the first is open. `accept`, `later`, `decline` and
-//! `all` (with two more gifts) answer at `ANSWER_AT`, `undo` declines then
-//! and takes it back 120 frames later. `look`: the details of
+//! `all` (with two more gifts) answer at `ANSWER_AT`, `decline` once
+//! more 120 frames later, to the question. `look`: the details of
 //! the gift show as if the pointer were on it. `sent`: we give to that
 //! resident at `FIRST_AT`, who keeps it at `KEPT_AT`. `plain-light` leaves
 //! the light Aurora's colours and off the world.

@@ -52,7 +52,6 @@ impl App {
         for action in actions {
             match action {
                 Action::Answer(id, response) => answers.push((id, response)),
-                Action::Decline(id, name) => answers.extend(self.hold_refusal(ctx, id, name)),
                 Action::Profile(who) => self
                     .profile_ui
                     .open_in(&mut self.world, crate::world::names::NameScope::Roster, who),
@@ -116,12 +115,13 @@ impl App {
             match mode.as_str() {
                 "accept" | "local" | "fail" | "cancel" => self.teleport_moment.press(Press::Accept),
                 "later" => self.teleport_moment.press(Press::Later),
-                "decline" | "undo" => self.teleport_moment.press(Press::Decline),
+                "decline" => self.teleport_moment.press(Press::Decline),
                 _ => {}
             }
         }
-        if mode == "undo" && self.frame_count == demo::ANSWER_AT + 120 {
-            self.moment_undo.press = true;
+        if mode == "decline" && self.frame_count == demo::ANSWER_AT + 120 {
+            // "Decline this teleport offer?"
+            self.teleport_moment.press(Press::Decline);
         }
         if mode == "cancel" && self.frame_count == demo::ANSWER_AT + 130 {
             self.cancel_teleport();

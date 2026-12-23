@@ -65,8 +65,6 @@ pub struct Gift {
 #[derive(Debug, Clone)]
 pub enum Action {
     Answer(u64, Response),
-    /// Its refusal, and its name: it can be taken back for a while.
-    Decline(u64, String),
     /// Show what was kept in the inventory.
     Show(Uuid),
     Profile(Uuid),
@@ -83,8 +81,6 @@ pub struct Env<'a> {
     pub colours: bool,
     /// The bell, where "Later" goes.
     pub bell: Option<Rect>,
-    /// A refusal is told by the inventory's button: what was kept waits.
-    pub noted: bool,
 }
 
 /// A gift in its place on the line, since when.
@@ -154,8 +150,7 @@ pub struct GiftMomentUi {
     pub look: bool,
     /// The light on the edge of the picture.
     glint: Glint,
-    /// A gift whose refusal was taken back: it returns without a spark.
-    back: Option<u64>,
+    asking: Asking,
     now: f64,
     /// The picture in the middle at the last frame: the one that leaves.
     seen: Option<Uuid>,
@@ -245,16 +240,6 @@ impl GiftMomentUi {
 
     pub fn press(&mut self, button: Press) {
         self.press = Some(button);
-    }
-
-    /// The refusal of `id` is taken back.
-    pub fn back(&mut self, id: u64) {
-        self.back = Some(id);
-    }
-
-    /// Whether a gift is in the middle, or on its way there.
-    pub fn engaged(&self) -> bool {
-        self.middle.is_some()
     }
 
     /// Whether it has the middle of the view.
@@ -386,16 +371,13 @@ impl GiftMomentUi {
                 return;
             }
             self.kept = None;
-            let back = self.back.take_if(|id| *id == first.id).is_some();
-            let open = if back {
-                now + 0.05
-            } else if motion {
+            let open = if motion {
                 self.send_from(first, line, now, screen).end()
             } else {
                 now
             };
             self.stage = Some(Stage { open, close: None });
-            self.pulse(first, open, motion && !back);
+            self.pulse(first, open, motion);
             self.middle = Some(Placed { id: first.id, since: open });
             self.settled = open + 0.9;
             return;
@@ -407,13 +389,12 @@ impl GiftMomentUi {
             && let Some(gift) = gifts.iter().find(|g| new(self, g))
         {
             let slot = slot(self.beside.len().min(SHOWN - 1), line).center_bottom();
-            let back = self.back.take_if(|id| *id == gift.id).is_some();
-            let since = if motion && !back {
+            let since = if motion {
                 self.send_from(gift, slot + vec2(0.0, GAP), now, screen).end()
             } else {
                 now
             };
-            self.pulse(gift, since, motion && !back);
+            self.pulse(gift, since, motion);
             self.coming = Some(Placed { id: gift.id, since });
         }
     }
@@ -847,16 +828,27 @@ impl GiftMomentUi {
         let a = appear(0.7);
         let row = bottom + 16.0 + (1.0 - a) * 10.0;
         let accept = ("check", aurora_i18n::tr!("ui-notifications-accept"));
-        let mut pressed = answers(ui, over, p, pos2(line.x, row), accept, tones, a, now, still).filter(|_| now >= self.settled);
-        let mut every = false;
+        let (mut every, mut press) = (false, None);
         match self.press.take() {
-            Some(Press::Accept) => pressed = Some(0),
-            Some(Press::Later) => pressed = Some(1),
-            Some(Press::Decline) => pressed = Some(2),
+            Some(Press::Accept) => press = Some(0),
+            Some(Press::Later) => press = Some(1),
+            // (once asked about, the first button declines)
+            Some(Press::Decline) => press = Some(if self.asking.about(gift.id) { 0 } else { 2 }),
             Some(Press::All) => every = true,
-            other => self.press = other,
+            None => {}
         }
-        if !self.beside.is_empty() {
+        let answers = Answers {
+            id: gift.id,
+            top: pos2(line.x, row),
+            accept,
+            question: aurora_i18n::tr!("ui-gift-moment-decline"),
+            tones,
+            shown: a,
+            now,
+            still,
+        };
+        let pressed = decide(ui, over, p, &answers, &mut self.asking, &mut self.settled, press);
+        if !self.beside.is_empty() && !self.asking.about(gift.id) {
             let count = self.beside.len() + 1;
             let label = aurora_i18n::tr!("ui-gift-moment-accept-all", count = count);
             let width = BUTTON.x.max(widgets::action_button_fit(ui, "checks", &label));
@@ -895,7 +887,7 @@ impl GiftMomentUi {
                 self.leave_middle(now, Some(bell), line);
             }
             Some(_) => {
-                out.push(Action::Decline(gift.id, gift.item.clone()));
+                out.push(Action::Answer(gift.id, Response::Decline));
                 self.leave_middle(now, None, line);
             }
             None => {}
@@ -913,7 +905,7 @@ impl GiftMomentUi {
     fn draw_kept(&mut self, ctx: &egui::Context, p: &Palette, env: &Env<'_>, out: &mut Vec<Action>) {
         let now = self.now;
         // not under a line still open: the next gift has the view
-        if self.middle.is_some() || env.noted {
+        if self.middle.is_some() {
             if let Some(kept) = &mut self.kept {
                 kept.show = now + 0.2;
                 kept.until = kept.show + KEPT;
@@ -1129,20 +1121,6 @@ mod tests {
         ui.follow(14.0, &[], LINE, screen(), false);
         ui.follow(14.5, &[], LINE, screen(), false);
         assert!(ui.stage.is_none() && ui.middle.is_none());
-    }
-
-    #[test]
-    fn a_gift_whose_refusal_is_taken_back_returns_without_a_spark() {
-        let mut ui = GiftMomentUi::default();
-        ui.back(1);
-        ui.follow(10.0, &[gift(1)], LINE, screen(), true);
-        assert!(ui.flight.is_none() && ui.pulses.is_empty() && ui.back.is_none());
-        assert!(ui.stage.is_some_and(|s| s.open < 10.1) && ui.settled > 10.5);
-        // or beside the one that has the middle
-        ui.back(2);
-        ui.follow(12.0, &[gift(1), gift(2)], LINE, screen(), true);
-        ui.follow(12.1, &[gift(1), gift(2)], LINE, screen(), true);
-        assert!(ui.flight.is_none() && ui.beside.len() == 1);
     }
 
     #[test]

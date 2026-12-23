@@ -4147,6 +4147,8 @@ ui-gift-moment-kept-more = { $count ->
    *[other] { $name }ほか{ $count }件
     }
 ui-gift-moment-open-inventory = インベントリを開く
+ui-gift-moment-decline = このギフトを拒否しますか？
+ui-teleport-moment-decline = このテレポートの招待を拒否しますか？
 ui-options-prompts = 画面中央の通知
 ui-options-prompts-gifts = ギフト
 ui-options-prompts-gifts-hint = ほかの住人からのギフトを、トースト通知の代わりに画面中央に表示します。
