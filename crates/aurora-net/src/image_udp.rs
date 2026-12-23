@@ -668,7 +668,9 @@ mod tests {
         let size = (FIRST_PACKET_SIZE + 10) as u32;
         assert_eq!(fetch.header(id, 7, 2, size, vec![1; FIRST_PACKET_SIZE], t0), None);
         let out = fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(2), |_| true);
-        assert_eq!((out.len(), out[0].items[0].packet), (1, 0), "asked from its start");
+        assert_eq!((out[0].to, out[0].items[0].packet), (sim(2).unwrap(), 0), "asked from its start");
+        // and the first circuit is told to stop
+        assert_eq!((out.len(), cancels(&out)), (2, vec![(sim(1).unwrap(), id)]));
         assert_eq!(fetch.asked(&id), sim(2));
         // the last packet alone completes nothing: the header is the new one's
         assert_eq!(fetch.packet(id, 7, 1, vec![2; 10], t0), None);
