@@ -428,6 +428,7 @@ pub fn dlss_rr_snapshot_waits() -> bool {
     dlss::snapshot_rr_waits()
 }
 // What a tile of a photo draws around what it keeps for the soft shadows.
+pub use render_thread::on_render_thread;
 pub use soft_shadows::tile_reach as soft_shadow_tile_reach;
 pub use textures::{MASK_CUTOFF, MipLevel, alpha_coverage, build_mips, build_mips_alpha_weighted, preserve_alpha_coverage};
 pub use types::*;

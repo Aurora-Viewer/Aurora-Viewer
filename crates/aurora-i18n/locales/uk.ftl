@@ -1374,7 +1374,6 @@ inventory-tile-small = Малі
 inventory-tile-medium = Середні
 inventory-tile-large = Великі
 inventory-folder-empty = Папка порожня.
-inventory-column-modified = Змінено
 inventory-pill-link = Посилання
 inventory-pill-protected = Заблоковано
 inventory-take-off = Зняти
@@ -6757,12 +6756,6 @@ appearance-xml-export-failed = Не вдалося зберегти файл з�
 appearance-xml-export-refused = Для експорту потрібен дозвіл на зміну цього предмета.
 appearance-xml-export-mine = Експортувати XML моєї зовнішності…
 appearance-xml-saved = Зовнішність збережено в { $file }.
-appearance-xml-left-out = { $count ->
-    [one] Пропущено { $count } вдягнутий предмет: для експорту потрібен дозвіл на його зміну.
-    [few] Пропущено { $count } вдягнуті предмети: для експорту потрібен дозвіл на їхню зміну.
-    [many] Пропущено { $count } вдягнутих предметів: для експорту потрібен дозвіл на їхню зміну.
-   *[other] Пропущено { $count } вдягнутого предмета: для експорту потрібен дозвіл на їхню зміну.
-    }
 common-unmute = Увімкнути звук
 ui-options-restore-default-shortcuts = Відновити комбінації клавіш за замовчуванням
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Відновлювати локальне середовище (вибрані небо, воду й добовий цикл) під час наступного входу

@@ -1387,7 +1387,6 @@ inventory-tile-small = Маленькие
 inventory-tile-medium = Средние
 inventory-tile-large = Большие
 inventory-folder-empty = Папка пуста.
-inventory-column-modified = Изменено
 inventory-pill-link = Ссылка
 inventory-pill-protected = Заблокировано
 inventory-take-off = Снять
@@ -6820,13 +6819,6 @@ appearance-xml-export-failed = Не удалось сохранить файл �
 appearance-xml-export-refused = Для экспорта нужно право изменения предмета.
 appearance-xml-export-mine = Экспортировать мою внешность в XML…
 appearance-xml-saved = Внешность сохранена в { $file }.
-appearance-xml-left-out =
-    { $count ->
-        [one] Пропущен { $count } надетый предмет. Для экспорта нужно право изменения.
-        [few] Пропущены { $count } надетых предмета. Для экспорта нужно право изменения.
-        [many] Пропущено { $count } надетых предметов. Для экспорта нужно право изменения.
-       *[other] Пропущено надетых предметов: { $count }. Для экспорта нужно право изменения.
-    }
 common-unmute = Включить звук
 ui-options-restore-default-shortcuts = Восстановить стандартные сочетания клавиш
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Восстановить локальную среду (выбранное небо, воду и суточный цикл) при следующем входе

@@ -33,14 +33,12 @@ thread_local! {
     static TABLES: RefCell<aurora_mesh::order::Scratch> = RefCell::default();
 }
 
-// Keep the GPU's u16 indices. A large face can still need more than
-// 16 bits for a triangle id. Limit the temporary arrays independently.
-const MAX_TRIANGLES: usize = 131_072;
-const MAX_VERTICES: usize = u16::MAX as usize + 1;
-
+// Faces of any size: `aurora_mesh::order` keeps two sizes of tables, gives
+// back those of the largest faces, and refuses by itself what would take
+// a time without measure.
 #[inline]
-fn fits(input: &[u16], count: usize) -> bool {
-    input.len() <= 3 * MAX_TRIANGLES && count <= MAX_VERTICES && count <= input.len() && input.len().is_multiple_of(3)
+fn fits(input: &[u16]) -> bool {
+    input.len() >= 6 && input.len().is_multiple_of(3)
 }
 
 // Each pair owns a disjoint, increasing vertex range. Its first
@@ -104,8 +102,7 @@ pub(super) fn reorder(input: &mut [u16], count: usize) -> bool {
 }
 
 pub(super) fn sorted(input: &[u16], count: usize) -> Option<(Vec<u16>, Vec<u32>)> {
-    // Reject oversized lists before copying the whole face.
-    if input.len() < 6 || !fits(input, count) {
+    if !fits(input) {
         return None;
     }
     let mut ids = Vec::new();
@@ -116,7 +113,7 @@ pub(super) fn sorted(input: &[u16], count: usize) -> Option<(Vec<u16>, Vec<u32>)
 // Avoid preparing a whole table for isolated pairs and ribbons. The same
 // proof allows an implicit identity permutation in the tangent cache.
 fn sort(input: &mut [u16], count: usize, mut sources: Option<&mut Vec<u32>>) -> bool {
-    if input.len() < 6 || !fits(input, count) {
+    if !fits(input) {
         return false;
     }
     if (input.len() <= count * 2 && isolated_pairs(input, count)) || (input.len() / 3 + 2 <= count && strips(input, count)) {
@@ -161,16 +158,14 @@ mod tests {
         let mut probe = input.clone();
         let handled = reorder(&mut probe, count);
         check_sources(&input, count, &expected, handled);
-        if handled {
-            assert_eq!(probe, expected);
-        } else {
-            assert_eq!(probe, input);
-        }
+        let expected = if handled { expected } else { input.clone() };
+        assert_eq!(probe, expected);
         assert_eq!(adaptive_triangle_order(&mut input, count), handled);
         assert_eq!(input, expected);
         handled
     }
 
+    /// The library's order, also when it leaves the face as it is.
     fn check_selection(mut input: Vec<u16>, count: usize, selected: bool) {
         let mut expected = input.clone();
         legacy_triangle_order(&mut expected, count);
@@ -216,7 +211,7 @@ mod tests {
     fn selection_limits_and_invalid_indices_preserve_parity() {
         check_selection((0..93).collect(), 93, true);
         check_selection((0..96).collect(), 96, true);
-        check_selection((0..96).collect(), 97, false);
+        check_selection((0..96).collect(), 97, true);
         check_selection((0..97).collect(), 97, false);
         let mut invalid: Vec<_> = (0..96).collect();
         invalid[43] = 96;
@@ -225,11 +220,31 @@ mod tests {
         all.extend([u16::MAX - 2, u16::MAX - 1]);
         assert!(isolated_pairs(&all, 65536));
         assert!(check(all, 65536));
-        for triangles in [32_769, 65_534, 65_535, 65_536, MAX_TRIANGLES, MAX_TRIANGLES + 1] {
+        for triangles in [32_769, 65_534, 65_535, 65_536, 131_072, 131_073, 300_000] {
             let mut values: Vec<_> = (0..=u16::MAX).cycle().take(triangles * 3).collect();
             values[441] = values[442];
-            check_selection(values, 65536, triangles <= MAX_TRIANGLES);
+            check_selection(values, 65536, true);
         }
+    }
+
+    /// A vertex shared by a hundred thousand triangles: sorting them takes a
+    /// time that grows with the square of their number, whoever does it. The
+    /// face is drawn in the order of its asset instead.
+    #[test]
+    fn a_face_around_a_single_vertex_keeps_the_order_of_its_asset() {
+        // (their order would change: every other triangle first)
+        let mut fan: Vec<u16> = (0..100_000u32)
+            .flat_map(|t| [0, (t * 2 % 60_001) as u16 + 1, (t * 2 % 60_001) as u16 + 2])
+            .collect();
+        let asset = fan.clone();
+        assert!(!adaptive_triangle_order(&mut fan, 65536));
+        assert_eq!(fan, asset);
+        assert!(try_triangle_order_with_sources(&fan, 65536).is_none());
+        // (the same triangles, few enough of them)
+        fan.truncate(3 * 1000);
+        assert!(adaptive_triangle_order(&mut fan, 65536));
+        assert_ne!(fan, asset[..3000]);
+        assert_eq!(fan, reference(&asset[..3000], 65536));
     }
 
     #[test]
@@ -290,22 +305,17 @@ mod tests {
     }
 
     #[test]
-    fn rejection_keeps_original_order_for_fallback() {
-        for (mut indices, n) in [
-            (vec![], 0),
-            (vec![0, 1, 2], 3),
-            (vec![1; 7], 2),
-            (vec![1, 0, 2, 2, 0, 4], 4),
-            (vec![0, 1, 2, 2, 1, 3], 64),
-        ] {
+    fn rejection_keeps_the_original_order() {
+        for (mut indices, n) in [(vec![], 0), (vec![0, 1, 2], 3), (vec![1; 7], 2), (vec![1, 0, 2, 2, 0, 4], 4)] {
             let original = indices.clone();
             assert!(!reorder(&mut indices, n));
             assert_eq!(indices, original);
             assert!(!adaptive_triangle_order(&mut indices, n));
             assert_eq!(indices, original);
         }
-        assert!(!check(vec![0, 1, 2, 2, 1, 3], 64));
-        assert!(!check(vec![0, 1, 2, 2, 1, 65535], 65536));
+        // (more vertices than corners: those no triangle uses change nothing)
+        assert!(check(vec![0, 1, 2, 2, 1, 3], 64));
+        assert!(check(vec![0, 1, 2, 2, 1, 65535], 65536));
     }
 
     #[test]

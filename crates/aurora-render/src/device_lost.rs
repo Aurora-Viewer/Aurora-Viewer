@@ -644,7 +644,9 @@ fn tracked<T>(lost: &DeviceLost, frame: u64, submit: impl FnOnce() -> T) -> (Sub
 /// The fixed endings of the line of a loss (see [`hang_or_fault`]): the
 /// crash report only publishes one of them (aurora-viewer
 /// crash/summary.rs). A new one goes at the end: the reports of older
-/// versions keep theirs.
+/// versions keep theirs. The crash triage groups the reports by these
+/// endings: a new or changed one goes in `scripts/tools/crash-triage.ps1`
+/// (`Get-GpuLossKind`) too.
 pub const GPU_WORK_VERDICTS: [&str; 5] = [
     "a fault found after that frame ended (not a hang)",
     "a hang (the driver reset the card while that frame ran)",

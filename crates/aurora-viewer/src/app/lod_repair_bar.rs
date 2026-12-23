@@ -119,8 +119,8 @@ pub struct State {
     /// AURORA_LOD_REPAIR_BAR: shown for this launch, whatever the setting.
     pub shown: bool,
     /// AURORA_DEMO_LOD_REPAIR: the repair and the lighter high levels for
-    /// this launch, on at first whatever the saved settings say (they are
-    /// off by default). The scenario and the bar's switches change this
+    /// this launch, on at first whatever the saved settings say (by default
+    /// only the second is on). The scenario and the bar's switches change this
     /// pair, never the settings, which stay as they were found.
     pub launch: Option<(bool, bool)>,
     /// When a button was pressed, and which: the lightened objects (true)

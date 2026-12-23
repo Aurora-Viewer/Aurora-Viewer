@@ -1,7 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llmeshrepository.cpp
+//   [Firestorm] newview/llmeshrepository.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llmeshrepository.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llcorehttp/httpcommon.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -97,8 +103,50 @@ fn metrics(value: &Llsd) -> Llsd {
     clean
 }
 
+/// Tries of a price request, the first one included.
+///
+/// The Second Life viewer never sends a mesh request again
+/// (UPLOAD_RETRY_LIMIT, indra/newview/llmeshrepository.cpp): the service
+/// answers 500 to a bad payload too, and a second try would spend the one-use
+/// uploader and hide the reason (SH-4667). A price request spends nothing and
+/// has no uploader yet, and a refusal that blames the model stays final here
+/// (`passing`), so only the service's own failures are asked again, at the
+/// pace of the other assets (`UPLOAD_ROUNDS`). The upload itself is never
+/// sent twice.
+pub(crate) const QUOTE_ROUNDS: u32 = 3;
+const QUOTE_RETRY_WAIT: Duration = Duration::from_secs(1);
+
+/// Whether a price request failed on the service's side: a status the Second
+/// Life viewer holds as worth another try (HttpStatus::isRetryable,
+/// indra/llcorehttp/httpcommon.cpp), with nothing said against the model.
+fn passing(error: &Error) -> bool {
+    let Error::Refused(reason) = error else {
+        return false;
+    };
+    reason.status.is_some_and(|status| (499..=599).contains(&status))
+        && matches!(reason.identifier.as_str(), "" | "Upload_NetworkError")
+        && !reason.messages.iter().any(|message| message.starts_with("MAV_"))
+}
+
 pub(crate) async fn quote(http: &reqwest::Client, cap: &str, permission: &str, request: &Request) -> Result<Offer, Error> {
     request.validate()?;
+    let mut round = 1;
+    loop {
+        match quote_once(http, cap, permission, request).await {
+            Err(error) if round < QUOTE_ROUNDS && passing(&error) => {
+                log::warn!(
+                    "import fee: {}, try {round} of {QUOTE_ROUNDS} failed, asked again: {error}",
+                    request.name
+                );
+                tokio::time::sleep(QUOTE_RETRY_WAIT).await;
+                round += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+async fn quote_once(http: &reqwest::Client, cap: &str, permission: &str, request: &Request) -> Result<Offer, Error> {
     let access = http
         .get(permission)
         .header("Accept", "application/llsd+xml")
