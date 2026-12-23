@@ -170,7 +170,11 @@ impl Scene {
                     refresh.push(avatar);
                 }
                 if !ready {
-                    self.textures.note_usage(id, HELD_PIXELS);
+                    if avatar == world.agent_id {
+                        self.textures.note_usage(id, HELD_PIXELS);
+                    } else {
+                        self.textures.note_remote_usage(id, HELD_PIXELS);
+                    }
                 }
             }
         }
