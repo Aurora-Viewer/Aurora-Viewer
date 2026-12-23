@@ -42,6 +42,7 @@
 
 mod capture;
 mod decode;
+mod device_thread;
 mod devices;
 mod hrtf;
 mod http;
@@ -65,6 +66,7 @@ use parking_lot::Mutex;
 
 pub use capture::{CAPTURE_SAMPLE_RATE, MAX_INPUT_GAIN, MicCapture, MicFeed, OVERDRIVEN_POWER_LEVEL};
 pub use decode::{SoundClip, decode_mp3_for_upload};
+pub use device_thread::on_device_thread;
 pub use devices::{DeviceLister, DeviceLists, input_devices, output_devices};
 pub use mixer::{Channel, ChannelSettings, ENGINE_SAMPLE_RATE, MAX_RATE, MIN_RATE};
 pub use output::OutputInfo;

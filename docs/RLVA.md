@@ -496,8 +496,9 @@ deferred actors and one-use resolution tickets. An offline packet test proves
 that map resolution emits the ticket without sending a teleport itself.
 Inventory conformance also covers balanced names, link/permission precedence,
 gesture COF planning, folder-link boundaries, folded content rules, deepest
-folder search, old/partial preference defaults, prefix modes, hidden locked
-presence replies and the exact nostrip scope. Native French enabled and
+folder search, a shared path finding a folder whose name holds `/` (old RLV
+kits named folders `/Fernis`), old/partial preference defaults, prefix modes,
+hidden locked presence replies and the exact nostrip scope. Native French enabled and
 English disabled captures show the inventory options and their disabled state.
 IM-query tests cover consent, deduplicated questions, exception formatting,
 remembered permission, friends/block/receive filters, session closure,

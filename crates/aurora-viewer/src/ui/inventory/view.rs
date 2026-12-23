@@ -18,6 +18,9 @@
 //   [Alchemy] newview/llinventoryfilter.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llcommon/lltimer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -972,8 +975,12 @@ pub(super) fn recent_cutoff(prefs: &InventoryPreferences, time: i64) -> i64 {
     }
 }
 
+/// The grid's time now, in seconds: the items' creation dates are the
+/// server's, and LLInventoryFilter compares them with time_corrected()
+/// (indra/newview/llinventoryfilter.cpp), not the computer's clock. A
+/// computer ahead of the grid would otherwise hide the newest items (#5891).
 pub fn now() -> i64 {
-    std::time::SystemTime::now()
+    crate::ui::bars::clock::grid_time(std::time::SystemTime::now())
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
