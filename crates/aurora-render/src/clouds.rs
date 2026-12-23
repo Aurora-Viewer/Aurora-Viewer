@@ -330,7 +330,11 @@ fn layer_drawn(cloud_scale: f32, cloud_texture: u32, density: f32) -> bool {
 /// sync by `the_step_count_matches_the_shader`).
 #[cfg(test)]
 fn march_steps(steps: u32, len_km: f32) -> u32 {
-    steps.max(((len_km / 0.3).ceil() as u32).min(96))
+    // The shader's MIN_STEPS is 24 (live scale); stills double it with `steps`.
+    let scale = (steps / 64).max(1);
+    let step_max = 0.3 / scale as f32;
+    let want = ((len_km / step_max).ceil() as u32).min(96 * scale);
+    (24 * scale).max(want)
 }
 
 /// Extinction scale from the Legacy density (`cloud_pos_density1.z`, 1 by
@@ -1126,14 +1130,17 @@ mod tests {
     #[test]
     fn the_step_count_matches_the_shader() {
         let src = include_str!("shaders/clouds.wgsl");
-        assert!(src.contains("let n = max(steps, min(u32(ceil(len / STEP_MAX_KM)), 96u));"));
+        assert!(src.contains("let n = max(MIN_STEPS * scale, min(u32(ceil(len / step_max)), 96u * scale));"));
         assert!(src.contains("const STEP_MAX_KM: f32 = 0.3;"));
-        assert_eq!(march_steps(STILL_STEPS, 20.0), 128);
-        assert_eq!(march_steps(STILL_STEPS, 28.8), 128);
+        assert!(src.contains("const MIN_STEPS: u32 = 24u;"));
+        assert_eq!(march_steps(STILL_STEPS, 20.0), 134);
+        assert_eq!(march_steps(STILL_STEPS, 28.8), 192);
+        assert_eq!(march_steps(STILL_STEPS, 1.0), 48);
         assert_eq!(march_steps(STEPS, 28.8), 96);
         assert_eq!(march_steps(STEPS, 100.0), 96);
-        assert_eq!(march_steps(STEPS, 10.0), 64);
-        assert_eq!(march_steps(STEPS, 1.0), 64);
+        assert_eq!(march_steps(STEPS, 10.0), 34);
+        assert_eq!(march_steps(STEPS, 7.2), 24);
+        assert_eq!(march_steps(STEPS, 1.0), 24);
     }
 
     #[test]
@@ -1150,7 +1157,7 @@ mod tests {
         // the layer bottom) trace every frame, far rays on the stride-2
         // checkerboard, and recon blends the far band toward its neighbours.
         let src = include_str!("shaders/clouds.wgsl");
-        assert!(src.contains("const NEAR_ENTRY_RATIO: f32 = 2.0;"));
+        assert!(src.contains("const NEAR_ENTRY_RATIO: f32 = 1.6;"));
         assert!(src.contains("sphere_far(dir, r_planet() + u.layer.x)"));
         assert!(src.contains("checker2(u.misc.x)"));
         assert!(src.contains("const FAR_BLUR_MAX: f32 = 0.5;"));

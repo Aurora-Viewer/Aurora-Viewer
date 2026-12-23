@@ -65,13 +65,16 @@ const DETAIL_KM: f32 = 0.5;
 const CURL_KM: f32 = 3.0;
 const STEP_WARP: f32 = 1.6;
 const STEP_MAX_KM: f32 = 0.3;
+// Fewest march steps (live scale; stills double it): short paths take only
+// these, however far below the step target their length falls.
+const MIN_STEPS: u32 = 24u;
 const SIGMA: f32 = 110.0;    // extinction per km at density 1
 // Variable trace rate by entry distance: a ray that enters the layer within
-// NEAR_ENTRY_RATIO × the layer bottom (overhead, roughly elevation > 30°) is
+// NEAR_ENTRY_RATIO × the layer bottom (overhead, roughly elevation > 39°) is
 // traced at every pixel every frame; farther rays keep the stride-2
 // checkerboard. Entry distance is `sphere_far` to the layer's bottom shell,
 // so the ratio is type-independent (`t0` overhead equals the bottom height).
-const NEAR_ENTRY_RATIO: f32 = 2.0;
+const NEAR_ENTRY_RATIO: f32 = 1.6;
 // Far-band smoothing in `recon`: blend toward the reprojected neighbourhood
 // mean, ramped by the traced depth between these (km). Far clouds are
 // foreshortened and hazed, so the blur hides march jitter and grazing
@@ -326,15 +329,20 @@ fn march(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f) -> Res {
     let ct = dot(dir, sun);
     var wsum = 0.0;
     // Steps grow with the distance, but a grazing ray crosses tens of km of
-    // layer: the warp is eased so that no step is longer than STEP_MAX_KM
-    // (steps this long sampled a cloud's edge in slabs, terraces). Past what
-    // the warp can ease, the count grows with the length, up to 96 on top of
-    // `steps`: the cap holds while the layer interval is under 96 x
-    // STEP_MAX_KM (28.8 km, not reached with FAR_KM and the layer heights);
-    // past that the steps stretch. A caller's own count (stills: 128) is never
-    // cut. Mirrored by `march_steps` in clouds.rs (a test pins this line).
-    let n = max(steps, min(u32(ceil(len / STEP_MAX_KM)), 96u));
-    let warp = clamp(STEP_MAX_KM * f32(n) / len, 1.0, STEP_WARP);
+    // layer: the warp is eased so that no step is longer than the caller's
+    // step target (STEP_MAX_KM live; stills pass double `steps` and get half
+    // the target) — steps longer than that sampled a cloud's edge in slabs,
+    // terraces. Short paths take only MIN_STEPS (scaled likewise): an
+    // overhead ray crosses under a km of layer, where the full count would
+    // sample the same density features many times over. Past what the warp
+    // can ease, the count grows with the length, up to 96 (scaled): the cap
+    // holds while the layer interval is under 96 x STEP_MAX_KM (28.8 km
+    // live), past that the steps stretch. Mirrored by `march_steps` in
+    // clouds.rs (a test pins these lines).
+    let scale = max(steps / 64u, 1u);
+    let step_max = STEP_MAX_KM / f32(scale);
+    let n = max(MIN_STEPS * scale, min(u32(ceil(len / step_max)), 96u * scale));
+    let warp = clamp(step_max * f32(n) / len, 1.0, STEP_WARP);
     var prev_t = t0;
     var prev_in = false;
     for (var i = 0u; i < n; i++) {
@@ -498,6 +506,20 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= ts) { return; }
     let hp = id.xy;
     let fpx = vec2f(hp) + 0.5;
+    // Entry distance into the layer (the shell `march` starts at), decided
+    // before the sky fringe test so untraced far pixels never pay it: near
+    // rays are traced every frame, far rays only on this frame's checkerboard
+    // residue. An untraced pixel still stores its entry depth, which the
+    // reconstruction reprojects its history point at. The debug views below
+    // are traced everywhere, as they were.
+    let dir = yup(view_dir(fpx));
+    let entry = sphere_far(dir, r_planet() + u.layer.x);
+    let near = dir.y > 0.0 && entry <= NEAR_ENTRY_RATIO * u.layer.x;
+    if u.layer.w <= 0.5 && !near && !all(hp % 2u == checker2(u.misc.x)) {
+        textureStore(trace_w, id.xy, NO_SAMPLE);
+        textureStore(tdepth_w, id.xy, vec4f(clamp(entry, 0.0, FAR_KM)));
+        return;
+    }
     if !still_near_sky(hp) {
         textureStore(trace_w, id.xy, NO_SAMPLE);
         textureStore(tdepth_w, id.xy, vec4f(FAR_KM));
@@ -531,18 +553,6 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         let w = weather_at(p, sky_off());
         textureStore(trace_w, id.xy, vec4f(vec3f(w.r), 0.2));
         textureStore(tdepth_w, id.xy, vec4f(10.0));
-        return;
-    }
-    let dir = yup(view_dir(fpx));
-    // Entry distance into the layer (the shell `march` starts at): near rays
-    // are traced every frame, far rays only on this frame's checkerboard
-    // residue. An untraced pixel still stores its entry depth, which the
-    // reconstruction reprojects its history point at.
-    let entry = sphere_far(dir, r_planet() + u.layer.x);
-    let near = dir.y > 0.0 && entry <= NEAR_ENTRY_RATIO * u.layer.x;
-    if !near && !all(hp % 2u == checker2(u.misc.x)) {
-        textureStore(trace_w, id.xy, NO_SAMPLE);
-        textureStore(tdepth_w, id.xy, vec4f(clamp(entry, 0.0, FAR_KM)));
         return;
     }
     let r = march(dir, u.misc.y, u.misc.z, jitter_of(hp), sky_off());
