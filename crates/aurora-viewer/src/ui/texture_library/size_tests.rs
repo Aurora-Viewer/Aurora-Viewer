@@ -787,4 +787,10 @@ fn a_new_batch_keeps_a_waiting_material_question_in_front_and_a_close_is_not_han
     assert_eq!(f.resources.windows.len(), 2);
     assert_eq!(f.resources.preview_groups[0].selected, ids[1]);
     assert!(!f.resources.preview_groups[0].closing);
+    // a close the first tab carries is not stopped by the second one's save
+    assert!(f.resources.begin_material_save(ids[1], request));
+    f.resources.preview_groups[0].selected = ids[0];
+    f.resources.preview_groups[0].closing = true;
+    f.resources.material_saved(request, &Err("Save failed".to_owned()));
+    assert!(f.resources.preview_groups[0].closing);
 }

@@ -356,7 +356,9 @@ impl LibraryUi {
             let item = window.id;
             for group in &mut self.preview_groups {
                 if group.items.contains(&item) {
-                    group.closing = false;
+                    // a close another tab carries goes on, and asks about
+                    // this material in its turn (`preview_tabs::Hosts::save_failed`)
+                    group.closing &= group.selected != item;
                     self.focus_preview = Some(item);
                 }
             }

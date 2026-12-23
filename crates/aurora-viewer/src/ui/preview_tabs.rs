@@ -247,15 +247,16 @@ impl Hosts {
     /// A document whose save failed is shown. The close it was carrying on (its
     /// tab in front) stops; a close another tab carries on is that tab's: it
     /// goes on, and asks about this document, still unsaved, in its turn.
-    pub fn save_failed(&mut self, member: Uuid) {
+    /// False for a window in no group.
+    pub fn save_failed(&mut self, member: Uuid) -> bool {
         let carried = self
             .groups
             .iter()
             .any(|group| group.closing && group.selected == member && group.keys.contains(&member));
         if carried {
-            self.cancel_member(member);
+            self.cancel_member(member)
         } else {
-            self.focus(member);
+            self.focus(member).is_some()
         }
     }
     pub fn view(&self, member: Uuid) -> Option<View> {

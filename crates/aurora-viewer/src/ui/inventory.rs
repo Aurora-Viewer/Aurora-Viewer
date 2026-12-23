@@ -4746,7 +4746,18 @@ pub fn show(
             continue;
         }
         w.state.ui_id = w.id;
+        let behind = w.state.tab_host.as_ref().is_some_and(|host| !host.active());
         w.state.tab_host = tab_views.remove(&w.id);
+        // its tab comes forward: its text takes the keyboard, as a script's
+        // does, unless something else is being typed in (a tab brought
+        // forward by a failed save)
+        if behind
+            && w.state.tab_host.as_ref().is_some_and(|host| host.active())
+            && w.state.preview.is_some()
+            && ctx.memory(|memory| memory.focused()).is_none()
+        {
+            w.state.notecard_focus_pending = true;
+        }
         if w.hosted() && w.state.fetch_all {
             fetch_whole_inventory(&mut world.inventory, &mut w.state);
         }

@@ -210,6 +210,19 @@ impl Editor {
     }
 }
 
+/// A tab whose upload, compile or preprocessing failed comes forward. Still
+/// unsaved, it stops only a close of its own (`Hosts::save_failed`): one that
+/// another tab carries asks about it in its turn. Saved but refused by the
+/// compiler it would close without a word, its errors unread, so it stops
+/// the close whichever tab carries it. False for a script in no group.
+fn tab_failed(hosts: &mut super::preview_tabs::Hosts, key: Uuid, unsaved: bool) -> bool {
+    if unsaved {
+        hosts.save_failed(key)
+    } else {
+        hosts.cancel_member(key)
+    }
+}
+
 /// The key of an inventory script among the tab groups. An object's script has
 /// none, even under the same item id: it is never a tab.
 fn tab_key(target: ScriptTarget) -> Option<Uuid> {
@@ -787,7 +800,10 @@ impl Editors {
         e.close_after_save = false;
         // a tab that fails to compile stops its group's close and comes to
         // the front; an editor of its own stays where it is, as before
-        if !result.as_ref().is_ok_and(|saved| saved.compiled) && tab_key(target).is_some_and(|key| self.tab_hosts.cancel_member(key)) {
+        if !result.as_ref().is_ok_and(|saved| saved.compiled)
+            && let Some(key) = tab_key(target)
+            && tab_failed(&mut self.tab_hosts, key, e.dirty())
+        {
             e.raise = true;
         }
         true
@@ -976,7 +992,7 @@ impl Editors {
                         e.compile_failed = true;
                         e.errors = vec![reason];
                         e.status = aurora_i18n::tr!("script-preproc-failed").into();
-                        cancelled.extend(tab_key(e.target));
+                        cancelled.extend(tab_key(e.target).map(|key| (key, e.dirty())));
                         if let Some(host) = &mut host
                             && host.active()
                         {
@@ -1124,8 +1140,8 @@ impl Editors {
                 self.tab_hosts.report(host);
             }
         }
-        for item in cancelled {
-            self.tab_hosts.cancel_member(item);
+        for (item, unsaved) in cancelled {
+            tab_failed(&mut self.tab_hosts, item, unsaved);
         }
         self.documents.retain(|e| {
             if e.closed
@@ -1399,6 +1415,32 @@ mod tests {
         assert!(!editors.documents[0].raise);
         settle(&ctx, &mut editors);
         assert!(editors.tab_hosts.view(targets[1].item).unwrap().active());
+    }
+
+    #[test]
+    fn a_background_script_s_failure_leaves_another_tab_s_close_alone() {
+        let ctx = egui::Context::default();
+        let (mut editors, targets) = grouped_scripts(&ctx);
+        editors.documents[1].source.push_str("// draft");
+        let Some(Action::Save { request, .. }) = editors.documents[1].save() else {
+            panic!("save action")
+        };
+        // the group closes meanwhile: the first script asks
+        editors.documents[0].source.push_str("// draft");
+        let mut view = editors.tab_hosts.view(targets[0].item).unwrap();
+        view.closing(&mut false);
+        editors.tab_hosts.report(&mut view);
+        settle(&ctx, &mut editors);
+        assert!(editors.documents[0].close_prompt);
+        editors.saved(request, targets[1], &Err("offline".into()));
+        settle(&ctx, &mut editors);
+        let first = editors.tab_hosts.view(targets[0].item).unwrap();
+        assert!(first.active() && first.closing);
+        // the first one discarded: the second, still unsaved, asks
+        editors.documents[0].closed = true;
+        settle(&ctx, &mut editors);
+        assert_eq!(editors.documents.len(), 1);
+        assert!(editors.documents[0].close_prompt && editors.documents[0].dirty());
     }
 
     #[test]

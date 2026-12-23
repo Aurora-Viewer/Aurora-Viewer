@@ -524,3 +524,18 @@ fn a_failed_save_shows_its_notecard_in_the_group_it_joined_meanwhile() {
     f.label(aurora_i18n::tr!("common-cancel"));
     assert!(f.state.windows[1].state.tab_host.as_ref().unwrap().active(), "then the failed save");
 }
+
+#[test]
+fn a_notecard_tab_clicked_takes_the_keyboard() {
+    let (mut f, _) = dirty_notecards();
+    f.tab("Item 1 *");
+    f.frame(vec![egui::Event::Text("typed".into())]);
+    f.settle();
+    let text = |f: &Fixture, n: usize| f.state.windows[n].state.preview_text.clone().unwrap().unwrap();
+    assert!(text(&f, 1).contains("typed"), "{}", text(&f, 1));
+    f.tab("Item 0 *");
+    f.frame(vec![egui::Event::Text("back".into())]);
+    f.settle();
+    assert!(text(&f, 0).contains("back"), "{}", text(&f, 0));
+    assert!(!text(&f, 1).contains("back"));
+}
