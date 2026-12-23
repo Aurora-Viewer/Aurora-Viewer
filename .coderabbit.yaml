@@ -1,0 +1,302 @@
+# CodeRabbit settings for Aurora Viewer.
+# Schema: https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit is a first reader, not a maintainer: its comments are weighed in
+# the author's own review (AGENTS.md section 11), it does not approve on its
+# own, and it never commits. The review rules below are mostly AGENTS.md rules
+# that the tests of check.ps1 cannot see (what a test already enforces is left
+# to the test), plus the workflow security checks a public repository needs.
+#
+# Advisory: nothing waits on its review or its threads before a merge. The
+# author's agent answers each finding in its thread (scripts/review-threads.ps1)
+# before its own review, and never resolves the thread itself.
+
+language: en-US
+tone_instructions: >-
+  Brief and concrete: one finding per comment, why it matters, the fix. Name
+  viewers by name. No praise, no emoji. Public repository: never explain how
+  to exploit a security flaw, only where it is.
+
+early_access: false
+
+chat:
+  art: false
+  # It answers in its threads without being mentioned: the agents' replies
+  # are a conversation with it.
+  auto_reply: true
+  # Outside contributors talk to it on their own PRs too: they answer its
+  # findings and run its commands. What they teach it is read by the
+  # reviewer (AGENTS.md section 11); a PR cannot loosen its own review,
+  # since a fork's PR is reviewed with the configuration of main.
+  allow_non_org_members: true
+
+reviews:
+  profile: chill
+  # Never approve or request changes on its own: the verdict is the
+  # maintainers' review.
+  auto_approvals:
+    enabled: false
+  security_risk_instructions: >-
+    Aurora Viewer is a public, open-source Second Life viewer: the
+    repository, its pull requests and these comments are public. Never
+    describe how to exploit a flaw, the steps to reproduce it or a proof of
+    concept: name the file and the kind of risk only, and point to
+    SECURITY.md so a maintainer handles it privately. High risk: the
+    updater and its policy, the simulator trust store (aurora-net TLS),
+    workflows that run on pull_request_target, the creators' permission
+    helpers, the cache store, and anything parsing data from the grid or
+    from files.
+
+  # The PR body is written in the author's name (AGENTS.md section 10) and
+  # read by the PR description workflow: the summary stays in CodeRabbit's
+  # own comment. (An author who writes `@coderabbitai summary` in the body,
+  # or `@coderabbitai` in the title, still asks it to fill them.)
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  poem: false
+  in_progress_fortune: false
+  review_info: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  # Labels, reviewers and claims are the team's (AGENTS.md sections 9 and 11).
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: false
+  auto_assign_reviewers: false
+  # Our agents read its findings as information (AGENTS.md rule 7), not as a
+  # prompt to run.
+  enable_prompt_for_ai_agents: false
+  related_issues: true
+  related_prs: true
+  assess_linked_issues: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    # Never pause on its own (the default pauses after 5 reviewed commits):
+    # the agents push fixes for its findings, and it must review each push
+    # to resolve its threads; merge-pr.ps1 waits for that review.
+    auto_pause_after_reviewed_commits: 0
+
+  # It would label outside contributors' PRs: labels and slots are the
+  # team's (the Review slots workflow).
+  slop_detection:
+    enabled: false
+
+  # Archived or generated files, and the community catalogues, which catch up
+  # at each release (AGENTS.md rule 6). Cargo.lock and THIRD-PARTY-LICENSES.md
+  # stay in: the licence check reads them.
+  path_filters:
+    - "!docs/TASKS_ARCHIVE.md"
+    - "!docs/legacy-settings.csv"
+    - "!docs/screenshots/**"
+    - "!assets/tabler-icons/**"
+    - "!crates/aurora-i18n/locales/de.ftl"
+    - "!crates/aurora-i18n/locales/es.ftl"
+    - "!crates/aurora-i18n/locales/it.ftl"
+    - "!crates/aurora-i18n/locales/nb.ftl"
+    - "!crates/aurora-i18n/locales/pl.ftl"
+    - "!crates/aurora-i18n/locales/pt-BR.ftl"
+    - "!crates/aurora-i18n/locales/pt-PT.ftl"
+    - "!crates/aurora-i18n/locales/ru.ftl"
+    - "!crates/aurora-i18n/locales/tr.ftl"
+    - "!crates/aurora-i18n/locales/uk.ftl"
+    - "!crates/aurora-i18n/locales/zh-Hans.ftl"
+    - "!crates/aurora-i18n/locales/zh-Hant.ftl"
+
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Security findings: this repository is public. If a change lets
+        someone get around a permission check, leak an asset id, a token, a
+        capability URL or personal data, or run code, do not explain how to
+        exploit it. Say only that there is a security concern, the file and
+        line, and that a maintainer should look at it privately as
+        SECURITY.md says.
+
+        Shared places (AGENTS.md section 2, "No data of our own in shared
+        places"): flag any code that writes data only Aurora reads into
+        something the server stores or sends to other residents (asset
+        contents, object names, descriptions, hover text, extra parameters,
+        texture entries, inventory names, profiles, groups, parcels, chat,
+        IM), including hidden carriers (a code at the end of a name,
+        invisible characters, low bits of numbers, extra LLSD keys, a private
+        chat channel), and any code that reads such data back.
+
+        Secrets and grid places: flag any password, token, key, capability
+        URL, e-mail address, real name or named Second Life region. Not in
+        copyright notices, NOTICE.md, THIRD-PARTY-LICENSES.md or credits,
+        which name their authors on purpose.
+
+    - path: "Cargo.lock"
+      instructions: |
+        Generated file: do not review its contents. Only the licence
+        pre-merge check reads it.
+
+    - path: "THIRD-PARTY-LICENSES.md"
+      instructions: |
+        Generated file: do not review its contents. Only the licence
+        pre-merge check reads it.
+
+    - path: "crates/**/*.rs"
+      instructions: |
+        - No `unwrap()` or `expect()` on external data (network, files,
+          assets, settings): the error is handled and logged. `expect` is
+          fine in tests and for a documented internal invariant.
+        - Every `unsafe` block has a `// SAFETY:` comment that justifies it.
+        - Nothing heavy on the main thread or in the frame loop, and no wait
+          on the GPU there: such work goes to a worker (rayon, a background
+          task) or to the GPU.
+        - Creators' permissions: rights come from the shared helpers
+          (`world::inventory::actions::agent_mask`, `held`,
+          `task_agent_mask`, `actions::FULL`, `asset_uuid_shown`,
+          `world::inventory::asset_ids`, `build::texture_copy`,
+          `build::contents_drop::worn_refused`). Flag code that reads
+          `owner_mask`, `everyone_mask` or other permission bits itself to
+          decide what to show, copy, export, send or drop, and any path that
+          shows or copies an asset id without that rule (developer tools,
+          clipboard, drag and drop, exports, scripting bridge, RLVa replies
+          included). An `AURORA_*` variable or a demo scenario never relaxes
+          a permission check.
+        - Interface text goes through `aurora_i18n::tr!`, never a hard-coded
+          label.
+
+    - path: "crates/**/*.wgsl"
+      instructions: |
+        A shader that ports or follows the Second Life viewer, Firestorm or
+        Alchemy opens with the copyright block of AGENTS.md section 2, the
+        same rules as the Rust files below.
+
+    - path: "crates/**/*.rs"
+      instructions: |
+        A file that ports or follows the Second Life viewer, Firestorm or
+        Alchemy (it names an `indra/` path, a C++ class or a Legacy shader)
+        opens with the copyright block of AGENTS.md section 2. A test checks
+        that the block is there when the file names a source; check that it
+        lists every source the change follows, each with the licence its
+        header states ("only" only when the header says it), and that the
+        code comment names the viewer and the source file.
+
+    - path: "crates/aurora-viewer/src/**"
+      instructions: |
+        In code that draws the interface (egui), follow docs/BRANDING.md. A
+        test already refuses the stock egui widgets and hard-coded radii or
+        colours; beyond it, flag a panel
+        that draws its own background, border or shadow instead of
+        `widgets::Floater`, `widgets::Modal` or `widgets::overlay`, a button
+        given `.fill()` or `.corner_radius()` other than the main or
+        destructive action, separator lines between buttons, and an icon
+        that is not from Tabler or differs from the one the same function
+        uses elsewhere.
+
+    - path: "crates/aurora-render/**"
+      instructions: |
+        Rendering follows the Second Life viewer's release, or does better:
+        flag a visible difference from it that the PR does not justify. A
+        change under a `cfg(target_os = "macos")` or to the Metal paths is
+        only built by the macOS workflow: check that it stays small, behind
+        its `cfg`, with pure helpers tested on every system.
+
+    - path: "crates/aurora-i18n/locales/*.ftl"
+      instructions: |
+        Follow docs/TRANSLATING.md. (Key parity between the catalogues is
+        tested.) A new or changed English
+        message with a British spelling difference (colour, centre,
+        licence…) gets an override in `en-GB.ftl`. `en-AU.ftl` inherits
+        `en-GB.ftl` and holds only Australian differences, never a repeat of
+        a British override. Second Life terms, inventory folder names,
+        commands and protocol identifiers stay as they are. An English
+        message whose meaning changes takes a new key.
+
+    - path: ".github/workflows/**"
+      instructions: |
+        Flag a workflow on `pull_request_target` that checks out or runs the
+        pull request's code, untrusted text (titles, bodies, branch names)
+        expanded inside `run:` without going through an environment
+        variable, and permissions wider than the job needs.
+
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: >-
+        `type(area): summary` in English, where type is feat, fix, perf,
+        refactor, docs or chore, and area is one of render, avatar, world,
+        network, audio-voice, ui, chat, nameplate, contact-group, inventory,
+        build-tools, tooling, macos. Dependabot's titles (`chore(deps): …`,
+        `chore(ci): …`) pass as they are.
+    # The PR description workflow checks the template's headings.
+    description:
+      mode: "off"
+    # Docstring coverage is not one of our rules.
+    docstrings:
+      mode: "off"
+    issue_assessment:
+      mode: warning
+    # The translation catalogues have their own tests (aurora-i18n
+    # tests/catalogs.rs): no check here. A stale THIRD-PARTY-LICENSES.md is
+    # only caught by a test when a crate version leaves Cargo.lock, not when
+    # one comes in.
+    custom_checks:
+      - name: Third-party licences follow Cargo.lock
+        mode: warning
+        uses_linked_issues: false
+        instructions: >-
+          Pass when the PR does not change Cargo.lock. When it does, pass
+          only if THIRD-PARTY-LICENSES.md also changes in the same PR
+          (AGENTS.md section 5).
+
+  # Nothing that commits: commits are made in the human's name (AGENTS.md
+  # section 10).
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
+  # The other tools stay at their defaults: each runs on the files it knows
+  # (shellcheck, actionlint, zizmor, PSScriptAnalyzer, the secret scanners…).
+  tools:
+    # The CI runs clippy with -D warnings and rustfmt on every PR.
+    clippy:
+      enabled: false
+    # Our Markdown does not follow markdownlint's style; the guides are
+    # reviewed by people.
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+    # actionlint and zizmor read the workflows; yamllint's style rules (the
+    # workflows' `on:` key, line length) would only add noise.
+    yamllint:
+      enabled: false
+
+knowledge_base:
+  learnings:
+    scope: local
+    # A learning taught in chat (by anyone, outside contributors included)
+    # waits a week in the Learnings dashboard's Pending approvals, where a
+    # CodeRabbit admin approves or rejects it; unrejected, it applies then.
+    approval_delay: 7
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+      - files: docs/BRANDING.md
+        applyTo: "crates/aurora-viewer/src/**"
+      - files: docs/TRANSLATING.md
+        applyTo: "crates/aurora-i18n/locales/**"
+
+# Issues are sorted by the QA on the project board (AGENTS.md section 15).
+issue_enrichment:
+  auto_enrich:
+    enabled: false
+  planning:
+    auto_planning:
+      enabled: false

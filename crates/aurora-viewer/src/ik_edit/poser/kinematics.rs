@@ -96,6 +96,17 @@ pub(super) fn signed_rotation(m: Mat4, scale: Vec3) -> Option<Quat> {
     let q = Quat::from_mat3(&axes).normalize();
     q.is_finite().then_some(q)
 }
+/// The joints a position move of `bone` turns (`SubjectPose::move_joint`
+/// without "Move this joint only"): its chain, from the root the move bends
+/// down to the joint itself, below a joint switched off (`enabled`). Empty
+/// for a joint that moves directly.
+pub(super) fn bent_by_move(rig: &Rig, bone: usize, enabled: &[bool]) -> Vec<usize> {
+    let root = poser_root(rig, bone, enabled);
+    if rig.parent[bone].is_none() || root == bone {
+        return Vec::new();
+    }
+    ik::chain(rig, bone, root).unwrap_or_default()
+}
 impl SubjectPose {
     pub(super) fn resolved(&self, rig: &Rig, model: Mat4) -> LocalPose {
         let mut pose = LocalPose {

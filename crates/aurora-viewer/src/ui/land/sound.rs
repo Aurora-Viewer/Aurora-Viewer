@@ -3,6 +3,8 @@
 //   newview/llpanellandaudio.cpp, newview/llpanellandaudio.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, FIRE-593, saved stream URLs)
+//     and Testicular Slingshot (FS:Testy, rejected stream URL cleanup)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -44,7 +46,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     // dropped it when another parcel was shown)
     if let Some((local_id, url)) = s.last_music_url.clone()
         && local_id == parcel.local_id
-        && world.land.sel.as_ref().is_some_and(|sel| sel.revision > s.last_music_rev)
+        && world.land.sel.as_ref().is_some_and(|sel| sel.properties > s.last_music_rev)
     {
         if parcel.music_url != url && !url.is_empty() {
             log::warn!("removing stream from saved streams list because it was rejected by the region: {url}");
@@ -186,7 +188,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
             u.obscure_moap = obscure;
         });
         s.last_music_url = Some((parcel.local_id, music));
-        s.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.revision);
+        s.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.properties);
     }
     streams_changed
 }
@@ -197,7 +199,7 @@ mod tests {
 
     #[test]
     fn music_urls_get_a_scheme() {
-        assert_eq!(normalize_url("  flux.exemple.org:8000/ "), "http://flux.exemple.org:8000/");
+        assert_eq!(normalize_url("  radio.demo.invalid:8000/ "), "http://radio.demo.invalid:8000/");
         assert_eq!(normalize_url("https://x.fr/s"), "https://x.fr/s");
         assert_eq!(normalize_url(""), "");
     }
