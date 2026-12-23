@@ -12210,6 +12210,7 @@ planet-all = Planète (tous)
 planet-destinations = Destinations
 planet-events = Événements
 planet-crowds = Foule en direct
+planet-crowds-tip = Des lumières là où il y a du monde en ce moment, dans les régions que la carte du monde a déjà regardées. Parcourez la carte du monde pour en voir plus.
 planet-on-map = Lieux sur la carte : { $known } / { $total }
 planet-lookup-tip = Les lieux apparaissent l’un après l’autre, les plus fréquentés d’abord, à mesure que leurs régions sont recherchées ; leur position est gardée pour la prochaine fois. Un lieu dont la grille ne connaît pas la région n’apparaît pas.
 planet-details = Détails

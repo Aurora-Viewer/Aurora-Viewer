@@ -64,6 +64,32 @@ struct Pixels {
     stamp: u64,
 }
 
+/// Why a tile has no picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoTile {
+    /// The map server has none: no region there.
+    Absent,
+    /// It could not be had this time: the network, the server, or a picture
+    /// that does not read.
+    Failed,
+}
+
+/// What an error status of the map server says of a tile.
+fn no_tile(status: reqwest::StatusCode) -> NoTile {
+    use reqwest::StatusCode as S;
+    // 404, or 403 from a store that does not say what it lacks; the others
+    // are the server's trouble, or a request that came too soon
+    let later = matches!(status, S::REQUEST_TIMEOUT | S::TOO_MANY_REQUESTS);
+    if status.is_client_error() && !later {
+        NoTile::Absent
+    } else {
+        NoTile::Failed
+    }
+}
+
+/// A tile's download, done.
+type Loaded = (Key, Result<egui::ColorImage, NoTile>);
+
 enum Tile {
     Queued,
     Loading,
@@ -74,7 +100,7 @@ enum Tile {
     /// the texture stays on the minimap and the world map while they are
     /// read again (disk cache first). `true` once the read started.
     Refetch(egui::TextureHandle, bool),
-    Missing(Instant),
+    Missing(Instant, NoTile),
 }
 
 /// One region's stitched picture. It is composed on the rayon pool and
@@ -121,8 +147,8 @@ pub struct MapTiles {
     stamp: u64,
     queue: VecDeque<Key>,
     in_flight: usize,
-    tx: crossbeam_channel::Sender<(Key, Option<egui::ColorImage>)>,
-    rx: crossbeam_channel::Receiver<(Key, Option<egui::ColorImage>)>,
+    tx: crossbeam_channel::Sender<Loaded>,
+    rx: crossbeam_channel::Receiver<Loaded>,
     composed_tx: crossbeam_channel::Sender<Composed>,
     composed_rx: crossbeam_channel::Receiver<Composed>,
     disk: PathBuf,
@@ -206,8 +232,9 @@ impl MapTiles {
     /// A tile's pixels (queued for download, kept while asked), for the
     /// destinations' planet, which reads the land off the level-8 tiles.
     /// `Err(true)` = no tile there (sea, or no map server), `Err(false)` =
-    /// pending. A tile drawn before without its pixels is read again (disk
-    /// cache first), as for `region_picture`.
+    /// pending, or not to be had for now: asked again once MISSING_RETRY
+    /// has passed. A tile drawn before without its pixels is read again
+    /// (disk cache first), as for `region_picture`.
     pub fn pixels(&mut self, level: u32, x: u32, y: u32) -> Result<Arc<egui::ColorImage>, bool> {
         let key = (level, x, y);
         match self.touch(level, x, y, true, true) {
@@ -215,16 +242,17 @@ impl MapTiles {
             Ok((_, None)) => {
                 if let Some(e) = self.tiles.get_mut(&key)
                     && let Tile::Ready(tex, None) = &e.tile
+                    && e.refetch_failed.is_none_or(|at| at.elapsed() >= MISSING_RETRY)
                 {
-                    if e.refetch_failed.is_some_and(|at| at.elapsed() < MISSING_RETRY) {
-                        return Err(true);
-                    }
                     e.tile = Tile::Refetch(tex.clone(), false);
                     self.queue.push_back(key);
                 }
                 Err(false)
             }
-            Err(settled) => Err(settled),
+            Err(settled) => {
+                let failed = matches!(self.tiles.get(&key), Some(e) if matches!(e.tile, Tile::Missing(_, NoTile::Failed)));
+                Err(settled && !failed)
+            }
         }
     }
 
@@ -320,12 +348,12 @@ impl MapTiles {
             return match &e.tile {
                 Tile::Ready(tex, pixels) => Ok((tex.clone(), pixels.clone())),
                 Tile::Refetch(tex, _) => Ok((tex.clone(), None)),
-                Tile::Missing(at) if load && now.duration_since(*at) > MISSING_RETRY => {
+                Tile::Missing(at, _) if load && now.duration_since(*at) > MISSING_RETRY => {
                     e.tile = Tile::Queued;
                     self.queue.push_back(key);
                     Err(false)
                 }
-                Tile::Missing(_) => Err(true),
+                Tile::Missing(..) => Err(true),
                 _ => Err(false),
             };
         }
@@ -355,7 +383,7 @@ impl MapTiles {
                 continue;
             };
             e.tile = match (img, std::mem::replace(&mut e.tile, Tile::Loading)) {
-                (Some(ci), before) => {
+                (Ok(ci), before) => {
                     e.refetch_failed = None;
                     // a tile drawn already, whose pixels were read again,
                     // does not fade in a second time
@@ -376,11 +404,11 @@ impl MapTiles {
                 }
                 // a tile already drawn keeps its texture when its pixels
                 // cannot be read again (map server down, timeout)
-                (None, Tile::Refetch(tex, _)) => {
+                (Err(_), Tile::Refetch(tex, _)) => {
                     e.refetch_failed = Some(Instant::now());
                     Tile::Ready(tex, None)
                 }
-                (None, _) => Tile::Missing(Instant::now()),
+                (Err(why), _) => Tile::Missing(Instant::now(), why),
             };
         }
         while let Ok((key, stamps, image)) = self.composed_rx.try_recv() {
@@ -466,8 +494,9 @@ pub(crate) fn disk_dir() -> PathBuf {
 }
 
 /// One tile (level, corner), from the disk while it is fresh, else from the
-/// map server; None when there is none. Shared with the far terrain.
-pub(crate) async fn fetch(http: &reqwest::Client, base_url: &str, disk: &std::path::Path, key: Key) -> Option<image::RgbaImage> {
+/// map server; a file that does not read is downloaded again. Shared with
+/// the far terrain.
+pub(crate) async fn fetch(http: &reqwest::Client, base_url: &str, disk: &std::path::Path, key: Key) -> Result<image::RgbaImage, NoTile> {
     let name = format!("map-{}-{}-{}-objects.jpg", key.0, key.1, key.2);
     let url = format!("{base_url}{name}");
     let path = disk.join(format!("{:08x}", fxhash(base_url))).join(&name);
@@ -476,20 +505,25 @@ pub(crate) async fn fetch(http: &reqwest::Client, base_url: &str, disk: &std::pa
         .ok()
         .and_then(|t| SystemTime::now().duration_since(t).ok())
         .is_some_and(|age| age < DISK_MAX_AGE);
-    let mut bytes = if fresh { std::fs::read(&path).ok() } else { None };
-    if bytes.is_none()
-        && let Ok(r) = http.get(&url).timeout(Duration::from_secs(20)).send().await
-        && r.status().is_success()
-        && let Ok(b) = r.bytes().await
-    {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&path, &b);
-        bytes = Some(b.to_vec());
+    let decode = |bytes: &[u8]| {
+        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
+        Some(image.to_rgba8())
+    };
+    if fresh && let Some(image) = std::fs::read(&path).ok().and_then(|bytes| decode(&bytes)) {
+        return Ok(image);
     }
-    let img = image::load_from_memory_with_format(&bytes?, image::ImageFormat::Jpeg).ok()?;
-    Some(img.to_rgba8())
+    let reply = http.get(&url).timeout(Duration::from_secs(20)).send().await;
+    let reply = reply.map_err(|_| NoTile::Failed)?;
+    if !reply.status().is_success() {
+        return Err(no_tile(reply.status()));
+    }
+    let bytes = reply.bytes().await.map_err(|_| NoTile::Failed)?;
+    let image = decode(&bytes).ok_or(NoTile::Failed)?;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&path, &bytes);
+    Ok(image)
 }
 
 fn fxhash(s: &str) -> u32 {
@@ -762,7 +796,7 @@ mod tests {
         assert!(matches!(tiles.tiles[&(1, 20, 20)].tile, Tile::Refetch(_, true)), "read started");
         assert_eq!(tiles.get(1, 20, 20, true).map(|t| t.id()), Ok(shown.id()));
         let pixels = egui::ColorImage::filled([1, 1], egui::Color32::from_rgb(20, 0, 0));
-        tiles.tx.send(((1, 20, 20), Some(pixels))).expect("channel");
+        tiles.tx.send(((1, 20, 20), Ok(pixels))).expect("channel");
         let picture = composed(&ctx, &mut tiles, 20, 20, 2, 1);
         assert!(matches!(&tiles.tiles[&(1, 20, 20)].tile, Tile::Ready(_, Some(_))));
         // a cell reloading: the picture of before stays
@@ -784,14 +818,14 @@ mod tests {
         let entry = tiles.tiles.get_mut(&key).expect("tile");
         entry.tile = Tile::Loading;
         entry.came = long_ago;
-        tiles.tx.send((key, Some(pixels()))).expect("channel");
+        tiles.tx.send((key, Ok(pixels()))).expect("channel");
         tiles.update(&ctx);
         let (tex, age) = tiles.get_with_age(1, 30, 30, true).expect("downloaded");
         assert!(age < Duration::from_secs(1), "it has just come");
         let entry = tiles.tiles.get_mut(&key).expect("tile");
         entry.tile = Tile::Refetch(tex, true);
         entry.came = long_ago;
-        tiles.tx.send((key, Some(pixels()))).expect("channel");
+        tiles.tx.send((key, Ok(pixels()))).expect("channel");
         tiles.update(&ctx);
         let (_, age) = tiles.get_with_age(1, 30, 30, true).expect("read again");
         assert!(age >= Duration::from_secs(5), "drawn already: no second fade");
@@ -845,12 +879,72 @@ mod tests {
         let _ = tiles.region_picture(20, 20, 2, 1);
         tiles.update(&ctx);
         assert!(matches!(tiles.tiles[&(1, 20, 20)].tile, Tile::Refetch(_, true)));
-        tiles.tx.send(((1, 20, 20), None)).expect("channel");
+        tiles.tx.send(((1, 20, 20), Err(NoTile::Failed))).expect("channel");
         tiles.update(&ctx);
         assert_eq!(tiles.get(1, 20, 20, true).map(|t| t.id()), Ok(shown.id()), "still drawn");
         let picture = composed(&ctx, &mut tiles, 20, 20, 2, 1);
         assert_eq!(picture.size(), [2, 1], "composed with a gap");
         assert!(tiles.queue.iter().all(|key| *key != (1, 20, 20)), "not asked again at once");
+    }
+
+    /// What the planet reads: a tile that could not be had is asked again
+    /// later, and only one the map server does not have is settled.
+    #[test]
+    fn a_tile_that_failed_is_not_one_that_is_not_there() {
+        let ctx = egui::Context::default();
+        let (mut tiles, _rt) = configured();
+        let sea = (8, 0, 0);
+        let later = Instant::now().checked_sub(MISSING_RETRY * 2).expect("uptime");
+        let read = |tiles: &mut MapTiles| tiles.pixels(8, 0, 0).map(|image| image.size);
+        assert_eq!(read(&mut tiles), Err(false));
+        tiles.update(&ctx);
+        for _ in 0..2 {
+            tiles.tx.send((sea, Err(NoTile::Failed))).expect("channel");
+            tiles.update(&ctx);
+            assert_eq!(read(&mut tiles), Err(false), "it may be there");
+            assert!(tiles.queue.is_empty(), "not asked again at once");
+            assert_eq!(tiles.get(8, 0, 0, true).map(|t| t.id()), Err(true), "nothing to draw for now");
+            tiles.tiles.get_mut(&sea).expect("tile").tile = Tile::Missing(later, NoTile::Failed);
+            assert_eq!(read(&mut tiles), Err(false));
+            assert_eq!(tiles.queue, [sea], "asked again");
+            tiles.update(&ctx);
+        }
+        tiles.tx.send((sea, Err(NoTile::Absent))).expect("channel");
+        tiles.update(&ctx);
+        assert_eq!(read(&mut tiles), Err(true), "sea");
+
+        // drawn before, its pixels could not be read again: the same
+        let land = (8, 128, 0);
+        let _ = ready(&ctx, &mut tiles, land, false);
+        let read = |tiles: &mut MapTiles| tiles.pixels(8, 128, 0).map(|image| image.size);
+        assert_eq!(read(&mut tiles), Err(false));
+        tiles.update(&ctx);
+        tiles.tx.send((land, Err(NoTile::Failed))).expect("channel");
+        tiles.update(&ctx);
+        assert_eq!(read(&mut tiles), Err(false));
+        assert!(tiles.queue.is_empty(), "not asked again at once");
+        tiles.tiles.get_mut(&land).expect("tile").refetch_failed = Some(later);
+        assert_eq!(read(&mut tiles), Err(false));
+        tiles.update(&ctx);
+        let picture = egui::ColorImage::filled([2, 2], egui::Color32::RED);
+        tiles.tx.send((land, Ok(picture))).expect("channel");
+        tiles.update(&ctx);
+        assert_eq!(read(&mut tiles), Ok([2, 2]));
+    }
+
+    #[test]
+    fn an_error_status_says_whether_the_tile_is_there() {
+        for (status, says) in [
+            (404, NoTile::Absent),
+            (403, NoTile::Absent),
+            (408, NoTile::Failed),
+            (429, NoTile::Failed),
+            (500, NoTile::Failed),
+            (503, NoTile::Failed),
+        ] {
+            let status = reqwest::StatusCode::from_u16(status).expect("a status");
+            assert_eq!(no_tile(status), says, "{status}");
+        }
     }
 
     #[test]

@@ -13756,7 +13756,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (Lantern Isle), Destinations (Lantern Isle, with its picture), then
   "Search everything for “lantern” in Destinations". `typo`: "harbormor"
   finds Harbourmoor and Welcome Harbour. `find`: "moonfall", which no
-  known region is named: the last row is "Find regions named “moonfall”". `discover`: Search on its Destinations chip
+  known region is named: "Find regions named “moonfall”" is the row before
+  the last one, "Search everything for “moonfall” in Destinations".
+  `discover`: Search on its Destinations chip
   (Search and Destinations are one window in Aurora's style; the toolbar's
   and World › Destinations open it there), widened, on "neonvale": the
   "Best match" card (Neonvale, Teleport to Neonvale, Show on
@@ -13764,8 +13766,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   previewed. `planet`: the planet page with every place of the guide
   ("Planet (All)", first in the rail and in the chips; drag to turn, wheel
   to zoom, a click on a glowing place picks it and turns to it;
-  Destinations, Events and Live crowds pills; Busiest right now; Show on map
-  opens the world map on the picked place). The grid lies on the ball with
+  Destinations, Events and Live crowds pills, each lighting up its own: the
+  guide's places, its events, the regions the world map knows people in;
+  Busiest right now; Show on map
+  opens the world map on the picked place). Its two cards are clear on a
+  glass skin, solid with "Disable glass" or in high contrast. The grid lies on the ball with
   the world map globe's projection (`AURORA_DEMO_MAP=globe` shows that one).
   `earth`: a category (Nature & Beaches), then "Show on Earth" over its
   list: the planet with that list only (all of it beside the globe, the

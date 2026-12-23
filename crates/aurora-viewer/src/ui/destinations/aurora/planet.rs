@@ -23,13 +23,14 @@
 //! only while the planet is drawn, and is kept per grid in the cache folder
 //! for the next start.
 
-use super::lookup::Squares;
+use super::lookup::{Frame, Squares};
 use super::{Category, Place, guide, teleport};
 use crate::place_search::planet::{self, CELL, Heat, Land, MAP_H, MAP_W, Spread, TILE_LEVEL, TILE_SPAN, TILES, View};
 use crate::theme::Palette;
 use crate::ui::{place_card, widgets};
 use egui::{Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The planet is let go this long after it was last drawn.
@@ -40,6 +41,11 @@ const DECODES_PER_FRAME: usize = 2;
 /// The shader's map is made again at most this often: the places come in
 /// several a second while their regions are looked up.
 const MAP_EVERY: Duration = Duration::from_secs(1);
+/// The land is written at most this often while it grows.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
+/// The most regions "Live crowds" lights up, the busiest first (the map may
+/// know the people of thousands).
+const MAX_CROWDS: usize = 512;
 const BUSIEST: usize = 8;
 
 /// The category of the guide that holds its events.
@@ -61,8 +67,15 @@ pub enum PlanetAction {
 pub struct PlanetUi {
     pub view: View,
     land: Land,
+    /// The land is kept on the PC (not the demo's made-up one), and what was
+    /// kept earlier is read back, or there is nothing to read.
+    keep: bool,
     land_read: bool,
+    /// The file being read, off the frame.
+    reading: Option<crossbeam_channel::Receiver<Option<Land>>>,
+    /// How many cells the file holds, and when it was last written.
     land_saved: usize,
+    land_saved_at: Option<Instant>,
     tiles: Vec<TileState>,
     tiles_done: usize,
     cursor: usize,
@@ -72,6 +85,10 @@ pub struct PlanetUi {
     /// The map's `regions_stamp` and the squares' revision they were taken
     /// at.
     regions_seen: Option<((u64, usize, usize), usize)>,
+    /// "Live crowds": the busiest of these regions with people, by square,
+    /// and their hash (the map is made again when they change).
+    crowds: Arc<[Crowd]>,
+    crowds_key: u64,
     /// The region of a place picked in the side list, to look up once.
     lookup: Option<String>,
     /// The grid the land belongs to (its file in the cache folder).
@@ -92,7 +109,7 @@ pub struct PlanetUi {
     spread: Spread,
     spread_key: (usize, usize),
     /// The shader's map and what it was made of; the one being made.
-    map: Option<(u64, std::sync::Arc<aurora_render::planet::Image>)>,
+    map: Option<(u64, Arc<aurora_render::planet::Image>)>,
     map_asked: u64,
     map_asked_at: Option<Instant>,
     building: Option<crossbeam_channel::Receiver<(u64, Vec<u8>)>>,
@@ -110,13 +127,18 @@ impl Default for PlanetUi {
         PlanetUi {
             view: View::default(),
             land: Land::default(),
+            keep: false,
             land_read: false,
+            reading: None,
             land_saved: 0,
+            land_saved_at: None,
             tiles: vec![TileState::New; (TILES * TILES) as usize],
             tiles_done: 0,
             cursor: 0,
             regions: HashMap::new(),
             regions_seen: None,
+            crowds: Arc::default(),
+            crowds_key: 0,
             lookup: None,
             grid: String::new(),
             selected: None,
@@ -264,19 +286,34 @@ fn pin(painter: &egui::Painter, at: Pos2, color: Color32, time: f32) {
     painter.circle_filled(head, 4.0, alpha(SPACE, 0.9));
 }
 
-/// A floating glass card of the immersive planet view: the window's own
-/// panel tint, see-through, with a faint glowing edge.
+/// The surface of the planet view's cards: the panels' own
+/// (`widgets::overlay_frame`), with a clearer tint and a faint glowing edge
+/// where the skin has glass. A skin without glass, "Disable glass" and high
+/// contrast (Preferences › Accessibility) keep it as it is: solid.
+fn card_frame(ctx: &egui::Context, p: &Palette) -> egui::Frame {
+    let frame = widgets::overlay_frame(ctx, p);
+    if p.panel_alpha == 255 {
+        return frame;
+    }
+    frame
+        .fill(p.panel.gamma_multiply(0.42))
+        .stroke(Stroke::new(1.0, alpha(p.violet_light, 0.35)))
+        .shadow(egui::Shadow::NONE)
+}
+
+/// A floating card of the immersive planet view. Not `widgets::overlay`: its
+/// blur is of the world, which would show in place of the planet's sky
+/// behind the card.
 pub fn glass_card(ui: &egui::Ui, p: &Palette, rect: Rect) {
-    let radius = ui.visuals().window_corner_radius;
+    let frame = card_frame(ui.ctx(), p);
     let painter = ui.painter();
-    painter.rect_filled(rect.expand(3.0), radius, alpha(VIOLET, 0.05));
-    painter.rect_filled(rect, radius, p.panel.gamma_multiply(0.42));
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, alpha(p.violet_light, 0.35)),
-        egui::StrokeKind::Inside,
-    );
+    let surface = frame.paint(rect.shrink(frame.stroke.width));
+    if p.panel_alpha == 255 {
+        painter.add(surface);
+        return;
+    }
+    painter.rect_filled(rect.expand(3.0), frame.corner_radius, alpha(VIOLET, 0.05));
+    painter.add(surface);
     // a lighter line along the top edge
     painter.line_segment(
         [rect.left_top() + Vec2::new(18.0, 0.5), rect.right_top() + Vec2::new(-18.0, 0.5)],
@@ -314,6 +351,32 @@ fn region_table(
         .collect()
 }
 
+/// A region with people: its square, and how many.
+type Crowd = (u32, u32, u32);
+
+/// The regions "Live crowds" lights up: those with people the account may
+/// see (`region_table`), the busiest first when they are many, by square.
+fn crowds(regions: &HashMap<String, (u32, u32, Option<u32>)>) -> Vec<Crowd> {
+    let mut out: Vec<Crowd> = regions.values().filter_map(|&(gx, gy, people)| Some((gx, gy, people?))).collect();
+    if out.len() > MAX_CROWDS {
+        out.sort_unstable_by_key(|&(gx, gy, people)| (std::cmp::Reverse(people), gx, gy));
+        out.truncate(MAX_CROWDS);
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The crowds' heat, on their own scale: the guide counts a place's
+/// visitors, the map a region's.
+fn crowd_heat<'a>(spread: &'a Spread, crowds: &'a [Crowd]) -> impl Iterator<Item = Heat> + 'a {
+    let most = crowds.iter().map(|c| c.2).max().unwrap_or(0);
+    crowds.iter().map(move |&(gx, gy, people)| {
+        let (lat, lon) = spread.lat_lon(gx as f64 + 0.5, gy as f64 + 0.5);
+        let value = planet::heat_value(people, most);
+        Heat { lat, lon, value }
+    })
+}
+
 /// The guide's places, each once, busiest first.
 fn places(categories: &[Category]) -> Vec<&Place> {
     let mut seen = HashSet::new();
@@ -334,6 +397,11 @@ fn events(categories: &[Category]) -> HashSet<&str> {
         .collect()
 }
 
+fn hash_of<T: std::hash::Hash + ?Sized>(value: &T) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
+}
+
 impl PlanetUi {
     /// The demo's made-up land (cells), and no tile asked.
     pub fn demo_land(&mut self, cells: Vec<(u32, u32)>) {
@@ -349,14 +417,18 @@ impl PlanetUi {
         self.last_paint.is_some_and(|at| at.elapsed() < IDLE)
     }
 
-    /// The grid the planet shows: its land file. Another grid forgets the
-    /// land and the regions held (the land of the next is read again).
-    pub fn set_grid(&mut self, grid: &str) {
+    /// The grid the planet shows: its land file, unless nothing is kept
+    /// (`keep`). Another grid forgets the land and the regions held (the
+    /// land of the next is read again).
+    pub fn set_grid(&mut self, grid: &str, keep: bool) {
         // the first grid named keeps what is held: nothing was read for
         // another one (the demo's made-up land is given before)
         if self.grid.is_empty() {
             grid.clone_into(&mut self.grid);
         } else if self.grid != grid {
+            // what the last seconds found, first; a file still being read
+            // is dropped with the rest
+            self.save_land_now(Instant::now());
             let view = self.view;
             *self = PlanetUi {
                 view,
@@ -364,42 +436,93 @@ impl PlanetUi {
                 ..PlanetUi::default()
             };
         }
+        self.keep = keep;
+    }
+
+    /// The land kept on the PC, read off the frame on its file's save
+    /// thread, so after the saves under way. What was found meanwhile stays.
+    fn read_land(&mut self) {
+        if self.land_read {
+            return;
+        }
+        if !self.keep || self.grid.is_empty() {
+            self.land_read = true;
+            return;
+        }
+        let grid = &self.grid;
+        let reading = self.reading.get_or_insert_with(|| {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let file = land_file(grid);
+            crate::saves::in_turn(file.clone(), move || {
+                let _ = tx.send(std::fs::read(&file).ok().and_then(|bytes| Land::from_bytes(&bytes)));
+            });
+            rx
+        });
+        let kept = match reading.try_recv() {
+            Ok(kept) => kept,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => None,
+        };
+        self.reading = None;
+        self.land_read = true;
+        if let Some(kept) = kept {
+            self.land_saved = kept.count();
+            self.land.add(&kept);
+        }
+    }
+
+    /// Writes the land for the next start, now and then while it grows.
+    fn save_land(&mut self, now: Instant) {
+        if self.land_saved_at.is_none_or(|t| now.saturating_duration_since(t) >= SAVE_EVERY) {
+            self.save_land_now(now);
+        }
+    }
+
+    /// Writes what is new, off the frame. Never before the file was read:
+    /// it would lose the land it holds.
+    fn save_land_now(&mut self, now: Instant) {
+        // land is only ever added: as many cells are the same cells
+        if !self.keep || self.grid.is_empty() || !self.land_read || self.land.count() == self.land_saved {
+            return;
+        }
+        self.land_saved = self.land.count();
+        self.land_saved_at = Some(now);
+        let file = land_file(&self.grid);
+        let bytes = self.land.to_bytes();
+        crate::saves::replace(file.clone(), move || {
+            let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+            if let Err(e) = folder.and_then(|()| crate::atomic_file::write(&file, &bytes)) {
+                log::warn!("planet: the land could not be kept: {e}");
+            }
+        });
     }
 
     /// The regions and tiles it needs, each frame while it is drawn: the
     /// map's regions and the guide's found earlier (`squares`) taken in
     /// (again whenever one is learnt), the picked place's region looked up,
-    /// the next tiles read. `me`: the agent's grid position (none under RLVa
-    /// @showloc); `access`: the ratings the account may see, for the
-    /// regions' crowds.
+    /// the next tiles read. `frame.me`: the agent's grid position (none
+    /// under RLVa @showloc); `frame.access`: the ratings the account may
+    /// see, for the regions' crowds.
     pub fn serve(
         &mut self,
         map: &mut crate::world::worldmap::WorldMap,
         squares: &Squares,
         tiles: &mut crate::ui::map_tiles::MapTiles,
-        me: Option<(f64, f64)>,
-        access: aurora_net::search::AgentAccess,
+        frame: &Frame,
     ) {
+        // once it is closed too: the land its last seconds found
+        self.save_land(frame.now);
         if !self.visible() {
             return;
         }
-        self.me = me;
-        if !self.land_read {
-            self.land_read = true;
-            if !self.grid.is_empty()
-                && let Ok(bytes) = std::fs::read(land_file(&self.grid))
-                && let Some(land) = Land::from_bytes(&bytes)
-            {
-                self.land_saved = land.count();
-                self.land = land;
-            }
-        }
+        self.me = frame.me;
+        self.read_land();
         // the regions known: land, where the places are, and their people,
         // taken again whenever a reply changed them
         let stamp = (map.regions_stamp(), squares.revision);
         if self.regions_seen != Some(stamp) {
             self.regions_seen = Some(stamp);
-            self.regions = region_table(map, access);
+            self.regions = region_table(map, frame.access);
             for (region, &(gx, gy)) in &squares.by_name {
                 if !self.regions.contains_key(region) {
                     self.regions.insert(region.clone(), (gx, gy, None));
@@ -408,6 +531,8 @@ impl PlanetUi {
             for &(gx, gy, _) in self.regions.values() {
                 self.land.mark_region(gx, gy);
             }
+            self.crowds = crowds(&self.regions).into();
+            self.crowds_key = hash_of(&self.crowds);
         }
         // the picked place's region, once (the map keeps it a minute); not one
         // the map already holds, picked before the planet first read it
@@ -446,17 +571,8 @@ impl PlanetUi {
                         self.tiles[i] = TileState::Done;
                         self.tiles_done += 1;
                     }
+                    // pending, or to be asked again later
                     Err(false) => {}
-                }
-            }
-            if self.tiles_done == self.tiles.len() && self.land.count() != self.land_saved && !self.grid.is_empty() {
-                self.land_saved = self.land.count();
-                let file = land_file(&self.grid);
-                if let Some(dir) = file.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                if let Err(e) = crate::atomic_file::write(&file, &self.land.to_bytes()) {
-                    log::warn!("planet: the land could not be kept: {e}");
                 }
             }
         }
@@ -500,12 +616,14 @@ impl PlanetUi {
     pub fn reveal(&mut self) {
         self.show_destinations = true;
         self.show_events = true;
+        self.map_asked_at = None;
         self.selected = None;
         self.turn_to_list = true;
     }
 
     /// The layer pills and the count of the places on the map.
     pub fn layers(&mut self, ui: &mut egui::Ui, p: &Palette, list: &[&Place]) {
+        let before = (self.show_destinations, self.show_events, self.show_crowds);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if widgets::filter_pill(
@@ -522,7 +640,10 @@ impl PlanetUi {
             if widgets::filter_pill(ui, p, "calendar-event-filled", aurora_i18n::tr!("planet-events"), self.show_events).clicked() {
                 self.show_events = !self.show_events;
             }
-            if widgets::filter_pill(ui, p, "users", aurora_i18n::tr!("planet-crowds"), self.show_crowds).clicked() {
+            if widgets::filter_pill(ui, p, "users", aurora_i18n::tr!("planet-crowds"), self.show_crowds)
+                .on_hover_text(aurora_i18n::tr!("planet-crowds-tip"))
+                .clicked()
+            {
                 self.show_crowds = !self.show_crowds;
             }
             let known = list.iter().filter(|pl| self.grid_of(pl).is_some()).count();
@@ -534,12 +655,23 @@ impl PlanetUi {
             )
             .on_hover_text(aurora_i18n::tr!("planet-lookup-tip"));
         });
+        if before != (self.show_destinations, self.show_events, self.show_crowds) {
+            // the user's click shows at once
+            self.map_asked_at = None;
+        }
+    }
+
+    /// Whether the layers show a place of the guide: its events, or the
+    /// other places.
+    fn layer_on(&self, event: bool) -> bool {
+        if event { self.show_events } else { self.show_destinations }
     }
 
     /// The map for the shader, made again (off the frame, and not at every
-    /// place that comes in) when the land, the spread or the places' people
-    /// changed.
-    fn update_map(&mut self, ctx: &egui::Context, list: &[&Place], now: Instant) {
+    /// place that comes in) when the land, the spread, the layers or their
+    /// people changed. `shown`: the places of the layers that are on, lit up
+    /// next to the `busiest` place of the whole list.
+    fn update_map(&mut self, ctx: &egui::Context, shown: &[&Place], busiest: u32, now: Instant) {
         use std::hash::{Hash, Hasher};
         if let Some(rx) = &self.building
             && let Ok((key, rgba)) = rx.try_recv()
@@ -547,15 +679,14 @@ impl PlanetUi {
             self.building = None;
             self.map = Some((
                 key,
-                std::sync::Arc::new(aurora_render::planet::Image {
+                Arc::new(aurora_render::planet::Image {
                     size: [MAP_W as u32, MAP_H as u32],
                     rgba: rgba.into(),
                 }),
             ));
         }
         let spread = self.spread;
-        let busiest = list.iter().map(|p| p.population).max().unwrap_or(0);
-        let heat: Vec<Heat> = list
+        let mut heat: Vec<Heat> = shown
             .iter()
             .filter_map(|p| {
                 let (gx, gy) = self.grid_of(p)?;
@@ -573,6 +704,7 @@ impl PlanetUi {
         for x in &heat {
             [x.lat, x.lon, x.value].map(f64::to_bits).hash(&mut h);
         }
+        self.show_crowds.then_some(self.crowds_key).hash(&mut h);
         let key = h.finish();
         if self.building.is_some() || self.map.as_ref().is_some_and(|(k, _)| *k == key) || self.map_asked == key {
             return;
@@ -586,9 +718,11 @@ impl PlanetUi {
         self.map_asked_at = Some(now);
         self.map_asked = key;
         let land = self.land.clone();
+        let crowds = self.show_crowds.then(|| self.crowds.clone());
         let (tx, rx) = crossbeam_channel::bounded(1);
         self.building = Some(rx);
         rayon::spawn(move || {
+            heat.extend(crowds.iter().flat_map(|c| crowd_heat(&spread, c)));
             let _ = tx.send((key, planet::build_map(&land, &spread, &heat)));
         });
     }
@@ -661,7 +795,15 @@ impl PlanetUi {
             self.view.focus(lat, lon);
         }
         let moving = self.view.tick(dt, still);
-        self.update_map(ui.ctx(), list, now);
+        // the places of the layers that are on, with whether each is an event
+        let event_slugs = events(categories);
+        let (shown, is_event): (Vec<&Place>, Vec<bool>) = list
+            .iter()
+            .map(|&pl| (pl, event_slugs.contains(pl.slug.as_str())))
+            .filter(|&(_, event)| self.layer_on(event))
+            .unzip();
+        let busiest = list.iter().map(|p| p.population).max().unwrap_or(0);
+        self.update_map(ui.ctx(), &shown, busiest, now);
         let spread = self.spread;
         let view = self.view;
         let c = globe_area.center();
@@ -682,7 +824,7 @@ impl PlanetUi {
                     ],
                     radius: r / rect.height().max(1.0),
                     time,
-                    heat: self.show_crowds || self.show_destinations,
+                    heat: self.show_destinations || self.show_events || self.show_crowds,
                     glow: 1.0,
                     motion: !still,
                     sky,
@@ -780,16 +922,10 @@ impl PlanetUi {
         // the places: a hot core in layers of glow, rings spreading from the
         // busy ones, side by side when one region holds several
         self.marks.clear();
-        let event_slugs = events(categories);
-        let busiest = list.iter().map(|p| p.population).max().unwrap_or(1);
         let mut chosen_at = None;
         let mut hovered_at = None;
         let mut in_region: HashMap<String, u32> = HashMap::new();
-        for &place in list {
-            let event = event_slugs.contains(place.slug.as_str());
-            if (event && !self.show_events) || (!event && !self.show_destinations) {
-                continue;
-            }
+        for (place, event) in shown.into_iter().zip(is_event) {
             let Some((gx, gy)) = self.grid_of(place) else { continue };
             let (lat, lon) = spread.lat_lon(gx, gy);
             let (mut pt, z) = at(lat, lon);
@@ -1000,7 +1136,24 @@ impl PlanetUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::map_tiles::MapTiles;
     use crate::world::worldmap::{SimInfo, WorldMap};
+    use aurora_net::search::AgentAccess;
+
+    const ADULT: AgentAccess = AgentAccess { max: 42, preferred: 42 };
+
+    /// What the app says of a frame of the demo.
+    fn frame() -> Frame<'static> {
+        Frame {
+            grid: "test",
+            keep: false,
+            map_drawn: false,
+            in_region: true,
+            me: None,
+            access: ADULT,
+            now: Instant::now(),
+        }
+    }
 
     fn sim(name: &str, access: u8) -> SimInfo {
         SimInfo {
@@ -1036,11 +1189,10 @@ mod tests {
         ui.tiles_done = ui.tiles.len();
         ui.last_paint = Some(Instant::now());
         let mut map = WorldMap::default();
-        let mut tiles = crate::ui::map_tiles::MapTiles::new();
-        let access = aurora_net::search::AgentAccess::from_login("A", "A");
+        let mut tiles = MapTiles::new();
         map.sims.insert((1, 1), sim("Calm", 13));
         map.agents.insert((1, 1), vec![(300, 300, 2)]);
-        ui.serve(&mut map, &none, &mut tiles, None, access);
+        ui.serve(&mut map, &none, &mut tiles, &frame());
         assert_eq!(ui.regions["calm"].2, Some(2));
         // the same region, more people (a MapItemReply)
         map.apply_items(
@@ -1054,7 +1206,7 @@ mod tests {
                 name: String::new(),
             }],
         );
-        ui.serve(&mut map, &none, &mut tiles, None, access);
+        ui.serve(&mut map, &none, &mut tiles, &frame());
         assert_eq!(ui.regions["calm"].2, Some(11));
         assert!(map.take_commands().is_empty(), "the planet itself looks nothing up");
         // a place picked whose region is unknown: one lookup, once
@@ -1072,8 +1224,8 @@ mod tests {
             photo: None,
         };
         ui.pick(&place);
-        ui.serve(&mut map, &none, &mut tiles, None, access);
-        ui.serve(&mut map, &none, &mut tiles, None, access);
+        ui.serve(&mut map, &none, &mut tiles, &frame());
+        ui.serve(&mut map, &none, &mut tiles, &frame());
         let asked = map.take_commands();
         assert!(matches!(asked.as_slice(), [aurora_net::NetCommand::MapNameRequest { name }] if name == "faraway"));
         // picked from a list before the planet read the map: nothing asked
@@ -1088,7 +1240,7 @@ mod tests {
             region: "Calm".into(),
             ..place.clone()
         });
-        fresh.serve(&mut map, &none, &mut tiles, None, access);
+        fresh.serve(&mut map, &none, &mut tiles, &frame());
         assert!(map.take_commands().is_empty());
         // nor for one found earlier: it is drawn where it was, with no crowd,
         // and where the map says once it has it
@@ -1097,7 +1249,7 @@ mod tests {
         found.by_name.insert("faraway".into(), (7, 8));
         found.by_name.insert("calm".into(), (9, 9));
         fresh.pick(&place);
-        fresh.serve(&mut map, &found, &mut tiles, None, access);
+        fresh.serve(&mut map, &found, &mut tiles, &frame());
         assert!(map.take_commands().is_empty());
         assert_eq!(fresh.regions["faraway"], (7, 8, None));
         assert_eq!(fresh.regions["calm"], (1, 1, Some(11)));
@@ -1118,7 +1270,7 @@ mod tests {
                 let _ = rx.recv();
             }
             let before = ui.map_asked;
-            ui.update_map(&ctx, &[], t0 + Duration::from_millis(250) * quarter);
+            ui.update_map(&ctx, &[], 0, t0 + Duration::from_millis(250) * quarter);
             if ui.map_asked != before {
                 asked.push(quarter);
             }
@@ -1132,16 +1284,244 @@ mod tests {
         assert!(land_file("custom-ab").ends_with(std::path::Path::new("planet").join("custom-ab.bin")));
         let mut ui = PlanetUi::default();
         ui.land.mark_region(1000, 1000);
-        ui.set_grid("agni");
+        ui.set_grid("agni", false);
         assert!(ui.land.count() > 0, "the first grid keeps the land already given");
         ui.regions.insert("ahern".into(), (1, 1, None));
         ui.land.mark_region(1000, 1000);
-        ui.set_grid("agni");
+        ui.set_grid("agni", false);
         assert!(!ui.regions.is_empty(), "the same grid keeps what it holds");
-        ui.set_grid("aditi");
+        ui.set_grid("aditi", false);
         assert!(
             ui.regions.is_empty() && ui.land.count() == 0 && !ui.land_read,
             "another grid starts afresh"
         );
+    }
+
+    /// The land is read and written on its file's save thread. What is found
+    /// while the file is read stays, and nothing is written before; a region
+    /// learnt once every tile was looked at is kept as well, the planet
+    /// closed or not.
+    #[test]
+    fn the_land_is_kept_off_the_frame_whenever_it_grows() {
+        const GRID: &str = "planet-land-test";
+        const OTHER: &str = "planet-land-test-other";
+        for grid in [GRID, OTHER] {
+            let _ = std::fs::remove_file(land_file(grid));
+        }
+        let t0 = Instant::now();
+        let mut map = WorldMap::default();
+        let mut tiles = MapTiles::new();
+        let mut serve = |ui: &mut PlanetUi, map: &mut WorldMap, second: u64| {
+            let frame = Frame {
+                keep: true,
+                now: t0 + Duration::from_secs(second),
+                ..frame()
+            };
+            ui.serve(map, &Squares::default(), &mut tiles, &frame);
+        };
+        let opened = || {
+            let mut ui = PlanetUi::default();
+            ui.tiles_done = ui.tiles.len();
+            ui.last_paint = Some(Instant::now());
+            ui.set_grid(GRID, true);
+            ui
+        };
+        // the cells in the file, once its thread is done with it
+        let kept = |grid: &str| {
+            let file = land_file(grid);
+            assert!(crate::saves::wait_for(&file, crate::saves::BEFORE_READ));
+            let bytes = std::fs::read(&file).ok()?;
+            Some(Land::from_bytes(&bytes).expect("a land").count())
+        };
+        let mut ui = opened();
+        map.sims.insert((1000, 1000), sim("Calm", 13));
+        serve(&mut ui, &mut map, 0);
+        assert_eq!((ui.land.count(), kept(GRID)), (1, None), "nothing written before it was read");
+        serve(&mut ui, &mut map, 1);
+        assert!(ui.land_read && ui.reading.is_none());
+        serve(&mut ui, &mut map, 2);
+        assert_eq!(kept(GRID), Some(1));
+        // every tile is done: another region is kept, a few seconds later
+        map.sims.insert((1200, 900), sim("Night", 42));
+        serve(&mut ui, &mut map, 3);
+        assert_eq!(ui.land.count(), 2);
+        ui.last_paint = None;
+        serve(&mut ui, &mut map, 4);
+        assert_eq!(kept(GRID), Some(1));
+        serve(&mut ui, &mut map, 7);
+        assert_eq!(kept(GRID), Some(2));
+        // the next start, with land found before the file is read
+        let mut next = opened();
+        next.land.mark_region(700, 700);
+        let mut unknown = WorldMap::default();
+        serve(&mut next, &mut unknown, 10);
+        assert_eq!(kept(GRID), Some(2));
+        serve(&mut next, &mut unknown, 11);
+        assert_eq!((next.land.count(), next.land_saved), (3, 2));
+        // another grid: this one's land is written first
+        next.set_grid(OTHER, true);
+        assert_eq!((next.land.count(), kept(GRID), kept(OTHER)), (0, Some(3), None));
+        // the demo's made-up land is never kept
+        let mut demo = PlanetUi::default();
+        demo.demo_land(vec![(10, 10)]);
+        demo.set_grid(OTHER, false);
+        serve(&mut demo, &mut unknown, 20);
+        assert_eq!((demo.land.count(), kept(OTHER)), (1, None));
+        for grid in [GRID, OTHER] {
+            let _ = std::fs::remove_file(land_file(grid));
+        }
+    }
+
+    fn place(slug: &str, region: &str, population: u32) -> Place {
+        Place {
+            slug: slug.into(),
+            name: slug.into(),
+            description: String::new(),
+            region: region.into(),
+            pos: glam::Vec3::new(128.0, 128.0, 20.0),
+            rating: 13,
+            population,
+            published: String::new(),
+            until: None,
+            card: None,
+            photo: None,
+        }
+    }
+
+    /// The heat is that of the layers that are on, like the markers: the
+    /// guide's places, its events, and with "Live crowds" the people the map
+    /// counted. A click on a pill shows at once.
+    #[test]
+    fn each_layer_lights_up_its_own() {
+        fn find(shape: &egui::Shape, label: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, label)),
+                _ => None,
+            }
+        }
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+        let p = theme.skin_palette();
+        let category = |key: &str, place: Place| Category {
+            key: key.into(),
+            name: key.into(),
+            places: vec![place],
+            feed: crate::destination_guide::Feed::Ready,
+        };
+        let categories = [
+            category("nature", place("garden", "Garden", 40)),
+            category(EVENTS, place("concert", "Concert", 40)),
+        ];
+        let list = places(&categories);
+        let mut ui = PlanetUi::default();
+        ui.land_read = true;
+        ui.tiles_done = ui.tiles.len();
+        let mut map = WorldMap::default();
+        let squares = [(960, 1000), (1000, 1000), (1040, 1000)];
+        for (at, name) in squares.into_iter().zip(["Garden", "Concert", "Crowd"]) {
+            map.sims.insert(at, sim(name, 13));
+        }
+        map.agents.insert(squares[2], vec![(squares[2].0 * 256, squares[2].1 * 256, 50)]);
+        ui.last_paint = Some(Instant::now());
+        ui.serve(&mut map, &Squares::default(), &mut MapTiles::new(), &frame());
+
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0));
+        let draw = |ui: &mut PlanetUi, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |u| {
+                ui.globe(u, &p, &categories, &list, rect, rect.shrink(60.0), true);
+                let pills = Rect::from_min_size(Pos2::new(10.0, 4.0), Vec2::new(880.0, 32.0));
+                ui.layers(&mut u.new_child(egui::UiBuilder::new().max_rect(pills)), &p, &list);
+            });
+            crate::ui::login::test_output(out)
+        };
+        let click = |ui: &mut PlanetUi, label: &str| {
+            let out = draw(ui, Vec::new());
+            let pos = out.shapes.iter().find_map(|s| find(&s.shape, label)).expect("the pill");
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                };
+                draw(ui, vec![egui::Event::PointerMoved(pos), button]);
+            }
+        };
+        // whether the garden, the concert and the crowd are lit up on the
+        // map of the layers as they are now
+        let lit = |ui: &mut PlanetUi| {
+            draw(ui, Vec::new());
+            let asked = ui.building.as_ref().expect("a new map, asked at once").clone();
+            while asked.is_empty() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            draw(ui, Vec::new());
+            let (_, map) = ui.map.as_ref().expect("the map");
+            squares.map(|(gx, gy)| {
+                let (lat, lon) = ui.spread.lat_lon(gx as f64 + 0.5, gy as f64 + 0.5);
+                let x = ((lon + 180.0) / 360.0 * MAP_W as f64) as usize;
+                let y = ((90.0 - lat) / 180.0 * MAP_H as f64) as usize;
+                map.rgba[(y * MAP_W + x) * 4 + 2] > 60
+            })
+        };
+        let (destinations, events, crowds) = (
+            aurora_i18n::tr!("planet-destinations"),
+            aurora_i18n::tr!("planet-events"),
+            aurora_i18n::tr!("planet-crowds"),
+        );
+        assert_eq!(lit(&mut ui), [true, true, false]);
+        click(&mut ui, events);
+        assert_eq!(lit(&mut ui), [true, false, false]);
+        click(&mut ui, crowds);
+        assert_eq!(lit(&mut ui), [true, false, true]);
+        click(&mut ui, destinations);
+        assert_eq!(lit(&mut ui), [false, false, true]);
+        // nobody is there any more
+        map.agents.clear();
+        ui.serve(&mut map, &Squares::default(), &mut MapTiles::new(), &frame());
+        ui.map_asked_at = None;
+        assert_eq!(lit(&mut ui), [false; 3]);
+        click(&mut ui, events);
+        assert_eq!(lit(&mut ui), [false, true, false]);
+    }
+
+    #[test]
+    fn the_busiest_regions_are_the_crowds() {
+        let most = MAX_CROWDS as u32 + 100;
+        let mut regions: HashMap<String, (u32, u32, Option<u32>)> =
+            (0..most).map(|i| (format!("region {i}"), (i, 7, Some(1 + i)))).collect();
+        // one the account may not see the people of
+        regions.insert("hidden".into(), (5000, 5000, None));
+        let busiest = crowds(&regions);
+        assert_eq!((busiest.len(), busiest[0]), (MAX_CROWDS, (100, 7, 101)));
+        let heat: Vec<Heat> = crowd_heat(&Spread::default(), &[(1000, 1000, 1), (1001, 1000, 60)]).collect();
+        assert!(heat[0].value > 0.0 && heat[0].value < 0.5, "{heat:?}");
+        assert_eq!(heat[1].value, 1.0);
+        assert_eq!(crowd_heat(&Spread::default(), &[]).count(), 0);
+    }
+
+    /// Clear on a glass skin; the shared, solid surface without glass and in
+    /// high contrast.
+    #[test]
+    fn the_cards_are_solid_without_glass() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let glass = theme.skin_palette();
+        assert!(glass.panel_alpha < 255 && card_frame(&ctx, &glass).fill.a() < 128);
+        let solid = Palette { panel_alpha: 255, ..glass };
+        for p in [solid, crate::high_contrast::palette()] {
+            let (card, shared) = (card_frame(&ctx, &p), widgets::overlay_frame(&ctx, &p));
+            assert_eq!(card.fill.a(), 255);
+            assert_eq!((card.fill, card.stroke, card.shadow), (shared.fill, shared.stroke, shared.shadow));
+        }
     }
 }

@@ -283,6 +283,8 @@ pub struct Land {
     /// The land cells, for drawing (index y * CELLS + x).
     list: Vec<u32>,
     dirty: bool,
+    /// How many cells are land (asked each frame).
+    count: usize,
 }
 
 impl Default for Land {
@@ -291,6 +293,7 @@ impl Default for Land {
             cells: vec![false; (CELLS * CELLS) as usize],
             list: Vec::new(),
             dirty: false,
+            count: 0,
         }
     }
 }
@@ -301,19 +304,28 @@ impl Land {
         cx < CELLS && cy < CELLS && self.cells[(cy * CELLS + cx) as usize]
     }
 
-    fn set(&mut self, cx: u32, cy: u32, land: bool) {
+    fn mark(&mut self, cx: u32, cy: u32) {
         if cx < CELLS && cy < CELLS {
             let i = (cy * CELLS + cx) as usize;
-            if self.cells[i] != land {
-                self.cells[i] = land;
+            if !self.cells[i] {
+                self.cells[i] = true;
                 self.dirty = true;
+                self.count += 1;
             }
         }
     }
 
     /// A region the map knows is land.
     pub fn mark_region(&mut self, gx: u32, gy: u32) {
-        self.set(gx / CELL, gy / CELL, true);
+        self.mark(gx / CELL, gy / CELL);
+    }
+
+    /// The land of `other` too: what the disk kept, read while more was
+    /// found.
+    pub fn add(&mut self, other: &Land) {
+        for i in (0..CELLS * CELLS).filter(|&i| other.cells[i as usize]) {
+            self.mark(i % CELLS, i / CELLS);
+        }
     }
 
     /// The cells of the level-8 tile at tile (tx, ty), from its pixels
@@ -341,7 +353,7 @@ impl Land {
                 let (x, y) = (tx * per_tile as u32 + cx as u32, ty * per_tile as u32 + cy as u32);
                 // a tile only adds land: a region known to the map stays
                 if land >= 2 {
-                    self.set(x, y, true);
+                    self.mark(x, y);
                 }
             }
         }
@@ -349,7 +361,7 @@ impl Land {
 
     /// The land cells as (cx, cy), made again after a change.
     pub fn cells(&mut self) -> &[u32] {
-        if self.dirty || (self.list.is_empty() && self.cells.iter().any(|&c| c)) {
+        if self.dirty || (self.list.is_empty() && self.count > 0) {
             self.list = (0..CELLS * CELLS).filter(|&i| self.cells[i as usize]).collect();
             self.dirty = false;
         }
@@ -370,7 +382,7 @@ impl Land {
     }
 
     pub fn count(&self) -> usize {
-        self.cells.iter().filter(|&&c| c).count()
+        self.count
     }
 
     /// One byte a cell, for the cache file.
@@ -386,6 +398,7 @@ impl Land {
             cells: bytes.iter().map(|&b| b != 0).collect(),
             list: Vec::new(),
             dirty: true,
+            count: bytes.iter().filter(|&&b| b != 0).count(),
         };
         land.cells();
         Some(land)
@@ -775,8 +788,18 @@ mod tests {
         assert!(land.is_land(1000 / CELL, 1000 / CELL));
         let n = land.cells().len();
         assert_eq!(n, land.count());
-        let again = Land::from_bytes(&land.to_bytes()).expect("same size");
+        let mut again = Land::from_bytes(&land.to_bytes()).expect("same size");
         assert_eq!(again.count(), land.count());
         assert!(Land::from_bytes(&[1, 2, 3]).is_none());
+        // the land kept on the disk, and what was found while it was read
+        let mut found = Land::default();
+        found.mark_region(1000, 1000);
+        found.mark_region(1200, 900);
+        found.add(&again);
+        assert_eq!(found.count(), n + 1);
+        assert_eq!(found.cells().len(), found.count());
+        assert!(found.is_land(1200 / CELL, 900 / CELL) && found.is_land(per, 2 * per + per - 1));
+        again.add(&found);
+        assert_eq!(again.to_bytes(), found.to_bytes());
     }
 }

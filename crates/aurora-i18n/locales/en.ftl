@@ -12199,6 +12199,7 @@ planet-all = Planet (All)
 planet-destinations = Destinations
 planet-events = Events
 planet-crowds = Live crowds
+planet-crowds-tip = Lights where people are right now, in the regions the world map has looked at. Look around on the world map to see more.
 planet-on-map = Places on the map: { $known } / { $total }
 planet-lookup-tip = The places appear one after another as their regions are looked up, the busiest first, and are kept for the next time. A place whose region the grid does not know stays out.
 planet-details = Details

@@ -97,6 +97,7 @@ impl TileSource for MapServer {
             self.rt.spawn(async move {
                 let image = crate::ui::map_tiles::fetch(&http, &url, &disk, (key.level, key.x, key.y)).await;
                 let pixels = image
+                    .ok()
                     .filter(|i| i.dimensions() == (PICTURE, PICTURE))
                     .and_then(|i| Pixels::new(i.into_raw()))
                     .map(Arc::new);

@@ -37,7 +37,8 @@ const ANSWER: Duration = Duration::from_secs(2);
 pub struct Frame<'a> {
     /// The grid, as its files are named (`social_history::grid_key`).
     pub grid: &'a str,
-    /// The regions found are kept on the PC (not the demo's made-up ones).
+    /// The regions found and the planet's land are kept on the PC (not the
+    /// demo's made-up ones).
     pub keep: bool,
     /// The world map is open and not minimized.
     pub map_drawn: bool,
@@ -82,9 +83,9 @@ impl AuroraState {
     /// Each frame, after the window is drawn: the places' regions, and what
     /// the planet draws.
     pub fn serve(&mut self, ctx: &egui::Context, map: &mut WorldMap, tiles: &mut MapTiles, guide: &DestinationGuide, frame: &Frame) {
-        self.planet.set_grid(frame.grid);
+        self.planet.set_grid(frame.grid, frame.keep);
         self.look_up_places(ctx, map, guide, frame);
-        self.planet.serve(map, &self.squares, tiles, frame.me, frame.access);
+        self.planet.serve(map, &self.squares, tiles, frame);
     }
 
     /// What the map learnt goes into the list and its pins, and the next
