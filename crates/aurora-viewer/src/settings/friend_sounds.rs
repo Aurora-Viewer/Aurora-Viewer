@@ -156,12 +156,12 @@ impl Settings {
     fn apply_friend_sounds(&mut self, account: Uuid, path: PathBuf, saved: Option<bool>) {
         let shared = self.audio.gesture_sounds_friends_only;
         // The earlier preview build stored all accounts in settings.json.
-        let loaded = saved
-            .or_else(|| self.friend_sounds_accounts.get(&account).copied())
-            .unwrap_or(shared);
-        let before_reset = std::mem::take(&mut self.friend_sounds_reset).then_some(loaded);
+        let choice = saved.or_else(|| self.friend_sounds_accounts.get(&account).copied());
+        // A reset during login has already replaced the shared fallback.
+        // Only Undo needs its original value. Logout keeps the reset default.
+        let before_reset = self.friend_sounds_reset.take().map(|original| choice.unwrap_or(original));
         if before_reset.is_none() {
-            self.audio.gesture_sounds_friends_only = loaded;
+            self.audio.gesture_sounds_friends_only = choice.unwrap_or(shared);
         }
         self.friend_sounds_account = Some(Binding {
             before_reset,
@@ -183,18 +183,19 @@ impl Settings {
         };
         if !same {
             let original = current.friend_sounds_account.as_ref().and_then(|b| b.before_reset);
-            self.audio.gesture_sounds_friends_only = if undo_all && self.friend_sounds_account.is_none() {
-                original.unwrap_or(current.audio.gesture_sounds_friends_only)
-            } else {
-                current.audio.gesture_sounds_friends_only
-            };
+            self.audio.gesture_sounds_friends_only =
+                if undo_all && self.friend_sounds_account.is_none() && self.friend_sounds_reset.is_none() {
+                    original.unwrap_or(current.audio.gesture_sounds_friends_only)
+                } else {
+                    current.audio.gesture_sounds_friends_only
+                };
             self.friend_sounds_account.clone_from(&current.friend_sounds_account);
             self.friend_sounds_reset = current.friend_sounds_reset;
         }
     }
 
     pub(crate) fn release_friend_sounds_account(&mut self) {
-        self.friend_sounds_reset = false;
+        self.friend_sounds_reset = None;
         self.save_friend_sounds();
         self.shared_friend_sounds();
     }
@@ -279,6 +280,34 @@ mod tests {
         before.release_friend_sounds_account();
         assert_eq!(read(&path).unwrap(), Some(true));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn friends_sounds_undo_uses_the_original_shared_choice_only_for_the_first_reset() {
+        for twice in [false, true] {
+            let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+            let mut settings = Settings::default();
+            if twice {
+                std::fs::write(&path, b"true").unwrap();
+            } else {
+                settings.audio.gesture_sounds_friends_only = true;
+            }
+            let mut load = Load::default();
+            load.start_at(&mut settings, Uuid::from_u128(1), path.clone());
+            if twice {
+                settings.reset_keeping_account_holding(None);
+            }
+            let mut before = settings.clone();
+            settings.reset_keeping_account_holding(None);
+            assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+            assert!(!load.poll(&mut settings));
+            before.keep_friend_sounds_on_undo(&settings, true);
+            assert_eq!(before.audio.gesture_sounds_friends_only, !twice);
+            before.release_friend_sounds_account();
+            assert!(!before.audio.gesture_sounds_friends_only, "logout keeps the reset shared default");
+            assert_eq!(read(&path).unwrap(), Some(!twice));
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]

@@ -439,6 +439,8 @@ pub struct SoundManager {
     tx: crossbeam_channel::Sender<(Uuid, Option<Arc<SoundClip>>, bool)>,
     /// Object sounds by object id.
     sources: HashMap<Uuid, Source>,
+    /// One-shots to remove from the object snapshots after this pass.
+    discarded: Vec<(Uuid, Uuid)>,
     triggered: Vec<Triggered>,
     /// Interface sounds waiting for their clip.
     ui_pending: Vec<(Uuid, Instant)>,
@@ -498,6 +500,7 @@ impl SoundManager {
             rx,
             tx,
             sources: HashMap::new(),
+            discarded: Vec::new(),
             triggered: Vec::new(),
             ui_pending: Vec::new(),
             next_voice: 1,
@@ -599,9 +602,35 @@ impl SoundManager {
         );
     }
 
+    /// A mute can prevent the request from reaching normal admission.
+    pub fn discard_denied_one_shot(&mut self, object: Uuid, sound: AttachedSound, allowed: bool) -> bool {
+        let denied = !allowed && !sound.id.is_nil() && sound.flags & FLAG_LOOP == 0;
+        if denied {
+            self.discarded.push((object, sound.id));
+        }
+        denied
+    }
+
+    /// Mute and blacklist recovery consult the object's latest sound even
+    /// after Scene has discarded it. Invalidate just that one-shot, leaving
+    /// loops, unrelated sounds and newer object updates intact.
+    pub fn forget_discarded(&mut self, world: &mut World) {
+        for (object, sound) in self.discarded.drain(..) {
+            if let Some(idx) = world.objects.index_of_uuid(&object)
+                && let Some(o) = world.objects.get_mut_untracked(idx)
+                && !o.sound_update
+                && o.sound.id == sound
+                && o.sound.flags & FLAG_LOOP == 0
+            {
+                o.sound.id = Uuid::nil();
+            }
+        }
+    }
+
     /// Retain a filtered loop's latest state without requesting its asset.
     /// A later friendship or setting change resumes it; stop packets still win.
     pub fn set_attached_filtered(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound, allowed: bool) {
+        let denied = self.discard_denied_one_shot(object, sound, allowed);
         let AttachedSound {
             id: sound, gain, flags, ..
         } = sound;
@@ -624,7 +653,6 @@ impl SoundManager {
             }
             return;
         }
-        let denied = !allowed && flags & FLAG_LOOP == 0;
         if denied && !self.sources.contains_key(&object) {
             return;
         }
@@ -784,6 +812,7 @@ impl SoundManager {
             }
         }
         self.sources.clear();
+        self.discarded.clear();
         self.triggered.clear();
         self.radius.clear();
         self.audible.clear();
@@ -1119,12 +1148,17 @@ impl SoundManager {
                 s.playing = None;
                 promote_queued(world, id, s, now);
             }
-            let Some((idx, pos, hud)) = pos_of(id) else {
-                // The wearer can be known before its seat arrives. A pending
-                // one-shot must not survive denial until placement returns.
-                if s.pending.is_some() && s.flags & FLAG_LOOP == 0 && !world.friend_sound_allowed(*id, s.owner) {
-                    silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
+            // The wearer can be known before its seat arrives. The object
+            // snapshot can hold the queued successor instead of the current sound.
+            let denied = (s.pending.is_some() || s.playing.is_some()) && !world.friend_sound_allowed(*id, s.owner);
+            if denied && s.flags & FLAG_LOOP == 0 {
+                self.discarded.push((*id, s.sound));
+                if let Some(queued) = s.queued {
+                    self.discarded.push((*id, queued));
                 }
+                silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
+            }
+            let Some((idx, pos, hud)) = pos_of(id) else {
                 // No transform: the object is absent, or in the store but
                 // unplaced (its parent or wearer has not arrived yet — at a
                 // region crossing packets arrive split over frames). The
@@ -1162,7 +1196,7 @@ impl SoundManager {
                     // its cut-off and the voice budget still apply, and
                     // parcel hearing is checked at its last placement.
                     let (placed_origin, placed_pos) = last.rebased(world);
-                    if !world.friend_sound_allowed(*id, s.owner) || (!world.can_hear_sound(placed_origin) && !same_seat(world, idx)) {
+                    if denied || (!world.can_hear_sound(placed_origin) && !same_seat(world, idx)) {
                         silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
                         continue;
                     }
@@ -1216,7 +1250,7 @@ impl SoundManager {
             let origin = Scene::wearer_avatar(world, idx)
                 .and_then(|(_, wearer)| Scene::object_transform(world, wearer, now, 0))
                 .map_or(pos, |t| t.0);
-            if !world.friend_sound_allowed(*id, s.owner) || (!world.can_hear_sound(origin) && !same_seat(world, idx)) {
+            if denied || (!world.can_hear_sound(origin) && !same_seat(world, idx)) {
                 silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
                 continue;
             }

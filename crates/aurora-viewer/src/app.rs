@@ -5760,14 +5760,15 @@ impl App {
                 // a suppressed sound replays this, not the last full
                 // update's -- a stop packet cancels that restore, and a
                 // replacement while blocked is what later restores
-                let mut retained = false;
+                let allowed = self.world.friend_sound_allowed(object, owner);
+                let mut retained = None;
                 if let Some(idx) = self.world.objects.index_of_uuid(&object)
                     && let Some(o) = self.world.objects.get_mut_untracked(idx)
                 {
                     o.sound.id = sound;
                     o.sound.gain = gain;
                     o.sound.flags = flags;
-                    retained = true;
+                    retained = Some(o.sound);
                 }
                 if !sound.is_nil() && (self.world.sound_blocked(&object, &owner) || self.world.sound_blacklisted(sound, object, owner)) {
                     // record the suppression: the restore pass keys on
@@ -5775,7 +5776,9 @@ impl App {
                     // child unresolved gave it no entry (no full update
                     // of its own, no block-list version change), so
                     // without it the stored loop would never restore
-                    if retained {
+                    if let Some(snapshot) = retained {
+                        self.scene.sounds.discard_denied_one_shot(object, snapshot, allowed);
+                        self.scene.sounds.forget_discarded(&mut self.world);
                         self.sound_blocks.1.insert(object);
                     }
                     return;
@@ -5790,9 +5793,10 @@ impl App {
                         flags,
                         ..Default::default()
                     },
-                    self.world.friend_sound_allowed(object, owner),
+                    allowed,
                 );
                 self.scene.sounds.set_owner(object, owner);
+                self.scene.sounds.forget_discarded(&mut self.world);
             }
             NetEvent::AttachedSoundGain { object, gain } => {
                 self.flush_object_sounds();
@@ -7593,6 +7597,9 @@ impl App {
                 continue;
             };
             if blocked(&self.world, o) {
+                self.scene
+                    .sounds
+                    .discard_denied_one_shot(o.full_id, o.sound, self.world.friend_sound_allowed(o.full_id, o.owner_id));
                 self.sound_blocks.1.insert(o.full_id);
                 self.scene.sounds.apply_object_sound(
                     engine,
@@ -7612,6 +7619,7 @@ impl App {
         }
         changed.clear();
         self.sound_changes = changed;
+        self.scene.sounds.forget_discarded(&mut self.world);
     }
 
     /// Plays an interface sound when the settings allow it (make_ui_sound /
@@ -7866,6 +7874,7 @@ impl App {
             listener_velocity: self.world.agent.velocity,
         };
         sounds.update(engine, &self.world, &listener, now);
+        sounds.forget_discarded(&mut self.world);
         // what stands between each sound and the listener (Aurora's own)
         let occlusion = crate::scene::sound_occlusion::forced().unwrap_or(self.settings.audio.sound_occlusion);
         self.scene.update_sound_occlusion(&self.world, engine, listener.pos, occlusion, now);
@@ -30344,6 +30353,59 @@ mod tests {
     use crate::keybinds::Mods;
     use crate::settings::Settings;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn unblocking_cannot_replay_a_friend_filtered_snapshot_but_a_new_request_can_play() {
+        use crate::scene::sounds::{Listener, SoundManager};
+        use aurora_net::objects::AttachedSound;
+        use glam::Vec3;
+        use std::collections::HashSet;
+        use std::time::Instant;
+        use uuid::Uuid;
+
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events().into_iter().chain(crate::demo::hud::events()) {
+            world.apply(event);
+        }
+        world.agent_id = Uuid::from_u128(900001);
+        world.social.friends.clear();
+        let idx = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.key.local_id == crate::demo::hud::CHILD)
+            .unwrap()
+            .0;
+        let id = world.objects.get(idx).unwrap().full_id;
+        let shot = AttachedSound {
+            id: Uuid::from_u128(91),
+            gain: 1.0,
+            ..Default::default()
+        };
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        for denied_at_start in [true, false] {
+            let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-unblock-tests"));
+            sounds.insert(shot.id, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+            let o = world.objects.get_mut_untracked(idx).unwrap();
+            o.sound = shot;
+            o.sound_update = false;
+            world.gesture_sounds_friends_only = denied_at_start;
+            sounds.set_attached_filtered(None, id, shot, world.friend_sound_allowed(id, Uuid::nil()));
+            sounds.forget_discarded(&mut world);
+            world.gesture_sounds_friends_only = true;
+            sounds.update(None, &world, &listener, Instant::now());
+            sounds.forget_discarded(&mut world);
+            assert!(world.objects.get(idx).unwrap().sound.id.is_nil());
+            world.gesture_sounds_friends_only = false;
+            let mut suppressed = HashSet::from([id]);
+            restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+            assert!(suppressed.is_empty());
+            sounds.update(None, &world, &listener, Instant::now());
+            assert_eq!(sounds.voices(), 0);
+            sounds.set_attached_filtered(None, id, shot, true);
+            sounds.update(None, &world, &listener, Instant::now());
+            assert_eq!(sounds.voices(), 1);
+        }
+    }
 
     /// A sound suppressed while its object's ancestry was unresolved
     /// (a parent not arrived yet, matching worn-only and rezzed-only
