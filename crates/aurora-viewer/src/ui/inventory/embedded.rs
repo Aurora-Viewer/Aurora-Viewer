@@ -212,7 +212,7 @@ pub(super) fn editor(
         }
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
-    let mut show = |ui: &mut egui::Ui, buffer: &mut dyn egui::TextBuffer| {
+    let show = |ui: &mut egui::Ui, buffer: &mut dyn egui::TextBuffer| {
         egui::TextEdit::multiline(buffer)
             .id(id)
             .desired_width(size.x)
@@ -243,7 +243,8 @@ pub(super) fn editor(
             output
         }
     } else {
-        show(ui, &mut markdown.map_or(text.as_str(), |rendered| rendered.text.as_str()))
+        let text = markdown.map_or(text.as_str(), |rendered| rendered.text.as_str());
+        super::super::scripts::show_code(ui, id, text, show)
     };
     // the Legacy notecard editor is spell checked and auto-replaced; not
     // the code view
@@ -408,7 +409,9 @@ pub(super) fn editor(
             && let Some(payload) = output.response.dnd_release_payload::<InvDrag>()
         {
             let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(output.galley_pos);
-            let cursor = output.galley.cursor_from_pos(pos - output.galley_pos);
+            // never between the parts of an emoji
+            let mut cursor = output.galley.cursor_from_pos(pos - output.galley_pos);
+            cursor.index = super::super::scripts::align_to_character(text, cursor.index, false);
             result.drop = Some((cursor.index.0, payload.0));
             let mut state = output.state;
             state.cursor.set_char_range(Some(CCursorRange::one(cursor + 1)));
@@ -805,6 +808,131 @@ mod tests {
                 .asset_type,
             0
         );
+    }
+
+    /// The note's editor with `sample` and the cursor at `at`, focused.
+    fn note_at(sample: &str, at: usize, editable: bool) -> (egui::Context, String) {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+        let id = egui::Id::unique("note");
+        let mut text = sample.to_owned();
+        for focus in [false, false, true] {
+            frame(&ctx, &mut Notecard::default(), &mut text, editable, vec![]);
+            if focus {
+                let mut state = egui::TextEdit::load_state(&ctx, id).expect("editor");
+                state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+                state.store(&ctx, id);
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
+        // the focus takes the arrows from the next frame on
+        frame(&ctx, &mut Notecard::default(), &mut text, editable, vec![]);
+        (ctx, text)
+    }
+
+    /// The ends of the note's selection: secondary, primary.
+    fn selected(ctx: &egui::Context) -> (usize, usize) {
+        let range = egui::TextEdit::load_state(ctx, egui::Id::unique("note"))
+            .and_then(|state| state.cursor.char_range())
+            .expect("cursor");
+        (range.secondary.index.0, range.primary.index.0)
+    }
+
+    /// Presses and releases the left button `dx` past the cursor stop `at`.
+    fn click_at(ctx: &egui::Context, text: &mut String, at: usize, dx: f32) {
+        let mut card = Notecard::default();
+        let shown = frame(ctx, &mut card, text, true, vec![]);
+        let stop = shown.galley.expect("galley").pos_from_cursor(CCursor::new(at));
+        let pos = shown.text_clip_rect.expect("text").min + stop.center().to_vec2() + egui::vec2(dx, 0.0);
+        for pressed in [true, false] {
+            frame(ctx, &mut card, text, true, click(pos, egui::PointerButton::Primary, pressed));
+        }
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_line_with_windows_line_endings() {
+        // CR LF is one character, and egui's stop at a line's end is between
+        // the two: it went to the start of the next line
+        let sample = "abcd\r\nef\r\n\r\ngh";
+        let (ctx, mut text) = note_at(sample, 1, true);
+        let press = |text: &mut String, event| {
+            frame(&ctx, &mut Notecard::default(), text, true, vec![event]);
+            selected(&ctx).1
+        };
+        assert_eq!(press(&mut text, key(egui::Key::End, false)), 4);
+        assert_eq!(press(&mut text, key(egui::Key::End, false)), 4, "End again stays");
+        assert_eq!(press(&mut text, key(egui::Key::ArrowDown, false)), 8, "the end of a shorter line");
+        assert_eq!(press(&mut text, key(egui::Key::ArrowDown, false)), 10, "an empty line");
+        assert_eq!(
+            press(&mut text, key(egui::Key::ArrowRight, false)),
+            12,
+            "Right crosses the line end"
+        );
+        assert_eq!(press(&mut text, key(egui::Key::ArrowLeft, false)), 10, "and Left");
+        // a click past a line's end, and on the empty line
+        for (line_end, dx) in [(4, 80.0), (8, 80.0), (10, 5.0)] {
+            click_at(&ctx, &mut text, line_end, dx);
+            assert_eq!(selected(&ctx), (line_end, line_end));
+        }
+        click_at(&ctx, &mut text, 4, 80.0);
+        press(&mut text, egui::Event::Text("X".into()));
+        assert_eq!(text, sample.replace("abcd", "abcdX"), "typed at the end of the line");
+    }
+
+    #[test]
+    fn a_cursor_steps_whole_characters_around_an_input_method_at_rest() {
+        let rosette = "x\u{1F3F5}\u{FE0F}y";
+        let ime = |text: &str| {
+            egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: text.into(),
+                active_range_chars: None,
+            })
+        };
+        // Wayland sends an empty preedit with nothing composed
+        let (ctx, mut text) = note_at(rosette, 3, true);
+        let left = key(egui::Key::ArrowLeft, false);
+        frame(&ctx, &mut Notecard::default(), &mut text, true, vec![ime(""), left.clone()]);
+        assert_eq!(selected(&ctx), (1, 1));
+        // a click ends a composition, and no event tells of it
+        let (ctx, mut text) = note_at(rosette, 3, true);
+        frame(&ctx, &mut Notecard::default(), &mut text, true, vec![ime("a")]);
+        assert_eq!(text, "x\u{1F3F5}\u{FE0F}ay", "composed after the emoji");
+        click_at(&ctx, &mut text, 3, 0.0);
+        assert_eq!(selected(&ctx), (3, 3));
+        frame(&ctx, &mut Notecard::default(), &mut text, true, vec![left]);
+        assert_eq!(selected(&ctx), (1, 1));
+    }
+
+    #[test]
+    fn a_read_only_note_selects_whole_emoji() {
+        let (ctx, mut text) = note_at("x\u{1F3F5}\u{FE0F}y", 1, false);
+        let mut right = key(egui::Key::ArrowRight, false);
+        if let egui::Event::Key { modifiers, .. } = &mut right {
+            *modifiers = egui::Modifiers::SHIFT;
+        }
+        frame(&ctx, &mut Notecard::default(), &mut text, false, vec![right]);
+        assert_eq!(selected(&ctx), (1, 3));
+    }
+
+    #[test]
+    fn an_item_dropped_on_an_emoji_goes_beside_it() {
+        let (ctx, mut text) = note_at("x\u{1F3F5}\u{FE0F}y", 0, true);
+        let mut card = Notecard::default();
+        let shown = frame(&ctx, &mut card, &mut text, true, vec![]);
+        let galley = shown.galley.expect("galley");
+        let min = shown.text_clip_rect.expect("text").min;
+        let row = galley.pos_from_cursor(CCursor::new(2)).center();
+        // the stop inside the emoji, wherever the font puts it
+        let inside = (0..400)
+            .map(|x| egui::vec2(x as f32 * 0.25, row.y))
+            .find(|at| galley.cursor_from_pos(*at).index.0 == 2)
+            .expect("a stop inside the emoji");
+        egui::DragAndDrop::set_payload(&ctx, InvDrag(Uuid::from_u128(8104)));
+        let press = click(min + egui::vec2(300.0, 200.0), egui::PointerButton::Primary, true);
+        frame(&ctx, &mut card, &mut text, true, press);
+        let release = click(min + inside, egui::PointerButton::Primary, false);
+        let dropped = frame(&ctx, &mut card, &mut text, true, release).drop.expect("dropped");
+        assert_eq!(dropped.0, 3, "after the emoji, not inside it");
     }
 
     #[test]

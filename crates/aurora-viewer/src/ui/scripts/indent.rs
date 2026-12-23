@@ -154,6 +154,29 @@ pub(super) fn edit<R>(ui: &mut egui::Ui, id: Id, source: &mut String, show: impl
     edit_scoped(ui, id, source, &|source, _| Some(0..source.len()), show).0
 }
 
+/// A press, in a frame where no input method acts.
+fn clicked(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|e| matches!(e, Event::PointerButton { pressed: true, .. }))
+            && !i.events.iter().any(|e| super::graphemes::ime_acts(e, false))
+    })
+}
+
+/// A text shown but not edited (a script or a notecard without the modify
+/// right, a preview): its cursor also goes by whole characters, so that a
+/// selection never copies half an emoji.
+pub(crate) fn read_only<R>(ui: &mut egui::Ui, id: Id, mut text: &str, show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R) -> R {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let click = !focused && clicked(ui);
+    let backward = focused && super::graphemes::step_arrows(ui, id, text);
+    let input = focused && ui.input(|i| !i.events.is_empty());
+    let result = show(ui, &mut text);
+    if input || (click && ui.memory(|m| m.has_focus(id))) {
+        super::graphemes::align_cursor(ui.ctx(), id, text, backward);
+    }
+    result
+}
+
 /// Tab stops and block indentation also serve Markdown source editors. Only
 /// a language scope enables script comments, auto-indent and brace matching.
 pub(crate) fn edit_scoped<R>(
@@ -170,11 +193,7 @@ pub(crate) fn edit_scoped<R>(
     // a click that gives the editor its focus lands where egui put it, maybe
     // inside a character: aligned once `show` gave the focus (not while an
     // input method is at work)
-    let click = !focused
-        && ui.input(|i| {
-            i.events.iter().any(|e| matches!(e, Event::PointerButton { pressed: true, .. }))
-                && !i.events.iter().any(|e| matches!(e, Event::Ime(_)))
-        });
+    let click = !focused && clicked(ui);
     let changed = super::editing::keyboard(ui, id, source, scope);
     // egui moves the cursor one code point at a time (#5753, graphemes.rs):
     // a command's cursor goes to a character's edge, the leading Left /

@@ -93,14 +93,20 @@ fn is_boundary(text: &str, at: CharIndex) -> bool {
 /// `at` moved to the edge of the character it falls inside: back to its start
 /// for a cursor the keyboard moved backwards, else to its end.
 ///
+/// Between the CR and the LF of a line ending it always goes before the CR,
+/// the end of that line (as `editing::line_cursor`): egui's End, Down and a
+/// click past a line's end stop there, and the character's own end is the
+/// next line. Alchemy has no such stop: LLTextBase removes the CR
+/// (`removeCRLF`).
+///
 /// A visible difference from Alchemy, whose LLTextBase::setCursorPos also
 /// snaps a click backwards when it lands before the old cursor: egui draws an
 /// emoji's invisible stop at the emoji's right edge, so a click there means
 /// after the emoji, wherever the cursor was before.
-pub(super) fn align(text: &str, at: CharIndex, backward: bool) -> CharIndex {
+pub(crate) fn align(text: &str, at: CharIndex, backward: bool) -> CharIndex {
     if is_boundary(text, at) {
         at
-    } else if backward {
+    } else if backward || text[byte_of(text, at)..].starts_with('\n') {
         previous(text, at)
     } else {
         next(text, at)
@@ -129,21 +135,48 @@ fn moves_back(event: &egui::Event) -> bool {
     })
 }
 
+/// An input method event egui acts on, `composing` being whether a
+/// composition is under way. It ignores an empty preedit or commit without
+/// one (winit on Wayland can send one after any frame) and a lone line end.
+pub(super) fn ime_acts(event: &egui::Event, composing: bool) -> bool {
+    use egui::ImeEvent::{Commit, DeleteSurrounding, Preedit};
+    match event {
+        egui::Event::Ime(Preedit { text, .. } | Commit(text)) => match text.as_str() {
+            "" => composing,
+            "\n" | "\r" => false,
+            _ => true,
+        },
+        egui::Event::Ime(DeleteSurrounding { .. }) => true,
+        _ => false,
+    }
+}
+
 /// Whether an input method is composing in the editor `id`, after this
 /// frame's events: from a non-empty preedit to its commit or an empty
 /// preedit. egui keeps its own flag private (`TextEditCursorPurpose`), and
-/// its preedit range is no cursor to align: a frame with an IME event counts
-/// too. Losing the focus ends it.
+/// its preedit range is no cursor to align: a frame with an IME event egui
+/// acts on counts too. Losing the focus ends it, and so does a press or a
+/// drag in the editor, which egui applies before the events: macOS and
+/// Windows send no event for it.
 pub(super) fn composing(ui: &egui::Ui, id: egui::Id, focused: bool) -> bool {
     let key = id.with("grapheme_ime");
-    let mut on = focused && ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let mut on = focused
+        && ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false)
+        && !ui
+            .ctx()
+            .read_response(id)
+            .is_some_and(|r| r.is_pointer_button_down_on() || r.clicked());
     let mut seen = false;
     if focused {
         ui.input(|i| {
             for event in &i.events {
-                if let egui::Event::Ime(ime) = event {
+                if ime_acts(event, on) {
                     seen = true;
-                    on = matches!(ime, egui::ImeEvent::Preedit { text, .. } if !text.is_empty());
+                    on = match event {
+                        egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => !text.is_empty(),
+                        egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { .. }) => on,
+                        _ => false,
+                    };
                 }
             }
         });
@@ -152,14 +185,15 @@ pub(super) fn composing(ui: &egui::Ui, id: egui::Id, focused: bool) -> bool {
     on || seen
 }
 
-/// Events egui applies at its cursor: a key, text, a paste, a click.
+/// Events egui applies at its cursor: a key, text, a paste, a click. Asked
+/// only while no input method composes ([`composing`]).
 fn acts(event: &egui::Event) -> bool {
     pressed(event).is_some()
+        || ime_acts(event, false)
         || matches!(
             event,
             egui::Event::Text(_)
                 | egui::Event::Paste(_)
-                | egui::Event::Ime(_)
                 | egui::Event::Cut
                 | egui::Event::Copy
                 | egui::Event::PointerButton { pressed: true, .. }
@@ -341,6 +375,10 @@ mod tests {
         assert_eq!(align(ROSETTE, CharIndex(2), true), CharIndex(1));
         assert_eq!(align(CODER, CharIndex(3), false), CharIndex(4));
         assert_eq!(align(CODER, CharIndex(2), true), CharIndex(1));
+        // between CR and LF: the end of the line, never the next one
+        for backward in [false, true] {
+            assert_eq!(align("ab\r\nc", CharIndex(3), backward), CharIndex(2));
+        }
         for at in 0..=4 {
             assert_eq!(align(BOLD, CharIndex(at), false), CharIndex(at), "already an edge");
         }
