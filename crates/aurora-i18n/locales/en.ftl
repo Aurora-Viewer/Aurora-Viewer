@@ -5282,6 +5282,7 @@ ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region =
 ui-land-files-could-not-read-the-file = Could not read the file.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Cannot take objects from multiple regions at once
 build-take-no-permitted-objects = Cannot take any objects from this selection
+build-take-properties-unavailable = Take could not be completed because the object permissions were not received. Try again.
 build-take-region-changed = Take could not be completed because the region changed
 build-take-objects-changed = Take could not be completed because an object is no longer available or its permissions or restrictions changed
 build-take-folder-changed = Take could not be completed because the destination folder is no longer available

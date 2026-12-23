@@ -539,6 +539,7 @@ impl App {
                 self.flush_build();
             }
             Confirm::Take(pending) => {
+                self.rlva_sync_settings();
                 self.build.confirm_take(&mut self.world, pending);
                 self.flush_build();
             }
@@ -690,7 +691,43 @@ impl App {
 
     /// Each frame: the question, the script queue and its window.
     pub(super) fn object_menu_ui(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
-        if let Some((confirm, dont_ask)) = self.object_menu.confirm.as_mut() {
+        let mut take_loading = false;
+        if let Some((Confirm::Take(pending), _)) = self.object_menu.confirm.as_mut()
+            && pending.waiting_for_properties()
+        {
+            // Do not let input on the loading modal answer a confirmation
+            // that becomes ready during the same frame.
+            take_loading = true;
+            if !self.build.advance_take(&self.world, pending, Instant::now()) {
+                self.object_menu.confirm = None;
+                self.world.notifications.push(
+                    crate::world::notifications::Kind::Alert,
+                    aurora_i18n::tr!("ui-context-take"),
+                    self.build.status.clone(),
+                    crate::world::notifications::Data::None,
+                );
+            } else if pending.waiting_for_properties() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                if ui::context::choose(
+                    ctx,
+                    p,
+                    "object_take_properties",
+                    aurora_i18n::tr!("ui-context-take"),
+                    &[aurora_i18n::tr!("build-ui-general-waiting-for-simulator-properties")],
+                    &[],
+                )
+                .is_some()
+                {
+                    self.object_menu.confirm = None;
+                    self.build.status.clear();
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        if let Some((confirm, dont_ask)) = self.object_menu.confirm.as_mut()
+            && !take_loading
+        {
             let (id, title, text, yes, no) = match confirm {
                 Confirm::Return { .. } => (
                     "object_return_confirm",

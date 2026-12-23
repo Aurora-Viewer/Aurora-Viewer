@@ -438,3 +438,124 @@ fn confirmed_take_rechecks_owner_transfer_mask_even_if_update_flags_are_unchange
         assert!(!tool.status.is_empty());
     }
 }
+
+#[test]
+fn take_waits_for_pending_owner_properties_before_freezing_the_roots() {
+    use crate::ui::context::flags::*;
+    for separate in [false, true] {
+        for mixed in [false, true] {
+            for allowed in [false, true] {
+                let (mut world, mut tool, keys) = take_fixture();
+                let index = world.objects.index_of(&keys[0]).unwrap();
+                let object = world.objects.get_mut(index).unwrap();
+                object.owner_id = crate::demo::DEMO_NOVA;
+                object.update_flags &= !OBJECT_YOU_OWNER;
+                object.update_flags |= OBJECT_MODIFY | OBJECT_TRANSFER;
+                let id = object.full_id;
+                let mut props = tool.props.remove(&id).unwrap();
+                props.owner_id = crate::demo::DEMO_NOVA;
+                props.owner_mask = if allowed { aurora_net::build::perm::TRANSFER } else { 0 };
+                if !mixed {
+                    tool.selection = vec![keys[0]];
+                }
+                let mut pending = tool.request_take(&mut world, false, separate).expect("properties pending");
+                assert!(pending.waiting_for_properties());
+                assert!(pending.roots.is_empty());
+                assert!(tool.out.iter().any(|c| matches!(c,
+                    NetCommand::Build(BuildCmd::Select { handle, local_ids })
+                        if *handle == keys[0].region && local_ids.contains(&keys[0].local_id))));
+                assert!(derez_commands(&tool).is_empty());
+                // The temporary menu selection can be released while waiting.
+                tool.selection.clear();
+                assert!(tool.advance_take(&world, &mut pending, Instant::now()));
+                assert!(pending.waiting_for_properties());
+                tool.on_properties(&world, vec![props]);
+                assert_eq!(tool.advance_take(&world, &mut pending, Instant::now()), allowed || mixed);
+                assert!(derez_commands(&tool).is_empty());
+                if !mixed && !allowed {
+                    assert!(!tool.status.is_empty());
+                    continue;
+                }
+                assert!(!pending.waiting_for_properties());
+                let expected: Vec<_> = keys
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| if *i == 0 { allowed } else { mixed })
+                    .map(|(_, k)| k.local_id)
+                    .collect();
+                tool.confirm_take(&mut world, pending);
+                let commands = derez_commands(&tool);
+                assert_eq!(commands.len(), if separate { expected.len() } else { 1 });
+                assert_eq!(
+                    commands.iter().flat_map(|(ids, _, _)| ids.iter().copied()).collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unresolved_take_properties_cannot_dispatch_and_expire() {
+    use crate::ui::context::flags::*;
+    for separate in [false, true] {
+        for expire in [false, true] {
+            let (mut world, mut tool, keys) = take_fixture();
+            let i = world.objects.index_of(&keys[0]).unwrap();
+            let o = world.objects.get_mut(i).unwrap();
+            o.update_flags &= !OBJECT_YOU_OWNER;
+            o.update_flags |= OBJECT_MODIFY | OBJECT_TRANSFER;
+            tool.props.remove(&o.full_id);
+            let mut pending = tool.request_take(&mut world, false, separate).expect("properties pending");
+            assert!(pending.waiting_for_properties());
+            if expire {
+                let after_timeout = pending.waiting_since.unwrap() + Duration::from_secs(30);
+                assert!(!tool.advance_take(&world, &mut pending, after_timeout));
+            }
+            tool.confirm_take(&mut world, pending);
+            assert!(derez_commands(&tool).is_empty());
+            assert!(!tool.status.is_empty());
+        }
+    }
+}
+
+#[test]
+fn delayed_take_preserves_current_selection_policy_in_both_modes() {
+    use crate::ui::context::flags::*;
+    for separate in [false, true] {
+        for restriction in 0..3 {
+            let (mut world, mut tool, keys) = take_fixture();
+            let denied = world.objects.index_of(&keys[0]).unwrap();
+            let o = world.objects.get_mut(denied).unwrap();
+            o.update_flags &= !(OBJECT_YOU_OWNER | OBJECT_TRANSFER);
+            o.owner_id = crate::demo::DEMO_NOVA;
+            let denied_id = o.full_id;
+            let issuer = world.objects.get(world.objects.index_of(&keys[1]).unwrap()).unwrap().full_id;
+            world.rlva_configure(true);
+            let pending = tool.request_take(&mut world, false, separate).expect("mixed selection asks");
+            assert_eq!(pending.roots.len(), 1);
+            let text = match restriction {
+                0 => "@interact=n".to_owned(),
+                1 => {
+                    world.agent.position = Vec3::splat(100.0);
+                    "@fartouch:0.01=n".to_owned()
+                }
+                _ => format!("@editobj:{denied_id}=n"),
+            };
+            assert!(world.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "Controller".to_owned(),
+                source_id: issuer,
+                owner_id: world.agent_id,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: Vec3::ZERO,
+                message: text,
+            }));
+            assert!(!BuildTool::take_saved_policy(&world, &pending.original_roots));
+            tool.confirm_take(&mut world, pending);
+            assert!(derez_commands(&tool).is_empty());
+            assert!(!tool.status.is_empty());
+        }
+    }
+}

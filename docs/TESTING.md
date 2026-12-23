@@ -4040,12 +4040,16 @@ the world. On the grid, also verify an unlocked owned object takes immediately,
 locked owned no-copy objects still ask, Take Copy does not ask, and the original
 combined/separate mode and destination are retained. Check both list and pie
 menus. Select an owned object and a non-transferable object owned by another
-resident. Both Take and Take as separate items must ask before sending anything;
+resident. Both Take and Take as separate items must ask before sending DeRez;
 OK takes only the owned object and leaves the non-transferable one in the world.
 A changed or missing initially eligible root, newly forbidden Take or newly
 required warning must refuse the delayed confirmation and report the reason in
 the Build window's status. An initially ineligible root must not become a new
-target even if its permissions change while the question is open.
+target even if its permissions change while the question is open. When object
+properties are still pending, either mode waits before presenting the
+confirmation. Cancel or a timeout leaves every object in the world; a received
+permission denial excludes that root. The original selection policy still
+applies when the confirmation is answered.
 
 `profile` opens the bell's actual demo ObjectProperties in the directly editable
 General form: name/description, group and share/deed, everyone/next-owner rights,

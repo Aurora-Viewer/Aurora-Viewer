@@ -165,6 +165,20 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
     copy & COPY != 0 && item.owner_mask & TRANSFER != 0
 }
 
+/// Transfer check for taking a rezzed object (get_derezzable_objects in
+/// llviewermenu.cpp, LLPermissions::allowTransferTo). Effective ownership
+/// already authorizes Take; otherwise the current owner's transfer bit,
+/// not the agent's inventory mask or the next-owner mask, must permit it.
+/// None means the simulator's object properties are still needed. The
+/// caller separately checks effective modify/transfer and removal rights.
+pub fn object_take_transfer(effective_owner: bool, properties: Option<&aurora_net::build::ObjectProps>) -> Option<bool> {
+    if effective_owner {
+        Some(true)
+    } else {
+        properties.map(|p| p.owner_mask & TRANSFER != 0)
+    }
+}
+
 /// Rights on a script of an object's contents, as the Second Life viewer's
 /// and Firestorm's LLLiveLSLEditor::loadAsset (indra/newview/llpreviewscript.cpp)
 /// and LLTaskInvFVBridge::isItemRenameable
@@ -1855,5 +1869,26 @@ mod environment_local_tests {
             ..environment(FULL)
         };
         assert!(!environment_applies_locally(&texture));
+    }
+}
+
+#[cfg(test)]
+mod object_take_transfer_tests {
+    use super::*;
+
+    #[test]
+    fn ownership_and_the_current_owner_mask_decide_transfer() {
+        assert_eq!(object_take_transfer(true, None), Some(true));
+        assert_eq!(object_take_transfer(false, None), None);
+        for owner_mask in [0, COPY, MODIFY, TRANSFER, FULL] {
+            let props = aurora_net::build::ObjectProps {
+                owner_mask,
+                everyone_mask: FULL,
+                next_owner_mask: 0,
+                ..Default::default()
+            };
+            assert_eq!(object_take_transfer(true, Some(&props)), Some(true));
+            assert_eq!(object_take_transfer(false, Some(&props)), Some(owner_mask & TRANSFER != 0));
+        }
     }
 }

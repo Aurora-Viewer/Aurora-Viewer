@@ -5199,6 +5199,7 @@ ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region =
 ui-land-files-could-not-read-the-file = ファイルを読み込めませんでした。
 build-mod-cannot-take-objects-from-multiple-regions-at-once = 複数のリージョンから同時にオブジェクトを取得できません。
 build-take-no-permitted-objects = この選択範囲のオブジェクトは取得できません
+build-take-properties-unavailable = オブジェクトの権限情報を受信できなかったため、取得できませんでした。もう一度お試しください。
 build-take-region-changed = リージョンが変更されたため、オブジェクトを取得できません
 build-take-objects-changed = オブジェクトが存在しないか、権限や制限が変更されたため、取得できません
 build-take-folder-changed = 取得先のフォルダーが利用できなくなったため、オブジェクトを取得できません

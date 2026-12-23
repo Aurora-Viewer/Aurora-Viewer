@@ -824,7 +824,14 @@ pub struct PendingTake {
     region: Option<RegionHandle>,
     destination: Uuid,
     separate: bool,
+    waiting_since: Option<Instant>,
     pub warning: crate::ui::context::TakeWarning,
+}
+
+impl PendingTake {
+    pub fn waiting_for_properties(&self) -> bool {
+        self.waiting_since.is_some()
+    }
 }
 
 #[cfg(test)]
@@ -2619,24 +2626,99 @@ impl BuildTool {
             .map(|i| root_of(world, i))
     }
 
-    fn confirmed_take_allowed(&self, world: &World, i: usize, seat: Option<usize>) -> bool {
-        world.objects.get(i).is_some_and(|o| {
-            let f = o.update_flags;
-            // get_derezzable_objects checks allowTransferTo on the selection
-            // node's permissions, not just the effective ObjectUpdate flags.
-            let has_transfer = self
-                .props
-                .get(&o.full_id)
-                .is_some_and(|p| p.owner_mask & aurora_net::build::perm::TRANSFER != 0);
-            !o.is_avatar()
-                && !o.is_attachment()
-                && root_of(world, i) == i
-                && select_type(world, i) == SelectType::World
-                && !linking::permanent(world, i)
-                && crate::ui::context::ObjectFacts::from_flags(f, 0, f, &[], seat == Some(i), false).take
-                && (f & crate::ui::context::flags::OBJECT_YOU_OWNER != 0 || has_transfer)
-                && world.rlva_can_delete_or_return(i)
-        })
+    // None is a candidate whose owner permissions have not arrived yet.
+    fn take_root_permission(&self, world: &World, i: usize, seat: Option<usize>) -> Option<bool> {
+        let Some(o) = world.objects.get(i) else {
+            return Some(false);
+        };
+        let f = o.update_flags;
+        if o.is_avatar()
+            || o.is_attachment()
+            || root_of(world, i) != i
+            || select_type(world, i) != SelectType::World
+            || linking::permanent(world, i)
+            || !crate::ui::context::ObjectFacts::from_flags(f, 0, f, &[], seat == Some(i), false).take
+            || !world.rlva_can_delete_or_return(i)
+        {
+            return Some(false);
+        }
+        crate::world::inventory::actions::object_take_transfer(
+            f & crate::ui::context::flags::OBJECT_YOU_OWNER != 0,
+            self.props.get(&o.full_id),
+        )
+    }
+
+    fn take_saved_indices(world: &World, saved: &[(ObjKey, Uuid)]) -> Option<Vec<usize>> {
+        saved
+            .iter()
+            .map(|(key, id)| {
+                let i = world.objects.index_of(key)?;
+                let o = world.objects.get(i)?;
+                (o.full_id == *id && root_of(world, i) == i).then_some(i)
+            })
+            .collect()
+    }
+
+    fn take_saved_policy(world: &World, saved: &[(ObjKey, Uuid)]) -> bool {
+        !world.rlva.enabled()
+            || Self::take_saved_indices(world, saved).is_some_and(|roots| {
+                roots
+                    .into_iter()
+                    .all(|r| menu_selectable(world, r, false) && world.rlva_can_delete_or_return(r))
+            })
+    }
+
+    /// Resolve the saved selection before displaying the confirmation. A
+    /// missing property reply is a wait, not a negative permission result.
+    /// Once ready the eligible roots are immutable until the user's answer.
+    pub fn advance_take(&mut self, world: &World, pending: &mut PendingTake, now: Instant) -> bool {
+        let Some(started) = pending.waiting_since else {
+            return true;
+        };
+        if world.main_region != pending.region {
+            self.status = aurora_i18n::tr!("build-take-region-changed").into();
+            return false;
+        }
+        let Some(roots) = Self::take_saved_indices(world, &pending.original_roots) else {
+            self.status = aurora_i18n::tr!("build-take-objects-changed").into();
+            return false;
+        };
+        if !Self::take_saved_policy(world, &pending.original_roots) {
+            self.status = aurora_i18n::tr!("build-take-objects-changed").into();
+            return false;
+        }
+        let seat = Self::take_seat(world);
+        let mut eligible = Vec::new();
+        let mut waiting = false;
+        for (&r, saved) in roots.iter().zip(&pending.original_roots) {
+            match self.take_root_permission(world, r, seat) {
+                Some(true) => {
+                    if !world.objects.get(r).is_some_and(|o| pending.warning.covers(o.update_flags)) {
+                        self.status = aurora_i18n::tr!("build-take-objects-changed").into();
+                        return false;
+                    }
+                    eligible.push(*saved);
+                }
+                Some(false) => {}
+                None => waiting = true,
+            }
+        }
+        if waiting {
+            if now.saturating_duration_since(started) >= Duration::from_secs(30) {
+                self.status = aurora_i18n::tr!("build-take-properties-unavailable").into();
+                return false;
+            }
+            self.status = aurora_i18n::tr!("build-ui-general-waiting-for-simulator-properties").into();
+            return true;
+        }
+        if eligible.is_empty() {
+            self.status = aurora_i18n::tr!("build-take-no-permitted-objects").into();
+            return false;
+        }
+        pending.roots = eligible;
+        pending.waiting_since = None;
+        self.status.clear();
+        true
     }
 
     /// handle_take: Take (including separate items) asks about locked or
@@ -2647,30 +2729,31 @@ impl BuildTool {
             if !roots.is_empty() && self.group_by_region(world, &roots).len() == 1 {
                 let objects: Vec<_> = roots.iter().filter_map(|&r| world.objects.get(r)).collect();
                 if let Some(warning) = crate::ui::context::TakeWarning::from_flags(objects.iter().map(|o| o.update_flags)) {
-                    // Keep the warning and destination of handle_take over the
-                    // whole selection. Like get_derezzable_objects, keep only
-                    // roots we may take; an ineligible root never vetoes its
-                    // permission-eligible neighbors. RLVa's selection-wide
-                    // restriction still vetoes the action.
-                    let seat = Self::take_seat(world);
-                    let eligible: Vec<_> = roots
-                        .iter()
-                        .copied()
-                        .filter(|&r| self.confirmed_take_allowed(world, r, seat))
-                        .filter_map(|r| world.objects.get(r).map(|o| (o.key, o.full_id)))
-                        .collect();
-                    if eligible.is_empty() || roots.iter().any(|&r| !world.rlva_can_delete_or_return(r)) {
-                        self.status = aurora_i18n::tr!("build-take-no-permitted-objects").into();
-                        return None;
-                    }
-                    return Some(PendingTake {
-                        roots: eligible,
+                    let now = Instant::now();
+                    let mut pending = PendingTake {
+                        roots: Vec::new(),
                         original_roots: objects.iter().map(|o| (o.key, o.full_id)).collect(),
                         region: world.main_region,
                         destination: self.take_destination(world, &roots, false),
                         separate,
+                        waiting_since: Some(now),
                         warning,
-                    });
+                    };
+                    if !self.advance_take(world, &mut pending, now) {
+                        return None;
+                    }
+                    if pending.waiting_for_properties() {
+                        let seat = Self::take_seat(world);
+                        for &r in &roots {
+                            if self.take_root_permission(world, r, seat).is_none()
+                                && let Some(o) = world.objects.get(r)
+                            {
+                                let commands = self.prim_properties_query(world, o.key);
+                                self.out.extend(commands);
+                            }
+                        }
+                    }
+                    return Some(pending);
                 }
             }
         }
@@ -2691,6 +2774,14 @@ impl BuildTool {
             self.status = aurora_i18n::tr!("build-take-region-changed").into();
             return;
         }
+        if pending.waiting_for_properties() {
+            self.status = aurora_i18n::tr!("build-take-properties-unavailable").into();
+            return;
+        }
+        if !Self::take_saved_policy(world, &pending.original_roots) {
+            self.status = aurora_i18n::tr!("build-take-objects-changed").into();
+            return;
+        }
         let seat = Self::take_seat(world);
         let Some(roots) = pending
             .roots
@@ -2698,7 +2789,8 @@ impl BuildTool {
             .map(|(key, id)| {
                 let i = world.objects.index_of(key)?;
                 let o = world.objects.get(i)?;
-                (o.full_id == *id && self.confirmed_take_allowed(world, i, seat) && pending.warning.covers(o.update_flags)).then_some(i)
+                (o.full_id == *id && self.take_root_permission(world, i, seat) == Some(true) && pending.warning.covers(o.update_flags))
+                    .then_some(i)
             })
             .collect::<Option<Vec<_>>>()
         else {
