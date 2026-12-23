@@ -1,3 +1,13 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/llfloaterland.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the estate's managers, the region's owner and the group's officers
 //! may do in both About Land windows, as LLPanelLandGeneral::refresh has it
 //! (#7025), through the actual controls.
@@ -143,8 +153,8 @@ fn an_estate_manager_does_not_save_the_owners_settings() {
     let mut h = sale(false, ESTATE, ESTATE, true, 0);
     let real = h.parcel().clone();
     h.land.stage.update(&real, |u| u.desc = "Changed".into());
-    let output = h.frame(vec![]);
-    assert!(!Harness::draws(&output, aurora_i18n::tr!("common-save")));
+    h.click(aurora_i18n::tr!("common-save"));
+    assert!(!h.land.review && !h.land.stage.is_empty());
 }
 
 fn no_longer_manager(h: &mut Harness) {
@@ -327,5 +337,50 @@ fn the_groups_owners_role_is_an_owner() {
         role(21, "Officers", powers::LAND_OPTIONS);
         let output = h.frame(vec![]);
         assert_eq!(Harness::draws(&output, aurora_i18n::tr!("common-owner")), owner);
+        // the officers' view stays, locked, while the roles are read again
+        if owner {
+            h.land.view_as = Some(aurora::Preview::Officer);
+            h.frame(vec![]);
+            h.world.group_data.groups.get_mut(&GROUP).unwrap().roles_complete = false;
+            h.frame(vec![]);
+            assert_eq!(h.land.view_as, Some(aurora::Preview::Officer));
+        }
     }
+}
+
+/// Ownership tells a region's owner of the land they may take back, though
+/// they have no power on it.
+#[test]
+fn a_region_owner_is_told_of_the_land_to_reclaim() {
+    let hint = aurora_i18n::tr!("ui-land-manage-lock-but-ownership", section = manage::Section::Ownership.label());
+    for (region_owner, told) in [(ME, true), (ESTATE, false)] {
+        let mut h = sale(false, TENANT, region_owner, false, rf::BLOCK_LAND_RESELL);
+        h.land.manage_sec = manage::Section::Options;
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        let output = h.frame(vec![]);
+        assert_eq!(Harness::draws(&output, &hint), told);
+    }
+}
+
+/// Changes made before the right was lost can be discarded, not saved.
+#[test]
+fn changes_left_without_the_right_can_be_discarded() {
+    let mut h = sale(false, ESTATE, ESTATE, true, 0);
+    let real = h.parcel().clone();
+    h.land.stage.update(&real, |u| u.sale_price += 50);
+    h.frame(vec![]);
+    assert!(!h.land.stage.is_empty());
+    let mut info = (**h.world.regions.get(&10).unwrap().info.as_ref().unwrap()).clone();
+    info.is_estate_manager = false;
+    h.world.apply(aurora_net::NetEvent::RegionHandshake(Arc::new(info)));
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    h.click(aurora_i18n::tr!("common-save"));
+    assert!(!h.land.review && !h.land.stage.is_empty());
+    h.click(aurora_i18n::tr!("ui-land-m-discard"));
+    h.frame(vec![]);
+    assert!(h.land.stage.is_empty());
 }

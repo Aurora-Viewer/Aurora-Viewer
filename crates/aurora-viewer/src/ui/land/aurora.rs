@@ -146,23 +146,25 @@ pub(super) fn role(v: &View) -> Role {
 /// `role`, for the agent: the holder of every power of the group's Owners
 /// role is its owner too. A grid may give that role a list of powers rather
 /// than every bit (OpenSim's groups service does), and the window then named
-/// the group's owner an officer (#7025). The roles are asked when unknown.
-fn agent_role(v: &View, world: &mut World) -> Role {
+/// the group's owner an officer (#7025). The roles are asked when unknown,
+/// and the second value says that they are on their way: an officer may
+/// turn out to be the owner.
+fn agent_role(v: &View, world: &mut World) -> (Role, bool) {
     let role = role(v);
     let Some(parcel) = v.parcel.as_ref().filter(|p| role == Role::Officer && p.is_group_owned) else {
-        return role;
+        return (role, false);
     };
     let group = parcel.owner_id;
     let Some(data) = world.group_data.get(&group).filter(|g| g.roles_complete) else {
         world.group_data.request_roles(group);
-        return role;
+        return (role, true);
     };
     let held = v.groups.iter().find(|g| g.id == group).map_or(0, |g| g.powers);
     let owner = data
         .roles
         .values()
         .any(|r| BuiltinRole::of(&r.name) == Some(BuiltinRole::Owners) && r.powers != 0 && held & r.powers == r.powers);
-    if owner { Role::Owner } else { role }
+    (if owner { Role::Owner } else { role }, false)
 }
 
 /// The powers of the group's Officers role: the role named so, else the
@@ -957,7 +959,7 @@ pub(super) fn show(
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(*ui.layout()));
     let ui = &mut child;
 
-    let me = agent_role(v, world);
+    let (me, role_pending) = agent_role(v, world);
     let officers = if me == Role::Owner && parcel.is_group_owned {
         officer_powers(world, parcel.group_id)
     } else {
@@ -967,10 +969,11 @@ pub(super) fn show(
     // the officers' view waits for the group's roles (nothing of the role
     // is shown meanwhile); any other choice not offered goes back to the
     // agent's own
-    let roles_pending = me == Role::Owner
-        && parcel.is_group_owned
-        && officers.is_none()
-        && world.group_data.get(&parcel.group_id).is_none_or(|g| !g.roles_complete);
+    let roles_pending = role_pending
+        || me == Role::Owner
+            && parcel.is_group_owned
+            && officers.is_none()
+            && world.group_data.get(&parcel.group_id).is_none_or(|g| !g.roles_complete);
     if !choices.contains(&s.view_as) && !(s.view_as == Some(Preview::Officer) && roles_pending) {
         s.view_as = None;
     }

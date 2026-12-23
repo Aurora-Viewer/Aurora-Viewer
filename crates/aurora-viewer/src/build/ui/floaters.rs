@@ -702,7 +702,7 @@ pub(super) fn confirm_answer(ctx: &egui::Context, p: &Palette, c: &Confirm, id: 
             aurora_i18n::tr!("build-ui-floaters-join-the-selected-parcels-into-one"),
             aurora_i18n::tr!("common-join"),
         ),
-        Confirm::Release => (
+        Confirm::Release(..) => (
             aurora_i18n::tr!("common-abandon-land"),
             aurora_i18n::tr!("build-ui-floaters-abandon-this-parcel-it-will-return-to-the-region"),
             aurora_i18n::tr!("build-ui-floaters-abandon"),
@@ -892,6 +892,13 @@ fn save_material(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: 
 /// The confirmations, as modal dialogs.
 fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env) {
     let Some(c) = tool.ui.confirm.clone() else { return };
+    if let Confirm::Release(handle, local_id) = c
+        && super::tools::release_target(tool, world) != Some((handle, local_id))
+    {
+        // another parcel now, or no right left: the question no longer holds
+        tool.ui.confirm = None;
+        return;
+    }
     let Some(ok) = confirm_answer(ctx, p, &c, egui::Id::unique("build_confirm")) else {
         return;
     };
@@ -923,20 +930,10 @@ fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut W
                 tool.send(cmd);
             }
         }
-        Confirm::Release => {
-            let target = tool.land.parcel.clone().or_else(|| {
-                let h = world.regions.values().find(|r| r.info.as_ref().is_some_and(|i| i.is_main))?.handle;
-                world.parcel.clone().map(|pi| (h, pi))
-            });
-            if super::tools::parcel_rights(tool, world).1
-                && let Some((handle, pi)) = target
-            {
-                tool.send(BuildCmd::ParcelRelease {
-                    handle,
-                    local_id: pi.local_id,
-                });
-                tool.land.selection = None;
-            }
+        Confirm::Release(handle, local_id) => {
+            // (still the parcel shown, and still theirs to abandon: above)
+            tool.send(BuildCmd::ParcelRelease { handle, local_id });
+            tool.land.selection = None;
         }
         Confirm::DeleteMedia => tool.apply_media(world, env, None),
         Confirm::HideWater => {

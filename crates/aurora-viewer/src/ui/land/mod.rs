@@ -262,6 +262,13 @@ impl View {
         self.region.as_ref().is_some_and(|r| r.owner == self.agent)
     }
 
+    /// Whether the region's owner has someone's parcel to take back
+    /// (LLPanelLandGeneral::refresh, mBtnReclaimLand).
+    fn can_reclaim(&self) -> bool {
+        let theirs = |p: &ParcelInfo| !p.owner_id.is_nil() && p.owner_id != self.agent;
+        self.region_owner() && self.parcel.as_deref().is_some_and(theirs)
+    }
+
     /// Who may set the parcel for sale, change its sale or cancel it
     /// (LLPanelLandGeneral::refresh, can_be_sold): who may modify it with
     /// GP_LAND_SET_SALE_INFO where the region allows the resale, and the

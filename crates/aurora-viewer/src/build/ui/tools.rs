@@ -537,18 +537,30 @@ pub fn land_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
 /// parcel sent would be the avatar's (LLViewerParcelMgr::startReleaseLand
 /// refuses PARCEL_RESULT_NO_DATA, and a selection over several parcels).
 pub(super) fn parcel_rights(tool: &BuildTool, world: &World) -> (bool, bool) {
-    let shown = match (&tool.land.parcel, tool.land.selection) {
-        (Some((handle, parcel)), _) => Some((*handle, parcel)),
-        (None, Some(_)) => None,
-        (None, None) => world.main_region.zip(world.parcel.as_ref()),
-    };
-    let Some((handle, parcel)) = shown else {
+    let Some((handle, parcel)) = parcel_shown(tool, world) else {
         return (false, false);
     };
     let region = world.regions.get(&handle).and_then(|r| r.info.as_deref());
     let (divide, release) = crate::world::land::panel_rights(parcel, &world.agent_rights(), region);
     let several = parcel.request_result == aurora_net::land::PARCEL_RESULT_MULTIPLE;
     (divide, release && !several)
+}
+
+fn parcel_shown<'a>(tool: &'a BuildTool, world: &'a World) -> Option<(u64, &'a std::sync::Arc<aurora_net::ParcelInfo>)> {
+    match (&tool.land.parcel, tool.land.selection) {
+        (Some((handle, parcel)), _) => Some((*handle, parcel)),
+        (None, Some(_)) => None,
+        (None, None) => world.main_region.zip(world.parcel.as_ref()),
+    }
+}
+
+/// The parcel "Abandon land" is for, when the agent may abandon it: its
+/// region and local id. The question names no parcel, so it holds for this
+/// one alone, and goes away when another takes its place (the avatar walks
+/// on, with nothing selected).
+pub(super) fn release_target(tool: &BuildTool, world: &World) -> Option<(u64, i32)> {
+    let (handle, parcel) = parcel_shown(tool, world)?;
+    parcel_rights(tool, world).1.then_some((handle, parcel.local_id))
 }
 
 /// The land info panel (LLPanelLandInfo::refresh).
@@ -682,7 +694,7 @@ pub fn parcel_panel(
             )
             .clicked()
         {
-            tool.ui.confirm = Some(Confirm::Release);
+            tool.ui.confirm = release_target(tool, world).map(|(handle, local_id)| Confirm::Release(handle, local_id));
         }
     });
 }
@@ -888,6 +900,23 @@ mod tests {
         assert!(parcel_rights(&tool, &world).1, "nothing selected: the avatar's parcel");
         let (_, tool, _) = fixture(PARCEL_RESULT_MULTIPLE);
         assert!(!parcel_rights(&tool, &world).1, "several parcels");
+    }
+
+    /// Nothing selected: the avatar walks onto another of their parcels
+    /// while the question is asked.
+    #[test]
+    fn abandoning_is_for_the_parcel_asked_about() {
+        let (mut world, mut tool, _) = fixture(PARCEL_RESULT_SUCCESS);
+        let mut mine = (*tool.land.parcel.take().unwrap().1).clone();
+        tool.land.selection = None;
+        mine.local_id = 3;
+        world.parcel = Some(Arc::new(mine.clone()));
+        let asked = release_target(&tool, &world).expect("their parcel");
+        assert_eq!(asked.1, 3);
+        mine.local_id = 4;
+        world.parcel = Some(Arc::new(mine));
+        assert!(parcel_rights(&tool, &world).1, "theirs too");
+        assert_ne!(release_target(&tool, &world), Some(asked));
     }
 
     #[test]

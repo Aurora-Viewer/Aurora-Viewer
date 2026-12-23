@@ -197,7 +197,8 @@ pub enum Confirm {
     /// LandDivideWarning / JoinLandWarning / ReleaseLandWarning.
     Divide,
     Join,
-    Release,
+    /// The parcel asked about: its region and local id.
+    Release(u64, i32),
     /// DeleteMedia.
     DeleteMedia,
     /// WaterExclusionSurfacesWarning.

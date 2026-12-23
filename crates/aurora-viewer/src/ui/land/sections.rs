@@ -1550,15 +1550,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
                     aurora_i18n::tr!("ui-land-m-reclaim-says"),
                 ),
                 |ui| {
-                    if button(
-                        ui,
-                        p,
-                        "",
-                        aurora_i18n::tr!("ui-land-general-reclaim-land"),
-                        !is_public && parcel.owner_id != agent,
-                    )
-                    .clicked()
-                    {
+                    if button(ui, p, "", aurora_i18n::tr!("ui-land-general-reclaim-land"), e.v.can_reclaim()).clicked() {
                         world
                             .land
                             .parcel_command(|handle, local_id| aurora_net::land::LandCommand::Reclaim { handle, local_id });

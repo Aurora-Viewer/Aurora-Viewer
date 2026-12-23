@@ -219,10 +219,10 @@ pub(super) fn missing_powers(v: &View) -> Vec<&'static str> {
 }
 
 /// Ownership has something for the agent, who may hold no power on the
-/// parcel: its sale or its abandonment for the estate's managers, the deed
-/// for an officer of its group. `real`: the parcel the simulator has.
+/// parcel: its sale or its abandonment for the estate's managers, its
+/// return for the region's owner, the deed for an officer of its group. `real`: the parcel the simulator has.
 pub(super) fn ownership_open(v: &View, real: &ParcelInfo, preview: Option<Preview>) -> bool {
-    preview.is_none() && (v.can_sell() || v.can_release() || v.can_allow_deed() || v.can_deed(real))
+    preview.is_none() && (v.can_sell() || v.can_release() || v.can_reclaim() || v.can_allow_deed() || v.can_deed(real))
 }
 
 /// Whether every change of `changed` is still the agent's to send: the
@@ -1248,7 +1248,8 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
         ui.label(egui::RichText::new(text).size(12.5).color(ink));
     };
     let savable = can_save(e.v, e.changed);
-    let locked = e.lock && !(savable && ownership_open(e.v, e.was, None));
+    // changes made before a right was lost are still there to discard
+    let locked = e.lock && count == 0 && !ownership_open(e.v, e.was, None);
     if preview.is_some() || locked {
         widgets::glyph(ui, "eye-filled", p.muted, 14.0);
         words(ui, aurora_i18n::tr!("ui-land-m-foot-locked"), p.muted);

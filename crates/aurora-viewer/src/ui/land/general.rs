@@ -285,14 +285,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if region_owner {
                 // reclaimParcel: the region owner takes back someone's parcel
-                if button(
-                    ui,
-                    p,
-                    aurora_i18n::tr!("ui-land-general-reclaim-land"),
-                    !is_public && parcel.owner_id != agent,
-                )
-                .clicked()
-                {
+                if button(ui, p, aurora_i18n::tr!("ui-land-general-reclaim-land"), v.can_reclaim()).clicked() {
                     world
                         .land
                         .parcel_command(|handle, local_id| LandCommand::Reclaim { handle, local_id });
