@@ -37,9 +37,6 @@ const HEIGHT: f32 = 160.0;
 /// The icon that stands for a picture.
 const ICON: f32 = 116.0;
 const CORNER: f32 = 4.0;
-/// How much larger than its frame the picture is: it slides under it with
-/// the pointer.
-const ROOM: f32 = 1.12;
 /// Seconds the picture takes to fill the screen.
 const GROW: f64 = 1.15;
 /// The place's name is waited for this long before the line opens.
@@ -161,8 +158,6 @@ pub struct TeleportMomentUi {
     /// The light on the edge of the picture.
     glint: Glint,
     asking: Asking,
-    /// Where the pointer pulls the picture, -1 to 1.
-    pull: Vec2,
     now: f64,
     /// Where who invites us stands on the screen.
     places: HashMap<Uuid, Pos2>,
@@ -464,10 +459,7 @@ impl TeleportMomentUi {
         if !self.active() {
             return out;
         }
-        let pointer = ctx.pointer_latest_pos().unwrap_or(screen.center());
-        let pull = ((pointer - screen.center()) / (screen.size() * 0.5)).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
         if env.motion {
-            self.pull += (pull - self.pull) * (1.0 - (-dt * 6.0).exp());
             let frame = self
                 .shown
                 .as_ref()
@@ -606,13 +598,8 @@ impl TeleportMomentUi {
         }
         if let Some(texture) = picture {
             let tint = super::widgets::PICTURE_TINT.gamma_multiply(pictured);
-            painter.add(
-                egui::epaint::RectShape::filled(frame, CORNER, tint)
-                    .with_texture(texture.id(), crop(texture.size(), frame.size(), ROOM, self.pull)),
-            );
-            let mut painter = painter.clone();
-            painter.multiply_opacity(pictured);
-            gloss(&painter, p, frame, &self.glint);
+            painter
+                .add(egui::epaint::RectShape::filled(frame, CORNER, tint).with_texture(texture.id(), filled(texture.size(), frame.size())));
         }
     }
 
@@ -835,7 +822,7 @@ impl TeleportMomentUi {
         };
         let rect = Rect::from_min_max(going.frame.min.lerp(screen.min, t), going.frame.max.lerp(screen.max, t));
         // at its end it is what `backdrop::Backdrop` draws
-        let uv = crop(texture.size(), rect.size(), ROOM + (1.0 - ROOM) * t, self.pull);
+        let uv = filled(texture.size(), rect.size());
         let corner = CORNER * (1.0 - t);
         over.add(
             egui::epaint::RectShape::filled(rect, corner, super::widgets::PICTURE_TINT.gamma_multiply(left)).with_texture(texture.id(), uv),
@@ -856,12 +843,9 @@ fn frame_of(offer: &Offer, env: &Env<'_>, line: Pos2) -> Rect {
     standing(line, texture.map_or(1.0, |t| t.size()[0] as f32 / t.size()[1].max(1) as f32))
 }
 
-/// The part of a picture of `size` that fills `frame`, `zoom` times larger
-/// than it has to be and pulled to one side (-1 to 1) by what is left over.
-fn crop(size: [usize; 2], frame: Vec2, zoom: f32, pull: Vec2) -> Rect {
-    let whole = super::sheet::cover_uv(size[0], size[1], frame);
-    let part = whole.size() / zoom.max(1.0);
-    Rect::from_center_size(whole.center() + (whole.size() - part) * 0.5 * pull, part)
+/// The part of a picture of `size` that fills `frame`.
+fn filled(size: [usize; 2], frame: Vec2) -> Rect {
+    super::sheet::cover_uv(size[0], size[1], frame)
 }
 
 /// Whether the region cell `grid` is part of the region we are in.
@@ -1175,23 +1159,7 @@ mod tests {
             assert!((frame.bottom() - (LINE.y - GAP)).abs() < 1e-3 && frame.width() <= HEIGHT * 2.0 && frame.width() >= HEIGHT * 0.75);
         }
         let size = [512, 512];
-        assert_eq!(crop(size, standing(LINE, 1.0).size(), 1.0, Vec2::ZERO).size(), vec2(1.0, 1.0));
-    }
-
-    #[test]
-    fn the_picture_fills_its_frame_and_never_shows_past_its_edge() {
-        for pull in [Vec2::ZERO, vec2(1.0, -1.0), vec2(-1.0, 1.0)] {
-            let uv = crop([512, 256], vec2(312.0, 156.0), ROOM, pull);
-            assert!(
-                uv.min.x >= -1e-4 && uv.min.y >= -1e-4 && uv.max.x <= 1.0001 && uv.max.y <= 1.0001,
-                "{uv:?}"
-            );
-        }
-        // whole at the end, as the teleport screen draws it
-        assert_eq!(
-            crop([512, 256], vec2(1600.0, 800.0), 1.0, vec2(1.0, 1.0)),
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))
-        );
+        assert_eq!(filled(size, standing(LINE, 1.0).size()).size(), vec2(1.0, 1.0));
     }
 
     /// `@showloc` hides the place as on the offer's card, and looks nothing up.

@@ -309,17 +309,11 @@ pub(crate) struct Glint {
     pub angle: f32,
     /// How near the pointer is, 0 to 1.
     pub near: f32,
-    /// Where the pointer is on the picture, -1 to 1.
-    pub pull: Vec2,
 }
 
 impl Default for Glint {
     fn default() -> Self {
-        Self {
-            angle: -2.2,
-            near: 0.0,
-            pull: Vec2::ZERO,
-        }
+        Self { angle: -2.2, near: 0.0 }
     }
 }
 
@@ -337,13 +331,8 @@ impl Glint {
                 let turn = std::f32::consts::TAU;
                 let off = (away.angle() - self.angle + turn * 0.5).rem_euclid(turn) - turn * 0.5;
                 self.angle += off * (dt * 5.0).min(1.0);
-                let pull = (away / side).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
-                self.pull += (pull * self.near - self.pull) * (dt * 8.0).min(1.0);
             }
-            None => {
-                self.angle += dt * 0.28;
-                self.pull *= 1.0 - (dt * 4.0).min(1.0);
-            }
+            None => self.angle += dt * 0.28,
         }
     }
 }
@@ -352,15 +341,6 @@ impl Glint {
 /// light turns by itself again.
 pub(crate) fn live_pointer(ctx: &egui::Context) -> Option<Pos2> {
     ctx.input(|i| i.pointer.latest_pos().filter(|_| i.pointer.time_since_last_movement() < 4.0))
-}
-
-/// The sheen on a picture, under the pointer.
-pub(crate) fn gloss(painter: &egui::Painter, p: &Palette, rect: Rect, glint: &Glint) {
-    let at = rect.center() + glint.pull * rect.size() * 0.55;
-    let light = p.on_accent.gamma_multiply(0.02 + 0.13 * glint.near).additive();
-    painter
-        .with_clip_rect(rect.intersect(painter.clip_rect()))
-        .add(soft_shade(Rect::from_center_size(at, Vec2::splat(rect.height() * 1.25)), light));
 }
 
 /// What stands for a picture there is none of: `icon`, lit from above, with
@@ -388,8 +368,8 @@ pub(crate) fn lit_icon(painter: &egui::Painter, p: &Palette, icons: &Icons, icon
             }));
         }
     }
-    // its face is deep, so that the rim reads, and light where it looks
-    let to = Vec2::angled(glint.angle);
+    // its face is deep, so that the rim reads, and light at its top
+    let to = vec2(-0.45, -0.9);
     let (deep, light) = (p.violet.lerp_to_gamma(p.violet_light, 0.3), p.violet_light.lerp_to_gamma(ink, 0.6));
     painter.add(icon_mesh(icon.id(), rect, |at| {
         let t = (0.5 + 0.55 * at.dot(to)).clamp(0.0, 1.0);
@@ -685,7 +665,7 @@ mod tests {
         for _ in 0..120 {
             glint.follow(square(), Some(pos2(500.0, 300.0)), 1.0 / 60.0);
         }
-        assert!(glint.angle.cos() > 0.99 && glint.near > 0.5 && glint.pull.x > 0.2, "{glint:?}");
+        assert!(glint.angle.cos() > 0.99 && glint.near > 0.5, "{glint:?}");
         // the short way round, over the half turn
         let mut glint = Glint {
             angle: 3.0,

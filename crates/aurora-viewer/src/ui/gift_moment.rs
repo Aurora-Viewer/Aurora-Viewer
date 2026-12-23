@@ -654,7 +654,6 @@ impl GiftMomentUi {
         let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         if let Some(texture) = picture.and_then(|id| env.images.get(&id)) {
             painter.add(egui::epaint::RectShape::filled(rect, CORNER, widgets::PICTURE_TINT).with_texture(texture.id(), whole));
-            gloss(painter, p, rect, &self.glint);
             return;
         }
         // no picture, or not here yet: a gift, lit from above
