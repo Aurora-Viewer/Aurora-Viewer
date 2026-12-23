@@ -472,7 +472,8 @@ impl Looks {
     /// Whether a complete look, with these `times`, asks for a reload: a file
     /// saved since the last one, or a file that could not be read since
     /// ([`FELL_BACK`]). A first look after a start that read every file asks
-    /// for nothing: it would reload the same text. A file held for a moment
+    /// for nothing: a file saved while the start compiled is seen at its next
+    /// save, or with T2. A file held for a moment
     /// by the editor saving it is read at the next look, but one that stays
     /// unreadable must not say so in the chat twice a second: three tries,
     /// until a file is saved.
