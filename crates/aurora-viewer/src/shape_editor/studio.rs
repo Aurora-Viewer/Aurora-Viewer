@@ -349,7 +349,14 @@ impl CameraGlide {
             let change = cur - target;
             let temp = (*vel + omega * change) * dt;
             *vel = (*vel - omega * temp) * e;
-            target + (change + temp) * e
+            let next = target + (change + temp) * e;
+            // the target moved to just ahead of a fast glide (another
+            // category): stop on it rather than carry past
+            if change.dot(next - target) < 0.0 {
+                *vel = Vec3::ZERO;
+                return target;
+            }
+            next
         };
         self.eye = damp(self.eye, eye, &mut self.eye_vel);
         self.focus = damp(self.focus, focus, &mut self.focus_vel);
@@ -855,6 +862,9 @@ pub struct Session {
     /// Done: the camera glides back to the normal one before it is handed
     /// over.
     pub returning: bool,
+    /// The Studio was open at the last pass of its window: a save's answer
+    /// can close it between two passes, and it still glides back.
+    pub shown: bool,
     /// The focus distance of the last framing (the depth of field).
     pub focus_distance: f32,
     /// A message at the top of the free area (saved, refused…) and when.
@@ -960,6 +970,7 @@ impl Default for Session {
             fade: 0.0,
             background_fade: 0.0,
             returning: false,
+            shown: false,
             focus_distance: 2.0,
             toast: None,
             auto_orbit: 0.0,
@@ -1345,6 +1356,18 @@ mod tests {
             assert!(g.eye.x <= 10.0001);
         }
         assert!(g.arrived(Vec3::new(10.0, 0.0, 0.0), Vec3::ZERO));
+        // a new target just ahead of a fast glide: it stops on it
+        let mut g = CameraGlide::default();
+        g.reset(Vec3::ZERO, Vec3::ZERO);
+        for _ in 0..10 {
+            g.step(Vec3::new(10.0, 0.0, 0.0), Vec3::ZERO, 1.0 / 60.0, 0.28);
+        }
+        let near = g.eye.x + 0.001;
+        for _ in 0..30 {
+            g.step(Vec3::new(near, 0.0, 0.0), Vec3::ZERO, 1.0 / 60.0, 0.28);
+            assert!(g.eye.x <= near + 1e-5);
+        }
+        assert!((g.eye.x - near).abs() < 1e-4);
         // an invalid glide jumps to its first target
         let mut g = CameraGlide::default();
         g.step(Vec3::ONE, Vec3::ZERO, 0.016, 0.3);

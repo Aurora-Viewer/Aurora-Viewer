@@ -204,8 +204,9 @@ impl App {
     /// Turning it off keeps the displayed view, including when the editor closes.
     pub(super) fn sync_appearance_camera(&mut self) {
         // the Studio frames by itself (its camera pill), whatever the
-        // Legacy editor's Camera switch says
-        if self.shape_ui.open && self.shape_ui.studio.active {
+        // Legacy editor's Camera switch says, until it has glided back
+        let studio = &self.shape_ui.studio;
+        if studio.active && (self.shape_ui.open || studio.returning || studio.shown) {
             return;
         }
         if !self.settings.appearance_camera_movement {
@@ -546,7 +547,10 @@ impl App {
             self.panels.appearance = true;
         }
         if studio {
-            if was_open && !self.shape_ui.open {
+            // (closed in this pass, or since the last one: a save's answer
+            // closes the Studio outside its window)
+            let shown = std::mem::replace(&mut self.shape_ui.studio.shown, self.shape_ui.open);
+            if (was_open || shown) && !self.shape_ui.open {
                 // Done: the camera glides back before the normal one returns
                 self.shape_ui.studio.returning = self.shape_ui.studio.glide.valid;
             }
