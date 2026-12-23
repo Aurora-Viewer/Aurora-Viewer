@@ -16,11 +16,18 @@ publish = false
 # --release), kept for releases and performance work.
 # Debug info: line tables only (function names and line numbers in crash
 # stacks, without the gigabytes of full debug info in target/).
+# No LTO, not even the ThinLTO between the codegen units of each crate that
+# `lto = false` keeps in --release: a one-line edit of the viewer crate
+# rebuilds in 25 s instead of 70 s on an Apple M2 and in 42 s instead of
+# 139 to 152 s on a 6-core Ryzen (6.6 GB of memory at the peak instead of
+# 9.0), 30 s instead of 35 s on 32 threads. The viewer runs 5 to 7 % slower
+# in the demo: measure performance with --release only (PR #6879).
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
 debug-assertions = false
 overflow-checks = false
+lto = "off"
 
 [profile.dev.package."*"]
 opt-level = 3
@@ -45,6 +52,9 @@ debug = false
 debug-assertions = true
 overflow-checks = true
 incremental = false
+# Cargo's default, not the "off" of `dev`: the CI keeps the ThinLTO inside
+# each crate that it had before.
+lto = false
 
 # The dependencies are optimised a little. They come from the Rust cache and
 # are rebuilt only when Cargo.lock or the Rust version changes, and the
@@ -54,6 +64,10 @@ incremental = false
 # task `ci-optimised-deps`, has the measures). Without this section `ci`
 # would inherit the 3 of `dev`.
 [profile.ci.package."*"]
+opt-level = 1
+
+# Exhaustive comparisons of SIMD kernels against their scalar rules.
+[profile.ci.package.aurora-mesh]
 opt-level = 1
 
 # "Debug viewer" of aurora-tools.cmd (target\debugging): a console window,

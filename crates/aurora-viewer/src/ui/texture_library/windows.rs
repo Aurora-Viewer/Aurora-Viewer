@@ -919,6 +919,9 @@ impl LibraryUi {
         {
             prefs.record_preview_size(material, size);
         }
+        if !open {
+            widgets::closed_by_user(ctx, &id);
+        }
         open
     }
 }

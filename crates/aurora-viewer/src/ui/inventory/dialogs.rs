@@ -423,6 +423,10 @@ pub(super) fn show(
         {
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(&window_id)));
         }
+        // its Close button; the other dialogs end with an answer
+        if properties && done {
+            widgets::closed_by_user(ctx, &window_id);
+        }
     }
     if !open
         && matches!(dialog, EditDialog::Discard(_))

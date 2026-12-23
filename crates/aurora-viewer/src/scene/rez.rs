@@ -534,6 +534,14 @@ impl Rez {
         self.sweeping.len()
     }
 
+    /// Switching presentation while the first grid is already visible
+    /// must cover that resident too, without hiding later outfit changes.
+    pub(super) fn arriving(&self, idx: usize, id: Uuid) -> bool {
+        self.units
+            .get(&idx)
+            .is_some_and(|u| u.avatar && !u.outfit && u.id == id && matches!(u.phase, Phase::Waiting | Phase::Hologram(_)))
+    }
+
     /// Avatar `idx` is drawn by the effect (its grid, its line or its
     /// fade), or was shown by the grid's time limit: no cloud for it, and
     /// not hidden while it loads.
@@ -611,12 +619,16 @@ impl Scene {
     /// never downloaded: counted as still loading, one face on them held an
     /// avatar's grid until `AVATAR_GRID_LIMIT` and a rezzed or worn
     /// object's until `OBJECT_LIMIT` (#6537).
+    /// A prim whose geometry will never come (a mesh that cannot be built)
+    /// counts as settled too.
     fn members_loaded(&self, members: &[usize]) -> bool {
         members.iter().all(|&m| {
             let Some(g) = self.gpu.get(m) else {
                 return true;
             };
-            g.geometry_built() && g.faces.iter().all(|f| self.textures.is_settled(&f.tex_id))
+            let failed =
+                |k: super::GeomKey| self.geom_failed(&k) || matches!(k, super::GeomKey::Mesh { id, .. } if self.meshes.failed(&id));
+            (g.geometry_built() || g.wanted_geom.is_some_and(failed)) && g.faces.iter().all(|f| self.textures.is_settled(&f.tex_id))
         })
     }
 
@@ -711,6 +723,7 @@ impl Scene {
             .keys()
             .chain(self.rez.revealed.iter())
             .filter(|&&i| self.rez.shows_avatar(i))
+            .chain(self.loading.deferred.iter())
             .filter_map(|&i| world.objects.get(i).map(|o| o.full_id))
             .collect();
         if !ids.is_empty() {
@@ -814,6 +827,11 @@ impl Scene {
                 continue;
             };
             let wearer = self.gpu.get(root).and_then(|g| g.owner_avatar);
+            // These are the old draw records. The resident may already
+            // have left the world or their slot may have been reused.
+            if self.loading.hides_derez(root, wearer) {
+                continue;
+            }
             if wearer.is_some_and(|a| taken_off.get(&a).copied().unwrap_or(0) >= OUTFIT_ITEMS) {
                 continue;
             }
@@ -1186,6 +1204,15 @@ impl Scene {
             present.insert(o.full_id);
             let look = Self::own_look(world, idx);
             let ours = o.full_id == world.agent_id;
+            if self.defers_avatar(idx) {
+                // The first complete frame goes straight to the normal
+                // appearance. Do not start a grid for late attachments.
+                rez.avatars_seen.insert(o.full_id, (now, look));
+                if let Some(unit) = rez.remove_unit(idx) {
+                    self.write_rez(renderer, &unit.members, [0; 4], false);
+                }
+                continue;
+            }
             // the animation editor's mirror of us (or a Fit lab mannequin) is
             // a copy made of what is
             // already on the screen: no arrival grid or line over it (nor
@@ -1220,7 +1247,7 @@ impl Scene {
                 continue;
             };
             let region_since = *rez.regions.entry(o.key.region).or_insert(now);
-            if rez.member_of.contains_key(&idx) || rez.units.contains_key(&idx) {
+            if self.defers_avatar(idx) || rez.member_of.contains_key(&idx) || rez.units.contains_key(&idx) {
                 continue;
             }
             if o.parent_id != 0 {
@@ -1250,6 +1277,9 @@ impl Scene {
                 let Some(avatar) = parent.filter(|&p| world.objects.get(p).is_some_and(|a| a.is_avatar())) else {
                     continue;
                 };
+                if self.defers_avatar(avatar) {
+                    continue;
+                }
                 // (the region's object of a copy drawn from the cache takes
                 // its place as it is: it was on the screen already)
                 if world
@@ -1554,6 +1584,47 @@ mod tests {
 
     const S: Duration = Duration::from_secs(1);
     const MS100: Duration = Duration::from_millis(100);
+
+    /// A scene whose first prim is drawn with one face of texture `tex`.
+    fn one_face(tex: Uuid) -> Scene {
+        let lib = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut scene = Scene::new(std::path::PathBuf::new(), lib);
+        scene.gpu.resize_with(1, super::super::ObjGpu::default);
+        let mut face = crate::scene::tests::test_face(crate::scene::Pass::Opaque, false);
+        face.tex_id = tex;
+        scene.gpu[0].faces.push(face);
+        scene
+    }
+
+    #[test]
+    fn a_face_that_downloads_nothing_does_not_keep_the_grid() {
+        for tex in [
+            Uuid::nil(),
+            aurora_prim::te::BLANK_TEXTURE,
+            aurora_prim::te::TRANSPARENT_TEXTURE,
+            crate::scene::avatar::IMG_INVISIBLE,
+            aurora_prim::te::WATER_EXCLUSION_TEXTURE,
+            aurora_prim::te::IMG_DEFAULT,
+        ] {
+            assert!(one_face(tex).members_loaded(&[0]), "{tex}");
+        }
+        assert!(!one_face(Uuid::from_u128(0x77)).members_loaded(&[0]), "still downloading");
+    }
+
+    #[test]
+    fn a_mesh_that_cannot_be_built_does_not_keep_the_grid() {
+        let mut scene = one_face(Uuid::nil());
+        let key = super::super::GeomKey::Mesh {
+            id: Uuid::from_u128(0x77),
+            lod: 2,
+            alt: 0,
+        };
+        scene.gpu[0].wanted_geom = Some(key);
+        assert!(!scene.members_loaded(&[0]), "not built yet");
+        // the asset arrived, this LOD could not be decoded
+        scene.geom_insert(key, super::super::GeomState::Failed);
+        assert!(scene.members_loaded(&[0]));
+    }
 
     #[test]
     fn an_avatar_the_world_hid_on_purpose_is_not_an_arrival_when_put_back() {
