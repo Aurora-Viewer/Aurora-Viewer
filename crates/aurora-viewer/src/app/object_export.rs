@@ -75,6 +75,8 @@ pub(super) struct Job {
     permits: HashMap<Uuid, TexturePermit>,
     /// What Save offered to the user, minus what reached the writer.
     missing: Missing,
+    /// The textures the rights take out of the allowed PBR materials.
+    withheld: HashSet<Uuid>,
     /// Texture and sculpt map uploaders read from their J2C comments
     /// (None: no comment, or not read in time).
     comments: HashMap<Uuid, Option<Upload>>,
@@ -295,6 +297,10 @@ struct ModelWriter {
     files: Vec<(Uuid, String)>,
     permits: HashMap<Uuid, TexturePermit>,
     missing: Missing,
+    /// The textures taken out of the faces' PBR materials: one of them
+    /// offered in the window is missing from the file, whatever else its
+    /// face does without.
+    withheld: HashSet<Uuid>,
 }
 
 impl ModelWriter {
@@ -331,7 +337,10 @@ impl ModelWriter {
             // faces we actually gathered so a lost prim still gets reported.
             for face in prims.iter().flat_map(|p| &p.faces) {
                 let pbr = face.pbr.iter().flat_map(|pbr| pbr.textures());
-                for id in pbr.chain([face.te.texture]).filter(|id| !used.contains(id)) {
+                for id in pbr
+                    .chain([face.te.texture])
+                    .filter(|id| !used.contains(id) && !self.withheld.contains(id))
+                {
                     self.missing.textures.remove(&id);
                 }
             }
@@ -866,11 +875,13 @@ impl App {
         // rights keep out of the file
         let waited = self.object_export_job.saving.is_none_or(|t| now.duration_since(t) > MATERIAL_WAIT);
         let mut waiting_material = false;
+        let mut withheld = HashSet::new();
         let written: HashSet<Uuid> = files.iter().map(|(id, _)| *id).collect();
         for selected in &mut allowed {
             for face in drawn.remove(&selected.key).into_iter().flatten() {
                 let Some(name) = named(&face.asset) else { continue };
                 waiting_material |= face.pending && face.face < selected.face_count() && !waited;
+                withheld.extend(face.textures().filter(|id| !written.contains(id)));
                 if let Some(material) = face.material {
                     let pbr = model::Pbr {
                         name: name.clone(),
@@ -913,6 +924,7 @@ impl App {
         job.permits = permits;
         job.waiting_mesh = !meshes.is_empty() && phase == Verification::Save;
         job.waiting_material = waiting_material && phase == Verification::Save;
+        job.withheld = withheld;
         job.pending.clear();
         // The last pass consumes buffered replies and rebuilds the selection
         // without submitting work that would be discarded immediately.
@@ -1197,6 +1209,7 @@ impl App {
             files: std::mem::take(&mut job.files),
             permits: std::mem::take(&mut job.permits),
             missing: std::mem::take(&mut job.missing),
+            withheld: std::mem::take(&mut job.withheld),
         };
         job.reset(&self.scene.jobs);
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -1421,6 +1434,7 @@ mod tests {
             files: Vec::new(),
             permits: HashMap::new(),
             missing: Missing::default(),
+            withheld: HashSet::new(),
         }
     }
 
@@ -1508,7 +1522,10 @@ mod tests {
         let [entry, base, normal] = [1, 2, 3].map(Uuid::from_u128);
         let mut writer = model_writer(Format::Gltf);
         writer.files = vec![(entry, "entry".into()), (base, "steel".into())];
-        writer.missing = Missing::offered(&[], &writer.files);
+        // offered in the window, then kept out by the checks of the save
+        let offered = [writer.files.clone(), vec![(normal, "bumps".into())]].concat();
+        writer.missing = Missing::offered(&[], &offered);
+        writer.withheld = HashSet::from([normal]);
         let material = PbrMaterial {
             base_color_texture: Some(base),
             normal_texture: Some(normal),
@@ -1540,7 +1557,7 @@ mod tests {
                 })
             })
             .unwrap();
-        assert!(missing.textures.is_empty(), "{:?}", missing.textures);
+        assert_eq!(missing.textures, HashSet::from([normal]), "the entry's texture is not missed");
         let bytes = std::fs::read(&path).unwrap();
         let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
         let doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
