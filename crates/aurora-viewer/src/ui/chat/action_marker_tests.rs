@@ -420,14 +420,11 @@ fn a_piece_wrapped_whole_onto_the_next_row_leaves_the_link_before_it_clickable()
                 |ui| {
                     ui.horizontal_wrapped(|ui| {
                         select::row(ui, 1, None, true, |ui| {
-                            let first =
-                                action_marker::link(ui, Action::Profile, "First", 14.0, egui::Color32::GRAY, None, false.into(), false);
+                            let first = action_marker::link(ui, Action::Profile, "First", 14.0, egui::Color32::GRAY, None, false.into());
                             // the next piece's first word no longer fits on this row
                             ui.add_space(ui.available_size_before_wrap().x - 8.0);
                             let second = match next {
-                                Next::Link => {
-                                    action_marker::link(ui, Action::Im, "Second", 14.0, egui::Color32::GRAY, None, false.into(), false)
-                                }
+                                Next::Link => action_marker::link(ui, Action::Im, "Second", 14.0, egui::Color32::GRAY, None, false.into()),
                                 Next::Text => select::label_with_sense(ui, egui::RichText::new("Elsewhere").into(), egui::Sense::click()),
                                 Next::RightToLeft => {
                                     select::label_with_sense(ui, egui::RichText::new("שלום עולם").into(), egui::Sense::click())

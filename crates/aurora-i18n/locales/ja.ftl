@@ -11924,7 +11924,6 @@ search-page = { $page }ページ
 search-next-page = 次へ
 search-previous-page = 戻る
 search-no-results = 結果なし
-search-results-list = 検索結果
 search-searching = 検索しています…
 search-not-found = 「{ $text }」は見つかりませんでした
 search-too-short = 検索語が短すぎるため、検索は実行されませんでした。

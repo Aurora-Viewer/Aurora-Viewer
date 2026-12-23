@@ -61,15 +61,6 @@ pub enum Kind {
 const SECTIONS: [Tab; 5] = [Tab::People, Tab::Places, Tab::Events, Tab::Groups, Tab::Classifieds];
 /// Rows of a section of "All" before its "See all".
 const SECTION_ROWS: usize = 3;
-
-/// The keyboard of the results (`super::results_keys`), for each row: the
-/// list's focus, which a click on the row gives it, and the row an arrow
-/// just selected, which scrolls into view.
-#[derive(Clone, Copy)]
-struct RowKeys {
-    id: egui::Id,
-    reveal: Option<(Tab, Key)>,
-}
 /// Detail requests the rows shown may send in one frame.
 const ASKS_PER_FRAME: usize = 6;
 /// The details pane beside the results.
@@ -765,38 +756,6 @@ impl SearchUi {
         let kind = self.aurora.kind;
         let mut asks = 0;
         let mut goto = None;
-        // the arrows move the selection through the rows shown, those of
-        // every section in "All", like a click (#5902)
-        let keys_id = ui.scope_id().with(("aurora-search-keys", kind as usize));
-        // built only on a key press: the lists are sorted again for the rows
-        let order = || -> Vec<(Tab, Key)> {
-            match kind {
-                Kind::All => SECTIONS
-                    .iter()
-                    .filter(|t| self.aurora_shows(**t))
-                    .filter_map(|t| world.search.list(*t).map(|l| (*t, l)))
-                    .flat_map(|(t, l)| l.sorted().into_iter().take(SECTION_ROWS).map(move |r| (t, r.key)))
-                    .collect(),
-                kind => kind
-                    .tab()
-                    .filter(|t| self.aurora_shows(*t))
-                    .and_then(|t| world.search.list(t).map(|l| l.sorted().iter().map(|r| (t, r.key)).collect()))
-                    .unwrap_or_default(),
-            }
-        };
-        let moved =
-            super::results_keys(ui, keys_id, ui.available_rect_before_wrap()).and_then(|by| super::moved_row(&order(), selection, by));
-        let selection = if let Some((tab, key)) = moved {
-            self.aurora.selected = Some((tab, key));
-            actions.push(SearchAction::Select(tab, key));
-            moved
-        } else {
-            selection
-        };
-        let keys = RowKeys {
-            id: keys_id,
-            reveal: moved,
-        };
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("aurora-search-rows", kind as usize))
             .auto_shrink([false, false])
@@ -837,7 +796,7 @@ impl SearchUi {
                             note(ui, aurora_i18n::tr!("search-places-traffic-fallback").to_owned());
                         }
                         for row in rows.iter().take(SECTION_ROWS) {
-                            self.aurora_row(ui, c, tab, row, selection, keys, &mut asks, actions);
+                            self.aurora_row(ui, c, tab, row, selection, &mut asks, actions);
                         }
                     }
                     if !any {
@@ -865,7 +824,7 @@ impl SearchUi {
                 }
                 ui.add_space(3.0);
                 for row in &rows {
-                    self.aurora_row(ui, c, tab, row, selection, keys, &mut asks, actions);
+                    self.aurora_row(ui, c, tab, row, selection, &mut asks, actions);
                 }
                 // the directory's pages of a hundred rows
                 if list.has_back() || list.has_next {
@@ -907,7 +866,6 @@ impl SearchUi {
         tab: Tab,
         row: &Row,
         selection: Option<(Tab, Key)>,
-        keys: RowKeys,
         asks: &mut usize,
         actions: &mut Vec<SearchAction>,
     ) {
@@ -916,10 +874,7 @@ impl SearchUi {
         let size = RowSize::SEARCH;
         let next = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), size.height));
         if !ui.is_rect_visible(next) {
-            let (_, resp) = ui.allocate_exact_size(next.size(), Sense::hover());
-            if keys.reveal == Some((tab, row.key)) {
-                resp.scroll_to_me(None);
-            }
+            ui.allocate_exact_size(next.size(), Sense::hover());
             return;
         }
         let selected = selection == Some((tab, row.key));
@@ -1141,15 +1096,9 @@ impl SearchUi {
             _ => return,
         };
         let resp = super::place_drag_source(resp, c, tab, row);
-        if keys.reveal == Some((tab, row.key)) {
-            resp.scroll_to_me(None);
-        }
-        if resp.clicked() {
-            super::focus_results(ui, keys.id);
-            if !selected {
-                self.aurora.selected = Some((tab, row.key));
-                actions.push(SearchAction::Select(tab, row.key));
-            }
+        if resp.clicked() && !selected {
+            self.aurora.selected = Some((tab, row.key));
+            actions.push(SearchAction::Select(tab, row.key));
         }
         match (tab, row.key) {
             (Tab::People, Key::Id(id)) => {
