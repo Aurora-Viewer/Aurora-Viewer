@@ -722,6 +722,9 @@ struct HeldPass {
 }
 
 pub struct MeshStreamer {
+    /// Times `change_grid` was called: a disk read asked for before is not
+    /// taken after.
+    grid: u32,
     entries: FastMap<Uuid, MeshEntry>,
     raw_saves: VecDeque<Uuid>,
     held_pass: HeldPass,
@@ -948,6 +951,7 @@ impl MeshStreamer {
             let _ = std::fs::create_dir_all(cache_dir.join("mesh"));
         }
         MeshStreamer {
+            grid: 0,
             entries: FastMap::default(),
             raw_saves: VecDeque::new(),
             held_pass: Default::default(),
@@ -1004,21 +1008,11 @@ impl MeshStreamer {
         self.logged_tangents = (0, 0, 0);
         let left: Vec<Uuid> = self.entries.iter().filter(|(_, e)| !e.local).map(|(id, _)| *id).collect();
         let mut old = Vec::with_capacity(left.len());
+        self.grid += 1;
         for id in left {
             let Some(e) = self.entries.remove(&id) else { continue };
             self.forget_builds(&e);
             self.changed_meta.insert(id);
-            if e.stage == Stage::Reading {
-                // the file being read is the other grid's: `on_cache` takes
-                // a mesh for a mesh, so nothing must be waiting for it
-                self.entries.insert(
-                    id,
-                    MeshEntry {
-                        stage: Stage::Unwanted,
-                        ..Default::default()
-                    },
-                );
-            }
             old.push(e);
         }
         jobs.discard(old);
@@ -1933,6 +1927,7 @@ impl MeshStreamer {
                             && e.inflight.is_empty()
                             && e.can_continue_high(jobs, self.parsing + self.builds))
                         .then(|| FirstUpload {
+                            grid: self.grid,
                             device_epoch: self.device_epoch,
                             rig: rig.clone(),
                             level: e.level(&id, 3, (&self.budgets, &self.worn_budgets), &self.tangents),
@@ -1942,6 +1937,7 @@ impl MeshStreamer {
                         });
                         e.stage = Stage::Reading;
                         self.parsing += 1;
+                        let grid = self.grid;
                         // (a failed read is a cache miss: the mesh is downloaded)
                         jobs.spawn_or(
                             move || {
@@ -1954,10 +1950,10 @@ impl MeshStreamer {
                                 crate::deep_profile::mesh_parsed(timer.filter(|_| arrival.is_some()));
                                 match (first, arrival) {
                                     (Some(first), Some(a)) if a.bytes.is_whole() => first.continue_after_parse(id, a),
-                                    (_, arrival) => JobResult::MeshCache { id, arrival },
+                                    (_, arrival) => JobResult::MeshCache { id, grid, arrival },
                                 }
                             },
-                            move || JobResult::MeshCache { id, arrival: None },
+                            move || JobResult::MeshCache { id, grid, arrival: None },
                         );
                         break 'visit;
                     }
@@ -2230,6 +2226,7 @@ impl MeshStreamer {
                             && e.can_continue_high(jobs, self.parsing + self.builds)
                     })
                     .map(|rig| FirstUpload {
+                        grid: self.grid,
                         device_epoch: self.device_epoch,
                         rig: rig.clone(),
                         level: e.level(&id, 3, (&self.budgets, &self.worn_budgets), &self.tangents),
@@ -2436,8 +2433,11 @@ impl MeshStreamer {
 
     /// The disk cache file of a mesh, parsed by its job (None: not there,
     /// or damaged).
-    pub fn on_cache(&mut self, id: Uuid, a: Option<MeshArrival>) {
+    pub fn on_cache(&mut self, id: Uuid, grid: u32, a: Option<MeshArrival>) {
         self.parsing = self.parsing.saturating_sub(1);
+        if grid != self.grid {
+            return;
+        }
         let Some(e) = self.entries.get_mut(&id) else {
             return;
         };
@@ -2992,6 +2992,7 @@ struct FirstTicket {
 /// The scene needs the original high level of a complete asset. The
 /// worker may continue after sending the header, skin and raw bytes.
 struct FirstUpload {
+    grid: u32,
     device_epoch: u64,
     rig: Arc<super::anim::Rig>,
     level: Level,
@@ -3008,6 +3009,7 @@ impl FirstUpload {
             } else {
                 JobResult::MeshCache {
                     id,
+                    grid: self.grid,
                     arrival: Some(arrival),
                 }
             }
@@ -4002,7 +4004,7 @@ mod tests {
         let lib = crate::scene::avatar::AvatarLibrary::load();
         let asset = rigged_asset(&lib);
         let dir = std::env::temp_dir().join(format!("aurora-mesh-grid-{}", Uuid::new_v4()));
-        let (jobs, _rx) = Jobs::new();
+        let (jobs, rx) = Jobs::new();
         let (_rt, fetcher) = idle_fetcher();
         let mut s = MeshStreamer::new(dir.join("a"));
         let [held, reading, fetching, local] = [1, 2, 3, 4].map(Uuid::from_u128);
@@ -4031,11 +4033,19 @@ mod tests {
         // the reply and the file of the grid left come after all
         s.on_fetch(reply(key, &asset, 0), &jobs);
         assert!(!s.entries.contains_key(&fetching));
-        s.on_cache(reading, Some(arrival(MeshBytes::whole(Arc::new(asset)), None, false)));
-        assert!(!s.entries[&reading].bytes.is_whole() && s.entries[&reading].header.is_none());
-        assert!(!s.loading());
-        // wanted again, it comes from this grid
+        // wanted again meanwhile, it is read from this grid's store, and the
+        // late read of the other one is not taken for it
         s.want(reading, 3);
+        s.update(&jobs, &fetcher, CAP, &lib.rig);
+        assert_eq!((s.entries[&reading].stage, s.parsing), (Stage::Reading, 2));
+        s.on_cache(reading, 0, Some(arrival(MeshBytes::whole(Arc::new(asset)), None, false)));
+        assert_eq!((s.entries[&reading].stage, s.parsing), (Stage::Reading, 1));
+        assert!(!s.entries[&reading].bytes.is_whole() && s.entries[&reading].header.is_none());
+        // (not there: it is downloaded)
+        let JobResult::MeshCache { id, grid, arrival: None } = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+            panic!("a miss in the new store");
+        };
+        s.on_cache(id, grid, None);
         s.update(&jobs, &fetcher, CAP, &lib.rig);
         assert_eq!(s.entries[&reading].stage, Stage::Fetching);
         let _ = std::fs::remove_dir_all(&dir);
@@ -4095,7 +4105,7 @@ mod tests {
             if cancel {
                 s.unwant(&id);
             }
-            s.on_cache(id, Some(*a));
+            s.on_cache(id, 0, Some(*a));
             assert_eq!(s.parsing, 0);
             assert!(s.meta(&id).unwrap().skin.is_some() && s.raw_saves.is_empty());
             assert_eq!(s.builds, usize::from(direct && !cancel));
@@ -5721,7 +5731,7 @@ mod tests {
         // the disk cache read
         s.update(&jobs, &fetcher, None, &rig);
         assert!(s.loading());
-        s.on_cache(id, None);
+        s.on_cache(id, 0, None);
         // not in the cache, and no capability yet: nothing can come
         s.update(&jobs, &fetcher, None, &rig);
         assert!(s.by_key.is_empty() && !s.loading());
@@ -5743,7 +5753,7 @@ mod tests {
         let failing = Uuid::from_u128(2);
         s.want(failing, 1);
         s.update(&jobs, &fetcher, CAP, &rig);
-        s.on_cache(failing, None);
+        s.on_cache(failing, 0, None);
         s.fail(failing, Duration::from_secs(60), false);
         s.update(&jobs, &fetcher, CAP, &rig);
         assert!(!s.loading());
@@ -6090,7 +6100,7 @@ mod tests {
         let id = Uuid::from_u128(1);
         s.want(id, 1);
         s.update(&jobs, &fetcher, CAP, &rig);
-        s.on_cache(id, None);
+        s.on_cache(id, 0, None);
         s.update(&jobs, &fetcher, CAP, &rig);
         let (key, range) = s.entries[&id].inflight[0];
         assert_eq!(range, Some((0, 8 << 10)));
@@ -6116,7 +6126,7 @@ mod tests {
         let near = Uuid::from_u128(2);
         s.want(near, 3);
         s.update(&jobs, &fetcher, CAP, &rig);
-        s.on_cache(near, None);
+        s.on_cache(near, 0, None);
         s.update(&jobs, &fetcher, CAP, &rig);
         assert_eq!(s.entries[&near].inflight[0].1, None);
     }
@@ -6361,7 +6371,7 @@ mod tests {
         assert_eq!(s.entries[&id].stage, Stage::Reading);
         assert!(s.todo.is_empty());
         // not in the cache, and no capability yet: asked again at each frame
-        s.on_cache(id, None);
+        s.on_cache(id, 0, None);
         assert_eq!(s.todo, [id]);
         s.update(&jobs, &fetcher, None, &rig);
         assert_eq!(s.todo, [id]);

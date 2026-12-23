@@ -2885,6 +2885,10 @@ impl TextureStreamer {
         self.evicted_sizes.clear();
         // (missing there, not here)
         self.evicted_gone.clear();
+        // (its reads go on, but none of this grid's may join them: `advance`)
+        self.waiting_reads.clear();
+        // (judged from the other grid's pixels)
+        self.foliage_by_id.clear();
         for (id, e) in self.entries.iter_mut() {
             if self.legacy_bump_entries.contains_key(id) {
                 continue;
@@ -4859,7 +4863,8 @@ impl TextureStreamer {
                     Self::settle(&mut self.todo, &mut self.counts, id, e);
                     return;
                 }
-                if sculpt.is_some() {
+                // (a map of the grid left would shape the sculpts of this one)
+                if sculpt.is_some() && !e.other_grid {
                     e.sculpt = sculpt;
                     self.generation += 1;
                 }
@@ -11371,6 +11376,31 @@ mod tests {
         assert!(b.s.forgotten.is_empty());
         assert!(b.files(id).iter().all(|f| f.exists()));
         assert!(b.s.cache_dir().starts_with(&next));
+    }
+
+    #[test]
+    fn another_grid_never_takes_the_sculpt_map_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e5b);
+        b.loaded(id);
+        b.s.test_sculpt_map(id);
+        let map = b.s.sculpt_map(&id).expect("map");
+        // decoded for the grid left, done after the change
+        b.s.entries.get_mut(&id).expect("entry").decoding = true;
+        b.s.waiting_reads.push(WaitingReads {
+            queue: Default::default(),
+            age: 0,
+        });
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert!(b.s.sculpt_map(&id).is_none());
+        assert!(b.s.waiting_reads.is_empty(), "no read of this grid joins those of the other");
+        let pixels = vec![(1, 1, vec![255; 4])];
+        let late = texture_result(id, 0, pixels, (AlphaKind::Opaque, false), Some(map), None);
+        b.s.on_job(late);
+        assert!(b.s.sculpt_map(&id).is_none());
+        b.update();
+        let e = &b.s.entries[&id];
+        assert!(!e.other_grid && e.sculpt.is_none() && e.data.is_empty());
     }
 
     #[test]

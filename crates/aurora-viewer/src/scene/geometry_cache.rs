@@ -648,23 +648,37 @@ mod tests {
         for k in [mesh, sculpt, prim] {
             scene.geom_insert(k, ready(64));
         }
+        let material = uuid::Uuid::from_u128(5);
+        scene.legacy_mats.insert(material, Default::default());
         let downloaded = uuid::Uuid::from_u128(4);
         scene.anims.get(&downloaded);
         let built_in = scene.anims.local_ids();
         assert!(!built_in.is_empty());
 
-        scene.change_store(&dir, None);
+        assert!(!scene.change_store(&dir));
         assert!(scene.geoms.contains_key(&mesh), "the same grid: a relog keeps everything");
 
         let next = dir.join("next");
-        scene.change_store(&next, None);
+        assert!(scene.change_store(&next));
         assert_eq!(scene.textures.cache_dir(), next);
         assert!(!scene.geoms.contains_key(&mesh) && !scene.geoms.contains_key(&sculpt));
         assert!(scene.geoms.contains_key(&prim), "a prim is the same everywhere");
+        assert_eq!(scene.left_faces.len(), 2, "their room goes back to the renderer");
+        assert!(scene.legacy_mats.peek(&material).is_none());
         assert_eq!(scene.anims.local_ids(), built_in);
         for folder in ["tex", "mesh", "mat", "anim", "sound", "settings"] {
             assert!(next.join(folder).is_dir(), "{folder}");
         }
+
+        // a sculpt still being shaped from a map of the grid left
+        assert!(scene.sculpt_of_grid_left(&sculpt, 0));
+        assert!(!scene.sculpt_of_grid_left(&sculpt, scene.store_changes));
+        assert!(!scene.sculpt_of_grid_left(&prim, 0) && !scene.sculpt_of_grid_left(&mesh, 0));
+        scene.geom_insert(sculpt, GeomState::Pending);
+        scene.geometry_failed(sculpt, 0);
+        assert!(!scene.geom_failed(&sculpt), "the shape asked for here is still coming");
+        scene.geometry_failed(sculpt, scene.store_changes);
+        assert!(scene.geom_failed(&sculpt));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
