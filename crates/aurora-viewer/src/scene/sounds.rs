@@ -1556,10 +1556,13 @@ impl SoundManager {
                         rate: if sent_rate { rate } else { 1.0 },
                     };
                     // a one-shot that starts measurably after it was
-                    // asked is the late honk a log reader is hunting
+                    // asked is the late honk a log reader is hunting;
+                    // debug: every slow clip download writes it. The
+                    // emitter names the source for both kinds (`key` is
+                    // only a triggered sound's list position).
                     if !looped && now.saturating_duration_since(asked) > Duration::from_secs(1) {
-                        log::info!(
-                            "sound: source {key} started {}s after ask (one-shot)",
+                        log::debug!(
+                            "sound: source {emitter} started {}s after ask (one-shot)",
                             now.saturating_duration_since(asked).as_secs()
                         );
                     }
