@@ -14,6 +14,7 @@ pub(crate) struct Binding {
     pub account: Uuid,
     pub path: PathBuf,
     pub shared: bool,
+    before_reset: Option<bool>,
     last: Arc<Mutex<Option<bool>>>,
 }
 
@@ -86,7 +87,10 @@ struct Pending {
 /// A login owns its receiver. Logout or another login drops it, so a late
 /// read can never bind the previous account to the current session.
 #[derive(Default)]
-pub(crate) struct Load(Option<Pending>);
+pub(crate) struct Load {
+    pending: Option<Pending>,
+    failed: bool,
+}
 
 impl Load {
     pub(crate) fn start(&mut self, settings: &mut Settings, account: Uuid) {
@@ -96,12 +100,12 @@ impl Load {
 
     fn start_at(&mut self, settings: &mut Settings, account: Uuid, path: PathBuf) {
         settings.release_friend_sounds_account();
-        self.0 = None;
+        *self = Self::default();
         if account.is_nil() {
             return;
         }
         let (tx, result) = std::sync::mpsc::channel();
-        self.0 = Some(Pending {
+        self.pending = Some(Pending {
             account,
             path: path.clone(),
             result,
@@ -112,7 +116,7 @@ impl Load {
     }
 
     pub(crate) fn poll(&mut self, settings: &mut Settings) -> bool {
-        if let Some(load) = &self.0 {
+        if let Some(load) = &self.pending {
             match load.result.try_recv() {
                 // Keep non-friends silent until the account's choice is known.
                 Err(std::sync::mpsc::TryRecvError::Empty) => return true,
@@ -120,9 +124,12 @@ impl Load {
                 Ok(Err(e)) => log::warn!("friends-only sound preference cannot be read ({e}), leaving the file untouched"),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => log::warn!("friends-only sound preference worker disconnected"),
             }
-            self.0 = None;
+            // An unreadable account file may contain an opt-in. Keep filtering
+            // for this login without binding or overwriting that file.
+            self.failed = settings.friend_sounds_account.is_none();
+            self.pending = None;
         }
-        settings.audio.gesture_sounds_friends_only
+        self.failed || settings.audio.gesture_sounds_friends_only
     }
 }
 
@@ -149,10 +156,15 @@ impl Settings {
     fn apply_friend_sounds(&mut self, account: Uuid, path: PathBuf, saved: Option<bool>) {
         let shared = self.audio.gesture_sounds_friends_only;
         // The earlier preview build stored all accounts in settings.json.
-        self.audio.gesture_sounds_friends_only = saved
+        let loaded = saved
             .or_else(|| self.friend_sounds_accounts.get(&account).copied())
             .unwrap_or(shared);
+        let before_reset = std::mem::take(&mut self.friend_sounds_reset).then_some(loaded);
+        if before_reset.is_none() {
+            self.audio.gesture_sounds_friends_only = loaded;
+        }
         self.friend_sounds_account = Some(Binding {
+            before_reset,
             account,
             path,
             shared,
@@ -161,7 +173,28 @@ impl Settings {
         self.save_friend_sounds();
     }
 
+    /// Undo snapshots can predate a completed login. Keep the live binding
+    /// and its choice unless undoing the reset that superseded that read.
+    pub(crate) fn keep_friend_sounds_on_undo(&mut self, current: &Settings, undo_all: bool) {
+        let same = match (&self.friend_sounds_account, &current.friend_sounds_account) {
+            (Some(old), Some(live)) => Arc::ptr_eq(&old.last, &live.last),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let original = current.friend_sounds_account.as_ref().and_then(|b| b.before_reset);
+            self.audio.gesture_sounds_friends_only = if undo_all && self.friend_sounds_account.is_none() {
+                original.unwrap_or(current.audio.gesture_sounds_friends_only)
+            } else {
+                current.audio.gesture_sounds_friends_only
+            };
+            self.friend_sounds_account.clone_from(&current.friend_sounds_account);
+            self.friend_sounds_reset = current.friend_sounds_reset;
+        }
+    }
+
     pub(crate) fn release_friend_sounds_account(&mut self) {
+        self.friend_sounds_reset = false;
         self.save_friend_sounds();
         self.shared_friend_sounds();
     }
@@ -226,6 +259,66 @@ mod tests {
         assert!(!load.poll(&mut settings));
         assert_eq!(settings.friend_sounds_account.unwrap().account, Uuid::from_u128(2));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn friends_sounds_reset_during_login_persists_and_undo_restores_the_loaded_choice() {
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::write(&path, b"true").unwrap();
+        let mut settings = Settings::default();
+        let mut load = Load::default();
+        load.start_at(&mut settings, Uuid::from_u128(1), path.clone());
+        let mut before = settings.clone();
+        settings.reset_keeping_account_holding(None);
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert!(!load.poll(&mut settings));
+        assert_eq!(read(&path).unwrap(), Some(false));
+        before.keep_friend_sounds_on_undo(&settings, true);
+        assert!(before.friend_sounds_enabled());
+        assert!(before.audio.gesture_sounds_friends_only);
+        before.release_friend_sounds_account();
+        assert_eq!(read(&path).unwrap(), Some(true));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn friends_sounds_page_undo_preserves_a_completed_login() {
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::write(&path, b"true").unwrap();
+        let mut settings = Settings::default();
+        let mut before = settings.clone();
+        settings.bind_friend_sounds(Uuid::from_u128(1), path.clone());
+        before.keep_friend_sounds_on_undo(&settings, false);
+        assert!(before.friend_sounds_enabled());
+        assert!(before.audio.gesture_sounds_friends_only);
+        let mut bound = before.clone();
+        before.reset_keeping_account_holding(None);
+        bound.keep_friend_sounds_on_undo(&before, true);
+        assert!(bound.audio.gesture_sounds_friends_only);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn friends_sounds_failed_read_keeps_filtering_until_next_login_without_writing() {
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::write(&path, b"invalid").unwrap();
+        let mut settings = Settings::default();
+        let mut load = Load::default();
+        let account = Uuid::from_u128(1);
+        load.start_at(&mut settings, account, path.clone());
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert!(load.poll(&mut settings));
+        assert!(load.poll(&mut settings));
+        assert!(!settings.friend_sounds_enabled());
+        settings.release_friend_sounds_account();
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+        std::fs::write(&path, b"false").unwrap();
+        load.start_at(&mut settings, account, path.clone());
+        assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        assert!(!load.poll(&mut settings));
+        assert!(settings.friend_sounds_enabled());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

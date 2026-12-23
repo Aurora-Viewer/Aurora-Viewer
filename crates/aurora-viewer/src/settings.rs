@@ -2449,6 +2449,9 @@ pub struct Settings {
     pub(crate) friend_sounds_account: Option<friend_sounds::Binding>,
     #[serde(skip)]
     pub(crate) friend_sounds_demo: Option<bool>,
+    /// Reset everything was requested after login started but before the account file arrived.
+    #[serde(skip)]
+    pub(crate) friend_sounds_reset: bool,
     /// Parcel media and media on a prim.
     pub media: crate::media::MediaSettings,
     /// Name tag, minimap and chat colors (Firestorm color preferences).
@@ -3014,6 +3017,7 @@ impl Default for Settings {
             friend_sounds_accounts: Default::default(),
             friend_sounds_account: None,
             friend_sounds_demo: None,
+            friend_sounds_reset: false,
             hover_height_account: None,
             contacts: Default::default(),
             radar: Default::default(),
@@ -4796,6 +4800,7 @@ impl Settings {
             friend_sounds_accounts: old.friend_sounds_accounts,
             friend_sounds_account: old.friend_sounds_account,
             friend_sounds_demo: old.friend_sounds_demo,
+            friend_sounds_reset: true,
             hover_height_account: old.hover_height_account,
             autoresponse_imported: old.autoresponse_imported,
             chat_log_accounts: old.chat_log_accounts,

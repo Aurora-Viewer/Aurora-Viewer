@@ -297,6 +297,25 @@ fn stop(engine: Option<&AudioEngine>, retry: &mut Vec<u64>, voice: u64) -> bool 
     true
 }
 
+/// A filtered loop can resume, but a one-shot and its queue are discarded.
+/// In either case a new sound must wait for the previous voice to stop.
+fn silence_attached(s: &mut Source, now: Instant, stop_voice: impl FnOnce(u64) -> bool) {
+    if let Some(p) = s.playing.take() {
+        if s.flags & FLAG_LOOP != 0 {
+            s.suspended_voice = Some(p.voice);
+        }
+        if !stop_voice(p.voice) {
+            s.stopped_voice = Some(p.voice);
+        }
+    }
+    if s.flags & FLAG_LOOP != 0 {
+        s.pending = Some(now);
+    } else {
+        s.pending = None;
+        s.queued = None;
+    }
+}
+
 /// Sound triggered at a place (LLAudioEngine::triggerSound).
 struct Triggered {
     local: bool,
@@ -1101,6 +1120,11 @@ impl SoundManager {
                 promote_queued(world, id, s, now);
             }
             let Some((idx, pos, hud)) = pos_of(id) else {
+                // The wearer can be known before its seat arrives. A pending
+                // one-shot must not survive denial until placement returns.
+                if s.pending.is_some() && s.flags & FLAG_LOOP == 0 && !world.friend_sound_allowed(*id, s.owner) {
+                    silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
+                }
                 // No transform: the object is absent, or in the store but
                 // unplaced (its parent or wearer has not arrived yet — at a
                 // region crossing packets arrive split over frames). The
@@ -1139,18 +1163,7 @@ impl SoundManager {
                     // parcel hearing is checked at its last placement.
                     let (placed_origin, placed_pos) = last.rebased(world);
                     if !world.friend_sound_allowed(*id, s.owner) || (!world.can_hear_sound(placed_origin) && !same_seat(world, idx)) {
-                        if let Some(p) = s.playing.take() {
-                            if s.flags & FLAG_LOOP != 0 {
-                                s.suspended_voice = Some(p.voice);
-                            }
-                            stop(engine, &mut self.stops_retry, p.voice);
-                        }
-                        if s.flags & FLAG_LOOP != 0 {
-                            s.pending = Some(now);
-                        } else {
-                            s.pending = None;
-                            s.queued = None;
-                        }
+                        silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
                         continue;
                     }
                     let within_radius = self.radius.get(id).is_none_or(|radius| placed_origin.distance(l.pos) < *radius);
@@ -1204,18 +1217,7 @@ impl SoundManager {
                 .and_then(|(_, wearer)| Scene::object_transform(world, wearer, now, 0))
                 .map_or(pos, |t| t.0);
             if !world.friend_sound_allowed(*id, s.owner) || (!world.can_hear_sound(origin) && !same_seat(world, idx)) {
-                if let Some(p) = s.playing.take() {
-                    if s.flags & FLAG_LOOP != 0 {
-                        s.suspended_voice = Some(p.voice);
-                    }
-                    stop(engine, &mut self.stops_retry, p.voice);
-                }
-                if s.flags & FLAG_LOOP != 0 {
-                    s.pending = Some(now);
-                } else {
-                    s.pending = None;
-                    s.queued = None;
-                }
+                silence_attached(s, now, |voice| stop(engine, &mut self.stops_retry, voice));
                 continue;
             }
             // LLAudioSourceVO::update places HUD audio at the camera, not
@@ -2090,6 +2092,73 @@ mod tests {
         sounds.set_attached_filtered(None, object, sound(4, FLAG_LOOP), true);
         assert_eq!(sounds.sources[&object].stopped_voice, Some(7));
         assert_eq!(sounds.sources[&object].sound, Uuid::from_u128(4));
+    }
+
+    #[test]
+    fn friends_filter_discards_pending_one_shots_while_the_wearers_seat_is_missing() {
+        let mut world = hud_world();
+        let worn = object_id(&world, 9100);
+        let idx = world.objects.index_of_uuid(&worn).unwrap();
+        let (_, wearer) = Scene::wearer_avatar(&world, idx).unwrap();
+        world.agent_id = Uuid::from_u128(900001);
+        world.social.friends.clear();
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-seat-tests"));
+        let sound = AttachedSound {
+            id: Uuid::from_u128(1),
+            gain: 1.0,
+            ..Default::default()
+        };
+        sounds.set_attached_filtered(None, worn, sound, true);
+        sounds.set_attached_filtered(
+            None,
+            worn,
+            AttachedSound {
+                flags: FLAG_QUEUE,
+                ..sound
+            },
+            true,
+        );
+        world.objects.get_mut_untracked(wearer).unwrap().parent_id = 999_999;
+        let now = Instant::now();
+        assert!(Scene::object_transform(&world, idx, now, 0).is_none());
+        world.gesture_sounds_friends_only = true;
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&worn].pending.is_none());
+        assert!(sounds.sources[&worn].queued.is_none());
+        world.objects.get_mut_untracked(wearer).unwrap().parent_id = 0;
+        world.gesture_sounds_friends_only = false;
+        sounds.insert(sound.id, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0);
+    }
+
+    #[test]
+    fn friends_filter_live_denial_gates_the_next_one_shot_until_the_stop_lands() {
+        let world = hud_world();
+        let worn = object_id(&world, 9100);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-friend-gate-tests"));
+        let sound = AttachedSound {
+            id: Uuid::from_u128(1),
+            gain: 1.0,
+            ..Default::default()
+        };
+        sounds.insert(sound.id, SoundClip::from_pcm(&[0.0; 48_000], 1, 48_000));
+        let listener = Listener::looking(world.agent.position, Vec3::X, false, false);
+        sounds.set_attached_filtered(None, worn, sound, true);
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert_eq!(sounds.voices(), 1);
+        silence_attached(sounds.sources.get_mut(&worn).unwrap(), now, |voice| {
+            sounds.stops_retry.push(voice);
+            false
+        });
+        sounds.set_attached_filtered(None, worn, sound, true);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0);
+        sounds.stops_retry.clear();
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        assert_eq!(sounds.voices(), 1);
     }
 
     #[test]
