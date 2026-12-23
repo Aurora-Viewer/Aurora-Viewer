@@ -8,6 +8,8 @@
 //   newview/llstatusbar.h
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, FIRE-14482, frame rate in
+//     the status bar) and Beq Janus (its colors)
 //   [Firestorm] newview/skins/default/xui/en/menu_hide_navbar.xml
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
@@ -791,14 +793,16 @@ pub(super) fn system_part_width(ui: &egui::Ui, st: &StatusInfo, item: Item) -> f
 /// once it reaches that rate, less one image as Firestorm's status bar does
 /// (FIRE-14482, LLStatusBar::refresh, indra/newview/llstatusbar.cpp:
 /// `fps >= max_fps - 1`), amber from half of it, red below. Not held: teal
-/// from 50 images a second, amber from 25. Firestorm (behind
+/// from 50 images a second, amber from 25. Red never starts above 25: with a
+/// high target (120, a 144 Hz screen) half of it is still a smooth rate, and
+/// Firestorm shows its "below the limit" colour there. Firestorm (behind
 /// FSStatusBarShowFPSColors) has one colour for a reached limit or vsync
 /// rate, one below it, one when nothing holds the frames and one when the
 /// window is out of focus; Aurora keeps its three steps in every case.
 /// Alchemy's status bar rate has no colour.
 pub(super) fn fps_color(p: &Palette, fps: f32, target: Option<f32>) -> Color32 {
     let (good, fair) = match target {
-        Some(t) => (t - 1.0, t / 2.0),
+        Some(t) => (t - 1.0, (t / 2.0).min(25.0)),
         None => (50.0, 25.0),
     };
     if fps >= good {
@@ -1490,6 +1494,10 @@ pub(crate) mod tests {
             (50.0, Some(50.0), p.teal),
             (49.0, Some(50.0), p.teal),
             (51.0, Some(51.0), p.teal),
+            // a high target: red starts at 25, not at half of it
+            (55.0, Some(120.0), p.amber),
+            (25.0, Some(120.0), p.amber),
+            (24.0, Some(120.0), p.danger),
             (50.0, None, p.teal),
             (49.0, None, p.amber),
             (24.0, None, p.danger),

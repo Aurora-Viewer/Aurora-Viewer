@@ -19,8 +19,9 @@
 //   llui/llurlregistry.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Liny Odell (Phoenix, quickjump) and Arrehn Oberlander
-//     (fly override)
+//     with changes by Liny Odell (Phoenix, quickjump), Arrehn Oberlander
+//     (fly override), Ansariel Hiller (FS:Ansariel, FIRE-14482, frame rate in
+//     the status bar) and Beq Janus (its colors)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
