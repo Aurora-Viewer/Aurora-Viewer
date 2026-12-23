@@ -29,9 +29,13 @@
 //! per account on this computer ([`FILE`], never sent anywhere): the exit
 //! dialog names the offers still waiting (`World::waiting_friend_offers`),
 //! and the next login shows them again, entry, prompt and card, answered as
-//! an offline offer is (the AcceptFriendship / DeclineFriendship
-//! capabilities, which name the resident rather than the old session's
-//! transaction).
+//! the live offer was: AcceptFriendship / DeclineFriendship with the offer's
+//! own transaction (`friendship_offer_callback` for an online offer). The
+//! offline path (the AcceptFriendship capability, which names the resident)
+//! does not work for it: checked on Second Life on 2026-12-17, the server
+//! answered that it did not process it and the resident who offered did not
+//! get the friendship; with the transaction, after a logout and after a
+//! quit, both residents did.
 
 use super::direct_history::KeptCapture;
 use super::notifications::{Data, Response};
@@ -327,6 +331,19 @@ impl World {
                 timestamp: k.sent,
             });
             self.friend_offers.carrying = false;
+            // answered with its transaction, as the live offer it was
+            // (module comment), not through the offline capability
+            let entry = self
+                .friend_offers
+                .list
+                .last()
+                .filter(|v| v.carried && v.from == k.from)
+                .map(|v| v.notification);
+            if let Some(n) = entry.and_then(|id| self.notifications.list.iter_mut().find(|n| n.id == id))
+                && let Data::Friend { offline, .. } = &mut n.data
+            {
+                *offline = false;
+            }
         }
     }
 
@@ -582,10 +599,10 @@ mod tests {
         assert!(load(&path).is_empty());
     }
 
-    /// An offer kept from the last session comes back once in the world as
-    /// an offline offer (entry, card), answered through the offline path
-    /// (which names the resident), shown once even if the server delivers
-    /// it again, and kept again if the user leaves without answering.
+    /// An offer kept from the last session comes back once in the world
+    /// (entry, card), shown once even if the server delivers it again, kept
+    /// again if the user leaves without answering, and answered with its
+    /// own transaction, as the live offer it was.
     #[test]
     fn a_kept_offer_comes_back_at_login() {
         let mut w = world();
@@ -609,13 +626,13 @@ mod tests {
         let again = w.kept_friend_offers();
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].sent, sent);
-        // answered as an offline offer
+        // answered with its transaction, not the offline capability
         let out = w.answer_friend_offer(id, true);
         assert!(
-            out.iter()
-                .any(|c| matches!(c, NetCommand::AnswerOfflineFriendship { from, accept: true, .. } if *from == JIN)),
+            matches!(&out[..], [NetCommand::AcceptFriendship { transaction, .. }] if *transaction == Uuid::from_u128(0x10)),
             "{out:?}"
         );
+        assert!(w.social.is_friend(&JIN));
         assert!(w.kept_friend_offers().is_empty());
     }
 }
