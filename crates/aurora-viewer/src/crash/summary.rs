@@ -176,7 +176,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // after it when it was handled: the counts only grow, the highest are the
     // last (a panic comes first: that request was then handled, long before
     // maybe)
-    let count = |counts: &str| counts.split('/').next().and_then(|n| n.parse::<u64>().ok());
+    let count = |counts: &str| counts.split('/').map(|n| n.parse::<u64>().ok()).collect::<Option<Vec<_>>>();
     let refused = oom
         .as_ref()
         .filter(|_| panic.trim().is_empty())
@@ -3630,6 +3630,10 @@ mod tests {
         std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=15/13/2003\n").unwrap();
         let body = build_at(&record, &dir, None).body;
         assert!(body.contains("longest wait in ms) | 15/13/2003 |"), "{body}");
+        // as many refused, one given since
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=12/12/2003\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("longest wait in ms) | 12/12/2003 |"), "{body}");
         std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=3/3/40\n").unwrap();
         // handled, and a panic ended the session later: nothing of it is told
         std::fs::write(dir.join("panic.txt"), "Rust panic: panicked at src/a.rs:1:1:\nboom\n").unwrap();
