@@ -208,6 +208,11 @@ pub fn init_filters(st: &mut InventoryUi, prefs: &InventoryPreferences) {
     }
 }
 
+/// The Filters button shows or hides their window.
+pub(super) fn flip_filters(ctx: &egui::Context, st: &mut InventoryUi) {
+    widgets::flip_floater(ctx, &format!("inventory_filters_{}", st.ui_id), &mut st.filters_open);
+}
+
 fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     if underlined_button(
         ui,
@@ -217,10 +222,10 @@ fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     )
     .clicked()
     {
-        st.filters_open = !st.filters_open;
+        flip_filters(ui.ctx(), st);
     }
     if underlined_button(ui, p, aurora_i18n::tr!("common-preferences"), st.preferences_open).clicked() {
-        st.preferences_open = !st.preferences_open;
+        widgets::flip_floater(ui.ctx(), &format!("inventory_preferences_{}", st.ui_id), &mut st.preferences_open);
     }
     // LLPanelMainInventory::toggleViewMode hides `collapse_expand_buttons`
     // in single folder mode: its list opens no folder in place.
@@ -397,7 +402,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut st.preferences_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -421,7 +426,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut filters_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {

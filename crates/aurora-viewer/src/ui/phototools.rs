@@ -222,7 +222,7 @@ impl PhototoolsUi {
         }
         let tab = TABS[self.tab];
         let rows_width = (widgets::scrolled_width(ui) - 6.0).max(0.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("phototools-tab", self.tab))
             .auto_shrink([false, false])
             .show(ui, |ui| {

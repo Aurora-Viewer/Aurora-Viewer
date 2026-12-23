@@ -2335,12 +2335,14 @@ fn reset_rows(
     r: &mut OptionsResult,
     page: Option<Page>,
 ) {
-    let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
-    for each in Page::ALL {
-        if page.is_none_or(|only| only == each) {
-            run_page(&mut cx, each, None);
+    s.choose(|s| {
+        let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
+        for each in Page::ALL {
+            if page.is_none_or(|only| only == each) {
+                run_page(&mut cx, each, None);
+            }
         }
-    }
+    });
 }
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
@@ -2381,6 +2383,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     let _modals = crate::frame_profile::Scope::new("options_modals");
     if close {
         *open = false;
+        super::widgets::closed_by_user(ctx, WINDOW);
     }
     st.was_open = *open && !super::widgets::floater_minimized(ctx, WINDOW);
     if !st.was_open || st.joystick_capture.as_ref().is_some_and(|capture| !capture.visible()) {
@@ -2876,7 +2879,7 @@ fn sidebar(
     ui.add_space(6.0);
     let searching = !st.query.trim().is_empty();
     let list_h = (side.bottom() - ui.cursor().top() - 4.0).max(0.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("preferences-pages")
         .auto_shrink([false, false])
         .max_height(list_h)
@@ -3177,7 +3180,7 @@ fn page_area(
     // that (a row of fixed buttons, a long translation) scrolls into view
     // sideways instead of being cut off under the scrollbar in a narrow
     // window (#4935).
-    egui::ScrollArea::both()
+    crate::ui::scroll_area::ScrollArea::both()
         .id_salt(scroll_id)
         .auto_shrink([false, false])
         .max_height(rows_h)

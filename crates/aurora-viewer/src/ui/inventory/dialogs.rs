@@ -394,6 +394,10 @@ pub(super) fn show(
             floater = floater.fixed();
         }
         floater.show(ctx, p, &mut open, body);
+        // its Close button; the other dialogs end with an answer
+        if properties && done {
+            widgets::closed_by_user(ctx, &window_id);
+        }
     }
     if open && !done {
         st.dialog = Some(dialog);
@@ -922,7 +926,7 @@ pub(super) fn preview(
                             script_settings,
                         );
                     } else {
-                        egui::ScrollArea::both()
+                        crate::ui::scroll_area::ScrollArea::both()
                             .id_salt(("inventory_document_scroll", st.ui_id, id, view as usize))
                             .max_height(if documents { editor_size.y } else { 300.0 })
                             .auto_shrink(if documents { [false, false] } else { [true, true] })

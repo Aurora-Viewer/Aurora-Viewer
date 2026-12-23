@@ -277,7 +277,7 @@ impl App {
                 self.snapshots.vf.af.manual(d);
             }
             PhotoFocus::Pointer => {
-                let over_ui = self.egui_ctx.is_pointer_over_egui();
+                let over_ui = self.interface_under_cursor();
                 let (x, y) = if self.camera.mouselook() {
                     let (w, h) = renderer.size();
                     (w as f32 * 0.5, h as f32 * 0.5)
@@ -1180,7 +1180,7 @@ impl App {
                 Out::Isolate(o) => self.photo_isolate_out(o, ctx.pixels_per_point()),
                 Out::Preset(o) => self.vf_preset(o, ctx.pixels_per_point()),
                 Out::Poser => {
-                    if self.ik_editor.toggle_poser() {
+                    if self.ik_editor.toggle_poser(ctx) {
                         let window = self.ik_editor.poser_window(&self.settings.poser);
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }

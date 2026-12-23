@@ -1,4 +1,4 @@
-//! Measure of texture loading (TASKS.md, leaving JPEG2000 after the
+//! Measure of texture loading (the AV plan, leaving JPEG2000 after the
 //! download): what the decode jobs cost, stage by stage, and one log line
 //! per loading episode — from the first disk read, fetch or decode until
 //! nothing is left to do — with its duration, its decodes, the bytes

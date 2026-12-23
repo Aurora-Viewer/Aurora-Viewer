@@ -122,7 +122,7 @@ impl ExportWindow {
         common::typography(ui);
         let busy = self.progress.is_some();
         let s = self.summary.clone();
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .auto_shrink([false, true])
             .max_height((ui.available_height() - 52.0).max(80.0))
             .show(ui, |ui| {
