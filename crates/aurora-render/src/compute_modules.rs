@@ -784,7 +784,7 @@ mod tests {
             "shaders/common.wgsl",
             "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
             3,
-            "`next_light` clears a bit of the walk's 64 at each call, and gives -1 once none is left",
+            "`next_light` clears a bit of the walk's 256 at each call, and gives -1 once none is left",
         ),
         (
             "shaders/common.wgsl",
@@ -838,7 +838,7 @@ mod tests {
             "shaders/fog.wgsl",
             "loop",
             2,
-            "each leaves when `next_light` gives -1, which it does once the walk's 64 bits are cleared",
+            "each leaves when `next_light` gives -1, which it does once the walk's 256 bits are cleared",
         ),
         (
             "shaders/oit_stochastic.wgsl",

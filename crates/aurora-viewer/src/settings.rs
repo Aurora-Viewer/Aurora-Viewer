@@ -2071,10 +2071,9 @@ pub struct Settings {
     pub others_attached_lights: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
-    /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
-    /// Legacy Viewer's slider goes to 8192 with 256 by default: every value
-    /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
-    /// Viewer's Low.
+    /// RenderLocalLightCount). 0 to the 256 the renderer holds, the Legacy
+    /// Viewer's default (its slider goes to 8192): every value from 256 up
+    /// draws the same lights here. 8 in Potato, as the Legacy Viewer's Low.
     pub local_light_count: u32,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
