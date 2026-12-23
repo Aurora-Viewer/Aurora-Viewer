@@ -367,15 +367,26 @@ pub fn seed_restore_senders(dir: &Path, agent: Uuid, own_name: &str) -> std::io:
         text.push_str(&format::format_line(Some(&stamp), from, line).replace('\n', store::EOL));
         text.push_str(store::EOL);
     }
-    write_new(&path, &text)
+    write_new(&path, &text)?;
+    SENDERS_SEEDED.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
+/// Whether `restore:senders`' transcript was written in this run.
+static SENDERS_SEEDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Write a transcript that is not there yet: one `clear_restore_group` could
-/// not remove is kept as it is, and this fails.
+/// not remove is kept as it is, and this fails. A file only partly written
+/// is removed.
 fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(text.as_bytes())
+    let written = file.write_all(text.as_bytes());
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 /// Whether `restore:senders`' member has spoken.
@@ -383,10 +394,12 @@ static SENDER_SPOKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// `restore:senders`: the member speaks once, from frame 900. The view then
 /// looks their name up, as on a grid, and the history lines they wrote get
-/// their picture and their profile.
+/// their picture and their profile. Never without that history
+/// (`seed_restore_senders`): their line would only go into a transcript that
+/// was kept, or into another folder's.
 pub fn restore_senders_event(frame: u64, agent: Uuid) -> Option<NetEvent> {
     use std::sync::atomic::Ordering;
-    if frame < 900 || !restore_senders() || SENDER_SPOKE.swap(true, Ordering::Relaxed) {
+    if frame < 900 || !SENDERS_SEEDED.load(Ordering::Relaxed) || SENDER_SPOKE.swap(true, Ordering::Relaxed) {
         return None;
     }
     Some(NetEvent::InstantMessage(InstantMessage {
@@ -1092,6 +1105,12 @@ mod tests {
         assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&path).expect("kept"), "first");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Without `restore:senders`' own transcript, its resident says nothing.
+    #[test]
+    fn restore_senders_is_silent_without_its_transcript() {
+        assert!(restore_senders_event(10_000, Uuid::from_u128(1)).is_none());
     }
 
     /// Each offline message's sent time is its service row's to the second,
