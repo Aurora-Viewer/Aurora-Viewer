@@ -96,6 +96,36 @@ pub(super) fn finish_rename(tool: &mut BuildTool, world: &World) {
     }
 }
 
+/// Whether the build window shows a panel that has the Contents section:
+/// the Legacy style's single window on any tool but Land; the Aurora
+/// style's main window while it stays open, even while Focus, Grab, Create
+/// or Land is the tool in use from its own window.
+fn contents_tool_shown(tool: &BuildTool) -> bool {
+    tool.open
+        && if tool.ui.legacy_window {
+            tool.tool != Tool::Land
+        } else {
+            tool.main_open
+        }
+}
+
+/// The Contents list is drawn this frame: a panel that has the Contents
+/// section is open, and that section is the one on screen (the build
+/// window's own, its second section or a detached Contents window).
+fn contents_list_shown(tool: &BuildTool) -> bool {
+    contents_tool_shown(tool) && tool.section_visible(4)
+}
+
+/// Whether Build › Contents shows `object`'s contents this frame: the list
+/// is drawn and listing that object.
+pub(super) fn contents_shown(tool: &BuildTool, world: &World, object: Uuid) -> bool {
+    contents_list_shown(tool)
+        && tool
+            .contents_target(world)
+            .and_then(|idx| world.objects.get(idx))
+            .is_some_and(|o| o.full_id == object)
+}
+
 /// Runs after the panel too: clicking a later row/widget can remove focus
 /// after the renamer's own response has already been evaluated this pass.
 pub(super) fn finish_if_hidden_or_blurred(ctx: &egui::Context, tool: &mut BuildTool, world: &World) {
@@ -112,16 +142,11 @@ pub(super) fn finish_if_hidden_or_blurred(ctx: &egui::Context, tool: &mut BuildT
     // the list on screen in the Aurora style, and the single legacy window
     // does too except for Land. A rename started there must survive until
     // the row is drawn.
-    let visible = contents_list_shown(tool)
-        && tool
-            .contents_target(world)
-            .and_then(|idx| world.objects.get(idx))
-            .is_some_and(|o| o.full_id == edit.object);
+    let visible = contents_shown(tool, world, edit.object);
     if !visible || (!edit.focus && !ctx.memory(|m| m.has_focus(rename_id(edit)))) {
         finish_rename(tool, world);
     }
 }
-
 pub(super) fn rename_row(ui: &mut egui::Ui, tool: &mut BuildTool, world: &World, object: Uuid, item: Uuid) -> bool {
     let Some(edit) = tool.ui.rename.as_mut().filter(|edit| edit.object == object && edit.item == item) else {
         return false;
@@ -191,12 +216,23 @@ pub(super) fn delete_selected(tool: &mut BuildTool, world: &World) {
     if !valid {
         return;
     }
-    for id in ids {
-        tool.remove_item(world, idx, id);
+    // LLInventoryAction::doToSelected "delete": the DeleteItems question first
+    let name = match &ids[..] {
+        [one] => tool
+            .contents
+            .objects
+            .get(&object)
+            .and_then(|inv| inv.items.iter().find(|it| it.item_id == *one))
+            .map(|it| it.name.clone())
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let delete = super::contents_delete::ContentsDelete::new(object, ids, name, false);
+    if let Some(now) = super::contents_delete::ask(tool, delete) {
+        // checked above: the object can be modified
+        let _ = super::contents_delete::delete_now(tool, world, now.object, &now.items);
     }
-    tool.ui.contents_selection.items.clear();
 }
-
 /// What the Contents list did with this frame's keys.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ListKeys {
@@ -208,21 +244,6 @@ pub(super) enum ListKeys {
     /// The list is not handling the keyboard.
     Idle,
 }
-
-/// The Contents list is drawn this frame: the build tools are open, the
-/// section is the one on screen, and Land has not replaced the single
-/// legacy window. In the Aurora style the main window keeps Contents up
-/// while Camera, Move, Create or Land has its own window.
-fn contents_list_shown(tool: &BuildTool) -> bool {
-    if !tool.open || !tool.section_visible(4) {
-        return false;
-    }
-    if tool.ui.legacy_window {
-        return tool.tool != Tool::Land;
-    }
-    tool.main_open
-}
-
 /// Ctrl+1 to Ctrl+5 follow the key position (LLKeyboardWin32 constructor,
 /// llkeyboardwin32.cpp; menu_viewer.xml control|1 to control|5). AZERTY
 /// Digit4 arrives as logical Quote. Ctrl+B stays the typed letter.

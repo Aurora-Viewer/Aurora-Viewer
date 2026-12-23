@@ -119,7 +119,7 @@ impl Editor {
         footer.show(ui, |ui| self.footer(ui, p, item, world, actions));
         let editable = can_edit(world, item);
         let mut value = (*self.draft).clone();
-        let output = egui::ScrollArea::vertical()
+        let output = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("material_settings")
             .auto_shrink([false; 2])
             .min_scrolled_height(0.0)
@@ -147,12 +147,18 @@ impl Editor {
                 ui.horizontal(|ui| {
                     ui.add_space(((ui.available_width() - side) * 0.5).max(0.0));
                     view.background = previews::view(p).background;
+                    let shows_model = model.is_some();
                     let response = if let Some(model) = model {
                         aurora_render::preview::paint(ui, ui.scope_id().with(item.id), model, view, Vec2::splat(side))
                     } else {
                         widgets::picture(ui, p, None, Vec2::splat(side), "cube-3d-sphere", "")
                     }
                     .on_hover_text(aurora_i18n::tr!("import-preview-gestures"));
+                    if shows_model {
+                        // the middle-drag pans the 3D view: not the auto-scroll of
+                        // Preferences › Accessibility › Scrolling in the list around it
+                        crate::ui::scroll_area::claim_middle(ui, &response);
+                    }
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(egui::Id::unique(("resource_material_scene", item.id)), response.rect));
                 });

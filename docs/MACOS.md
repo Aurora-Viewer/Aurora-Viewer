@@ -190,8 +190,28 @@ checks: `pwsh -File ./scripts/check.ps1` (formatting, clippy, tests).
 
 To work on the code with an AI agent, also install the search tools the
 agents are told to use ([AGENTS.md](../AGENTS.md), section 5, "Tools";
-optional, the Aurora tools install them on Windows):
-`brew install ripgrep fd jq ast-grep`.
+optional): `brew install ripgrep fd jq ast-grep`, or let the Aurora tools
+do it (below).
+
+### Development environment
+
+The Aurora tools run on macOS with PowerShell 7 (`brew install powershell`):
+the same menus as `aurora-tools.cmd`, explained in
+[the guide for humans](../HUMANS.md#the-aurora-tools-aurora-toolscmd). From
+the clone, in Terminal:
+
+```bash
+./aurora-tools.sh
+```
+
+Its **Repair / update** installs what is missing: Apple's command line tools
+(their installer window opens: finish it, then run the repair again), the
+GitHub CLI, Rust, the compiler cache, the agents' search tools and the
+reference viewers' sources, then logs in to GitHub. The tools come from
+Homebrew, which you install yourself with the command of
+[brew.sh](https://brew.sh) (it asks for your password). Without it, the
+repair stops at the GitHub CLI and says so; when only the compiler cache or
+the search tools are missing, it says so and carries on without them.
 
 ## Signing (for the maintainers)
 

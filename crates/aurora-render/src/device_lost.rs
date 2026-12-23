@@ -255,6 +255,12 @@ pub struct DeviceLost {
     /// The renderer it belongs to, in the order they started
     /// ([`DeviceLost::for_new_renderer`]).
     generation: u64,
+    /// Reads the driver's fault report at the loss (gpu_diagnostics). Weak:
+    /// the device keeps its loss callback, which keeps a clone of this, and
+    /// the recorder keeps the device.
+    fault_report: Option<std::sync::Weak<crate::gpu_diagnostics::Recorder>>,
+    /// That recorder writes the GPU pass markers (`AURORA_GPU_MARKERS=1`).
+    markers: bool,
 }
 
 /// The GPU work the render thread last gave the device and the last it saw
@@ -460,6 +466,22 @@ impl DeviceLost {
         }
     }
 
+    /// The fault report of this renderer's device is read at its loss
+    /// ([`DeviceLost::set_by`]); set before the handle is cloned.
+    pub(crate) fn with_fault_report(mut self, recorder: &std::sync::Arc<crate::gpu_diagnostics::Recorder>) -> Self {
+        self.fault_report = Some(std::sync::Arc::downgrade(recorder));
+        self.markers = recorder.has_markers();
+        self
+    }
+
+    /// The recorder of the GPU pass markers, when they are on.
+    pub(crate) fn gpu_markers(&self) -> Option<std::sync::Arc<crate::gpu_diagnostics::Recorder>> {
+        if !self.markers {
+            return None;
+        }
+        self.fault_report.as_ref().and_then(std::sync::Weak::upgrade)
+    }
+
     /// This handle's renderer is the running one, not one replaced since.
     pub(crate) fn is_current(&self) -> bool {
         generation_of(RECORD.load(Ordering::Relaxed)) == self.generation
@@ -474,6 +496,10 @@ impl DeviceLost {
             (generation_of(r) == self.generation && r & 0xff == 0).then_some(r | index)
         });
         self.lost.store(true, Ordering::Release);
+        // a simulated loss reads no report: Vulkan has not lost the device
+        if let Some(recorder) = self.fault_report.as_ref().and_then(std::sync::Weak::upgrade) {
+            recorder.lost(!matches!(by, "demo" | "start"));
+        }
     }
 
     /// The reason wgpu gave and the class of its message, for the running
@@ -556,10 +582,23 @@ impl DeviceLost {
 /// (main_thread.rs), which wgpu calls within the call that made the error.
 static GPU_ERRORS: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    /// The same, of this thread's own calls.
+    static THREAD_GPU_ERRORS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// An error of the device: [`submit_tracked`] then knows a submit it
 /// rejected (a frame for a ray-tracing level never built, rt_levels.rs).
 pub(crate) fn note_gpu_error() {
     GPU_ERRORS.fetch_add(1, Ordering::Relaxed);
+    THREAD_GPU_ERRORS.with(|n| n.set(n.get() + 1));
+}
+
+/// The errors of this thread's calls so far: more after a call than before
+/// it, and the call was rejected (a photo frame's submit, renderer.rs). Only
+/// this thread's: an error another thread made meanwhile is not the call's.
+pub(crate) fn gpu_errors() -> u64 {
+    THREAD_GPU_ERRORS.with(std::cell::Cell::get)
 }
 
 /// `queue.submit` noted for the line of a device loss: the submission is
@@ -893,6 +932,19 @@ pub(crate) fn demo_upload_loss(frame: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A GPU error another thread makes is not counted for this one: a photo
+    /// frame submitted meanwhile is not taken for rejected.
+    #[test]
+    fn gpu_errors_counts_this_threads_own() {
+        // the device's error count is the process's too: the GPU tests bump it
+        let _gpu = crate::test_gpu::lock();
+        let before = gpu_errors();
+        std::thread::spawn(note_gpu_error).join().expect("the other thread ran");
+        assert_eq!(gpu_errors(), before);
+        note_gpu_error();
+        assert_eq!(gpu_errors(), before + 1);
+    }
 
     /// The tests that touch the process-wide loss details take turns: the
     /// test runner runs them in parallel.
@@ -1572,8 +1624,12 @@ mod tests {
         from.destroy();
         let lost = DeviceLost::default();
         let errors = GPU_ERRORS.load(Ordering::Relaxed);
+        let own = gpu_errors();
         submit_tracked(&lost, &queue, 1, [copy]);
         assert!(GPU_ERRORS.load(Ordering::Relaxed) > errors, "the submit was not rejected");
+        // wgpu tells the handler on the thread that submitted: what a photo
+        // frame's `rejected` rests on
+        assert!(gpu_errors() > own, "the rejection was not counted on the submitting thread");
         assert_eq!(lost.work.lock().map(|w| w.checked).ok(), Some(None));
         let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
         submit_tracked(&lost, &queue, 2, [empty]);

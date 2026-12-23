@@ -34,6 +34,7 @@ pub mod currency;
 pub mod estate;
 pub mod experience;
 pub mod fetch;
+mod fetch_hosts;
 mod fetch_pace;
 pub mod freeze;
 pub mod god;
@@ -47,6 +48,7 @@ pub mod land;
 pub mod land_tool;
 pub mod local_bakes;
 pub mod login;
+mod login_cancel;
 pub mod lsl_syntax;
 pub mod message_split;
 pub mod objcache;
@@ -97,6 +99,7 @@ pub use social::{CallMethod, GroupMembership, HistoryLine, MuteListSource, Sessi
 pub use stats::{NetStats, NetStatsSnapshot};
 pub use types::*;
 
+use fetch_hosts::AssetClients;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -130,6 +133,8 @@ pub struct NetClient {
     pub stats: Arc<NetStats>,
     pub fetcher: Fetcher,
     pub fetch_results: crossbeam_channel::Receiver<FetchResult>,
+    /// `AURORA_FETCH_SLOTS` holds the downloads for this launch.
+    fetch_slots_fixed: bool,
     object_cache_dir: Arc<Mutex<Option<std::path::PathBuf>>>,
     agent_language: Arc<Mutex<(String, bool)>>,
     /// Bandwidth setting, in kb/s (throttle.rs).
@@ -140,6 +145,8 @@ pub struct NetClient {
     viewer_stats_posts: Arc<viewer_stats::PostsInFlight>,
     /// The avatars the viewer sees, for the regions' render info (render_info.rs).
     seen_avatars: Arc<Mutex<Vec<render_info::SeenAvatar>>>,
+    /// The cancel of the login in progress (`cancel_login`).
+    login_cancel: Arc<login_cancel::LoginCancel>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -157,10 +164,12 @@ pub(crate) fn simulator_tls() -> Result<rustls::ClientConfig, NetError> {
 }
 
 /// How many asset downloads may be under way at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AssetConnections {
     /// Follow the link (`fetch_pace.rs`): from 24 up to 192 while it keeps
-    /// up. Aurora's default.
+    /// up. Aurora's default. Fewer to another grid's host (`fetch_hosts.rs`),
+    /// in this mode and in `Limited`.
+    #[default]
     Adaptive,
     /// A fixed 24 requests and at most 32 kept connections per host, like
     /// the Legacy Viewer's bounded llcorehttp policy
@@ -168,6 +177,43 @@ pub enum AssetConnections {
     /// adapter drivers lose the link until a reboot under the adaptive
     /// pace's connections (#1545, #1546).
     Limited,
+    /// The user's own number, whatever the grid: it replaces the pace, and
+    /// the limits of another grid's hosts (`fetch_hosts.rs`).
+    ///
+    /// **Different from the Second Life viewer**, which has a setting per
+    /// kind of asset (`TextureFetchConcurrency`, `Mesh2MaxConcurrentRequests`,
+    /// `init_data` in llappcorehttp.cpp), each for connections of its own:
+    /// Aurora's downloads share one queue, so one number bounds them all.
+    Custom(usize),
+}
+
+/// The range of a custom number of downloads at once: up to what the
+/// adaptive pace may reach.
+pub const CUSTOM_FETCH_SLOTS: std::ops::RangeInclusive<usize> = 2..=fetch_pace::MAX;
+
+impl AssetConnections {
+    /// The requests under way at once; None: they follow the link.
+    fn fixed(self) -> Option<usize> {
+        match self {
+            AssetConnections::Adaptive => None,
+            AssetConnections::Limited => Some(LIMITED_FETCH_SLOTS),
+            AssetConnections::Custom(n) => Some(n),
+        }
+    }
+
+    /// For the log.
+    fn describe(self) -> String {
+        let others = fetch_hosts::describe();
+        match self {
+            AssetConnections::Adaptive => format!(
+                "adaptive ({} to {} requests at once), at most {others}",
+                fetch_pace::MIN,
+                fetch_pace::MAX
+            ),
+            AssetConnections::Limited => format!("limited to {LIMITED_FETCH_SLOTS} requests at once, at most {others}"),
+            AssetConnections::Custom(n) => format!("custom, {n} requests at once whatever the host"),
+        }
+    }
 }
 
 /// Idle connections the capabilities client keeps per simulator between
@@ -199,8 +245,6 @@ fn caps_pool(builder: reqwest::ClientBuilder, idle_timeout: std::time::Duration)
 
 /// Requests under way at once in the limited mode.
 pub const LIMITED_FETCH_SLOTS: usize = 24;
-/// Idle connections kept per host in the limited mode.
-const LIMITED_IDLE_PER_HOST: usize = 32;
 
 /// The profile that built the viewer, as the measurement variables see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,18 +296,6 @@ fn fetch_slots_from(value: Option<&str>, build: Build) -> Option<usize> {
             None
         }
         None => None,
-    }
-}
-
-/// The requests under way at once (None: they follow the link) and the
-/// idle connections kept per host, for a mode and an `AURORA_FETCH_SLOTS`
-/// override.
-fn asset_limits(mode: AssetConnections, fixed: Option<usize>) -> (Option<usize>, usize) {
-    match (fixed, mode) {
-        (Some(n), _) => (Some(n), n.max(32)),
-        // (connections kept for every request the pace may have)
-        (None, AssetConnections::Adaptive) => (None, fetch_pace::MAX.max(32)),
-        (None, AssetConnections::Limited) => (Some(LIMITED_FETCH_SLOTS), LIMITED_IDLE_PER_HOST),
     }
 }
 
@@ -328,29 +360,36 @@ impl NetClient {
         // decoding, a 30 s connect timeout and up to 10 redirects. Some
         // assets are served with an odd Content-Encoding that must not
         // make the fetch fail.
-        let (fetch_slots, idle_per_host) = asset_limits(asset_connections, fetch_slots_override());
-        match fetch_slots {
-            None => log::info!("asset fetch: adaptive (24 to {} requests at once)", fetch_pace::MAX),
-            Some(n) => log::info!("asset fetch: limited to {n} requests at once, {idle_per_host} kept connections per host"),
+        let slots_override = fetch_slots_override();
+        // (the override lifts the other grids' limits too, to compare)
+        let mode = slots_override.map_or(asset_connections, AssetConnections::Custom);
+        if slots_override.is_none() {
+            log::info!("asset fetch: {}", mode.describe());
         }
         let asset_tls = simulator_tls()?;
-        let asset_http = aurora_proxy::http_client(|b| {
-            // an answer that stops arriving is given up long before a mesh's
-            // transfer timeout (fetch::STALL_TIMEOUT)
-            fetch::cut_when_stalled(
-                b.user_agent(aurora_version::user_agent())
-                    .pool_max_idle_per_host(idle_per_host)
-                    .connect_timeout(std::time::Duration::from_secs(30))
-                    .gzip(false)
-                    .redirect(reqwest::redirect::Policy::limited(10))
-                    .tls_backend_preconfigured(asset_tls),
-                fetch::STALL_TIMEOUT,
-            )
-        })
-        .map_err(|e| NetError::Http(e.to_string()))?;
-        let (fetcher, fetch_results) = Fetcher::paced(rt.handle(), asset_http, fetch_slots, stats.clone());
+        let asset_client = |pool: &dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder| {
+            aurora_proxy::http_client(|b| {
+                // an answer that stops arriving is given up long before a mesh's
+                // transfer timeout (fetch::STALL_TIMEOUT)
+                fetch::cut_when_stalled(
+                    pool(b)
+                        .user_agent(aurora_version::user_agent())
+                        .connect_timeout(std::time::Duration::from_secs(30))
+                        .gzip(false)
+                        .redirect(reqwest::redirect::Policy::limited(10))
+                        .tls_backend_preconfigured(asset_tls.clone()),
+                    fetch::STALL_TIMEOUT,
+                )
+            })
+            .map_err(|e| NetError::Http(e.to_string()))
+        };
+        // (connections kept for every request a mode may have)
+        let most = fetch_pace::MAX.max(slots_override.unwrap_or_default());
+        let clients = AssetClients::build(most, asset_client)?;
+        let (fetcher, fetch_results) = Fetcher::paced(rt.handle(), clients, mode, stats.clone());
 
         let shared_caps_http = caps_http.clone();
+        let login_cancel = Arc::new(login_cancel::LoginCancel::default());
         let shared = session::Shared {
             http,
             login_http,
@@ -364,12 +403,14 @@ impl NetClient {
             viewer_stats: viewer_stats.clone(),
             viewer_stats_posts: viewer_stats_posts.clone(),
             seen_avatars: seen_avatars.clone(),
+            login_cancel: login_cancel.clone(),
         };
         rt.spawn(async move {
             while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
                     NetCommand::Login(req) => {
-                        session::run_session(&shared, *req, &mut cmd_rx).await;
+                        let attempt = shared.login_cancel.next_attempt();
+                        session::run_session(&shared, *req, attempt, &mut cmd_rx).await;
                     }
                     // Session-scoped offers cannot be submitted offline. Drop the receipt
                     // without exposing a login session or inventory bucket in diagnostics.
@@ -390,6 +431,7 @@ impl NetClient {
             stats,
             fetcher,
             fetch_results,
+            fetch_slots_fixed: slots_override.is_some(),
             object_cache_dir,
             bandwidth_kbps,
             agent_language,
@@ -397,6 +439,7 @@ impl NetClient {
             viewer_stats,
             viewer_stats_posts,
             seen_avatars,
+            login_cancel,
         })
     }
 
@@ -433,6 +476,15 @@ impl NetClient {
     pub fn set_bandwidth(&self, kbps: f32) {
         let kbps = kbps.clamp(*throttle::SETTING_KBPS.start(), *throttle::SETTING_KBPS.end());
         self.bandwidth_kbps.store(kbps as u32, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many asset downloads may be under way at once, from now on; those
+    /// under way finish. Nothing changes while `AURORA_FETCH_SLOTS` holds
+    /// them for this launch.
+    pub fn set_asset_connections(&self, mode: AssetConnections) {
+        if !self.fetch_slots_fixed {
+            self.fetcher.set_connections(mode);
+        }
     }
 
     /// LLAgentLanguage::update: keep the choice offline and refresh the sim.
@@ -474,6 +526,21 @@ impl NetClient {
         let _ = self.cmd_tx.send(cmd);
     }
 
+    /// Send a login. A cancel asked before it does not cover it: the next
+    /// `cancel_login` does.
+    pub fn login(&self, req: LoginRequest) {
+        self.login_cancel.send();
+        self.send(NetCommand::Login(Box::new(req)));
+    }
+
+    /// Stop the logins sent so far while they wait for the proxy or the
+    /// login server (or still wait in the queue): such a session ends with
+    /// `NetEvent::LoginCanceled`, sending nothing. Once the login has its answer this does nothing: the
+    /// session is then ended by a `NetCommand::Logout` (#5035).
+    pub fn cancel_login(&self) {
+        self.login_cancel.cancel();
+    }
+
     pub fn runtime(&self) -> &tokio::runtime::Handle {
         self.rt.handle()
     }
@@ -492,12 +559,26 @@ mod asset_limit_tests {
     use super::*;
 
     #[test]
-    fn adaptive_follows_the_link_and_limited_is_bounded() {
-        assert_eq!(asset_limits(AssetConnections::Adaptive, None), (None, fetch_pace::MAX));
-        assert_eq!(asset_limits(AssetConnections::Limited, None), (Some(24), 32));
-        // the comparison override wins in both modes
-        assert_eq!(asset_limits(AssetConnections::Adaptive, Some(64)), (Some(64), 64));
-        assert_eq!(asset_limits(AssetConnections::Limited, Some(8)), (Some(8), 32));
+    fn each_mode_has_its_number_and_the_log_says_it() {
+        assert_eq!(AssetConnections::Adaptive.fixed(), None);
+        assert_eq!(AssetConnections::Limited.fixed(), Some(24));
+        assert_eq!(AssetConnections::Custom(7).fixed(), Some(7));
+        assert_eq!(CUSTOM_FETCH_SLOTS, 2..=192);
+
+        let others = "at most 18 requests at once per host and 34 in all outside Second Life and this computer";
+        assert_eq!(
+            AssetConnections::Adaptive.describe(),
+            format!("adaptive (24 to 192 requests at once), {others}")
+        );
+        assert_eq!(
+            AssetConnections::Limited.describe(),
+            format!("limited to 24 requests at once, {others}")
+        );
+        // (the other grids' limits do not hold with a custom number)
+        assert_eq!(
+            AssetConnections::Custom(60).describe(),
+            "custom, 60 requests at once whatever the host"
+        );
     }
 
     #[test]

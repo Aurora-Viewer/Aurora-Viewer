@@ -488,7 +488,7 @@ fn list_part(
     let by_range = Column::ALL.get(data.settings.sort as usize) == Some(&Column::Range);
     let dist_w = dist_width(ui, p, &list, data.draw_distance, compact);
     let now = ui.input(|i| i.time);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-nearby-rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {

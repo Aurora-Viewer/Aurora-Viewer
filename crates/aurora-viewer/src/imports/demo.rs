@@ -145,9 +145,13 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     let type_windows = mode.starts_with("type-");
     if type_windows {
         mode = mode.trim_start_matches("type-").to_owned();
-        if mode == "windows" {
-            mode = "unified".into();
-        }
+    }
+    // LiveMesh objects in the queue: no files, the objects come from
+    // AURORA_DEMO_BLENDER_LIVE (app/blender_live.rs, follow_live_rows)
+    if mode == "live" {
+        imports.demo_mode = mode;
+        imports.open = true;
+        return;
     }
     if mode == "icon-bar" {
         imports.demo_mode = mode;
@@ -170,43 +174,41 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
         | "quick-texture-free"
         | "quick-texture-preview"
         | "quick-texture-preview-free" => Choice::Texture,
-        "material"
-        | "material-cube"
-        | "material-aurora"
-        | "material-maps"
-        | "material-zoom"
-        | "material-texture-zoom"
-        | "material-loading"
-        | "material-confirm" => Choice::Material,
-        "mesh" | "mesh-low" | "mesh-error" | "mesh-physics" | "mesh-degenerate" | "mesh-options" | "mesh-zoom" | "mesh-normals"
-        | "mesh-colors" | "mesh-avatar" | "mesh-avatar-rigged" | "mesh-journal" | "mesh-multiple" => Choice::Mesh,
+        "material" | "material-cube" | "material-maps" | "material-texture-zoom" | "material-loading" | "material-confirm" => {
+            Choice::Material
+        }
+        "mesh"
+        | "mesh-low"
+        | "mesh-error"
+        | "mesh-physics"
+        | "mesh-degenerate"
+        | "mesh-options"
+        | "mesh-normals"
+        | "mesh-colors"
+        | "mesh-avatar"
+        | "mesh-avatar-rigged"
+        | "mesh-avatar-joints"
+        | "mesh-journal"
+        | "mesh-multiple"
+        | "mesh-priced"
+        | "mesh-priced-physics"
+        | "mesh-priced-server"
+        | "try"
+        | "try-anchor" => Choice::Mesh,
         "animation" | "animation-own" | "animation-custom" | "animation-native-metadata" => Choice::Animation,
-        "sound" | "sound-split" | "sound-folder" | "sound-confirm" => Choice::Sound,
+        "sound" | "sound-split" | "sound-spectrum" | "sound-folder" | "sound-confirm" => Choice::Sound,
         mode if mode.starts_with("local") => Choice::Local,
         _ => Choice::Bulk,
     };
     imports.mesh_permission_denied = mode == "bulk-mesh-denied";
     let choice = imports.choice;
+    // a typed way in (the toolbar's typed import buttons): the import
+    // window on that type's category
     if type_windows {
         imports.open = false;
         imports.choice = Choice::Bulk;
         imports.launcher_open = true;
-        let types: &[Choice] = if mode == "unified" {
-            &[Choice::Texture, Choice::Sound]
-        } else {
-            std::slice::from_ref(&choice)
-        };
-        for (index, choice) in types.iter().enumerate() {
-            imports.open_type_window(ctx, *choice);
-            if types.len() > 1 {
-                crate::ui::widgets::place_floater(
-                    ctx,
-                    choice.window_id(),
-                    egui::pos2(16.0 + index as f32 * 776.0, 112.0),
-                    egui::vec2(760.0, 780.0),
-                );
-            }
-        }
+        imports.open_type_window(ctx, choice);
     }
     if mode.starts_with("folders") {
         imports.folders.enabled = true;
@@ -345,10 +347,16 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                             {
                                 wake.data_mut(|data| data.insert_temp(egui::Id::unique(("import_preview_colors_open", entry.id)), true));
                             }
+                            if mode == "sound-spectrum"
+                                && let Some(entry) = loaded.first()
+                            {
+                                // the preview card's Spectrum tab
+                                wake.data_mut(|data| data.insert_temp(egui::Id::unique(("sound_preview_view", entry.id)), 1_usize));
+                            }
                             if mode == "sound-split" {
                                 for entry in &mut loaded {
                                     entry.sound.options = sound::Options {
-                                        gain: 2.0,
+                                        gain: 0.8,
                                         start: 0.25,
                                         end: Some(5.5),
                                         segment: Some(2.0),
@@ -356,18 +364,14 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                                     };
                                 }
                             }
-                            if matches!(mode.as_str(), "material-cube" | "material-aurora") {
+                            if mode == "material-cube" {
                                 for entry in &mut loaded {
-                                    entry.material_shape = if mode == "material-cube" {
-                                        preview::MaterialShape::Cube
-                                    } else {
-                                        preview::MaterialShape::Aurora
-                                    };
+                                    entry.material_shape = preview::MaterialShape::Cube;
                                 }
                             }
                             if matches!(
                                 mode.as_str(),
-                                "material-maps" | "material-zoom" | "material-texture-zoom" | "material-loading" | "material-confirm"
+                                "material-maps" | "material-texture-zoom" | "material-loading" | "material-confirm"
                             ) {
                                 for entry in &mut loaded {
                                     if let Some(Source::Material { images, .. }) = &mut entry.source {
@@ -377,16 +381,31 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                                     }
                                 }
                             }
-                            if matches!(mode.as_str(), "mesh-zoom" | "material-zoom" | "material-texture-zoom") {
+                            if mode == "material-texture-zoom" {
                                 // The ordinary UI reads this one-shot request after Loaded arrives.
                                 if let Some(entry) = loaded.first() {
                                     wake.data_mut(|data| {
-                                        data.insert_temp(
-                                            egui::Id::unique("import_demo_zoom"),
-                                            (entry.id, (mode == "material-texture-zoom").then_some(0usize)),
-                                        );
+                                        data.insert_temp(egui::Id::unique("import_demo_zoom"), (entry.id, 0usize));
                                     });
                                 }
+                            }
+                            if mode.starts_with("mesh-priced") {
+                                // handed in once the first folder sync has run,
+                                // which drops a quote as a real load does
+                                let priced: Vec<(Uuid, String)> = loaded
+                                    .iter_mut()
+                                    .filter_map(|entry| {
+                                        let Some(Source::Mesh(draft)) = &mut entry.source else {
+                                            return None;
+                                        };
+                                        if mode == "mesh-priced-physics" {
+                                            // the High level as its collision shape
+                                            draft.options.physics_source = 3;
+                                        }
+                                        Some((entry.id, mode.clone()))
+                                    })
+                                    .collect();
+                                wake.data_mut(|data| data.insert_temp(egui::Id::unique("import_demo_quote"), priced));
                             }
                             if mode == "mesh-low" {
                                 for entry in &mut loaded {
@@ -419,10 +438,10 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                             }
                             if matches!(
                                 mode.as_str(),
-                                "mesh-options" | "mesh-avatar" | "mesh-avatar-rigged" | "mesh-journal"
+                                "mesh-options" | "mesh-avatar" | "mesh-avatar-rigged" | "mesh-avatar-joints" | "mesh-journal"
                             ) {
                                 for entry in &mut loaded {
-                                    if mode == "mesh-avatar-rigged"
+                                    if matches!(mode.as_str(), "mesh-avatar-rigged" | "mesh-avatar-joints")
                                         && let Some(Source::Mesh(draft)) = &mut entry.source
                                     {
                                         let scene = Arc::make_mut(&mut draft.scene);
@@ -444,6 +463,8 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                                         draft.options.joints = true;
                                         draft.show_overrides = true;
                                         draft.preview_weights = true;
+                                        // Rig preview, on by default, off in the plain rigged mode
+                                        draft.show_joints = mode == "mesh-avatar-joints";
                                     }
                                     let section = match mode.as_str() {
                                         "mesh-options" => 2usize,
@@ -473,6 +494,91 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     });
 }
 
+/// Gives the `mesh-priced` scenarios their made-up price answer, once the
+/// entries are in the queue and their folders are set.
+pub(super) fn apply_quotes(ctx: &egui::Context, entries: &mut [Entry]) {
+    let Some(priced) = ctx.data_mut(|data| data.remove_temp::<Vec<(Uuid, String)>>(egui::Id::unique("import_demo_quote"))) else {
+        return;
+    };
+    for (id, mode) in priced {
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id)
+            && let Some(Source::Mesh(draft)) = &mut entry.source
+        {
+            draft.quote = Some(demo_quote(&mode));
+            draft.quoted_at = Some(std::time::Instant::now());
+        }
+    }
+}
+
+/// A made-up price answer for the Land impact card, shaped like Second
+/// Life's (the weights and the level bytes of `streaming_params`): the
+/// download weight sets it (`mesh-priced`, mostly the Lowest level), the
+/// physics weight (`mesh-priced-physics`) or the server weight
+/// (`mesh-priced-server`). The demo's own figures, owned by no one.
+fn demo_quote(mode: &str) -> aurora_net::inventory::mesh_upload::Quote {
+    let (download, physics, server) = match mode {
+        "mesh-priced-physics" => (0.62, 2.31, 0.5),
+        "mesh-priced-server" => (0.21, 0.18, 0.5),
+        _ => (1.42, 0.36, 0.5),
+    };
+    let mut data = aurora_llsd::Llsd::new_map();
+    data.insert("model_streaming_cost", aurora_llsd::Llsd::Real(download));
+    data.insert("physics_cost", aurora_llsd::Llsd::Real(physics));
+    data.insert("simulation_cost", aurora_llsd::Llsd::Real(server));
+    data.insert("resource_cost", aurora_llsd::Llsd::Real(download.max(physics).max(server)));
+    let mut params = aurora_llsd::Llsd::new_map();
+    for (key, bytes) in [
+        ("high_lod", 40_000),
+        ("medium_lod", 12_000),
+        ("low_lod", 6_000),
+        ("lowest_lod", 3_000),
+    ] {
+        params.insert(key, aurora_llsd::Llsd::Integer(bytes));
+    }
+    data.insert("streaming_params", params);
+    aurora_net::inventory::mesh_upload::Quote {
+        token: Uuid::new_v4(),
+        cost: 15,
+        data,
+    }
+}
+
+/// A kit as a texturing tool leaves it: a dress with its level files and
+/// its maps side by side (base colour, normal, roughness, metallic), and a
+/// sound and an animation beside them. The maps make one material.
+fn kit_fixtures(root: &Path, prefs: &Preferences) -> Result<Vec<Entry>, String> {
+    let kit = root.join("Spring dress");
+    std::fs::create_dir_all(&kit).map_err(|e| e.to_string())?;
+    let save = |name: &str, image: image::RgbImage| image.save(kit.join(name)).map_err(|e| e.to_string());
+    std::fs::copy(root.join("texture-demo.png"), kit.join("Dress_BaseColor.png")).map_err(|e| e.to_string())?;
+    save(
+        "Dress_Normal.png",
+        image::RgbImage::from_fn(128, 128, |x, y| {
+            let wave = ((x as f32 * 0.3).sin() * 40.0) as i32;
+            image::Rgb([(128 + wave) as u8, (128 + ((y as f32 * 0.3).cos() * 40.0) as i32) as u8, 255])
+        }),
+    )?;
+    save(
+        "Dress_Roughness.png",
+        image::RgbImage::from_fn(128, 128, |x, _| image::Rgb([(90 + x / 2) as u8; 3])),
+    )?;
+    save("Dress_Metallic.png", image::RgbImage::from_pixel(128, 128, image::Rgb([0; 3])))?;
+    std::fs::copy(root.join("mesh-demo.dae"), kit.join("Dress.dae")).map_err(|e| e.to_string())?;
+    for suffix in prefs
+        .mesh_suffixes
+        .iter()
+        .enumerate()
+        .filter_map(|(level, suffix)| (level != 3 && level != 4).then_some(suffix))
+    {
+        if !suffix.is_empty() && !suffix.contains(['/', '\\', ':']) {
+            std::fs::write(kit.join(format!("Dress_{suffix}.dae")), DAE).map_err(|error| error.to_string())?;
+        }
+    }
+    std::fs::copy(root.join("sound-demo.wav"), kit.join("Rustle.wav")).map_err(|e| e.to_string())?;
+    std::fs::copy(root.join("animation-demo.anim"), kit.join("Twirl.anim")).map_err(|e| e.to_string())?;
+    Ok(files::load_folder(&kit, prefs, prefs.texture(), 30))
+}
+
 fn folder_fixtures(root: &Path, prefs: &Preferences) -> Result<Vec<Entry>, String> {
     if let Some(folder) = std::env::var_os("AURORA_DEMO_IMPORT_FILE").map(PathBuf::from)
         && folder.is_dir()
@@ -480,6 +586,9 @@ fn folder_fixtures(root: &Path, prefs: &Preferences) -> Result<Vec<Entry>, Strin
         return Ok(files::load_folder(&folder, prefs, prefs.texture(), 30));
     }
     fixtures(root)?;
+    if std::env::var("AURORA_DEMO_IMPORTS").is_ok_and(|mode| mode == "folders-kit") {
+        return kit_fixtures(root, prefs);
+    }
     let pack = root.join("Creator Pack");
     for directory in ["Coat/Empty", "Hat", "Animations", "Sounds"] {
         std::fs::create_dir_all(pack.join(directory)).map_err(|e| e.to_string())?;

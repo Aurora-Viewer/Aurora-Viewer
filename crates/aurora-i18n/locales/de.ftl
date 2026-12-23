@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## German localization based on the contribution by DDynamic-Evolution in Aurora-Viewer/Aurora-Viewer#3587.
 
 language-name = Deutsch
@@ -1050,58 +1057,30 @@ login-accounts-forget-password = Gespeichertes Passwort entfernen
 login-accounts-remove = Konto entfernen
 login-accounts-confirm = Dies betrifft nur { $name }. Bestätigen?
 import-title = Assets importieren
-import-type-title = Importieren – { $type }
 import-open-inventory = Im Inventar anzeigen
 import-lod-high = Hoch
 import-lod-medium = Mittel
 import-lod-low = Niedrig
 import-lod-lowest = Niedrigste
-import-source-file = Datei
-import-lod-auto = Automatische Generierung
-import-lod-reliable = Zuverlässige Generierung
-import-lod-above = Höheres LOD
-import-mesh-info =
-    { $models } { $models ->
-        [one] Modell
-       *[other] Modelle
-    } · { $instances } { $instances ->
-        [one] Instanz
-       *[other] Instanzen
-    } · { $triangles } { $triangles ->
-        [one] Dreieck
-       *[other] Dreiecke
-    }
 import-lods = Detaillierungsgrade (LOD)
 import-browse = Durchsuchen…
-import-error-threshold = Fehlerschwelle
 import-lod-result-help = Dieser LOD behält { $remaining } % der { $original } Dreiecke des Originalmodells bei.
-import-error-threshold-help = Begrenzt die geometrische Abweichung als Prozentsatz der Modellgröße. Bei niedrigeren Werten bleiben mehr Details erhalten; höhere Werte ermöglichen eine stärkere Vereinfachung. Nähte und Flächengrenzen können eine weitere Reduzierung verhindern.
-import-triangles = Dreiecke:
-import-generate-normals = Normalen generieren
 import-crease-angle = Knickwinkel
-import-convex-only = Nur konvexe Hülle
 import-bounding-box = Begrenzungsrahmen
-import-decompose = Konvexe Hüllen analysieren
-import-retain = Beizubehaltende Kollisionsdreiecke
 import-fill-surface = Nur Oberfläche
 import-fill-flood = Flutfüllung
 import-fill-raycast = Raycast-Füllung
 import-physics-cube = Würfel
 import-physics-hex = Sechseck
 import-user-physics = Physik-Voreinstellung des Benutzers
-import-generated-model-limit = Beim Teilen zusätzlich erzeugte Modelle
-import-mesh-upload-timeout = Timeout der Mesh-Übertragung (Sekunden)
 import-load-preset = Voreinstellung laden
 import-save-preset = Als Voreinstellung speichern
-import-analysis-progress = Analyse: { $percent } %
-import-animation-settings = Animationseinstellungen
 import-gltf-resource-limit = Externe glTF-Ressource ist zu groß: { $bytes } Byte; höchstens { $limit } Byte pro Ressource.
 import-mesh-fee-required = Berechnen Sie die Gebühr vor dem Hochladen.
 import-hands-spread-right = Rechte Hand gespreizt
 import-local-mesh-selection = Wählen Sie ein Prim oder Mesh in der Welt aus, bevor Sie diese lokale Vorschau anwenden.
 import-local-mesh-scale = Importierte Abmessungen in der Vorschau verwenden
 import-local-meters = Einheiten als Meter annehmen
-import-local-mesh-rez-hint = Klicken Sie in die Welt, um das Prim zu erstellen, das diese lokale Vorschau anzeigt.
 import-voxel-resolution = Auflösung
 import-physics-resolution-low = Niedrig
 import-physics-resolution-normal = Normal
@@ -1114,40 +1093,27 @@ import-physics-resolution-help = Präzision des 3D-Gitters zur Analyse von Kolli
 import-max-hulls = Maximale Hüllen
 import-hull-vertices = Vertices pro Hülle
 import-error-tolerance = Fehlertoleranz
-import-modifiers = Modifikatoren
 import-scale = Import-Maßstab
 import-include-textures = Texturen einbeziehen
-import-rigging = Rigging
 import-include-weights = Skingewichte einschließen
 import-include-joints = Gelenkpositionen einbeziehen
 import-lock-scale = Skalierung für neu positionierte Gelenke sperren
 import-pelvis-offset = Z-Versatz (Heben/Senken des Avatars)
-import-calculate-fee = Gebühren berechnen
 import-land-impact = Land Impact
-import-streaming-cost = Herunterladen
-import-server-cost = Server
-import-physics-cost = Physik
 import-physics = Physik
 import-textures = Texturen
 import-edges = Kanten
 import-uv-guide = UV-Overlay
 import-pause = Pausieren / Fortsetzen
-import-preview-own-avatar = Auch auf meinem Avatar abspielen
 import-local = Lokale Vorschauen
-import-load-settings = Einstellungen laden
-import-auto-weights = Gewichte automatisch aktivieren
-import-auto-preview-weights = Gewichte automatisch in der Vorschau anzeigen
-import-default-reliable = Standardmäßig die zuverlässige Generierung verwenden
 import-suffix-sl = SL-Standard
 import-suffix-games = Spiel-Engine-Standard
 import-suffix-words = Beschreibende Suffixe
 import-show-payment = Upload-Zahlungen anzeigen
 import-preview-weights = Skingewichte
-import-preview-joints = Gelenke
 import-preview-overrides = Importierte Gelenkpositionen
 import-explode-hulls = Hüllen auseinanderziehen
 import-local-free = Kostenlose lokale Vorschau
-import-local-apply = Auf Auswahl anwenden
 import-local-images-only = Wählen Sie eine Textur oder ein Material für die lokale Vorschau.
 import-base-standing = Stehend
 import-base-walking = Gehen
@@ -1160,31 +1126,14 @@ import-animation-model-remove = { $name } aus der Liste entfernen
 import-animation-model-kept = Die vorherige Vorschau bleibt erhalten.
 import-animation-model-help = Fügen Sie lokale geriggte DAE-, glTF- oder GLB-Modelle einmal hinzu und wählen Sie sie dann aus dieser gespeicherten Liste aus. Die Auswahl gilt für jede Animation in der Warteschlange und wird für zukünftige Importe gespeichert. Modelle müssen die Knochen von Second Life verwenden, einschließlich Bento. Beim Entfernen eines Eintrags bleibt seine Datei erhalten. Modelle werden nur für Vorschauen verwendet und nicht hochgeladen.
 import-animation-model-rigged = Wählen Sie ein Modell mit einer Gewichtung nach dem Second Life-Skelett.
-import-animation-base = Vorschau der Basisanimation
 import-animation-base-help = Animation, die auf dem Vorschau-Mannequin neben der ausgewählten Datei abgespielt wird. Durch diese Auswahl wird die importierte Datei nicht geändert.
-import-mesh-choose-high = HIGH-Modelle laden…
-import-mesh-section-lods = LOD
-import-mesh-section-physics = Kollisionen
-import-mesh-section-upload = Optionen
-import-lods-help = LODs reduzieren Details mit zunehmender Entfernung: Hoch für Nahansichten, Niedrigste für Fernansichten. Verwenden Sie Ihre Dateien oder generieren Sie die Level.
 import-lod-preview-help = Diese Stufe in der Vorschau anzeigen.
-import-lod-count = { $count } Dreiecke
-import-lod-level = LOD { $level }
-import-source = Quelle
-import-triangle-target = Ziel-Dreiecksanzahl
-import-physics-source = Kollisionsform
-import-physics-help = Definiert die festen Oberflächen des Modells. Verwenden Sie eine vereinfachte Datei, ein LOD oder eine voreingestellte Form.
-import-choose-physics = Kollisionsdatei auswählen…
 import-no-source-file = Keine Datei ausgewählt
-import-upload-options-help = Legen Sie vor dem Hochladen die Abmessungen und Texturen fest.
 import-physics-preview = Kollisionen
-import-physics-preview-help = Kollisionsform in der Vorschau anzeigen.
 import-preview-camera-help = Ziehen: umkreisen · Umschalt + Ziehen oder Mitteltaste: Schwenken · Rad: Zoomen · Doppelklicken: Zurücksetzen
 import-preview-reset-view = Ansicht zurücksetzen
-import-preview-model = Vorschaumodell
 import-preview-sphere = Kugel
 import-preview-cube = Würfel
-import-preview-aurora = Aurora 3D
 import-no-map = Keine
 keybinds-import-files = Importfenster öffnen
 keybinds-hide-interface = Oberfläche ein-/ausblenden
@@ -1197,11 +1146,8 @@ keybinds-look-at-last-chatter = Zur zuletzt sprechenden Person blicken
 keybinds-mute-all-sound = Alle Töne stummschalten/Stummschaltung aufheben
 keybinds-double-click-teleport = Teleport per Doppelklick ein/aus
 keybinds-selection-outlines = Auswahlumrisse ein-/ausblenden
-import-preview-tools = Vorschau-Tools
 import-local-mesh-instance = Anzuwendendes Modell
 import-local-mesh-scene = Alle Teile (an Prim anpassen)
-import-suffix-help = Diese Einstellungen gelten für den nächsten Ladevorgang. Laden Sie das Modell neu, nachdem Sie Änderungen vorgenommen haben.
-import-file-associations = Dateiabgleich
 import-emote-none = Kein Ausdruck
 import-emote-open-mouth = Mund öffnen
 import-emote-afraid = Ängstlich
@@ -1236,24 +1182,12 @@ import-hands-salute = Salut rechts
 import-hands-typing = Tippen
 import-hands-peace = Friedenszeichen rechts
 import-menu = Importieren
-import-settings-title = Einstellungen importieren
 import-texture = Textur
 import-sound = Ton
-import-sound-volume = Import-Lautstärke
-import-sound-split = In Stücke teilen
-import-sound-piece-max = Max.
-import-sound-pieces = { $count } Stück · { $first } … { $last }
 import-sound-too-long = Limit: { $limit } s pro Import. Trimmen oder teilen Sie die Auswahl.
-import-sound-clipping = Orangefarbene Spitzen überschreiten die Obergrenze und werden abgeschnitten.
-import-sound-start = Starten
-import-sound-end = Ende
-import-sound-selection = Auswahl: { $duration } s
-import-sound-crop-help = Ziehen Sie die Start- und Endmarkierungen, um den Ton zuzuschneiden.
 import-sound-edit-invalid = Wählen Sie ein gültiges, nicht leeres Tonintervall.
 import-animation-hands = Handpose
 import-animation-expression = Ausdruck
-import-animation-seconds = Sekunden
-import-animation-frame = Frame
 import-animation = Animation
 import-material = PBR-Material
 import-mesh = Mesh
@@ -1261,8 +1195,6 @@ import-bulk = Mehrere
 import-choose-files = Dateien hinzufügen…
 import-loading = Dateien werden gelesen…
 import-files = Dateien
-import-destination = Ziel
-import-no-folder = Kein Ordner verfügbar
 import-empty = Wählen Sie Dateien aus, um deren Vorschau und Einstellungen anzuzeigen.
 import-ready = Bereit
 import-restore-draft = Diesen Entwurf fortsetzen
@@ -1283,8 +1215,6 @@ import-everyone-copy = Jeder kann kopieren
 import-total = Gesamtkosten: L${ $cost }
 import-upload = Importieren
 import-cancel-remaining = Restliche abbrechen
-import-confirm-title = Import bestätigen
-import-confirm-price = Diese Importe kosten L${ $cost }.
 import-confirm-shared-textures = Geteilte Texturen werden nur einmal hochgeladen.
 import-price-unavailable = Preis nicht verfügbar; melden Sie sich vor dem Hochladen an.
 import-insufficient-balance = Ihr Guthaben reicht für diesen Import nicht aus.
@@ -1305,13 +1235,10 @@ import-unverified = Der Upload wurde abgeschlossen, das Objekt konnte jedoch nic
 import-price-changed = Der Preis hat sich geändert. Überprüfen Sie den neuen Preis, bevor Sie ihn erneut bestätigen.
 import-new-price = Der Preis beträgt jetzt L${ $cost }. Laden Sie die Datei neu und bestätigen Sie diesen neuen Preis.
 import-resume = Verbleibende Dateien fortsetzen
-import-paid = Upload-Zahlung: L${ $cost }.
 import-local-live = Automatisch aktualisieren
-import-log = Protokoll und Warnungen
 import-preview = Vorschau
 import-preview-colors = Vorschau der Farben
 import-reset-settings = Parameter zurücksetzen
-import-dimensions = Abmessungen: { $x } × { $y } × { $z } m
 import-preview-background = Hintergrund
 import-preview-physics-fill = Physik-Füllung
 import-preview-physics-edges = Physik-Kanten
@@ -1322,7 +1249,6 @@ import-degenerate-physics =
         [one] Die Physik muss repariert werden: { $count } Dreieck ist für die Kollision zu klein, zu schmal oder kollabiert.
        *[other] Die Physik muss repariert werden: { $count } Dreiecke sind für die Kollision zu klein, zu schmal oder kollabiert.
     }
-import-physics-convex-repair = Konvexe Kollisionshüllen erstellen
 import-physics-convex-help = Konvexe Hüllen bilden die Kollisionsform näherungsweise nach und können Öffnungen füllen. Visuelle LODs bleiben unverändert. Prüfen Sie die Physikvorschau, bevor Sie ein Angebot anfordern.
 import-texture-size = Upload-Größe: { $width } × { $height } px
 import-lossless = Verlustfreie Komprimierung
@@ -1334,7 +1260,6 @@ import-animation-info =
         [one] Gelenk
        *[other] Gelenke
     }
-import-animation-frames = { $frames } Bilder · { $rate } fps
 import-priority = Priorität
 import-loop = Schleife
 import-loop-in = Schleifenstart
@@ -1355,7 +1280,6 @@ import-alpha-blend = Blending
 import-alpha-mask = Maske
 import-alpha-cutoff = Alpha-Cutoff
 import-double-sided = Doppelseitig
-import-no-local-image = Kein lokales Bild
 import-preview-image = Bild
 import-preview-hair = Haare
 import-preview-female-head = Frauenkopf
@@ -1437,7 +1361,6 @@ inventory-tile-small = Klein
 inventory-tile-medium = Mittel
 inventory-tile-large = Groß
 inventory-folder-empty = Der Ordner ist leer.
-inventory-column-modified = Geändert
 inventory-pill-link = Link
 inventory-pill-protected = Gesperrt
 inventory-take-off = Ausziehen
@@ -2566,16 +2489,14 @@ splash-update-installing = Update wird installiert…
 splash-update-cache = Cache wird geleert…
 splash-update-launching = Starten der neuen Version…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: Metal kann nicht initialisiert werden: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     Für Aurora Viewer ist kein Grafikspeicher mehr frei. Ein anderes Programm belegt ihn.
 
     Mögliche Abhilfen:
     • Schließen Sie Programme, die die Grafikkarte nutzen, etwa einen anderen Viewer, ein Spiel oder einen Video- oder 3D-Editor. Starten Sie Aurora Viewer danach erneut.
     • Prüfen Sie bei einem Laptop mit zwei Grafikkarten, welche Karte Aurora Viewer verwendet.
-
-    Protokoll dieses Starts: { $log }
 app-graphics-start-failed-title = Aurora Viewer kann nicht gestartet werden
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer konnte keine Grafikkarte zum Zeichnen des Fensters öffnen.
 
     Mögliche Abhilfen:
@@ -2585,8 +2506,7 @@ app-graphics-start-failed =
     • Starten Sie den PC neu.
 
     Details: { $e }
-
-    Protokoll dieses Starts: { $log }
+app-graphics-start-log = Protokoll dieses Starts: { $log }
 app-gpu-stall-title = Aurora Viewer: Die Grafikkarte reagiert nicht
 app-gpu-stall =
     Die Grafikkarte hat { $seconds } Sekunden lang kein Bild fertiggestellt. Aurora funktioniert weiterhin (die Welt, der Ton und der Chat laufen weiter), aber es kann nichts gezeichnet werden, bis die Karte wieder antwortet.
@@ -4888,7 +4808,6 @@ media-plugins-page-waiting = Herunterladen der Medien-Plugins: { $percent } %
 media-plugins-page-failed = Die Medien-Plugins konnten noch nicht heruntergeladen werden (Einstellungen › Sound und Voice › Medien)
 media-plugins-page-offer = Webseiten und Medien benötigen Auroras Web- und Medienunterstützung (ca. { $size } MB).
 media-plugins-consent-title = Web- und Medienunterstützung herunterladen?
-media-plugins-consent = Webseiten (Profile, Suche, Webbrowser) und Medien auf Objekten benötigen Auroras Web- und Medienunterstützung: ca. { $size } MB, einmal von GitHub heruntergeladen und auf diesem Computer gespeichert.
 media-plugins-consent-later = Nicht jetzt
 media-plugins-consent-later-hint = Sie können sie später unter Einstellungen › Sound und Voice › Medien herunterladen oder dort, wo eine Webseite oder ein Medium angezeigt würde.
 common-inventory = Inventar
@@ -6401,7 +6320,6 @@ ui-options-private-edit-beam = Bearbeitungsstrahl ausblenden
 ui-options-private-edit-beam-help = Blendet den Strahl beim Bearbeiten oder Greifen von Objekten vollständig aus, sowohl bei Ihnen als auch bei anderen. Auswahlziel-Hinweise und Strahlen beim Geben oder Ablegen bleiben unverändert.
 ui-options-private-look-at-help = Andere sehen, dass Sie geradeaus schauen, statt wohin Sie schauen
 ui-options-private-local-look-at = Überhaupt kein Ziel senden, nicht einmal an mich
-ui-options-private-local-look-at-help = Kopf und Augen Ihres Avatars blicken geradeaus statt dorthin, wohin Sie schauen, auch in Ihrer eigenen Ansicht. Mit der Einstellung darüber wird überhaupt nichts gesendet
 ui-options-limit-look-at-distance = Abstand zum Kopf begrenzen
 ui-options-head-follows-mouse = Der Kopf folgt der Maus
 ui-options-head-vertical-range = Vertikaler Bereich
@@ -6716,7 +6634,6 @@ ui-options-network = Netzwerk
 ui-options-maximum-bandwidth = Maximale Bandbreite
 ui-options-maximum-bandwidth-hint = Was die Simulatoren senden dürfen. Mit mehr kommen Objekte, Avatare und was sie tragen schneller an; bei Paketverlust wird von selbst weniger angefordert.
 ui-options-download-connections = Download-Verbindungen
-ui-options-download-connections-hint = Wie viele Texturen und Meshes gleichzeitig heruntergeladen werden. „Automatisch“ richtet sich nach der Verbindung; „Begrenzt“ hilft, wenn das Netzwerk ausfällt, während eine Region lädt. Bei einem Netzwerkadapter, der bekanntermaßen bei vielen Downloads seine Verbindung verliert, bleiben sie immer begrenzt. Gilt ab dem nächsten Start.
 ui-options-download-connections-detected = Auf diesem Computer bleiben die Downloads begrenzt: { $adapter } wurde gefunden.
 ui-options-download-connections-blocked = Auf diesem Computer nicht verfügbar: { $adapter } verliert seine Verbindung, wenn zu viele Downloads gleichzeitig ausgeführt werden.
 ui-options-download-connections-automatic = Automatisch
@@ -7655,7 +7572,6 @@ login-camera-limits-title = Die Kameralimits sind wieder aktiviert
 login-camera-limits = Wie beim Legacy Viewer bleibt die Kamera wieder innerhalb der Sichtweite und stoppt vor Wänden und Objekten. Um dies wieder auszuschalten: Einstellungen › Kamera › Verhalten, „Uneingeschränkte Kamera“ und „Kamerakollisionen deaktivieren“.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Kameraeinstellungen
-ui-perf-downloaded = Heruntergeladen
 common-teleport-2 = Teleportieren
 common-teleport-accepted = Teleport akzeptiert…
 world-mod-teleporting = Teleport läuft…
@@ -7748,7 +7664,6 @@ common-empty-trash = Papierkorb leeren
 ui-options-clear-cache = Cache leeren
 ui-options-cache-folder = Speicherort
 ui-options-cache-folder-help = Der Ordner des Caches. Ein neuer Ordner gilt ab dem nächsten Start; der Cache im alten wird dann entfernt und bei Bedarf erneut heruntergeladen.
-ui-options-cache-folder-next-start = Beim nächsten Start: { $path } (der aktuelle Cache wird entfernt)
 ui-options-change-folder = Ordner wechseln
 ui-options-default-folder = Standardordner
 ui-profile-real-life = Echtes Leben
@@ -8944,7 +8859,6 @@ ui-bars-conversations-open = Offene Unterhaltungen
 ui-bars-conversations-no-nearby-flash = Für den Chat in der Nähe nicht blinken
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " ungelesen)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB Videospeicher erkannt" }
-ui-perf-active-queued = { $value0 }{ " aktiv · " }{ $value1 }{ " in der Warteschlange" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " Himmel · " }{ $value1 }{ " Gewässer · " }{ $value2 }{ " Tageszyklen" }
 ui-land-access-entries-imported = { $value0 }{ " Einträge importiert." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " Objekte wurden in den Papierkorb verschoben" }
@@ -10477,8 +10391,6 @@ workspace-outfit-items =
 ui-inventory-received-purchases = Erhaltene Artikel
 ui-inventory-no-received-purchases = Noch keine Objekte erhalten.
 import-local-settings = Mesh-Ladeeinstellungen
-import-local-clear = Aus Auswahl entfernen
-import-local-rez = Platzieren Sie ein Prim für diese Vorschau
 ui-context-sit-stand = Sitzen / Aufstehen
 ui-context-save-backup = Sicherung
 ui-context-save-collada = Collada
@@ -11353,8 +11265,6 @@ search-aurora-remind = Erinnern
 ui-context-do-not-show-again = Nicht mehr anzeigen
 ui-options-confirm-teleports = Teleports bestätigen
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Vor dem Teleportieren zu einer Landmarke, einem Verlaufseintrag oder einem Teleport-Link nachfragen
-ui-options-confirm-inventory-delete = Löschen von Inventarobjekten bestätigen
-ui-options-confirm-inventory-delete-help = Fragen Sie nach, bevor Objekte in den Papierkorb verschoben werden. Beim dauerhaften Löschen aus dem Papierkorb wird immer nachgefragt.
 ui-options-warn-hypergrid-suitcase = Vor zurückgelassenen getragenen Objekten warnen
 ui-options-warn-hypergrid-suitcase-help = Nennt vor einem Hypergrid-Teleport die getragenen Objekte, die sich nicht in „Mein Koffer“ befinden: Das andere Grid kann sie nicht laden
 ui-hypergrid-suitcase-title = Ein Teil dessen, was Sie tragen, bleibt hier
@@ -12610,8 +12520,6 @@ demo-buy-land-plan-annual = Premium, 99,00 US-Dollar/Jahr, jährliche Abrechnung
 demo-buy-land-land-use-up = Ihre monatlichen Landnutzungsgebühren auf 15,00 US-Dollar/Monat erhöhen.
 demo-buy-land-land-use-same = Ihre Landnutzungsgebühren ändern sich nicht.
 demo-buy-land-bought = Simulierter Landkauf: Die Parzelle gehört Ihnen (Demo).
-import-permissions-tab = Berechtigungen
-import-permissions-help = Diese Einstellungen gelten für hochgeladene Texturen, Sounds, Animationen, Materialien und Meshes.
 import-permissions-sharing = Teilen
 import-preview-enlarge = Vorschau vergrößern
 import-preview-enlarged = Vergrößerte Vorschau – { $name }
@@ -12620,9 +12528,6 @@ import-permissions-basic-help = Legen Sie die Berechtigungen jedes Typs fest. Si
 import-permissions-type = Importtyp
 import-permissions-fair-use = Transferieren bleibt Pflicht, wenn Kopieren deaktiviert ist.
 import-alpha-cutoff-short = Cutoff
-import-triangles-unit = Dreiecke
-import-lod-count-short = { $count } Dreiecke
-import-lod-retained = { $percent } % beibehalten
 import-mesh-account-denied = Dieses Konto ist nicht zum Hochladen von Meshes berechtigt.
 import-fix-errors-before-upload = Beheben Sie die Dateifehler vor dem Hochladen.
 import-price-pending = Der Upload-Preis ist für diesen Asset-Typ nicht verfügbar.
@@ -13413,11 +13318,6 @@ texture-library-open-hint = Zum Öffnen doppelklicken. Ziehen Sie in den Objekti
 import-preview-settings = Vorschauoptionen
 import-section-avatar = Avatar
 import-section-journal = Protokoll
-import-collision-step-source = Detaillierungsgrad
-import-collision-step-hulls = Konvexe Hüllen erstellen
-import-collision-use-triangles = Dreiecks-Mesh verwenden
-import-collision-results = Ergebnisse – Dreiecke: { $triangles } · Eckpunkte: { $vertices } · Hüllen: { $hulls }
-import-collision-results-pending = Ergebnisse – Dreiecke: N/A · Eckpunkte: N/A · Hüllen: N/A
 import-avatar-joints = Gelenke:
 import-avatar-model = Modell
 import-avatar-positions = Positionsüberschreibungen für Gelenk „{ $joint }“:
@@ -13440,7 +13340,6 @@ import-log-loaded =
 import-log-calculating = Modelldaten werden berechnet.
 import-log-lod-ready = LOD{ $level }: { $triangles } Dreiecke vorbereitet.
 import-log-model-detail = Modell { $model }, LOD{ $level }: { $vertices } Eckpunkte, { $faces } Flächen.
-import-collision-analyze = Analysieren
 import-collision-analyzing = Wird analysiert…
 import-fill-mode = Füllmodus
 poser-title = Poser
@@ -14279,10 +14178,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Ungültige oder doppelte Live-Objekt-ID.
 blender-live-connection = Verbindung
 blender-live-objects = Objekte
-blender-live-plugins = Plugins
-blender-shape-send = Ein Skelett mit meiner Form hinzufügen
 import-preview-bend = Prüfbiegung (°)
-blender-shape-apply = Meine Form auf das ausgewählte Skelett anwenden
 blender-shape-missing = Die getragene Form und ihre Inventarrechte müssen zuerst geladen werden.
 blender-shape-no-modify = Diese Form kann in Second Life nicht bearbeitet werden. Die Übertragung ist nicht verfügbar.
 blender-shape-sending = Form wird übertragen…
@@ -14290,9 +14186,7 @@ blender-shape-changed = Die getragene Form oder ihre Bearbeitungsrechte haben si
 blender-shape-failed = Formübertragung fehlgeschlagen: { $error }
 blender-shape-invalid = Diese Form enthält keine gültige, verwendbare Avatar-Definition.
 blender-shape-too-large = Diese Form überschreitet das Übertragungslimit von 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Nach Blender suchen
-blender-live-choose-blender = In Blender installieren…
 blender-live-choose-executable = Wählen Sie die ausführbare Blender-Datei aus, um das Plug-in zu installieren
 blender-live-choosing = Wählen Sie die ausführbare Blender-Datei aus ...
 blender-live-checking = Das ausgewählte Blender wird überprüft…
@@ -14317,7 +14211,6 @@ blender-live-invalid-executable = Wählen Sie die ausführbare Blender-Datei (bl
 blender-live-installer-timeout = Blender ist nicht rechtzeitig fertig geworden. Wiederholen Sie den Vorgang. Vorherige Dateien werden während der Installation gesichert.
 blender-live-installer-no-report = Blender konnte diesen Vorgang nicht abschließen. Überprüfen Sie, ob diese ausführbare Datei normal startet, und versuchen Sie es dann erneut.
 blender-live-empty = Keine Objekte in dieser Vorschau.
-blender-live-visible = Dieses Objekt auf meinem Avatar anzeigen
 blender-live-upload = Importieren
 blender-live-restore = Entfernte Objekte wiederherstellen
 blender-live-upload-frozen = LiveMesh-Schnappschuss. Weitere Live-Änderungen ändern diesen Entwurf nicht. Verwenden Sie „Importieren“ erneut, um einen neuen Schnappschuss zu erstellen.
@@ -14344,7 +14237,6 @@ blender-live-invalid-color = Leere Oberfläche oder ungültige Materialfarbe.
 blender-live-invalid-weights = Ungewichteter Vertex, ungültige Normale oder ungültiger Gelenkindex.
 blender-live-invalid-revision = Revisionen müssen innerhalb einer Verbindung zunehmen.
 blender-live-port = Port
-blender-live-addon-outdated = Das Blender-Add-on ist veraltet und kann keine Verbindung herstellen. Aktualisieren Sie es auf der Registerkarte „Plug-ins“ und starten Sie Blender neu.
 blender-live-stopped = Vorschau deaktiviert
 blender-live-start = Vorschau aktivieren
 blender-live-stop = Anhalten und entfernen
@@ -14357,7 +14249,6 @@ blender-live-counts =
         [one] { $triangles } Dreieck
        *[other] { $triangles } Dreiecke
     }
-blender-live-revision = Revision { $revision }
 blender-live-error = Vorschau: { $error }
 blender-live-no-avatar = Ihr Avatar ist noch nicht verfügbar. Nach dem Erscheinen erneut senden.
 blender-live-instructions = Installieren Sie in Blender Aurora LiveMesh, wählen Sie Ihre Meshes aus und öffnen Sie dann die Seitenleiste › Aurora › Mit Aurora verbinden.
@@ -14421,17 +14312,6 @@ blender-live-invalid-link = Ungültiges Parenting des Live-Objekts.
 blender-object-root = { $name } (Wurzel)
 blender-object-child = { $name } – verknüpft mit { $root }
 blender-object-child-frame = Position und Drehung relativ zur Wurzel: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } Objekt
-       *[other] { $objects } Objekte
-    } · { $prims ->
-        [one] { $prims } Prim
-       *[other] { $prims } Prims
-    } · { $triangles ->
-        [one] { $triangles } Dreieck
-       *[other] { $triangles } Dreiecke
-    }
 blender-object-linkset = { $name } – Wurzel #1 · { $prims } Prims
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Massenberechtigungen
@@ -14962,21 +14842,11 @@ local-appearance-library = Lokale Vorschauen öffnen
 local-appearance-remove = Alle lokalen Texturen/Materialien entfernen…
 local-appearance-confirm-title = Lokale Texturen und Materialien entfernen?
 local-appearance-confirm-body = Stellen Sie das Server-Aussehen für die gespeicherten Objekte in diesem Konto und Grid wieder her (insgesamt: { $count }), einschließlich derzeit fehlender Objekte. Diese Anwendungen werden nach der erneuten Verbindung nicht mehr wiederhergestellt. Ihre lokalen Dateien, Vorschaubibliothek und Mesh-Vorschauen bleiben erhalten.
-import-folders = Ordner
 import-choose-folder = Ordner hinzufügen…
-import-folders-enable = Upload-Ordner organisieren
 import-folders-arrange = Struktur
 import-folders-mirror = Quellordner spiegeln
 import-folders-type = Nach Typ gruppieren
 import-folders-flat = Einzelziel
-import-folders-preview = Inventarvorschau
-import-folders-path = Ordnerpfad
-import-folders-path-help = Relative Ordner, getrennt durch /. Lassen Sie das Feld leer, um das Ziel selbst zu verwenden.
-import-folders-edit-help = Bearbeiten Sie dieses Ziel auf der Registerkarte „Ordner“.
-import-folders-summary = { $folders } Ordner · { $files } ausgewählte Dateien
-import-folders-create = Ordner erstellen
-import-folders-ready = Ziele bereit. Überprüfen Sie die Dateien und bestätigen Sie den Upload unten.
-import-folders-prepare-first = Erstellen Sie die geplanten Ordner, bevor Sie Gebühren berechnen oder hochladen.
 import-folders-invalid-path = Verwenden Sie nicht leere Ordnernamen von höchstens 63 Bytes, getrennt durch /. Steuerzeichen, |, . und .. sind nicht erlaubt.
 import-folders-failed = Die Ordnererstellung ist fehlgeschlagen. Bestätigte Ordner bleiben erhalten; überprüfen Sie das Ziel, bevor Sie es erneut versuchen. Es wurde kein Upload gestartet.
 import-folders-empty = Dieser Ordner enthält keine unterstützten Massen-Upload-Dateien.
@@ -14989,22 +14859,14 @@ import-folders-materials = Materialien
 import-folders-meshes = Meshes
 import-folders-other = Andere
 import-window-title = Importieren
-import-queue = Import-Warteschlange
 import-queue-empty = Keine sichtbaren Dateien in der Warteschlange.
 import-queue-clear = Warteschlange löschen
-import-queue-resize = Ziehen, um die Breite der Dateiliste zu ändern. Ein Doppelklick setzt sie zurück.
-import-tab-batch = Dateien
-import-tab-folder = Ordnervorschau
-import-tab-permissions = Berechtigungen
-import-use-default-folders = Standardordner verwenden
 import-folders-auto-create = Fehlende Zielordner werden erstellt, nachdem Sie den Upload bestätigt haben.
 import-include-source-folder = Quellordner einschließen
 import-create-folder = Ordner erstellen
 import-create-folder-help = Direkt hinzugefügte Dateien in einem neuen Ordner unter dem ausgewählten Ziel ablegen. Der Ordner wird nach Bestätigung des Imports erstellt.
 import-folder-name = Ordnername
 import-source-folder-name-help = Name des Inventarordners für { $source }. Der Ordner auf Ihrem Computer bleibt unverändert.
-import-local-stage-upload = Zum Upload hinzufügen ({ $count })
-import-local-stage-upload-help = Behalten Sie die lokalen Vorschauen bei und bereiten Sie Uploads der markierten Dateien, einschließlich versteckter Dateien, vor. Upload-Gebühren werden gesondert bestätigt.
 vr-view = VR-Ansicht
 vr-unavailable = VR ist nicht verfügbar. Überprüfen Sie, ob eine OpenXR-Laufzeitumgebung und ein Headset verbunden sind.
 vr-restart-title = Headset angeschlossen

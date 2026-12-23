@@ -15,6 +15,8 @@
 //   newview/llviewerregion.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Testicular Slingshot (FS:Testy, rejected stream URL
+//     cleanup) and Ansariel Hiller (FS:Ansariel, experiences tab on OpenSim)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -762,6 +764,12 @@ impl LandUi {
             // the review asks first, as for the title bar's close; a name
             // being typed on Manage joins the stage below
             *open = true;
+            // the button forgot that the window was outside
+            // (`toggle_floater`): it only asks, where it is
+            let window = egui::Id::unique(window_id(classic));
+            if crate::outside::native(ctx, window) {
+                crate::outside::want(ctx, window, true);
+            }
             self.page = Page::Manage;
             self.view_as = None;
             self.review = true;
@@ -888,13 +896,15 @@ impl LandUi {
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(Vec2::new(140.0, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_width(140.0);
-                    egui::ScrollArea::vertical().id_salt("land_navigation").show(ui, |ui| {
-                        for tab in tabs {
-                            if widgets::navigation(ui, p, tab.icon(), tab.label(), self.tab == tab).clicked() {
-                                self.tab = tab;
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt("land_navigation")
+                        .show(ui, |ui| {
+                            for tab in tabs {
+                                if widgets::navigation(ui, p, tab.icon(), tab.label(), self.tab == tab).clicked() {
+                                    self.tab = tab;
+                                }
                             }
-                        }
-                    });
+                        });
                 });
                 widgets::divider(ui, p);
                 ui.vertical(|ui| {
@@ -989,6 +999,7 @@ impl LandUi {
         self.finish_stage(world, ctx.input(|i| i.time));
         if std::mem::take(&mut self.close_now) {
             *open = false;
+            widgets::closed_by_user(ctx, id);
         }
         streams_changed
     }
@@ -1160,7 +1171,7 @@ fn pane(
     // the tabs made of rows scroll when the window is small; the
     // others size their lists to the height left
     let scroll = |ui: &mut egui::Ui, body: &mut dyn FnMut(&mut egui::Ui)| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("about_land_body")
             .auto_shrink([false, false])
             .show(ui, |ui| {
