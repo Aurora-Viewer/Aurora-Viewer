@@ -103,6 +103,7 @@ pub const AUTHORS: &[&str] = &[
     "Drake Arconis",
     "Fernando Navarro",
     "Greatfox Snowpaw",
+    "HadetTheUndying",
     "Hecklezz",
     "Henri Beauchamp",
     "Holger Dammertz",
