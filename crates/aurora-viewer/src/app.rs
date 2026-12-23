@@ -3372,10 +3372,21 @@ impl App {
                 return;
             }
             if let NetCommand::QuoteMesh { request, .. } = &cmd {
+                // `bulk-mesh-refused`: the first price asked is refused
+                let refused =
+                    self.imports.demo_mode == "bulk-mesh-refused" && !std::mem::replace(&mut self.imports.demo_price_refused, true);
                 self.on_app_event(NetEvent::MeshQuoted {
                     request: *request,
                     result: if self.imports.demo_mode == "bulk-mesh-denied" {
                         Err(aurora_net::inventory::upload::Error::MeshPermission)
+                    } else if refused {
+                        Err(aurora_net::inventory::upload::Error::Refused(
+                            aurora_net::inventory::upload::Rejection {
+                                status: Some(500),
+                                identifier: String::new(),
+                                messages: Vec::new(),
+                            },
+                        ))
                     } else {
                         Ok(aurora_net::inventory::mesh_upload::Quote {
                             token: uuid::Uuid::new_v4(),

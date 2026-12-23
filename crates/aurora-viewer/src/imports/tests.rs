@@ -47,12 +47,15 @@ fn failed_free_material_does_not_cancel_the_rest_of_the_batch() {
         entries: vec![first, second],
         current: Some((request, step(first_id))),
         queue: VecDeque::from([step(second_id)]),
+        batch: 2,
         ..Default::default()
     };
+    assert_eq!(imports.upload_progress(), (0, 2));
 
     imports.uploaded(request, Err(Error::Unknown));
     assert!(matches!(imports.entries[0].status, Status::Error(_)));
     assert!(matches!(imports.entries[1].status, Status::Preparing));
+    assert_eq!(imports.upload_progress(), (1, 2), "a refused row is behind too");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert_eq!(imports.current.as_ref().and_then(|(_, step)| step.entry), Some(second_id));
     assert!(matches!(imports.entries[1].status, Status::Preparing));
@@ -843,6 +846,7 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
         !draft.cancel.load(Ordering::Relaxed),
         "new fee calculation has a fresh cancellation flag"
     );
+    assert_eq!(imports.discarded_quotes, [request], "the session is told to drop the old request");
 
     imports
         .tx
@@ -871,8 +875,9 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
     };
     assert!(draft.pending.is_none());
     assert_eq!(draft.quote.as_ref().expect("new fee query succeeded").token, token);
-    assert!(
-        imports.discarded_quotes.is_empty(),
+    assert_eq!(
+        imports.discarded_quotes,
+        [request],
         "a completed geometry-only quote remains usable"
     );
 }
@@ -1640,6 +1645,75 @@ fn mesh_physics_invalid_fee_preparation_keeps_geometry_for_repair_without_networ
     assert!(imports.queue.is_empty() && imports.current.is_none());
 }
 
+/// A price refused in a queue names its file, and what it said goes when
+/// that file's price is asked again or the file leaves the queue.
+#[test]
+fn a_refused_price_names_its_file_and_goes_with_the_next_request() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let entries: Vec<_> = ["first.dae", "second.dae"]
+        .into_iter()
+        .map(|name| Entry::new(name.into(), Ok(Source::Mesh(Box::new(mesh_fixture()))), Default::default()))
+        .collect();
+    let (first, second) = (entries[0].id, entries[1].id);
+    let mut imports = Imports {
+        choice: Choice::Mesh,
+        active: Some(first),
+        entries,
+        ..Default::default()
+    };
+    fn draft(imports: &mut Imports, index: usize) -> &mut mesh::Draft {
+        let Some(Source::Mesh(draft)) = &mut imports.entries[index].source else {
+            panic!("mesh")
+        };
+        draft
+    }
+    let refuse = |imports: &mut Imports, index: usize| {
+        let request = Uuid::new_v4();
+        draft(imports, index).pending = Some(request);
+        imports.mesh_quoted(
+            request,
+            Err(Error::Refused(aurora_net::inventory::upload::Rejection {
+                status: Some(500),
+                identifier: String::new(),
+                messages: Vec::new(),
+            })),
+        );
+    };
+    refuse(&mut imports, 0);
+    assert!(imports.message.contains(&imports.entries[0].name), "{}", imports.message);
+    assert!(imports.message.contains("500"), "the server's own words follow");
+    assert!(
+        !imports.message.contains(aurora_i18n::tr!("import-rejected")),
+        "no upload was asked for"
+    );
+    let said = imports.message.clone();
+    assert_eq!(draft(&mut imports, 0).quote_error.as_ref(), Some(&said));
+
+    // another file's price asked leaves it, its own takes it away
+    imports.quote_mesh(second, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+    assert_eq!(imports.message, said);
+    imports.quote_mesh(first, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+    assert!(imports.message.is_empty(), "{}", imports.message);
+
+    // a change to what is sent takes the request back from the session
+    let asked = draft(&mut imports, 0).pending.expect("asked");
+    draft(&mut imports, 0).invalidate_quote();
+    assert_eq!(draft(&mut imports, 0).discarded_quotes, [asked]);
+
+    // the file taken out of the queue
+    refuse(&mut imports, 1);
+    assert!(!imports.message.is_empty());
+    imports.entries.remove(1);
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(imports.message.is_empty(), "{}", imports.message);
+
+    // an answer lost on the way: nothing was uploaded, so nothing to check
+    let lost = ui::quote_error("first", Error::Unknown);
+    assert!(lost.contains("first") && !lost.contains(aurora_i18n::tr!("import-unknown-outcome")));
+}
+
 /// The window closed while a LOD bar was held: the next price is made from
 /// the new limits, never from the levels prepared before the drag.
 #[test]
@@ -2147,11 +2221,9 @@ fn shared_image_limit_uses_area_pricing_and_failed_selected_rows_block_payment()
     imports.entries.push(failed);
     assert_eq!(imports.total(&prices()), None);
 }
-#[test]
-fn cancelling_future_uploads_retains_the_in_flight_receipt() {
-    let mut imports = Imports::default();
-    let entry = Entry::new("texture.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
-    let step = Step {
+/// The upload of a texture's row.
+pub(super) fn step_of(entry: &Entry) -> Step {
+    Step {
         key: entry.id,
         entry: Some(entry.id),
         kind: Kind::Texture,
@@ -2163,7 +2235,14 @@ fn cancelling_future_uploads_retains_the_in_flight_receipt() {
         sound_options: Default::default(),
         cost: 10,
         permissions: Permissions::default(),
-    };
+    }
+}
+
+#[test]
+fn cancelling_future_uploads_retains_the_in_flight_receipt() {
+    let mut imports = Imports::default();
+    let entry = Entry::new("texture.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    let step = step_of(&entry);
     let request = Uuid::new_v4();
     imports.current = Some((request, step));
     imports.entries.push(entry);

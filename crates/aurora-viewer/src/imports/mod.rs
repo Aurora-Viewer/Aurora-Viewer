@@ -970,6 +970,9 @@ pub struct Imports {
     /// The entry whose failed preview wrote `message`, and that message: the
     /// next preview of that entry takes it away, since its settings changed.
     pub message_preview: Option<(Uuid, String)>,
+    /// The entry whose price could not be had, which wrote `message`, and
+    /// that message: it goes when that entry's price is asked again.
+    pub message_quote: Option<(Uuid, String)>,
     pub confirm: bool,
     /// Whether the window showed at the end of the last frame: a close by
     /// its button or Ctrl+U (`toggle_window`) happens outside the window's
@@ -1026,6 +1029,11 @@ pub struct Imports {
     pub demo_upload_started: bool,
     /// `bulk-failed` has answered its one failure.
     pub demo_upload_failed: bool,
+    /// `bulk-slow`: the upload its server has not answered yet, and when it
+    /// was sent.
+    pub demo_slow_upload: Option<(std::time::Instant, Uuid, Request)>,
+    /// `bulk-mesh-refused` has answered its one refused price.
+    pub demo_price_refused: bool,
     pub demo_animation_positioned: bool,
     pub own_avatar_preview: Option<Uuid>,
     /// The animation preview's stage of our own outfit (Inspect's 3D view,
@@ -1054,6 +1062,9 @@ pub struct Imports {
     pub load_preferences: Preferences,
     cost_overrides: HashMap<(Kind, bool), i32>,
     pub spent: i32,
+    /// The rows the last Upload took, less those cancelled since
+    /// (`upload_progress`).
+    batch: usize,
     pub discarded_quotes: Vec<Uuid>,
     pub local_targets: HashMap<Uuid, local::Target>,
     pub local_appearance_targets: HashMap<(Uuid, Option<u8>), crate::world::objects::LocalAppearance>,
@@ -1097,6 +1108,7 @@ impl Default for Imports {
             active: None,
             message: String::new(),
             message_preview: None,
+            message_quote: None,
             confirm: false,
             shown_last_frame: false,
             pending_files: None,
@@ -1133,6 +1145,8 @@ impl Default for Imports {
             demo_live_added: false,
             demo_upload_started: false,
             demo_upload_failed: false,
+            demo_slow_upload: None,
+            demo_price_refused: false,
             demo_animation_positioned: false,
             own_avatar_preview: None,
             own_stage: Default::default(),
@@ -1148,6 +1162,7 @@ impl Default for Imports {
             load_preferences: Default::default(),
             cost_overrides: HashMap::new(),
             spent: 0,
+            batch: 0,
             discarded_quotes: Vec::new(),
             local_targets: HashMap::new(),
             local_appearance_targets: HashMap::new(),
@@ -1336,6 +1351,21 @@ impl Imports {
     }
     pub fn busy(&self) -> bool {
         self.pending_confirmed.is_some() || self.current.is_some() || !self.queue.is_empty() || self.folders.busy()
+    }
+    /// How far the upload is: the rows gone through, sent or refused, and
+    /// the rows it took. A row leaves the queue as soon as it is in
+    /// (`poll`), so those still to go are counted, never those sent.
+    pub fn upload_progress(&self) -> (usize, usize) {
+        if self.current.is_none() && self.queue.is_empty() {
+            // its folders are made first: nothing has left yet
+            let waiting = |e: &&Entry| self.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready);
+            return (0, self.entries.iter().filter(waiting).count());
+        }
+        // (a local preview read again meanwhile is no row of the upload)
+        let left = |e: &&Entry| !e.reloading && matches!(e.status, Status::Preparing | Status::Uploading);
+        let left = self.entries.iter().filter(left).count();
+        let all = self.batch.max(left);
+        (all - left, all)
     }
     pub fn open(&mut self, choice: Choice) {
         self.open = true;
@@ -1649,8 +1679,10 @@ impl Imports {
                 });
             }
         }
+        self.batch = 0;
         for entry in &mut self.entries {
             if self.choice.accepts(entry) && entry.selected && matches!(entry.status, Status::Ready) {
+                self.batch += 1;
                 entry.status = Status::Preparing;
                 entry.unreadable = None;
                 if entry.sound.completed_options != entry.sound.options {
@@ -1674,6 +1706,7 @@ impl Imports {
         self.current.take_if(|(request, _)| Some(*request) == encoding);
         for entry in &mut self.entries {
             if matches!(entry.status, Status::Preparing) {
+                self.batch = self.batch.saturating_sub(1);
                 entry.status = entry.unreadable.take().map_or(Status::Cancelled, Status::Error);
             }
         }
@@ -1684,6 +1717,14 @@ impl Imports {
     /// it still says it.
     fn clear_preview_message(&mut self, id: Uuid) {
         if let Some((_, error)) = self.message_preview.take_if(|(from, _)| *from == id)
+            && error == self.message
+        {
+            self.message.clear();
+        }
+    }
+    /// The same for what the row's last price request said.
+    fn clear_quote_message(&mut self, id: Uuid) {
+        if let Some((_, error)) = self.message_quote.take_if(|(from, _)| *from == id)
             && error == self.message
         {
             self.message.clear();
@@ -1904,6 +1945,11 @@ impl Imports {
             && self.entries.iter().all(|entry| entry.id != id)
         {
             self.clear_preview_message(id);
+        }
+        if let Some((id, _)) = self.message_quote
+            && self.entries.iter().all(|entry| entry.id != id)
+        {
+            self.clear_quote_message(id);
         }
         // animations bound with a timing changed meanwhile, bound again below
         let mut rebind = Vec::new();
@@ -2323,6 +2369,7 @@ impl Imports {
                                 draft.pending = None;
                                 draft.inspector.push(&error, true);
                                 draft.quote_error = Some(error.clone());
+                                self.message_quote = Some((id, error.clone()));
                                 self.message = error;
                             }
                         }
