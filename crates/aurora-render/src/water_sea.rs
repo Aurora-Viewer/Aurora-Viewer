@@ -15,7 +15,7 @@
 
 use crate::water_effects::OPEN_DEPTH;
 use crate::water_fft::{OCEAN_TILES, Ocean, OceanMaps, Spectrum};
-use glam::Vec2;
+use glam::{DVec2, Vec2};
 use std::sync::Arc;
 
 /// Open-water trains (`WaterEffects::quality` draws 2 to 4 of them).
@@ -45,7 +45,7 @@ pub fn developed(speed: f32) -> (f32, f32) {
     (height, TAU * G / (omega * omega))
 }
 
-/// What the shaders read (`WaterSea`): 13 × vec4.
+/// What the shaders read (`WaterSea`): 16 × vec4.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Sea {
@@ -90,6 +90,25 @@ pub struct Sea {
     /// (m, `SeaDriver::shift`): the spectrum's tiles and the sets lie in the
     /// world, not in a region (they jumped at each border, 2026-12-03).
     pub home: [f32; 4],
+    /// What drifts downwind on the water (the foam's lace, the ripples'
+    /// gust patches) at `a + b·speed` m/s has gone `a·xy + b·zw` m
+    /// (`water_wind_drift`): xy the wind's heading summed over time (s), zw
+    /// the wind itself (m). A change of the wind changes how fast they go,
+    /// never where they are (they sat at the wind now times the clock, and
+    /// swept away and back with each change).
+    pub drift: [f32; 4],
+    /// The same along the wind, for what is drawn in the wind's own frame
+    /// and turns with it (the whitecaps' patches, the old foam's streaks;
+    /// `water_wind_run`: `a·y + b·x` m): x the wind's speed summed over
+    /// time (m), y the time it was summed over (s); z how far the small
+    /// waves' lips have run (m, `lip_speed`); w unused. (In the world, as
+    /// `drift`, a turn of the wind would swing the whole run round the
+    /// origin.)
+    pub run: [f32; 4],
+    /// xy: the wind's frame's offset (m, `water_wind_frame`; types.rs
+    /// `WindFrame`), so that what is drawn in it turns with the wind about
+    /// the camera, not about the region's corner; z, w unused.
+    pub turn: [f32; 4],
 }
 
 /// The share of the sea's surface whitecaps cover in a wind of `speed` m/s
@@ -410,6 +429,8 @@ impl Sea {
                 lake: 0.0,
                 turn: 0.0,
                 fade: 1.0,
+                along: 0.0,
+                seam: 0.0,
             }
         })
     }
@@ -529,12 +550,17 @@ impl Sea {
             swash,
             reach,
             surf,
+            // the swell's sway, but in the last metre or so of real depth;
+            // and none where the swell's two arms cross in an island's lee,
+            // as `water_sea` (each swayed the water its own way, and along
+            // their seam the mesh tore into a crease), but on the wind sea's
+            // own wave, as `sets`
+            slide: smoothstep(-0.2, 1.5, at.bed) * (1.0 - at.swell.filter(|s| s.lake <= 0.5).map_or(0.0, |s| s.seam.clamp(0.0, 1.0))),
             // the swell's phase where it meets the shoreline just down the
             // beach (same as `water_swash_shift`): the whole swash runs up
             // and drains back as one sheet, instead of each point taking
             // its own phase (refraction shortens the swell to a dozen
             // metres there, which drew bands sliding up the sand)
-            slide: smoothstep(-0.2, 1.5, at.bed),
             shore_shift: shore_shift(at, wave),
         }
     }
@@ -553,18 +579,20 @@ impl Sea {
         swell.phase + swell.turn - (phase + omega * (time - self.frame[2]))
     }
 
-    /// The main wave's set at `xy` at `time` (`wave_set`), for itself and
-    /// for the one reaching the shore (`Sea::local_in_set`).
+    /// The main wave's set at `p` at `time` (`wave_set`), for itself and
+    /// for the one reaching the shore (`Sea::local_in_set`), `swell` read at
+    /// `xy` nearby: `p` is where the water drawn at `xy` comes from, where
+    /// `water_sets` reads it at each point of the water's mesh.
     /// (Not on the wind sea's own wave where the swell does not reach.)
-    fn sets(&self, xy: Vec2, time: f32, at: &SeaPoint, swell: &SwellPoint) -> [f32; 2] {
+    fn sets(&self, p: Vec2, xy: Vec2, time: f32, at: &SeaPoint, swell: &SwellPoint) -> [f32; 2] {
         if swell.lake > 0.5 {
             return [1.0, 1.0];
         }
-        let theta = swell.phase - (self.foam[3] + self.omega[0] * (time - self.frame[2]));
-        [
-            wave_set(swell.wave, self.at_home(xy), theta),
-            wave_set(swell.wave, self.at_home(xy), theta + shore_shift(at, swell.wave)),
-        ]
+        let theta = swell.phase + swell.wave.dot(p - xy) - (self.foam[3] + self.omega[0] * (time - self.frame[2]));
+        // (along the swell's rays: see `wave_set`)
+        let way = Vec2::new(self.trains[0][0], self.trains[0][1]);
+        let set = |theta: f32| wave_set(way, self.at_home(p), swell.along, swell.seam, theta);
+        [set(theta), set(theta + shore_shift(at, swell.wave))]
     }
 
     /// The trains' Gerstner offset (xyz) at `p` near `xy`, where the sea is
@@ -627,12 +655,20 @@ impl Sea {
     /// (`WaterGround::sea_point`).
     pub fn surface(&self, xy: Vec2, time: f32, trains: usize, level: f32, at: &SeaPoint) -> f32 {
         let swell = self.swell_at(xy, at);
-        let local = self.local_in_set(at, swell.shadow, swell.chop, self.sets(xy, time, at, &swell));
+        // (the sets where the water comes from, as the GPU reads them: laid
+        // across the open sea's way, they change along a refracted swell's
+        // sway)
+        // (the same everywhere where they are none: the wind sea's own wave)
+        let fixed = (swell.lake > 0.5).then(|| self.local_in_set(at, swell.shadow, swell.chop, [1.0, 1.0]));
+        let local = |p: Vec2| fixed.unwrap_or_else(|| self.local_in_set(at, swell.shadow, swell.chop, self.sets(p, xy, time, at, &swell)));
         let mut source = xy;
         for _ in 0..3 {
-            source = xy - self.open(source, xy, time, trains, &swell, &local, at.ocean.as_deref()).truncate();
+            source = xy
+                - self
+                    .open(source, xy, time, trains, &swell, &local(source), at.ocean.as_deref())
+                    .truncate();
         }
-        level + self.open(source, xy, time, trains, &swell, &local, at.ocean.as_deref()).z
+        level + self.open(source, xy, time, trains, &swell, &local(source), at.ocean.as_deref()).z
     }
 
     /// How fast the water at rendered world `xy` moves sideways at `time`
@@ -643,15 +679,18 @@ impl Sea {
     /// alone: its chop gives none.)
     pub fn flow(&self, xy: Vec2, time: f32, trains: usize, at: &SeaPoint) -> Vec2 {
         let swell = self.swell_at(xy, at);
-        let local = self.local_in_set(at, swell.shadow, swell.chop, self.sets(xy, time, at, &swell));
+        // (the sets where the water comes from, as `surface`)
+        let fixed = (swell.lake > 0.5).then(|| self.local_in_set(at, swell.shadow, swell.chop, [1.0, 1.0]));
+        let local = |p: Vec2| fixed.unwrap_or_else(|| self.local_in_set(at, swell.shadow, swell.chop, self.sets(p, xy, time, at, &swell)));
         let ocean = at.ocean.as_deref();
         let mut source = xy;
         for _ in 0..3 {
-            source = xy - self.open(source, xy, time, trains, &swell, &local, ocean).truncate();
+            source = xy - self.open(source, xy, time, trains, &swell, &local(source), ocean).truncate();
         }
         const H: f32 = 0.05;
-        let ahead = self.open(source, xy, time + H, trains, &swell, &local, ocean);
-        let behind = self.open(source, xy, time - H, trains, &swell, &local, ocean);
+        let there = local(source);
+        let ahead = self.open(source, xy, time + H, trains, &swell, &there, ocean);
+        let behind = self.open(source, xy, time - H, trains, &swell, &there, ocean);
         let flow = (ahead - behind).truncate() / (2.0 * H);
         if flow.is_finite() { flow } else { Vec2::ZERO }
     }
@@ -677,17 +716,25 @@ pub const SET_CYCLE: f32 = TAU * 77.0;
 
 /// The main swell's sets (same as `water_sets`): how much higher or lower
 /// than its mean (0.65 to 1.35) the wave whose phase is `theta` (its sets'
-/// phase, `Sea::foam`'s w: over many waves) stands at `p`, its local wave
-/// vector `wave`. A swell comes in groups, a few big waves then a lull,
-/// every seven waves, never quite the same twice (a slower group of eleven
-/// across it); the groups ride with the
-/// crests and vary slowly along them, so a set wave breaks first somewhere
-/// and peels along the beach. (One swell of one height broke on the same
-/// line every period, as a metronome.)
-pub fn wave_set(wave: Vec2, p: Vec2, theta: f32) -> f32 {
-    let dir = wave / wave.length().max(1e-4);
-    let along = p.dot(Vec2::new(-dir.y, dir.x)) * (TAU / 190.0);
-    1.0 + 0.35 * (0.62 * (theta / 7.0 + along).sin() + 0.38 * (theta / 11.0 + 0.6 * along + 2.1).sin())
+/// phase, `Sea::foam`'s w: over many waves) stands at `p` (from the sea's
+/// home, `Sea::at_home`). A swell comes in groups, a few big waves then a
+/// lull, every seven waves, never quite the same twice (a slower group of
+/// eleven across it); the groups ride with the crests and vary slowly along
+/// them, so a set wave breaks first somewhere and peels along the beach.
+/// (One swell of one height broke on the same line every period, as a
+/// metronome.) Along the crests they lie along the swell's rays: its ray
+/// label, `p`'s distance across the open sea's way `way` plus the sea
+/// grid's offset `along` where the rays turn to a shore or round an island
+/// (`SwellPoint::along`), so they follow the refracted crests. (By the
+/// distance from the home across the swell's local way, kilometres away a
+/// few degrees of its turn round a rock or over a shoal moved them by whole
+/// groups within metres; a storm's swell stood up and folded in jagged
+/// sheets there: the human, 2026-12-14 and 16.) On the `seam` where the
+/// two arms cross in an island's lee the label jumps: they fade out there.
+pub fn wave_set(way: Vec2, p: Vec2, along: f32, seam: f32, theta: f32) -> f32 {
+    let dir = way / way.length().max(1e-4);
+    let along = (p.dot(Vec2::new(-dir.y, dir.x)) + along) * (TAU / 190.0);
+    1.0 + (1.0 - seam.clamp(0.0, 1.0)) * 0.35 * (0.62 * (theta / 7.0 + along).sin() + 0.38 * (theta / 11.0 + 0.6 * along + 2.1).sin())
 }
 
 /// A height `z` (m over the still water) kept under `top`, softly over its
@@ -785,7 +832,7 @@ pub struct Local {
     pub ceiling: f32,
     /// How much of the swell's sway across the water is left (0..1): none
     /// in the last metre or so of real depth, so the surface does not slide
-    /// over the land beside it.
+    /// over the land beside it, nor on the seam of an island's lee.
     pub slide: f32,
 }
 
@@ -808,6 +855,12 @@ pub struct SwellPoint {
     /// how much of the wave is left; 0 and 1 else.
     pub turn: f32,
     pub fade: f32,
+    /// The swell's ray label's offset from the open sea's plane across its
+    /// way (m, the sea grid's: its sets lie along it, `wave_set`), and the
+    /// seam where its two arms cross in an island's lee (0 to 1); 0 and 0
+    /// in open water.
+    pub along: f32,
+    pub seam: f32,
 }
 
 /// Two wave trains as one while a new sea grid replaces the old (same as
@@ -1013,6 +1066,34 @@ pub struct SeaDriver {
     /// a second), eased into `Sea::foam` in between.
     foam_at: Option<f32>,
     foam_aim: [f32; 2],
+    /// `Sea::drift` (the heading's sum, the wind's) and `Sea::run` (the
+    /// speed's and the time's, the lips') as they add up (f64: hours of a
+    /// gale keep a frame's step).
+    drift: [DVec2; 4],
+    /// `Sea::turn` as it follows the camera and the wind.
+    turn: crate::types::WindFrame,
+}
+
+/// How fast the small waves' lips run downwind (m/s) in a wind of
+/// `speed` m/s: the short waves' phase speed, some 1.5 to 3 m/s (env.wgsl,
+/// `lip_foam`).
+pub fn lip_speed(speed: f32) -> f32 {
+    (0.8 + 0.12 * speed).clamp(1.2, 3.0)
+}
+
+/// `SeaDriver::drift` moved on by `dt` s of a wind blowing toward
+/// `heading` (unit) at `speed` m/s; `Sea::drift` and `Sea::run` from it.
+/// A wind that is not finite adds nothing (it would stay in the sums).
+fn add_drift(drift: &mut [DVec2; 4], heading: Vec2, speed: f32, dt: f32) -> ([f32; 4], [f32; 4]) {
+    if heading.is_finite() && speed.is_finite() && dt.is_finite() {
+        let (dt, speed) = (f64::from(dt.max(0.0)), speed.max(0.0));
+        drift[0] += heading.as_dvec2() * dt;
+        drift[1] += heading.as_dvec2() * f64::from(speed) * dt;
+        drift[2] += DVec2::new(f64::from(speed), 1.0) * dt;
+        drift[3].x += f64::from(lip_speed(speed)) * dt;
+    }
+    let [along, wind, run, lips] = drift.map(|d| d.as_vec2());
+    ([along.x, along.y, wind.x, wind.y], [run.x, run.y, lips.x, 0.0])
 }
 
 /// How many points of the sea `whitecap_folds` reads (some 0.1 ms).
@@ -1041,6 +1122,8 @@ impl Default for SeaDriver {
             lakes: true,
             foam_at: None,
             foam_aim: [1.0, 1.0],
+            drift: [DVec2::ZERO; 4],
+            turn: Default::default(),
         }
     }
 }
@@ -1210,6 +1293,10 @@ impl SeaDriver {
         let drift = heading * caustic_drift(sea.frame[3]) * dt;
         sea.look[2] += drift.x;
         sea.look[3] += drift.y;
+        // and what drifts with the wind on the water (`Sea::drift`)
+        (sea.drift, sea.run) = add_drift(&mut self.drift, heading, speed, dt);
+        let [cx, cy] = self.turn.step(anchor, heading);
+        sea.turn = [cx, cy, 0.0, 0.0];
         if let Some((job, kind)) = self.ocean.take() {
             // Its FFTs take a millisecond or so: on a worker, during the
             // frame before, for this frame's time (the last step taken as
@@ -1657,6 +1744,49 @@ mod tests {
     }
 
     #[test]
+    fn what_drifts_with_the_wind_moves_by_its_step_never_by_the_clock() {
+        // a steady wind: the same as the wind times the clock was
+        let mut drift = [DVec2::ZERO; 4];
+        let heading = Vec2::new(0.6, 0.8);
+        let (mut sea_drift, mut run) = ([0.0; 4], [0.0; 4]);
+        for _ in 0..600 {
+            (sea_drift, run) = add_drift(&mut drift, heading, 10.0, 0.5);
+        }
+        let t = 300.0;
+        let lace = Vec2::new(sea_drift[0], sea_drift[1]) * 0.02 + Vec2::new(sea_drift[2], sea_drift[3]) * 0.004;
+        assert!((lace - heading * t * (0.02 + 0.004 * 10.0)).length() < 1e-3, "{lace}");
+        let along = run[1] * 0.3 + run[0] * 0.04;
+        assert!((along - t * (0.3 + 0.04 * 10.0)).abs() < 1e-3, "{along}");
+        // a gust doubles the wind, a turn swings it round: the next step
+        // moves things by that step's wind, not by the change times the
+        // clock (40 m and more, as it was)
+        let before = (sea_drift, run);
+        let turned = Vec2::new(-0.8, 0.6);
+        let (after_drift, after_run) = add_drift(&mut drift, turned, 20.0, 1.0 / 60.0);
+        let moved = |a: [f32; 4], b: [f32; 4], k: f32, j: f32| {
+            (Vec2::new(b[0] - a[0], b[1] - a[1]) * k + Vec2::new(b[2] - a[2], b[3] - a[3]) * j).length()
+        };
+        assert!(moved(before.0, after_drift, 0.5, 0.08) < (0.5 + 0.08 * 20.0) / 60.0 + 1e-3);
+        let ran = (after_run[1] * 0.3 + after_run[0] * 0.04) - along;
+        assert!((ran - (0.3 + 0.04 * 20.0) / 60.0).abs() < 1e-3, "{ran}");
+        assert!((after_run[2] - run[2] - lip_speed(20.0) / 60.0).abs() < 1e-3);
+        // a wind that is not finite leaves the sums as they were
+        let kept = add_drift(&mut drift, turned, f32::INFINITY, 1.0 / 60.0);
+        assert_eq!(kept, (after_drift, after_run));
+        // and ten hours of a gale keep a frame's step to a centimetre
+        let mut far = [
+            DVec2::new(36_000.0, 0.0),
+            DVec2::new(20.0 * 36_000.0, 0.0),
+            DVec2::new(20.0 * 36_000.0, 36_000.0),
+            DVec2::new(3.0 * 36_000.0, 0.0),
+        ];
+        let (a, _) = add_drift(&mut far, Vec2::X, 20.0, 0.0);
+        let (b, _) = add_drift(&mut far, Vec2::X, 20.0, 1.0 / 60.0);
+        let step = moved(a, b, 0.5, 0.08);
+        assert!((step - (0.5 + 0.08 * 20.0) / 60.0).abs() < 0.01, "{step}");
+    }
+
+    #[test]
     fn the_wind_eases_in_and_a_new_clock_takes_it_at_once() {
         let mut driver = SeaDriver::default();
         driver.advance(0.0, Vec2::ZERO, Vec2::ZERO);
@@ -1671,10 +1801,10 @@ mod tests {
 
     #[test]
     fn the_swell_comes_in_sets_that_peel_along_the_crest() {
-        let wave = Vec2::X * 0.1;
+        let way = Vec2::X;
         // over many waves at one point: as high as the swell on average,
         // a few big waves then a lull
-        let at = |theta: f32, y: f32| wave_set(wave, Vec2::new(0.0, y), theta);
+        let at = |theta: f32, y: f32| wave_set(way, Vec2::new(0.0, y), 0.0, 0.0, theta);
         let sets: Vec<f32> = (0..2000).map(|i| at(i as f32 * 0.5, 0.0)).collect();
         let mean = sets.iter().sum::<f32>() / sets.len() as f32;
         assert!((mean - 1.0).abs() < 0.05, "{mean}");
@@ -1684,6 +1814,100 @@ mod tests {
         assert!((at(TAU, 0.0) - at(0.0, 0.0)).abs() < 0.3);
         // along the same crest, a set's peak comes at another place
         assert!((at(0.0, 0.0) - at(0.0, 95.0)).abs() > 0.15, "{} {}", at(0.0, 0.0), at(0.0, 95.0));
+    }
+
+    /// Where the swell's two arms cross in an island's lee, it does not
+    /// sway the water sideways (each arm swayed it its own way, and the mesh
+    /// tore into a crease along their seam). The shader does the same.
+    #[test]
+    fn on_a_lee_seam_the_swell_does_not_sway() {
+        let sea = Sea::default();
+        let on = |seam: f32, shadow: f32| {
+            let at = SeaPoint {
+                swell: Some(SwellPoint {
+                    phase: 0.0,
+                    wave: Vec2::X * (TAU / 400.0),
+                    shadow,
+                    chop: 1.0,
+                    lake: lake_share(shadow),
+                    turn: 0.0,
+                    fade: 1.0,
+                    along: 0.0,
+                    seam,
+                }),
+                ..SeaPoint::open(20.0)
+            };
+            sea.local(&at, shadow, 1.0).slide
+        };
+        assert_eq!(on(0.0, 1.0), 1.0);
+        assert!((on(0.4, 1.0) - 0.6).abs() < 1e-6);
+        assert_eq!(on(1.0, 1.0), 0.0);
+        // (the wind sea's own wave, where the swell does not reach, keeps it)
+        assert_eq!(on(1.0, 0.0), 1.0);
+        let shader = crate::water_spectrum_wgsl();
+        assert!(shader.contains("let seam=select(clamp(at.seam,0.0,1.0),0.0,clamp(at.lake,0.0,1.0)>0.5);"));
+        assert!(shader.contains("let slide=smoothstep(-0.2,1.5,b)*(1.0-seam);"));
+    }
+
+    /// Kilometres from the sea's home, where the refracted swell turns a
+    /// few degrees between two points a metre apart (round a rock), their
+    /// sets are all but the same: laid across the open sea's way, not the
+    /// local one (by the local way they differed by over a tenth of the
+    /// swell's height, and the mesh stood up in sheets). The shader does the
+    /// same.
+    #[test]
+    fn far_from_home_the_sets_hold_where_the_swell_turns() {
+        let mut sea = Sea::default();
+        sea.trains[0] = [1.0, 0.0, TAU / 400.0, 5.0];
+        sea.home = [-6000.0, 2500.0, 0.0, 0.0];
+        let at = SeaPoint::open(20.0);
+        let point = |xy: Vec2, turn: f32| SwellPoint {
+            phase: xy.x * TAU / 400.0,
+            wave: Vec2::from_angle(turn) * (TAU / 400.0),
+            shadow: 1.0,
+            chop: 1.0,
+            lake: 0.0,
+            turn: 0.0,
+            fade: 1.0,
+            along: 0.0,
+            seam: 0.0,
+        };
+        let (a, b) = (Vec2::new(10.0, 20.0), Vec2::new(11.0, 21.0));
+        for time in [0.0, 7.0, 31.0, 90.0] {
+            let one = sea.sets(a, a, time, &at, &point(a, 0.0))[0];
+            let other = sea.sets(b, b, time, &at, &point(b, 0.08))[0];
+            assert!((one - other).abs() < 0.02, "{time}: {one} {other}");
+        }
+        // (by the local way, as before: an eighth of the swell's height apart)
+        let local = |xy: Vec2, turn: f32| wave_set(Vec2::from_angle(turn), sea.at_home(xy), 0.0, 0.0, 0.0);
+        assert!((local(a, 0.0) - local(b, 0.08)).abs() > 0.1, "{} {}", local(a, 0.0), local(b, 0.08));
+        // along a ray (its label the same) the set is the same, 40 m across
+        // the open sea's way from where the grid bent it back; on the seam
+        // of an island's lee, none
+        let on = |xy: Vec2, along: f32, seam: f32| {
+            sea.sets(
+                xy,
+                xy,
+                7.0,
+                &at,
+                &SwellPoint {
+                    along,
+                    seam,
+                    ..point(xy, 0.3)
+                },
+            )[0]
+        };
+        let ray = on(Vec2::new(10.0, 20.0), 0.0, 0.0);
+        assert!((on(Vec2::new(10.0, 60.0), -40.0, 0.0) - ray).abs() < 1e-4);
+        assert!((on(Vec2::new(10.0, 60.0), 0.0, 0.0) - ray).abs() > 0.01);
+        assert_eq!(on(Vec2::new(10.0, 60.0), -13.0, 1.0), 1.0);
+        let shader = crate::water_spectrum_wgsl();
+        assert!(
+            shader.contains("let dir=sea.trains[0].xy/max(length(sea.trains[0].xy),1e-4);")
+                && shader.contains("+at.along)*(6.2831853/190.0);")
+                && shader.contains("1.0+(1.0-clamp(at.seam,0.0,1.0))*0.35*"),
+            "the shader's sets"
+        );
     }
 
     #[test]
@@ -1755,6 +1979,8 @@ mod tests {
                 lake: lake_share(0.0),
                 turn: 0.0,
                 fade: 1.0,
+                along: 0.0,
+                seam: 0.0,
             }),
             ..SeaPoint::open(depth)
         };
@@ -1829,6 +2055,8 @@ mod tests {
                 lake: 1.0,
                 turn: 0.0,
                 fade: 1.0,
+                along: 0.0,
+                seam: 0.0,
             }),
             slope: -dir * 0.06,
             ..SeaPoint::open(0.4)
@@ -1910,6 +2138,8 @@ mod tests {
             lake: 0.0,
             turn: 0.0,
             fade: 1.0,
+            along: 0.0,
+            seam: 0.0,
         };
         let a = sea.surface(xy, 3.0, 4, 20.0, &SeaPoint::open(OPEN_DEPTH));
         let b = sea.surface(

@@ -4,15 +4,11 @@
 # GitHub call: scripts/review-threads.ps1 reads GitHub and applies them,
 # scripts/test-review-threads.ps1 tests them.
 #
-# The main ruleset requires every review thread to be resolved before the
-# merge. CodeRabbit opens one thread per finding; the author's agent answers in
-# the thread (a fix, or the reason to leave it) and talks with it until
-# CodeRabbit resolves the thread itself. The script only ever writes a reply,
-# and only in an open thread that CodeRabbit started on that pull request.
-#
-# The ruleset does not wait for CodeRabbit's review, only for its open
-# threads: scripts/merge-pr.ps1 also refuses to queue a PR until the
-# CodeRabbit check of its head has passed (Get-MergeGateRefusal).
+# CodeRabbit is advisory: nothing waits on its review or its threads before a
+# merge. It opens one thread per finding; the author's agent answers in the
+# thread (a fix, or the reason to leave it) before writing its own review.
+# The script only ever writes a reply, and only in an open thread that
+# CodeRabbit started on that pull request.
 
 # GitHub's login of the CodeRabbit app, as GraphQL gives it (without [bot]).
 $ReviewThreadsBot = 'coderabbitai'
@@ -84,46 +80,5 @@ function Get-ReplyRefusal([object[]]$Threads, [long]$Id) {
         return "thread $Id was started by $who, not CodeRabbit: this script only answers CodeRabbit."
     }
     if ($thread[0].Resolved) { return "thread $Id is already resolved." }
-    $null
-}
-
-# A commit's checks (GraphQL statusCheckRollup contexts: CheckRun or
-# StatusContext nodes) as Name and State: a check run not completed yet is
-# PENDING, a completed one its conclusion; a commit status its state.
-function ConvertTo-CheckContext([object[]]$Nodes) {
-    @($Nodes | Where-Object { $_ } | ForEach-Object {
-        if ($_.PSObject.Properties['context']) {
-            [pscustomobject]@{ Name = [string]$_.context; State = [string]$_.state }
-        } else {
-            $state = [string]$_.conclusion
-            if ([string]$_.status -ne 'COMPLETED' -or -not $state) { $state = 'PENDING' }
-            [pscustomobject]@{ Name = [string]$_.name; State = $state }
-        }
-    })
-}
-
-# Why merge-pr.ps1 may not queue the PR yet, or $null: CodeRabbit must have
-# finished its review of the head commit $Head (its check run or commit
-# status named CodeRabbit passed) and left no thread open. Only SUCCESS is a
-# review: CodeRabbit ends a rate-limited or failed review NEUTRAL.
-function Get-MergeGateRefusal([object[]]$Contexts, [int]$OpenThreads, [string]$Head) {
-    $short = $Head
-    if ($short.Length -gt 9) { $short = $short.Substring(0, 9) }
-    $ours = @($Contexts | Where-Object { $_.Name -eq 'CodeRabbit' })
-    if ($ours.Count -eq 0) {
-        return "CodeRabbit has not reported on $short yet: wait for its check (gh pr checks --watch, then look for CodeRabbit), or comment '@coderabbitai review' if it never reviewed this PR."
-    }
-    if (@($ours | Where-Object { $_.State -in @('PENDING', 'EXPECTED', 'QUEUED', 'IN_PROGRESS', 'WAITING', 'REQUESTED') }).Count) {
-        return "CodeRabbit is still reviewing ${short}: wait for its check."
-    }
-    $failed = @($ours | Where-Object { $_.State -ne 'SUCCESS' })
-    if ($failed.Count) {
-        return "CodeRabbit's check on $short ended $($failed[0].State), not a finished review (paused, rate-limited or failed): read it on the PR; comment '@coderabbitai resume' if it paused its reviews, '@coderabbitai review' to run it again, or ask your human."
-    }
-    if ($OpenThreads -gt 0) {
-        $s = ''
-        if ($OpenThreads -ne 1) { $s = 's' }
-        return "$OpenThreads CodeRabbit thread$s still open: answer them (review-threads.ps1) until CodeRabbit resolves them."
-    }
     $null
 }

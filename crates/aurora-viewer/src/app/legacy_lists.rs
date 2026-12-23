@@ -26,14 +26,18 @@ impl App {
     /// transcripts (`chat_log::grid_name`), with or without transcripts.
     pub(super) fn legacy_lists_account(&self) -> Option<Account> {
         let login = self.world.login.as_ref()?;
-        let grid = match self.world.chat_log.identity() {
-            Some(identity) => identity.grid.clone(),
-            None => crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo),
+        let (grid, labels) = match self.world.chat_log.identity() {
+            Some(identity) => (identity.grid.clone(), self.world.chat_log.grid_labels().to_vec()),
+            None => (
+                crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo),
+                crate::world::chat_log::grid_labels(&self.settings, self.demo),
+            ),
         };
         Some(Account {
             first: login.first_name.clone(),
             last: login.last_name.clone(),
             grid,
+            labels,
         })
     }
 

@@ -306,7 +306,7 @@ fn lone_name(ctx: &egui::Context, offset: f32, editable: bool, click: bool) {
     };
     let mut output = ctx.run_ui(input, |ui| {
         egui::Area::new(egui::Id::unique(super::super::super::INSPECTOR_ID)).show(ui.ctx(), |ui| {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .max_height(40.0)
                 .vertical_scroll_offset(offset)
                 .show(ui, |ui| {

@@ -3,6 +3,8 @@
 //   newview/NACLantispam.cpp
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Chalice Yao (NaCl viewer, anti-spam), imported by
+//     Arrehn Oberlander
 //   newview/llimprocessing.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only

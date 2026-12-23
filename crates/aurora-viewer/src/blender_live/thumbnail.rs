@@ -263,6 +263,7 @@ pub fn build(sources: &[(PreparedSource, Vec3)], images: &[PreparedImage], rig: 
                     .collect();
                 parts.push(Part {
                     diagnostic: false,
+                    guide: None,
                     vertices: vertices.into(),
                     indices: indices.into(),
                     textures: [base, None, None, None],

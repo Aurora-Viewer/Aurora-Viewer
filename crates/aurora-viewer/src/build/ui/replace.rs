@@ -57,7 +57,7 @@ pub fn panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut W
     compact::heading(ui, p, "replace-filled", aurora_i18n::tr!("replace-button"), |_| {});
     // Leave the confirmation/cancel row in reach when the inspector is short.
     let height = (ui.available_height() - 96.0).clamp(64.0, 380.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("replace_prim")
         .max_height(height)
         .auto_shrink([false, true])

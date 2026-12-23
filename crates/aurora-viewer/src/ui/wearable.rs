@@ -224,140 +224,142 @@ pub fn show(
                 .max_rect(footer.available_rect_before_wrap())
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut controls, |ui| {
-            ui.add_enabled_ui(modify && !busy, |ui| {
-                if let Some(channels) = editor::color_params(draft.edited.kind) {
-                    let mut color: [u8; 4] = [0, 0, 0, 255];
-                    for (value, id) in color.iter_mut().zip(channels) {
-                        *value = (draft.edited.params.get(&id).copied().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(aurora_i18n::tr!("wearable-tint"));
-                        if widgets::color_button(ui, p, "wearable_tint", &mut color, false).changed() {
-                            for (value, id) in color.into_iter().zip(channels) {
-                                draft.edited.params.insert(id, f32::from(value) / 255.0);
-                            }
-                            changed = true;
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(&mut controls, |ui| {
+                ui.add_enabled_ui(modify && !busy, |ui| {
+                    if let Some(channels) = editor::color_params(draft.edited.kind) {
+                        let mut color: [u8; 4] = [0, 0, 0, 255];
+                        for (value, id) in color.iter_mut().zip(channels) {
+                            *value = (draft.edited.params.get(&id).copied().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8;
                         }
-                    });
-                }
-                widgets::section_header(ui, p, "photo-filled", aurora_i18n::tr!("wearable-textures"));
-                for &slot in editor::slots(draft.edited.kind) {
-                    let texture = draft.edited.textures.get(&slot).copied().unwrap_or_default();
-                    let row = ui.horizontal(|ui| {
-                        let enabled = ui.is_enabled();
-                        let swatch = crate::build::ui::texture_swatch(
-                            ui,
-                            p,
-                            images,
-                            &mut st.wanted_images,
-                            (!texture.is_nil() && texture != crate::scene::avatar::IMG_DEFAULT_AVATAR).then_some(texture),
-                            "",
-                            48.0,
-                            false,
-                            enabled,
-                        )
-                        .on_hover_text(aurora_i18n::tr!("wearable-choose-texture"));
-                        if cfg!(test) {
-                            ui.ctx()
-                                .data_mut(|data| data.insert_temp(egui::Id::unique(("wearable_swatch", slot)), swatch.rect));
-                        }
-                        if swatch.clicked() {
-                            choose = Some(slot);
-                        }
-                        if ui.button(editor::slot_label(slot)).clicked() {
-                            choose = Some(slot);
-                        }
-                        if draft.edited.kind == 13 {
-                            let mut invisible = texture == crate::scene::avatar::IMG_INVISIBLE;
-                            if widgets::checkbox(ui, p, &mut invisible, aurora_i18n::tr!("wearable-invisible")).changed() {
-                                if invisible {
-                                    st.alpha_previous.insert(slot, texture);
+                        ui.horizontal(|ui| {
+                            ui.label(aurora_i18n::tr!("wearable-tint"));
+                            if widgets::color_button(ui, p, "wearable_tint", &mut color, false).changed() {
+                                for (value, id) in color.into_iter().zip(channels) {
+                                    draft.edited.params.insert(id, f32::from(value) / 255.0);
                                 }
-                                draft.edited.textures.insert(
-                                    slot,
-                                    if invisible {
-                                        crate::scene::avatar::IMG_INVISIBLE
-                                    } else {
-                                        st.alpha_previous.remove(&slot).unwrap_or(aurora_prim::te::BLANK_TEXTURE)
-                                    },
-                                );
                                 changed = true;
                             }
-                        }
-                    });
-                    if (cfg!(test) || demo_enabled()) && editor::slots(draft.edited.kind).first() == Some(&slot) {
-                        ui.ctx().data_mut(|d| d.insert_temp(demo_row_id(), row.response.rect));
+                        });
                     }
-                    if let Some(texture) = texture_drop(ui, p, world, draft, slot, row.response.rect) {
-                        dropped = Some((slot, texture));
-                    }
-                }
-                let sex = if male { 2 } else { 1 };
-                let mut groups = Vec::new();
-                for param in editor::catalog::PARAMS
-                    .iter()
-                    .filter(|param| param.kind == draft.edited.kind && param.sex & sex != 0)
-                {
-                    if !groups.contains(&param.group) {
-                        groups.push(param.group);
-                    }
-                }
-                for group in groups {
-                    let response = widgets::collapsing_forced(
-                        ui,
-                        p,
-                        ("wearable_group", group),
-                        group_label(group),
-                        false,
-                        Some(st.group == group),
-                        |ui| {
-                            let mut params: Vec<_> = editor::catalog::PARAMS
-                                .iter()
-                                .filter(|param| param.kind == draft.edited.kind && param.group == group && param.sex & sex != 0)
-                                .collect();
-                            params.sort_by(|a, b| a.order.total_cmp(&b.order).then(a.id.cmp(&b.id)));
-                            for param in params {
-                                let value = draft
-                                    .edited
-                                    .params
-                                    .get(&param.id)
-                                    .copied()
-                                    .unwrap_or(param.default)
-                                    .clamp(param.min, param.max);
-                                let mut percent = if param.max > param.min {
-                                    (value - param.min) / (param.max - param.min) * 100.0
-                                } else {
-                                    0.0
-                                };
-                                ui.label(param.label());
-                                // Always-clamped sliders round stored percentages
-                                // on every paint. That dirties fractional defaults
-                                // and can restart the bake debounce indefinitely.
-                                if ui
-                                    .add(widgets::restricted_number(
-                                        egui::Slider::new(&mut percent, 0.0..=100.0)
-                                            .clamping(egui::SliderClamping::Edits)
-                                            .fixed_decimals(0),
-                                        widgets::TextPolicy::Decimal,
-                                    ))
-                                    .changed()
-                                {
-                                    let next = param.min + percent / 100.0 * (param.max - param.min);
-                                    if draft.edited.params.get(&param.id) != Some(&next) {
-                                        draft.edited.params.insert(param.id, next);
-                                        changed = true;
+                    widgets::section_header(ui, p, "photo-filled", aurora_i18n::tr!("wearable-textures"));
+                    for &slot in editor::slots(draft.edited.kind) {
+                        let texture = draft.edited.textures.get(&slot).copied().unwrap_or_default();
+                        let row = ui.horizontal(|ui| {
+                            let enabled = ui.is_enabled();
+                            let swatch = crate::build::ui::texture_swatch(
+                                ui,
+                                p,
+                                images,
+                                &mut st.wanted_images,
+                                (!texture.is_nil() && texture != crate::scene::avatar::IMG_DEFAULT_AVATAR).then_some(texture),
+                                "",
+                                48.0,
+                                false,
+                                enabled,
+                            )
+                            .on_hover_text(aurora_i18n::tr!("wearable-choose-texture"));
+                            if cfg!(test) {
+                                ui.ctx()
+                                    .data_mut(|data| data.insert_temp(egui::Id::unique(("wearable_swatch", slot)), swatch.rect));
+                            }
+                            if swatch.clicked() {
+                                choose = Some(slot);
+                            }
+                            if ui.button(editor::slot_label(slot)).clicked() {
+                                choose = Some(slot);
+                            }
+                            if draft.edited.kind == 13 {
+                                let mut invisible = texture == crate::scene::avatar::IMG_INVISIBLE;
+                                if widgets::checkbox(ui, p, &mut invisible, aurora_i18n::tr!("wearable-invisible")).changed() {
+                                    if invisible {
+                                        st.alpha_previous.insert(slot, texture);
                                     }
+                                    draft.edited.textures.insert(
+                                        slot,
+                                        if invisible {
+                                            crate::scene::avatar::IMG_INVISIBLE
+                                        } else {
+                                            st.alpha_previous.remove(&slot).unwrap_or(aurora_prim::te::BLANK_TEXTURE)
+                                        },
+                                    );
+                                    changed = true;
                                 }
                             }
-                        },
-                    );
-                    if response.header.clicked() {
-                        st.group = if st.group == group { String::new() } else { group.into() };
+                        });
+                        if (cfg!(test) || demo_enabled()) && editor::slots(draft.edited.kind).first() == Some(&slot) {
+                            ui.ctx().data_mut(|d| d.insert_temp(demo_row_id(), row.response.rect));
+                        }
+                        if let Some(texture) = texture_drop(ui, p, world, draft, slot, row.response.rect) {
+                            dropped = Some((slot, texture));
+                        }
                     }
-                }
+                    let sex = if male { 2 } else { 1 };
+                    let mut groups = Vec::new();
+                    for param in editor::catalog::PARAMS
+                        .iter()
+                        .filter(|param| param.kind == draft.edited.kind && param.sex & sex != 0)
+                    {
+                        if !groups.contains(&param.group) {
+                            groups.push(param.group);
+                        }
+                    }
+                    for group in groups {
+                        let response = widgets::collapsing_forced(
+                            ui,
+                            p,
+                            ("wearable_group", group),
+                            group_label(group),
+                            false,
+                            Some(st.group == group),
+                            |ui| {
+                                let mut params: Vec<_> = editor::catalog::PARAMS
+                                    .iter()
+                                    .filter(|param| param.kind == draft.edited.kind && param.group == group && param.sex & sex != 0)
+                                    .collect();
+                                params.sort_by(|a, b| a.order.total_cmp(&b.order).then(a.id.cmp(&b.id)));
+                                for param in params {
+                                    let value = draft
+                                        .edited
+                                        .params
+                                        .get(&param.id)
+                                        .copied()
+                                        .unwrap_or(param.default)
+                                        .clamp(param.min, param.max);
+                                    let mut percent = if param.max > param.min {
+                                        (value - param.min) / (param.max - param.min) * 100.0
+                                    } else {
+                                        0.0
+                                    };
+                                    ui.label(param.label());
+                                    // Always-clamped sliders round stored percentages
+                                    // on every paint. That dirties fractional defaults
+                                    // and can restart the bake debounce indefinitely.
+                                    if ui
+                                        .add(widgets::restricted_number(
+                                            egui::Slider::new(&mut percent, 0.0..=100.0)
+                                                .clamping(egui::SliderClamping::Edits)
+                                                .fixed_decimals(0),
+                                            widgets::TextPolicy::Decimal,
+                                        ))
+                                        .changed()
+                                    {
+                                        let next = param.min + percent / 100.0 * (param.max - param.min);
+                                        if draft.edited.params.get(&param.id) != Some(&next) {
+                                            draft.edited.params.insert(param.id, next);
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            },
+                        );
+                        if response.header.clicked() {
+                            st.group = if st.group == group { String::new() } else { group.into() };
+                        }
+                    }
+                });
             });
-        });
     });
     if import && let Some(draft) = &st.draft {
         st.message.clear();

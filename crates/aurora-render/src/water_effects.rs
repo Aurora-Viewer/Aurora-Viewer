@@ -31,6 +31,11 @@ const ALL_MIP_ROWS: u32 = (crate::water_fft::OCEAN_TILES.len() * crate::water_ff
 // (common.wgsl `water_fx_ocean_level` reads them at 1600 + 64 c, the copy
 // halved m times from column 128 - 2 (128 >> m), m up to 5)
 const _: () = assert!(OCEAN_MIP_ROW == 1600 && crate::water_fft::OCEAN_MIP_ROWS == 64 && crate::water_fft::OCEAN_MIPS == 5);
+/// Where the sea grids' ray labels start, under the blurred copies: per
+/// cell the new grid's label offset and the previous grid's, then their
+/// seams (`WaterGround::sea`'s last two; read by `water_fx_sea_label`).
+const SEA_LABEL_ROW: u32 = OCEAN_MIP_ROW + ALL_MIP_ROWS;
+const _: () = assert!(SEA_LABEL_ROW == 1792);
 pub const SEA_EXTENT: f32 = 512.0;
 const MAX_WATER_IMPULSES: usize = 192;
 // Three connected quads per sheet instance; ordinary droplets use the first
@@ -427,15 +432,19 @@ pub struct WaterGround {
     /// water), how calm what stands in the water keeps it (1 open, less
     /// around a pier, a hull, a wall) and the clearance (m) up to the
     /// lowest underside above the water (a deck, a floor on stilts).
+    /// Then the swell's ray label's offset from the open sea's plane
+    /// across its way (m, water_shelter.rs `refract`: the swell's sets lie
+    /// along it) and the seam where its two arms cross in an island's lee
+    /// (0 to 1: the sets fade out there).
     /// Empty: open, deep water everywhere.
-    pub sea: std::sync::Arc<[[f32; 6]]>,
+    pub sea: std::sync::Arc<[[f32; 8]]>,
     /// The grid baked before it, as `sea` (all of it: its depth, its
-    /// shelter, its refraction offset and exposure), faded out over a few
+    /// shelter, its refraction offset, exposure, ray label and seam), faded out over a few
     /// seconds (`Sea::shore[0]`, 0 the old grid, 1 the new) so that a new
     /// grid never snaps the swell nor calms or roughens a patch of sea at
     /// once (a prim entering or leaving the shelter did, a pop). Empty:
     /// the new grid alone.
-    pub sea_prev: std::sync::Arc<[[f32; 6]]>,
+    pub sea_prev: std::sync::Arc<[[f32; 8]]>,
     pub sea_origin: [f32; 2],
     pub sea_extent: f32,
     /// The spectrum's maps of the wind sea this frame (water_fft.rs,
@@ -501,7 +510,7 @@ impl WaterGround {
     pub fn sea_point(&self, xy: Vec2, sea: &Sea, depth: f32) -> SeaPoint {
         let d0 = Vec2::new(sea.trains[0][0], sea.trains[0][1]);
         let ocean = (!self.ocean.texels.is_empty()).then(|| self.ocean.clone());
-        let Some([d, calm, clearance, travel, reach, chop, travel_prev]) = self.sea_cell(xy, d0, sea.shore[0]) else {
+        let Some([d, calm, clearance, travel, reach, chop, travel_prev, along, seam]) = self.sea_cell(xy, d0, sea.shore[0]) else {
             return SeaPoint {
                 ocean,
                 ..SeaPoint::open(depth)
@@ -510,7 +519,7 @@ impl WaterGround {
         let h = (self.sea_extent / SEA_GRID as f32 * 2.0).max(0.25);
         let at = |o: Vec2| {
             self.sea_cell(xy + o, d0, sea.shore[0])
-                .unwrap_or([d, calm, clearance, travel, reach, chop, travel_prev])
+                .unwrap_or([d, calm, clearance, travel, reach, chop, travel_prev, along, seam])
         };
         let (e, w, n, s) = (at(Vec2::X * h), at(-Vec2::X * h), at(Vec2::Y * h), at(-Vec2::Y * h));
         let slope = Vec2::new(e[0] - w[0], n[0] - s[0]) / (2.0 * h);
@@ -574,6 +583,8 @@ impl WaterGround {
                 lake,
                 turn,
                 fade,
+                along,
+                seam,
             }),
             ocean,
             bed: depth,
@@ -586,8 +597,9 @@ impl WaterGround {
     /// the new grid's, and last the previous one's, whose waves crossfade;
     /// outside the grid its nearest edge, fading into open sea over
     /// `EDGE_FADE`. The travel is the plane wave along `d0` (the swell now)
-    /// plus the grid's refraction offset.
-    fn sea_cell(&self, xy: Vec2, d0: Vec2, blend: f32) -> Option<[f32; 7]> {
+    /// plus the grid's refraction offset. Last the ray label's offset (its
+    /// edge's going on past the grid, as the travel's) and the seam.
+    fn sea_cell(&self, xy: Vec2, d0: Vec2, blend: f32) -> Option<[f32; 9]> {
         if self.sea.len() != SEA_GRID * SEA_GRID || !self.sea_extent.is_finite() || self.sea_extent <= 0.0 || !xy.is_finite() {
             return None;
         }
@@ -597,20 +609,30 @@ impl WaterGround {
         let mut offset_prev = v[3];
         if let Some(old) = bilinear(&self.sea_prev, SEA_GRID, self.sea_origin, self.sea_extent, inside) {
             offset_prev = old[3];
-            for k in [0, 1, 2, 4, 5] {
+            for k in [0, 1, 2, 4, 5, 6, 7] {
                 v[k] = old[k] + (v[k] - old[k]) * blend;
             }
         }
         let t = (xy.distance(inside) / EDGE_FADE).clamp(0.0, 1.0);
         let t = t * t * (3.0 - 2.0 * t);
-        let open = [OPEN_DEPTH, 1.0, OPEN_CLEARANCE, 0.0, 1.0, 1.0];
-        let cell: [f32; 6] = std::array::from_fn(|i| v[i] + (open[i] - v[i]) * t);
+        let open = [OPEN_DEPTH, 1.0, OPEN_CLEARANCE, 0.0, 1.0, 1.0, v[6], 0.0];
+        let cell: [f32; 8] = std::array::from_fn(|i| v[i] + (open[i] - v[i]) * t);
         // the travel: the plane wave along the swell now, and the grid's
         // refraction offset, its edge's going on past the grid (faded out
         // there, the swell's delay was squeezed into the fade: a line of
         // short waves round the grid)
         let plane = (xy - lo).dot(d0);
-        Some([cell[0], cell[1], cell[2], plane + v[3], cell[4], cell[5], plane + offset_prev])
+        Some([
+            cell[0],
+            cell[1],
+            cell[2],
+            plane + v[3],
+            cell[4],
+            cell[5],
+            plane + offset_prev,
+            cell[6],
+            cell[7],
+        ])
     }
 
     /// How much of the swash reaches `xy` (0..1) by the real ground, `wave`
@@ -680,7 +702,7 @@ fn travel_wave(grad: Vec2, d0: Vec2) -> Vec2 {
 /// two are the same away from the grid's edges (2 cells in: the shader
 /// keeps the four reads there, and while the previous grid fades out).
 /// The cells by the edges take their nearest cells' values.
-fn sea_diffs(sea: &[[f32; 6]]) -> Vec<[f32; 4]> {
+fn sea_diffs(sea: &[[f32; 8]]) -> Vec<[f32; 4]> {
     let n = SEA_GRID as i32;
     if sea.len() != SEA_GRID * SEA_GRID {
         return vec![[0.0; 4]; SEA_GRID * SEA_GRID];
@@ -840,8 +862,8 @@ pub(crate) struct WaterGpu {
     pub snow_bank: wgpu::Texture,
     pub snow_bank_view: wgpu::TextureView,
     ground_snapshot: Option<std::sync::Arc<[[f32; 2]]>>,
-    sea_snapshot: Option<std::sync::Arc<[[f32; 6]]>>,
-    sea_prev_snapshot: Option<std::sync::Arc<[[f32; 6]]>>,
+    sea_snapshot: Option<std::sync::Arc<[[f32; 8]]>>,
+    sea_prev_snapshot: Option<std::sync::Arc<[[f32; 8]]>>,
     ocean_snapshot: Option<std::sync::Arc<crate::water_fft::OceanMaps>>,
     group: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
@@ -1147,7 +1169,7 @@ impl WaterGpu {
     }
 
     /// `sea_rows`: the bathymetry texture with the sea grids' and the
-    /// spectrum's rows (some 3.3 MB), only while enhanced water is on:
+    /// spectrum's rows (some 3.9 MB), only while enhanced water is on:
     /// nothing writes them otherwise (`prepare`), and the texel or so of the
     /// texture made in their place reads as that never written, zero.
     pub fn new(device: &wgpu::Device, size: u32, sea_rows: bool) -> Self {
@@ -1180,11 +1202,12 @@ impl WaterGpu {
             // maps (water_fft.rs, OCEAN_N wide: per cascade its displacement,
             // its slopes, then its lingering foam), then the sea grid's
             // differences (`sea_diffs`), then the displacement's blurred
-            // copies for the mesh (`displacement_mips`)
+            // copies for the mesh (`displacement_mips`), then the grids'
+            // ray labels (`SEA_LABEL_ROW`)
             size: if sea_rows {
                 wgpu::Extent3d {
                     width: SEA_GRID as u32,
-                    height: OCEAN_MIP_ROW + ALL_MIP_ROWS,
+                    height: SEA_LABEL_ROW + SEA_GRID as u32,
                     depth_or_array_layers: 1,
                 }
             } else {
@@ -1585,6 +1608,8 @@ impl WaterGpu {
                 },
             );
         }
+        // (the ray labels hold both grids': made again with either)
+        let mut labels_due = false;
         if flags != 0
             && ground.sea.len() == SEA_GRID * SEA_GRID
             && self
@@ -1593,10 +1618,13 @@ impl WaterGpu {
                 .is_none_or(|old| !std::sync::Arc::ptr_eq(old, &ground.sea))
         {
             self.sea_snapshot = Some(ground.sea.clone());
+            labels_due = true;
             let texels: Vec<[f32; 4]> = ground
                 .sea
                 .iter()
-                .map(|&[depth, calm, clear, travel, reach, chop]| [depth, pack_shelter(calm, clear), travel, pack_exposure(reach, chop)])
+                .map(|&[depth, calm, clear, travel, reach, chop, _, _]| {
+                    [depth, pack_shelter(calm, clear), travel, pack_exposure(reach, chop)]
+                })
                 .collect();
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -1652,12 +1680,13 @@ impl WaterGpu {
                 .is_none_or(|old| !std::sync::Arc::ptr_eq(old, &ground.sea_prev))
         {
             self.sea_prev_snapshot = Some(ground.sea_prev.clone());
+            labels_due = true;
             // (none: the new grid's own values, so the fade changes nothing)
             let texels: Vec<[f32; 4]> = if ground.sea_prev.len() == SEA_GRID * SEA_GRID {
                 ground
                     .sea_prev
                     .iter()
-                    .map(|&[depth, calm, clear, offset, reach, chop]| {
+                    .map(|&[depth, calm, clear, offset, reach, chop, _, _]| {
                         [offset, pack_exposure(reach, chop), depth, pack_shelter(calm, clear)]
                     })
                     .collect()
@@ -1693,6 +1722,39 @@ impl WaterGpu {
                     },
                 );
             }
+        }
+        if labels_due && ground.sea.len() == SEA_GRID * SEA_GRID {
+            // the new grid's ray label and seam, beside the previous one's
+            // (none: the new grid's again, so the fade changes nothing)
+            let prev = if ground.sea_prev.len() == SEA_GRID * SEA_GRID {
+                &ground.sea_prev
+            } else {
+                &ground.sea
+            };
+            let texels: Vec<[f32; 4]> = ground.sea.iter().zip(prev.iter()).map(|(c, p)| [c[6], p[6], c[7], p[7]]).collect();
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.ground,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: SEA_LABEL_ROW,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(&texels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SEA_GRID as u32 * 16),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: SEA_GRID as u32,
+                    height: SEA_GRID as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
         if flags != 0
             && ground.ocean.texels.len() == OCEAN_ROWS as usize * crate::water_fft::OCEAN_N
@@ -1834,7 +1896,7 @@ mod tests {
         use super::{SEA_EXTENT, SEA_GRID, bilinear, sea_diffs};
         use glam::Vec2;
         let n = SEA_GRID;
-        let sea: Vec<[f32; 6]> = (0..n * n)
+        let sea: Vec<[f32; 8]> = (0..n * n)
             .map(|k| {
                 let (x, y) = ((k % n) as f32, (k / n) as f32);
                 [
@@ -1842,6 +1904,8 @@ mod tests {
                     0.0,
                     0.0,
                     (y * 0.21).cos() * 3.0 + x * x * 0.01,
+                    0.0,
+                    0.0,
                     0.0,
                     0.0,
                 ]
@@ -1967,8 +2031,8 @@ mod tests {
     /// way is the sum of the two grids' waves, not a wave between them.
     #[test]
     fn the_sea_grids_waves_crossfade_where_they_differ() {
-        let cell = |travel: f32| [20.0, 1.0, 6.0, travel, 1.0, 1.0];
-        let grid = |travel: f32| -> std::sync::Arc<[[f32; 6]]> { vec![cell(travel); SEA_GRID * SEA_GRID].into() };
+        let cell = |travel: f32| [20.0, 1.0, 6.0, travel, 1.0, 1.0, 0.0, 0.0];
+        let grid = |travel: f32| -> std::sync::Arc<[[f32; 8]]> { vec![cell(travel); SEA_GRID * SEA_GRID].into() };
         let ground = WaterGround {
             sea: grid(37.0),
             sea_prev: grid(0.0),
@@ -2271,6 +2335,9 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     at.lake=water_lake_share(at.shadow);
     at.turn=f32(query%3u)*1.3;at.fade=1.0-0.3*f32(query%4u);
     at.chop=array<f32,3>(1.0,0.6,0.3)[query%3u];
+    // its ray label's offset and seam (the sets along its rays)
+    at.along=array<f32,3>(0.0,12.5,-30.0)[query%3u];
+    at.seam=array<f32,2>(0.0,0.4)[query%2u];
     var here=at;
     var p=xy;
     for(var i=0u;i<3u;i++){here.phase=at.phase+dot(at.wave,p-xy);p=xy-water_sea(p,time,quality,sea,here,water_ocean_none(),0.0).offset.xy;}
@@ -2347,6 +2414,8 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
                     lake: crate::water_sea::lake_share([1.0, 0.5, 0.0, 0.05][query % 4]),
                     turn: (query % 3) as f32 * 1.3,
                     fade: 1.0 - 0.3 * (query % 4) as f32,
+                    along: [0.0, 12.5, -30.0][query % 3],
+                    seam: [0.0, 0.4][query % 2],
                 }),
                 ocean: None,
                 bed: 20.0 - ground,

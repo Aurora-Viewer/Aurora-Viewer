@@ -10,7 +10,8 @@
 //! default), `<degrees>d` where the camera looks (clockwise from north, 300
 //! by default), `<degrees>p` how far down (2), `<m>w` the draw distance,
 //! `<km>` the far terrain's distance (16), `slow` the pictures come a few a
-//! second, `<m/s>v` the camera flies that way at that speed, `towns` what was
+//! second, `<km>o` the camera starts that far out that way, `<m/s>v` it
+//! flies that way at that speed, `towns` what was
 //! seen of the regions around from above (houses and towers). A sign hangs
 //! 70 m over the plaza: the survey of the demo's region leaves it out
 //! (`AURORA_DEMO_FAR_SURVEY=<file.png>` writes it).
@@ -50,6 +51,8 @@ pub struct Scenario {
     pub objects: bool,
     /// How fast the camera flies (m/s).
     pub speed: f32,
+    /// How far out that way the camera starts (m).
+    pub out: f32,
 }
 
 /// The scenario asked for, None outside demo mode or when unset.
@@ -75,6 +78,7 @@ fn parse(value: &str) -> Option<Scenario> {
         towns: false,
         objects: false,
         speed: 0.0,
+        out: 0.0,
     };
     for part in parts.filter(|p| !p.is_empty()) {
         match part {
@@ -90,6 +94,8 @@ fn parse(value: &str) -> Option<Scenario> {
                     s.heading = number(v)?;
                 } else if let Some(v) = part.strip_suffix('p') {
                     s.pitch = number(v)?.clamp(-80.0, 80.0);
+                } else if let Some(v) = part.strip_suffix('o') {
+                    s.out = number(v)?.clamp(0.0, 40.0) * 1000.0;
                 } else if let Some(v) = part.strip_suffix('v') {
                     s.speed = number(v)?.clamp(0.0, 500.0);
                 } else if let Some(v) = part.strip_suffix('w') {
@@ -123,7 +129,7 @@ pub fn apply(settings: &mut crate::settings::Settings) {
 pub fn view() -> Option<(Vec3, Vec3)> {
     let s = scenario()?;
     static STARTED: OnceLock<Instant> = OnceLock::new();
-    let flown = s.speed * STARTED.get_or_init(Instant::now).elapsed().as_secs_f32();
+    let flown = s.out + s.speed * STARTED.get_or_init(Instant::now).elapsed().as_secs_f32();
     let (sin, cos) = s.heading.to_radians().sin_cos();
     let eye = Vec3::new(40.0 + sin * flown, 128.0 + cos * flown, WATER + s.height);
     Some((eye, eye + Vec3::new(sin, cos, -s.pitch.to_radians().tan()) * 1000.0))

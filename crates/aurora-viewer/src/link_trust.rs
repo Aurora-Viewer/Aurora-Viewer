@@ -4,6 +4,7 @@
 //   newview/llweb.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, trusted domains)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -56,6 +57,45 @@ pub fn should_use_system_browser(url: &str, behavior: crate::settings::BrowserBe
         // the grid's Marketplace (its host can be Aditi's) keeps its window
         (BrowserEntryPoint::MarketplaceLink, BrowserBehavior::BuiltInForSecondLife) => false,
         (BrowserEntryPoint::Link, BrowserBehavior::BuiltInForSecondLife) => !second_life_host(url),
+    }
+}
+
+/// What a web link waits for before it opens (`App::open_web_link`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkGate {
+    /// Opened at once.
+    Open,
+    /// The link warning, with the reason of a dangerous link.
+    Warn(Option<&'static str>),
+    /// The question before the system browser opens a link a page opened in
+    /// a new window, asked every time whatever the site's trust and the "Do
+    /// not warn me again" box, like LLWeb::loadURLExternal's
+    /// WebLaunchExternalTarget (indra/newview/llweb.cpp); with the reason of
+    /// a dangerous link.
+    AskSystemBrowser(Option<&'static str>),
+}
+
+/// The gate of a web link: `trust` from `classify`, `warn_external_links`
+/// the "Do not warn me again" setting, `new_window_to_system` a page's new
+/// window that the browser choice sends to the system browser. Firestorm
+/// asks before every page it hands the system browser until the resident
+/// ticks the question's ignore box ("Launch my browser to view a web page",
+/// `okcancelignore` in notifications.xml); Aurora asks for the new windows,
+/// which a page opens by itself, every time: its question has no such box,
+/// stricter than Firestorm. The links the resident clicks (an "Open in
+/// browser" button included) keep Aurora's link warning.
+pub fn link_gate(trust: Trust, warn_external_links: bool, new_window_to_system: bool) -> LinkGate {
+    let danger = match trust {
+        Trust::Dangerous(why) => Some(why),
+        Trust::Trusted | Trust::Unknown => None,
+    };
+    if new_window_to_system {
+        return LinkGate::AskSystemBrowser(danger);
+    }
+    match trust {
+        Trust::Dangerous(why) => LinkGate::Warn(Some(why)),
+        Trust::Unknown if warn_external_links => LinkGate::Warn(None),
+        Trust::Trusted | Trust::Unknown => LinkGate::Open,
     }
 }
 
@@ -503,6 +543,25 @@ pub fn refused_scheme(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of PR #5705: what a page's new window sends to the system
+    /// browser always asks first (Firestorm's WebLaunchExternalTarget), even
+    /// for a trusted site and with the link warning off; the built-in
+    /// browser keeps the usual link warning.
+    #[test]
+    fn a_new_window_to_the_system_browser_always_asks() {
+        let why = "fake";
+        for warn in [true, false] {
+            assert_eq!(link_gate(Trust::Trusted, warn, true), LinkGate::AskSystemBrowser(None));
+            assert_eq!(link_gate(Trust::Unknown, warn, true), LinkGate::AskSystemBrowser(None));
+            assert_eq!(link_gate(Trust::Dangerous(why), warn, true), LinkGate::AskSystemBrowser(Some(why)));
+            // a link clicked, or a new window to the built-in browser
+            assert_eq!(link_gate(Trust::Trusted, warn, false), LinkGate::Open);
+            assert_eq!(link_gate(Trust::Dangerous(why), warn, false), LinkGate::Warn(Some(why)));
+        }
+        assert_eq!(link_gate(Trust::Unknown, true, false), LinkGate::Warn(None));
+        assert_eq!(link_gate(Trust::Unknown, false, false), LinkGate::Open);
+    }
 
     #[test]
     fn browser_behavior_routes_the_same_urls_by_preference() {

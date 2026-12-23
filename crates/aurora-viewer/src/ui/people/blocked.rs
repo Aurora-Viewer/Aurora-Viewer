@@ -135,7 +135,7 @@ pub(super) fn tab(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
     entries.sort_by_cached_key(|m| crate::natural_order::key(&m.name));
     let order: Vec<Uuid> = entries.iter().map(row_id).collect();
     st.sel.retain(|id| order.contains(id));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-blocked-rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {

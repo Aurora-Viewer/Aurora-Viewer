@@ -87,7 +87,9 @@ dragging a handle switch to `violet_light`, like any selection.
   minimap keeps the Legacy Viewer's opacity with the border and the shadow of the
   windows. Menus, submenus, right-click menus and drop-down lists get this
   glass from a single place (`menu::glaze`, at the end of the frame, in the
-  world): a new menu has nothing to do to get it.
+  world): a new menu has nothing to do to get it. Only a menu over an opaque
+  part of a window (the import preview's stage) calls `menu::over_window` in
+  its rows, so that its glass blurs the window and not the world behind it.
   Gradients are reserved for brand elements (login background, auroras,
   fill of the progress bar).
 - **Preferences › Aurora.** The page of what Aurora does differently from

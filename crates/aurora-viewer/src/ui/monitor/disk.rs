@@ -69,7 +69,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
             out.push(Action::OpenCacheFolder);
         }
     });
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-disk")
         .auto_shrink([false, false])
         .show(ui, |ui| {

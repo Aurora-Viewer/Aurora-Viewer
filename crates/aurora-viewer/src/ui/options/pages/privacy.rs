@@ -205,7 +205,7 @@ pub(super) fn page(cx: &mut Cx) {
         );
         cx.toggle(
             tr!("ui-options-private-local-look-at"),
-            tr!("ui-options-private-local-look-at-help"),
+            tr!("ui-options-no-look-at-target-help"),
             &field!(lookat.private_local),
         );
         cx.toggle(

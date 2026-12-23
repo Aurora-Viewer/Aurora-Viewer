@@ -3,6 +3,8 @@
 //   newview/fspanelpreferenceuisounds.cpp
 //     Copyright (C) 2026, Firestorm Viewer Project
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (the UI sounds list) and Ansariel
+//     Hiller (its improvements)
 //   newview/fsradar.cpp, newview/fsradar.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -11,9 +13,13 @@
 //   newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, configurable IM sounds) and
+//     WoLf Loonie (FS:WoLf, IM sound when not focused)
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by PanteraPolnocy (FIRE-7556, configurable UI sounds;
+//     OpenSim restart, move lock, radar and experience sounds)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

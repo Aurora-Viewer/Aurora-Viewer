@@ -66,6 +66,21 @@ pub fn still_unseen(window: &Window, since: Instant) {
     let _ = (window, since);
 }
 
+/// Tells the renderer whether `window`, the main one, is wholly covered or
+/// on no screen, for the presents it makes off this thread (frame
+/// generation's pacing thread on a Mac, which would wait for a drawable such
+/// a window does not give back). Read here, on the main thread, where AppKit
+/// wants its windows read; called at each turn of the loop, the state at a
+/// start under a cover coming with no event.
+pub fn tell_cover(window: &Window) {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = imp::native(window) {
+        aurora_render::present::set_main_covered(!imp::counts_as_visible(&native));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
 #[cfg(target_os = "macos")]
 pub use imp::{counts_as_visible, native, open_unseen};
 

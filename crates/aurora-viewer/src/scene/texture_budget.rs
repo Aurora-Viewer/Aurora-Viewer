@@ -209,6 +209,78 @@ impl Relief {
     }
 }
 
+/// The ordinary bias follows the texture budget in the reference viewers.
+/// Aurora can also run out of room for a single array page, even below
+/// that budget. React to those failures without pausing a visible window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Recovery {
+    #[default]
+    Normal,
+    Guard,
+    Reclaim,
+}
+
+#[derive(Default)]
+pub struct Foreground {
+    pub stage: Recovery,
+    failures: u64,
+    since: Option<Instant>,
+}
+
+pub struct Demand {
+    pub pages: u64,
+    pub target: u64,
+    /// What the visible textures would cost without the temporary caps.
+    pub below: u64,
+    pub budget: u64,
+    pub usage: u64,
+    pub failures: u64,
+    pub uploads: usize,
+}
+
+impl Foreground {
+    /// Leave room for the first scenery layers while their requests are
+    /// outstanding. One large page at most. A reserve is headroom, never
+    /// a dummy allocation on an already crowded device.
+    pub fn reserve(target: u64, pending: bool) -> u64 {
+        if pending { (target / 8).min(32 * MB) } else { 0 }
+    }
+
+    /// Sampled with the ordinary budget. A refused page counts immediately,
+    /// including when the driver reports no budget. Mere queue length can
+    /// be a normal cache hit burst, so it only counts under pressure.
+    pub fn update(&mut self, now: Instant, enabled: bool, d: Demand) -> Recovery {
+        let failed = d.failures > self.failures;
+        self.failures = d.failures;
+        let near = d.budget > 0 && d.usage >= d.budget - d.budget / 10;
+        let over = d.budget > 0 && d.usage >= d.budget;
+        let wanted = if failed || (over && (d.pages >= d.target || d.uploads >= 64 || self.stage == Recovery::Reclaim)) {
+            Recovery::Reclaim
+        } else if near || d.pages >= d.target || (self.stage == Recovery::Guard && d.below > d.target) {
+            Recovery::Guard
+        } else {
+            Recovery::Normal
+        };
+        if !enabled {
+            self.stage = Recovery::Normal;
+            self.since = None;
+        } else if wanted >= self.stage {
+            self.stage = wanted;
+            self.since = None;
+        } else if now.saturating_duration_since(*self.since.get_or_insert(now)) >= LOWER_AFTER {
+            // Return one level at a time. The ordinary pressure controller
+            // still decides how much detail can return after that.
+            self.stage = if self.stage == Recovery::Reclaim {
+                Recovery::Guard
+            } else {
+                Recovery::Normal
+            };
+            self.since = None;
+        }
+        self.stage
+    }
+}
+
 /// Most the texture target rises in a second, in bytes. A drop counts at
 /// once, a rise takes this long: when another program frees the card the
 /// driver's budget jumps by gigabytes, and a target that follows lets
@@ -442,6 +514,73 @@ mod tests {
     use super::*;
 
     const GB: u64 = 1 << 30;
+
+    #[test]
+    fn recovery_anticipates_pressure_and_waits_for_stable_readings() {
+        let t = Instant::now();
+        let mut f = Foreground::default();
+        let sample = |usage: u64, uploads| Demand {
+            pages: 210 * MB,
+            target: 256 * MB,
+            below: 220 * MB,
+            budget: 1600 * MB,
+            usage: usage * MB,
+            failures: 0,
+            uploads,
+        };
+        assert_eq!(f.update(t, true, sample(900, 2000)), Recovery::Normal);
+        assert_eq!(f.update(t, true, sample(1500, 3)), Recovery::Guard);
+        assert_eq!(f.update(t, true, sample(1630, 90)), Recovery::Reclaim);
+        assert_eq!(f.update(t, true, sample(1350, 0)), Recovery::Reclaim);
+        assert_eq!(f.update(t + LOWER_AFTER, true, sample(1350, 0)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER * 2, true, sample(1350, 0)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER * 3, true, sample(1350, 0)), Recovery::Normal);
+    }
+
+    #[test]
+    fn a_reserve_does_not_trigger_reclaim_or_refill_the_same_pages_in_a_loop() {
+        let t = Instant::now();
+        let mut f = Foreground::default();
+        let sample = |pages: u64, below: u64| Demand {
+            pages: pages * MB,
+            target: GB - Foreground::reserve(GB, true),
+            below: below * MB,
+            budget: 8 * GB,
+            usage: 2 * GB,
+            failures: 0,
+            uploads: 512,
+        };
+        assert_eq!(f.update(t, true, sample(1010, 0)), Recovery::Guard);
+        for i in 1..=4 {
+            assert_eq!(f.update(t + LOWER_AFTER * i, true, sample(600, 1010)), Recovery::Guard);
+        }
+        assert_eq!(f.update(t + LOWER_AFTER * 5, true, sample(600, 800)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER * 6, true, sample(600, 800)), Recovery::Normal);
+    }
+
+    #[test]
+    fn a_page_failure_without_driver_counters_counts_once_and_obeys_the_switch() {
+        let t = Instant::now();
+        let mut f = Foreground::default();
+        let reading = |failures| Demand {
+            pages: MB,
+            target: GB,
+            below: MB,
+            budget: 0,
+            usage: 0,
+            failures,
+            uploads: 500,
+        };
+        assert_eq!(f.update(t, false, reading(1)), Recovery::Normal);
+        assert_eq!(f.update(t, true, reading(1)), Recovery::Normal);
+        assert_eq!(f.update(t, true, reading(2)), Recovery::Reclaim);
+        assert_eq!(f.update(t, true, reading(2)), Recovery::Reclaim);
+        assert_eq!(f.update(t + LOWER_AFTER, true, reading(2)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER, false, reading(3)), Recovery::Normal);
+        assert_eq!(Foreground::reserve(GB, false), 0);
+        assert_eq!(Foreground::reserve(GB, true), 32 * MB);
+        assert_eq!(Foreground::reserve(64 * MB, true), 8 * MB);
+    }
 
     /// The driver's budget and the live resources of the process, which the
     /// driver counts as they are.

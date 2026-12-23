@@ -507,7 +507,7 @@ impl LooksUi {
         let before = ui.cursor().top();
         // (an area's content only gets the room the area had last frame: a
         // list that scrolls takes its own height, or it could never grow)
-        let scroll = egui::ScrollArea::vertical()
+        let scroll = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("looks_cards")
             .max_height(room.unwrap_or(f32::INFINITY))
             .min_scrolled_height(room.unwrap_or(4.0 * (HEAD + GAP)))
@@ -1124,7 +1124,7 @@ impl LooksUi {
         });
         let query = self.query.trim().to_owned();
         let before = ui.cursor().top();
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("looks_list")
             .max_height(opts.list_height)
             .min_scrolled_height(opts.list_height)
@@ -1942,7 +1942,7 @@ mod tests {
         let edge = 260.0;
         let mut frame = |frames: &mut crate::ui::widgets::elide_tests::Frames, ed: &mut LooksUi, events| {
             frames.run(events, |ui| {
-                egui::ScrollArea::vertical().max_height(edge).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(edge).show(ui, |ui| {
                     let opts = Options {
                         list_height: 200.0,
                         height: None,

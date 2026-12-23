@@ -469,8 +469,9 @@ fn preview_edge(ui: &mut egui::Ui, p: &Palette, full: egui::Rect, width: f32) {
 }
 
 /// A vertical line brightest at `at` and fainter away from it, never quite
-/// gone: the grip under the pointer.
-fn glow_line(ui: &egui::Ui, x: f32, span: egui::Rangef, at: f32, color: egui::Color32) {
+/// gone: the grip under the pointer. Shared with the import window's
+/// preview edge.
+pub(crate) fn glow_line(ui: &egui::Ui, x: f32, span: egui::Rangef, at: f32, color: egui::Color32) {
     const REACH: f32 = 140.0;
     const FAINT: f32 = 0.12;
     let mut mesh = egui::Mesh::default();
@@ -541,7 +542,7 @@ fn notices(ui: &mut egui::Ui, p: &Palette, inv: &mut Inventory, catalog: &invent
         // the title is also the id, as it was for the stock header
         let warnings = aurora_i18n::tr!("ao-import-warnings");
         widgets::collapsing(ui, p, warnings, warnings, false, |ui| {
-            egui::ScrollArea::vertical().max_height(85.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(85.0).show(ui, |ui| {
                 for warning in &state.warnings {
                     ui.label(warning);
                 }
@@ -699,7 +700,7 @@ fn dialogs(ctx: &egui::Context, p: &Palette, inv: &mut Inventory, catalog: &inve
                 state.rows.sort_by_key(|row| order.rank(row.0));
                 state.rows_key = Some(key);
             }
-            egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                 for (id, name) in &state.rows {
                     if ui.selectable_label(false, name).clicked() {
                         picked = Some(*id);
@@ -719,24 +720,27 @@ fn dialogs(ctx: &egui::Context, p: &Palette, inv: &mut Inventory, catalog: &inve
                     }
                     ui.label(&folder.info.name);
                 });
-                egui::ScrollArea::vertical().id_salt("ao_folders").max_height(160.0).show(ui, |ui| {
-                    for &id in order.children(state.folder) {
-                        if let Some(f) = inv.folders.get(&id)
-                            && !f.library
-                        {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                widgets::glyph(ui, "folder-filled", p.muted, 14.0);
-                                if ui.selectable_label(false, &f.info.name).clicked() {
-                                    state.folder = id;
-                                }
-                            });
+                crate::ui::scroll_area::ScrollArea::vertical()
+                    .id_salt("ao_folders")
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        for &id in order.children(state.folder) {
+                            if let Some(f) = inv.folders.get(&id)
+                                && !f.library
+                            {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    widgets::glyph(ui, "folder-filled", p.muted, 14.0);
+                                    if ui.selectable_label(false, &f.info.name).clicked() {
+                                        state.folder = id;
+                                    }
+                                });
+                            }
                         }
-                    }
-                    if folder.state != FetchState::Fetched {
-                        ui.label(aurora_i18n::tr!("ao-loading"));
-                    }
-                });
+                        if folder.state != FetchState::Fetched {
+                            ui.label(aurora_i18n::tr!("ao-loading"));
+                        }
+                    });
             }
         });
         if let Some(id) = picked {

@@ -126,7 +126,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
         ui.set_height(ui.available_height());
         ui.spacing_mut().item_spacing.y = 0.0;
         draw::header(ui, p, &cols);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("monitor-threads")
             .auto_shrink([false, false])
             .show(ui, |ui| {

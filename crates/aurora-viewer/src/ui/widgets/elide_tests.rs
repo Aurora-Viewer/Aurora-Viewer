@@ -85,6 +85,19 @@ impl Frames {
         }
         texts
     }
+
+    /// Click `pos`, drawing `body` each frame: the press, then the release.
+    pub fn click(&mut self, pos: egui::Pos2, mut body: impl FnMut(&mut egui::Ui)) {
+        for pressed in [true, false] {
+            let button = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.run(vec![egui::Event::PointerMoved(pos), button], &mut body);
+        }
+    }
 }
 
 /// A text of a frame as it was painted.

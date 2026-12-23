@@ -204,7 +204,8 @@ fn fs_shading_change(in: VsOut) -> @location(0) vec4<f32> {
 
 // FSR 3.1 reactive mask, generated (ffx_fsr3upscaler_autogen_reactive_pass):
 // how much the blended faces, the particles and the water changed the
-// opaque image (src0: the scene copy before them, src1: the final colour),
+// opaque image (src0: the scene before them, with the reflections of its
+// opaque faces, fsr.rs `before_blend`; src1: the final colour),
 // with the SDK sample's flags: tone mapped, largest channel, threshold.
 const REACTIVE_SCALE: f32 = 1.0;
 const REACTIVE_THRESHOLD: f32 = 0.2;

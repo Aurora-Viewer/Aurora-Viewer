@@ -20,13 +20,18 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs:
     if !sources.is_empty() {
         source(ui, p, imports, prefs, &sources);
     }
-    if imports
-        .entries
-        .iter()
-        .any(|entry| imports.choice.accepts(entry) && entry.source_folders.is_empty())
-    {
+    if has_loose(imports) {
         loose(ui, p, imports);
     }
+}
+
+/// Whether the queue, as filtered, holds files to upload that were added
+/// without a disk folder (a local preview is never uploaded).
+pub(super) fn has_loose(imports: &Imports) -> bool {
+    imports
+        .entries
+        .iter()
+        .any(|entry| !entry.local && imports.choice.accepts(entry) && entry.source_folders.is_empty())
 }
 
 fn source(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs: &mut Preferences, sources: &BTreeSet<String>) {

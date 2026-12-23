@@ -470,6 +470,18 @@ impl GlobeView {
         Some(from_local(self.cap, self.rot.transpose() * v))
     }
 
+    /// Points per metre across the screen at `at`, measured on the grid
+    /// under a short step either side: the flat map's `zoom.exp2()` holds
+    /// only where the cap's middle faces us, and the turned globe shows the
+    /// grid squeezed across. None off the globe.
+    pub fn points_per_metre_across(&self, at: Pos2) -> Option<f32> {
+        const STEP: f32 = 4.0;
+        let a = self.to_grid(at - vec2(STEP, 0.0))?;
+        let b = self.to_grid(at + vec2(STEP, 0.0))?;
+        let metres = a.distance(b) * 256.0;
+        (metres > 1e-9).then(|| (2.0 * f64::from(STEP) / metres) as f32)
+    }
+
     /// Whether the globe covers the whole of `rect` (no space to draw).
     fn covers(&self, rect: Rect) -> bool {
         let c = self.center_px;
@@ -749,6 +761,21 @@ mod tests {
 
     fn rect() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))
+    }
+
+    /// The scale across the middle of the view (the world map's scale bar):
+    /// the flat map's where the cap's middle faces us, smaller where the
+    /// globe has turned away from it, and none off the globe.
+    #[test]
+    fn the_scale_across_follows_the_turned_globe() {
+        let zoom = -9.0f32;
+        let v = GlobeView::new(rect(), GRID_CENTER, GRID_CENTER, zoom);
+        let facing = v.points_per_metre_across(rect().center()).expect("on the globe");
+        assert!((facing / zoom.exp2() - 1.0).abs() < 0.01, "{facing}");
+        let turned = GlobeView::new(rect(), GRID_CENTER, GRID_CENTER + DVec2::new(0.0, 800.0), zoom);
+        let away = turned.points_per_metre_across(rect().center()).expect("on the globe");
+        assert!(away < facing * 0.95, "{away} against {facing}");
+        assert!(v.points_per_metre_across(pos2(-5000.0, -5000.0)).is_none());
     }
 
     /// The zoom at which a region measures `ppr` points.

@@ -161,6 +161,29 @@ fn type_confirmation_retains_its_scope_while_other_windows_and_folder_jobs_are_a
     assert_eq!(imports.spent, 0);
 }
 
+/// A quick import's folders are made while other files are ticked in the
+/// window: the count is the quick import's from its start.
+#[test]
+fn a_quick_import_counts_its_own_files_alone_while_its_folders_are_made() {
+    let (mut imports, mut world, inventory, settings, prices) = fixture(false);
+    let quick = imports.entries[0].id;
+    for name in ["Other.png", "Another.png"] {
+        let source = Source::Texture(crate::imports::tests::image(16, 16));
+        imports.entries.push(Entry::new(name.into(), Ok(source), Default::default()));
+    }
+    imports.sync_destinations(&settings, &world, &inventory);
+    imports.with_choice(Choice::Texture, |imports| {
+        imports.with_only(&[quick], |imports| imports.start_confirmed(&world, &inventory, &settings, &prices));
+    });
+    assert!(imports.pending_confirmed.is_some(), "{}", imports.message);
+    assert!(imports.entries.iter().all(|entry| entry.selected), "their ticks are back");
+    assert_eq!(imports.upload_progress(), (0, 1));
+    folders(&mut imports, &mut world);
+    assert!(imports.advance_confirmed(&world, &inventory).is_empty());
+    assert_eq!(imports.queue.len(), 1);
+    assert_eq!(imports.upload_progress(), (0, 1));
+}
+
 #[test]
 fn a_type_mesh_requote_ignores_an_invalid_destination_in_another_type_window() {
     let (mut imports, mut world, inventory, settings, prices) = fixture(true);

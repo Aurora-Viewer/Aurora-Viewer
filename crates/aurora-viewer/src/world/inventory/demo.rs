@@ -239,12 +239,13 @@ pub fn seed(inv: &mut Inventory, agent: Uuid) {
         ..Default::default()
     }]);
     // A calling card made by a viewer (create_inventory_callingcard): ours,
-    // naming the wolf by key in its description. Opening it shows his profile,
-    // named Orion Example by the demo's name service.
+    // naming the wolf by key in its description, and received with no name
+    // (#3473). It takes his user name, Orion Example by the demo's name
+    // service, once that name arrives; opening it shows his profile.
     inv.add_items(vec![InvItem {
         id: Uuid::from_u128(8114),
         parent: personal,
-        name: aurora_i18n::tr!("demo-orion-example").into(),
+        name: String::new(),
         desc: crate::demo::DEMO_LOUP.to_string(),
         asset_type: 2,
         inv_type: 2,
@@ -865,7 +866,10 @@ pub fn seed_view(inv: &mut Inventory, agent: Uuid, large: bool) {
         .collect();
     for it in &mut items {
         it.created_at = time - (it.id.as_u128() as i64 - 8100) * 3600;
-        it.desc = aurora_i18n::tr!("world-inventory-demo-demo-item-for-inventory-filters").into();
+        // A calling card keeps its resident's key, which names it (#3473).
+        if it.asset_type != 2 {
+            it.desc = aurora_i18n::tr!("world-inventory-demo-demo-item-for-inventory-filters").into();
+        }
         if it.id == Uuid::from_u128(8109) {
             it.creator = Uuid::from_u128(100);
             it.flags |= 0x200000;

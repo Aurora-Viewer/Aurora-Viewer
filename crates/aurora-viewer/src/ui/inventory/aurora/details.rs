@@ -663,17 +663,19 @@ fn preview(
             );
             match text {
                 Some(PaneText::Text(text)) => {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
-                        // the embedded items' marks, one character each
-                        let shown: String = text
-                            .chars()
-                            .map(|c| if ('\u{F0000}'..='\u{10FFFF}').contains(&c) { '•' } else { c })
-                            .collect();
-                        #[cfg(test)]
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::unique("inventory_preview_text"), shown.clone()));
-                        ui.add(egui::Label::new(egui::RichText::new(shown).size(12.5).color(p.ink)).wrap());
-                    });
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(&mut inner, |ui| {
+                            // the embedded items' marks, one character each
+                            let shown: String = text
+                                .chars()
+                                .map(|c| if ('\u{F0000}'..='\u{10FFFF}').contains(&c) { '•' } else { c })
+                                .collect();
+                            #[cfg(test)]
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(egui::Id::unique("inventory_preview_text"), shown.clone()));
+                            ui.add(egui::Label::new(egui::RichText::new(shown).size(12.5).color(p.ink)).wrap());
+                        });
                 }
                 Some(PaneText::Unavailable(reason)) => {
                     inner.label(egui::RichText::new(reason).size(12.5).color(p.muted));
@@ -809,7 +811,8 @@ fn details_below(
         widgets::divider(ui, p);
         let date = rows::short_date(st.view.folder_date(id), view::now());
         if !date.is_empty() {
-            fact(ui, p, aurora_i18n::tr!("inventory-column-modified"), |ui| {
+            // (a folder has no date of its own: its newest item's)
+            fact(ui, p, aurora_i18n::tr!("inventory-details-newest-item"), |ui| {
                 ui.label(egui::RichText::new(date).size(12.5).color(p.ink));
             });
         }

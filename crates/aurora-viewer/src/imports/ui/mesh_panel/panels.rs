@@ -13,6 +13,10 @@
 //! Reference: rigging_panel / logs_panel in indra/newview/skins/default/xui/en/floater_model_preview.xml.
 use super::*;
 
+/// The joints of the level shown, read only: the upload's rigging options
+/// are the Rigging card's (Model tiles), so looking at a level that has no
+/// weights here changes nothing that goes up (the old window's Avatar tab
+/// turned the weights off for the whole draft).
 pub(super) fn avatar_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
     let top = ui.cursor().top();
     let mut source_lod = draft.preview_lod.min(3);
@@ -29,55 +33,11 @@ pub(super) fn avatar_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &
     } else {
         draft.inspector.avatar.clone()
     };
-    if !avatar.valid() {
-        draft.options.skin = false;
+    if avatar.too_many {
+        ui.label(RichText::new(aurora_i18n::tr!("import-avatar-too-many")).color(p.warn));
     }
-    let previous_skin = draft.options.skin;
-    let previous_joints = draft.options.joints;
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(Vec2::new(215.0, 88.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_width(215.0);
-            ui.add_enabled_ui(avatar.valid(), |ui| {
-                checkbox(ui, p, &mut draft.options.skin, aurora_i18n::tr!("import-include-weights"));
-            });
-            ui.add_enabled_ui(draft.options.skin, |ui| {
-                checkbox(ui, p, &mut draft.options.joints, aurora_i18n::tr!("import-include-joints"));
-            });
-            ui.add_enabled_ui(draft.options.skin && draft.options.joints, |ui| {
-                checkbox(ui, p, &mut draft.options.lock_scale, aurora_i18n::tr!("import-lock-scale"));
-            });
-        });
-        ui.vertical(|ui| {
-            ui.label(aurora_i18n::tr!("import-pelvis-offset"));
-            ui.add_sized(
-                Vec2::new(80.0, 26.0),
-                egui::DragValue::new(&mut draft.options.pelvis)
-                    .range(-3.0..=3.0)
-                    .speed(0.001)
-                    .fixed_decimals(3),
-            );
-            if avatar.too_many {
-                ui.label(RichText::new(aurora_i18n::tr!("import-avatar-too-many")).color(p.warn));
-            }
-            if avatar.unknown {
-                ui.label(RichText::new(aurora_i18n::tr!("import-avatar-unknown")).color(p.warn));
-            }
-        });
-    });
-    if previous_skin != draft.options.skin {
-        draft.preview_weights = draft.options.skin;
-    }
-    if previous_joints != draft.options.joints && draft.preview_weights {
-        draft.show_overrides = draft.options.joints;
-    }
-    if !draft.options.skin {
-        draft.preview_weights = false;
-        draft.options.joints = false;
-        draft.show_joints = false;
-        draft.show_overrides = false;
-    }
-    if !draft.options.joints {
-        draft.options.lock_scale = false;
+    if avatar.unknown {
+        ui.label(RichText::new(aurora_i18n::tr!("import-avatar-unknown")).color(p.warn));
     }
     let height = ui
         .ctx()
@@ -95,7 +55,7 @@ pub(super) fn avatar_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &
             |ui| {
                 ui.set_width(215.0);
                 ui.label(aurora_i18n::tr!("import-avatar-joints"));
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(("import_joint_list", id))
                     .max_height(list_height)
                     .auto_shrink([false, false])
@@ -127,7 +87,7 @@ pub(super) fn avatar_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &
         ui.vertical(|ui| {
             ui.label(aurora_i18n::tr!("import-avatar-positions", joint = selected.as_str()));
             let table_width = (ui.available_width() - 18.0).max(200.0);
-            egui::ScrollArea::both()
+            crate::ui::scroll_area::ScrollArea::both()
                 .id_salt(("import_joint_positions", id))
                 .max_height(list_height)
                 .auto_shrink([false, false])
@@ -175,7 +135,7 @@ pub(super) fn journal_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: 
         .ctx()
         .data(|d| d.get_temp::<f32>(egui::Id::unique(("mesh_content_height", id))))
         .unwrap_or(280.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("import_journal", id))
         .stick_to_bottom(true)
         .max_height((height - 32.0).max(60.0))
@@ -195,4 +155,57 @@ pub(super) fn journal_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: 
 fn table_cell(ui: &mut egui::Ui, width: f32, text: &str) {
     ui.add_sized(Vec2::new(width, 24.0), egui::Label::new(text).truncate())
         .on_hover_text(text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looking at a level without weights in Advanced leaves the upload's
+    /// rigging options as the Rigging card set them.
+    #[test]
+    fn the_joint_inspector_never_changes_the_rigging_options() {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        draft.inspector.avatar = std::sync::Arc::new(mesh::inspector::Avatar {
+            has_skin: true,
+            ..Default::default()
+        });
+        draft.options.skin = true;
+        draft.options.joints = true;
+        draft.options.lock_scale = true;
+        draft.lods[2].source = mesh::LodSource::File;
+        draft.inspector.lod_avatars.insert(2, Default::default());
+        draft.preview_lod = 2;
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+            avatar_controls(ui, &p, Uuid::nil(), &mut draft);
+        }));
+        assert!(draft.options.skin && draft.options.joints && draft.options.lock_scale);
+    }
+
+    /// Joints Second Life does not know: the Rigging card says so, and the
+    /// weights are off and cannot be turned on (the upload would refuse
+    /// them).
+    #[test]
+    fn unknown_joints_show_the_rigging_card_with_the_weights_off() {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        draft.inspector.avatar = std::sync::Arc::new(mesh::inspector::Avatar {
+            has_skin: true,
+            unknown: true,
+            ..Default::default()
+        });
+        draft.options.skin = true;
+        draft.options.joints = true;
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+            super::super::cards::rigging(ui, &p, Uuid::nil(), &mut draft);
+        }));
+        assert!(!draft.options.skin && !draft.options.joints);
+        let warned = output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(aurora_i18n::tr!("import-avatar-unknown")))
+        });
+        assert!(warned, "the card says why");
+    }
 }

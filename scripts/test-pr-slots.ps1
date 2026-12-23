@@ -77,6 +77,21 @@ $back = Format-PrSlotBack 'someone'
 Assert-Slot ($back.Contains('Hi @someone') -and $back.Contains($PrSlotMarker)) 'The back comment names the author and carries the marker.'
 Assert-Slot ((Test-PrSlotTeam 'MEMBER') -and -not (Test-PrSlotTeam 'CONTRIBUTOR')) 'Only the team is exempt.'
 
+# a private membership: the repository permission tells the team
+foreach ($permission in 'admin', 'maintain', 'write') {
+    Assert-Slot (Test-PrSlotTeamPermission $permission) "$permission access is the team."
+}
+foreach ($permission in 'read', 'triage', 'none', '') {
+    Assert-Slot (-not (Test-PrSlotTeamPermission $permission)) "'$permission' access is not the team: anyone reads a public repository."
+}
+
+# a team author: nothing waits, nothing comes back, a label left from before only goes
+$items = @((1..12 | ForEach-Object { New-Pr $_ }) + (New-Pr 13 -Waiting) + (New-Pr 14 -Waiting -Draft))
+$p = Get-PrSlotPlan $items 3 -Team
+Assert-Set $p.Wait @() 'a team author never waits'
+Assert-Set $p.Back @() 'a team author has nothing to bring back'
+Assert-Set $p.Unlabel @(13, 14) 'a team author''s waiting PRs lose the label'
+
 # GitHub refuses a label description over 100 characters
 $desc = [regex]::Match([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'pr-slots.ps1')), "description=([^']+)'").Groups[1].Value
 Assert-Slot ($desc -and $desc.Length -le 100) "The label description is missing or over 100 characters: $desc"

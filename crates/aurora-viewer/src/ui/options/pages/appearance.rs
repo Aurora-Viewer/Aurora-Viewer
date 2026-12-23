@@ -351,7 +351,7 @@ fn font(cx: &mut Cx) {
                     let size = egui::TextStyle::Button.resolve(ui.style()).size * fonts::scale(ui.ctx());
                     let mut previews = fonts::preview::Previews::begin(ui.ctx(), size, width - 2.0 * pad);
                     let selected_row = shown.iter().position(|f| s.font == format!("system:{}", f.path.display()));
-                    let list_area = widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, row_h)
+                    let list_area = widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, row_h)
                         .auto_shrink([false, true])
                         .max_height(FONT_LIST_H)
                         .show_rows(ui, row_h, shown.len(), |ui, rows| {

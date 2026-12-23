@@ -22,6 +22,25 @@ fn local(source: Source) -> Entry {
     entry
 }
 
+/// Stages the checked local rows ready to go, through the shared core of
+/// "Add to the upload" (`stage_local`), several at once.
+fn stage_checked(
+    imports: &mut Imports,
+    world: &crate::world::World,
+    inventory: &crate::ui::inventory::InventoryPreferences,
+    prefs: &Preferences,
+) -> usize {
+    let ids: Vec<Uuid> = imports
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.local && entry.selected && !entry.reloading && entry.source.is_some() && matches!(entry.status, Status::Ready)
+        })
+        .map(|entry| entry.id)
+        .collect();
+    imports.stage_local(&ids, world, inventory, prefs)
+}
+
 #[test]
 fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_the_previews() {
     let world = world();
@@ -35,7 +54,7 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
         draft.physics_path = Some("collision.dae".into());
         draft.lods[1].source = mesh::LodSource::File;
         draft.lods[1].path = Some("low.dae".into());
-        draft.pending = Some((Uuid::new_v4(), 4));
+        draft.pending = Some(Uuid::new_v4());
         draft.quote = Some(aurora_net::inventory::mesh_upload::Quote {
             token,
             cost: 10,
@@ -43,6 +62,10 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
         });
         draft.progress.store(19, Ordering::Relaxed);
     }
+    let read_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    mesh.read_stamp = vec![(mesh.path.clone(), Some((read_at, 3)))];
+    let first = Arc::new(Preferences::default());
+    mesh.loaded_with = Some(first.clone());
     let mesh_id = mesh.id;
     let mut unchecked = local(Source::Texture(crate::imports::tests::image(16, 16)));
     unchecked.selected = false;
@@ -65,7 +88,7 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
     };
     imports.type_filters[4] = false;
     let original_ids: Vec<_> = imports.entries.iter().map(|entry| entry.id).collect();
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Preferences::default()), 2);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Preferences::default()), 2);
     assert_eq!(imports.entries.len(), 6);
     assert_eq!(imports.entries[..4].iter().map(|entry| entry.id).collect::<Vec<_>>(), original_ids);
     assert_eq!(imports.choice, Choice::Bulk);
@@ -80,6 +103,15 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
         assert!(matches!(copy.status, Status::Ready));
     }
     assert_eq!(imports.entries[4].name, "Edited mesh");
+    // Refresh and Reset settings on the row it becomes: what it was read
+    // from, and the preferences of its first load
+    assert_eq!(imports.entries[4].read_stamp, imports.entries[0].read_stamp);
+    assert!(
+        imports.entries[4]
+            .loaded_with
+            .as_ref()
+            .is_some_and(|prefs| Arc::ptr_eq(prefs, &first))
+    );
     assert_eq!(imports.entries[4].description, "Keep this description");
     assert_eq!(imports.entries[5].name, "Edited material");
     assert_eq!(imports.entries[5].material_index, 2);
@@ -138,7 +170,7 @@ fn material_snapshots_keep_distinct_submaterials_from_the_same_file_and_follow_s
         folder_layout: Some(folders::Layout::Type),
         ..Default::default()
     };
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &prefs), 2);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &prefs), 2);
     for (index, copy) in imports.entries[2..].iter().enumerate() {
         let Some(Source::Material { value, images }) = &copy.source else {
             panic!("material")
@@ -160,7 +192,7 @@ fn material_snapshots_keep_distinct_submaterials_from_the_same_file_and_follow_s
 }
 
 #[test]
-fn local_staging_obeys_selection_loading_and_confirmation_without_batch_caps() {
+fn local_staging_obeys_loading_and_confirmation_without_batch_caps() {
     let world = world();
     let mut imports = Imports {
         choice: Choice::Local,
@@ -168,23 +200,25 @@ fn local_staging_obeys_selection_loading_and_confirmation_without_batch_caps() {
     };
     imports.entries.push(local(Source::Texture(crate::imports::tests::image(16, 16))));
     imports.pending_files = Some(Uuid::new_v4());
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 0);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 0);
     imports.pending_files = None;
     imports.confirm = true;
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 0);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 0);
     imports.confirm = false;
-    imports.entries[0].selected = false;
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 0);
-    imports.entries[0].selected = true;
+    // a row still loading has no "Add to the upload" yet
     imports.entries[0].reloading = true;
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 0);
+    let still_loading = imports.entries[0].id;
+    assert_eq!(
+        imports.stage_local_entry(still_loading, &world, &Default::default(), &Default::default()),
+        0
+    );
     imports.entries[0].reloading = false;
     while imports.entries.len() < 512 {
         let mut entry = local(Source::Texture(crate::imports::tests::image(1, 1)));
         entry.selected = false;
         imports.entries.push(entry);
     }
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 1);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 1);
     assert_eq!(imports.entries.len(), 513);
     assert_eq!(imports.choice, Choice::Bulk);
     assert!(imports.message.is_empty());
@@ -202,7 +236,7 @@ fn local_staging_obeys_selection_loading_and_confirmation_without_batch_caps() {
         entry.selected = index == 0;
         imports.entries.push(entry);
     }
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 1);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 1);
     assert_eq!(imports.entries.len(), 257, "shared pixels do not prevent preparing an upload");
     assert!(imports.queue.is_empty() && imports.spent == 0);
 }
@@ -227,7 +261,7 @@ fn local_texture_references_become_upload_dependencies_and_server_references_sta
         entries: vec![texture, material],
         ..Default::default()
     };
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 1);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 1);
     let Some(Source::Material { value, images }) = &imports.entries[2].source else {
         panic!("material")
     };
@@ -250,4 +284,149 @@ fn local_texture_references_become_upload_dependencies_and_server_references_sta
     };
     assert_eq!(value.base_color_texture, Some(id));
     assert!(imports.queue.is_empty() && imports.spent == 0);
+}
+
+#[test]
+fn add_to_the_upload_moves_a_local_row_into_the_queue_and_keeps_its_world_preview() {
+    let world = world();
+    let mut mesh = local(Source::Mesh(Box::new(crate::imports::tests::mesh_fixture())));
+    mesh.local_model = 1;
+    mesh.local_use_scale = true;
+    mesh.preview_generation = 7;
+    mesh.local_live = true;
+    mesh.watch = Some(crate::imports::local::Watch::stamped(vec![mesh.path.clone()]));
+    let local_id = mesh.id;
+    let mut imports = Imports {
+        entries: vec![mesh],
+        ..Default::default()
+    };
+    imports.local_targets.insert(
+        Uuid::new_v4(),
+        crate::imports::local::Target {
+            entry: local_id,
+            model: 1,
+            use_scale: true,
+            scene: false,
+        },
+    );
+    assert_eq!(
+        imports.stage_local_entry(local_id, &world, &Default::default(), &Preferences::default()),
+        1
+    );
+    let row = imports.active.expect("the new row is selected");
+    assert_ne!(row, local_id);
+    // listed once: the file left "Only in your viewer" for the queue
+    let listed: Vec<_> = imports.entries.iter().filter(|e| Imports::listed(e)).map(|e| e.id).collect();
+    assert_eq!(listed, vec![row]);
+    let twin = imports.entries.iter().find(|e| e.id == local_id).expect("kept as the row's twin");
+    assert!(twin.local && twin.twin_of == Some(row) && !twin.local_live && twin.watch.is_none());
+    let copy = imports.entries.iter().find(|e| e.id == row).expect("row");
+    assert!(
+        !copy.local && copy.local_live && copy.watch.is_some(),
+        "the file watch moved to the row"
+    );
+    assert_eq!((copy.local_model, copy.local_use_scale, copy.preview_generation), (1, true, 7));
+    // still shown where it was, now through the row, and nothing to redo
+    assert_eq!(imports.shown_by(row), Some(local_id));
+    assert_eq!(imports.shown_on(row), 1);
+    assert!(imports.sync_twins().is_empty());
+    assert_eq!(
+        imports.entries.iter().find(|e| e.id == local_id).map(|e| e.preview_generation),
+        Some(7)
+    );
+    // a twin already moved is not staged again
+    assert_eq!(
+        imports.stage_local_entry(local_id, &world, &Default::default(), &Preferences::default()),
+        0
+    );
+}
+
+/// A local preview added to the upload becomes its row's twin; when the
+/// row leaves the queue (removed, Clear queue) it is a local preview of its
+/// own again, with its file's watch, never removed with the row.
+#[test]
+fn a_staged_local_preview_comes_back_when_its_row_leaves() {
+    let world = world();
+    let preview = local(Source::Texture(crate::imports::tests::image(16, 16)));
+    let id = preview.id;
+    let mut imports = Imports {
+        entries: vec![preview],
+        ..Default::default()
+    };
+    imports.entries[0].local_live = true;
+    let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());
+    assert_eq!(staged, 1);
+    let row = imports.active.expect("the new row");
+    let twin = imports.entries.iter().find(|entry| entry.id == id).expect("twin");
+    assert!(twin.staged && twin.twin_of == Some(row) && !twin.local_live);
+    assert!(imports.kept_local(twin), "kept for the next session like its own");
+    assert!(imports.unstage(row));
+    let back = imports.entries.iter().find(|entry| entry.id == id).expect("local preview");
+    assert!(back.twin_of.is_none() && !back.staged && back.local_live);
+    assert!(Imports::listed(back), "Only in your viewer again");
+    // a twin made by Preview (Try it on) is no local preview of its own
+    assert!(!imports.unstage(row));
+    // a check running when the watch moves is not waited for: the new
+    // owner checks again at once
+    if let Some(local) = imports.entries.iter_mut().find(|entry| entry.id == id) {
+        let mut watch = local::Watch::stamped(vec![local.path.clone()]);
+        watch.pending = true;
+        local.watch = Some(watch);
+    }
+    let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());
+    assert_eq!(staged, 1);
+    let row = imports.active.expect("the new row");
+    let next = imports
+        .entries
+        .iter()
+        .find(|entry| entry.id == row)
+        .and_then(|entry| entry.watch.as_ref())
+        .map(|watch| (watch.pending, watch.next));
+    assert!(
+        next.is_some_and(|(pending, at)| !pending && at <= std::time::Instant::now()),
+        "the row checks now"
+    );
+    if let Some(watch) = imports
+        .entries
+        .iter_mut()
+        .find(|entry| entry.id == row)
+        .and_then(|entry| entry.watch.as_mut())
+    {
+        watch.pending = true;
+    }
+    assert!(imports.unstage(row));
+    let back = imports
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| entry.watch.as_ref())
+        .expect("watch back");
+    assert!(!back.pending, "not waiting for the row's answer");
+    assert!(!back.stamp.is_empty(), "the row reloaded nothing: the stamp holds");
+    imports.entries.retain(|entry| entry.id != row);
+    // its row removed while reloading a save: the preview reads the file
+    // again at its next check
+    let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());
+    assert_eq!(staged, 1);
+    let row = imports.active.expect("the new row");
+    if let Some(copy) = imports.entries.iter_mut().find(|entry| entry.id == row) {
+        copy.reloading = true;
+    }
+    assert!(imports.unstage(row));
+    let back = imports
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| entry.watch.as_ref())
+        .expect("watch back");
+    assert!(back.stamp.is_empty(), "checked again");
+    imports.entries.retain(|entry| entry.id != row);
+    // its row gone another way (uploaded and retired): back too, not removed
+    let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());
+    assert_eq!(staged, 1);
+    let row = imports.active.expect("the new row");
+    imports.entries.retain(|entry| entry.id != row);
+    assert!(imports.sync_twins().is_empty());
+    let back = imports.entries.iter().find(|entry| entry.id == id).expect("local preview");
+    assert!(back.twin_of.is_none() && !back.staged);
 }

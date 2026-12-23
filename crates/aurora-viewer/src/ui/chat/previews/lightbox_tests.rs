@@ -536,3 +536,32 @@ fn an_enlarged_picture_outside_is_drawn_and_closed_in_that_window() {
     assert!(!pv.enlarged(), "Ctrl+W in the window outside closes the picture");
     assert!(!window_closed, "and leaves the Conversations window open");
 }
+
+/// Escape closes the picture's own window as its cross does: it opens inside
+/// the next time.
+#[test]
+fn the_picture_s_window_closed_by_escape_opens_inside_the_next_time() {
+    let ctx = Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let id = Id::unique("link_preview_image");
+    let mut view = Lightbox::new(&ctx, "https://i.imgur.com/test.png".into(), shown(&ctx));
+    let mut frame = |events| {
+        let mut closed = false;
+        let _ = run_pass(&ctx, input(events), |ctx| closed |= view.window(ctx, &p));
+        closed
+    };
+    for _ in 0..3 {
+        assert!(!frame(vec![]));
+    }
+    crate::outside::want(&ctx, id, true);
+    crate::outside::set_native(&ctx, id, true);
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert!(frame(vec![escape]));
+    assert!(!crate::outside::wanted(&ctx, id));
+}
