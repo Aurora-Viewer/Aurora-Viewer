@@ -163,6 +163,8 @@ pub(super) struct Capture360 {
     face_frame: Option<u32>,
     /// What the capture in progress (or the last) was started with.
     plan: Option<Plan>,
+    /// It started from the over-the-shoulder view.
+    shoulder: bool,
     /// The colour looks of the photo window, applied to each face.
     look: Option<aurora_render::looks::PhotoLook>,
     /// The number of the capture in hand, carried by its panorama job and
@@ -280,6 +282,11 @@ impl App {
         if !open && (self.capture_360.stage.is_some() || self.capture_360.wanted.is_some()) {
             self.capture_360_abandon(renderer, "the 360° format was left");
         }
+        // a limit of RLVa's that came since holds the live camera at the eyes:
+        // the faces left would still be taken from the shoulder
+        if self.capture_360.shoulder && self.camera.shoulder_refused() && matches!(self.capture_360.stage, Some(Stage::Faces { .. })) {
+            self.capture_360_fail(renderer, "RLVa no longer allows the view it started from");
+        }
         self.capture_360_take_answers(renderer);
         // (a photo's preview or part still on its way would be taken for a
         // face, and a panorama owed to a capture given up for this one's)
@@ -327,6 +334,7 @@ impl App {
         self.capture_360.epoch += 1;
         self.capture_360.look = self.capture_360_look(plan.face_size);
         self.capture_360.plan = Some(plan.clone());
+        self.capture_360.shoulder = self.camera.shoulder_view();
         self.capture_360.stage = Some(Stage::Faces {
             next: 0,
             asked: false,

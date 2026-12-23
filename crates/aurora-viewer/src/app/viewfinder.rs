@@ -1123,6 +1123,7 @@ impl App {
             still: self.settings.reduce_motion,
             review: review.as_ref(),
             first_person: self.vf_eyes(),
+            mouselook: self.camera.mouselook(),
             first_person_allowed: first_allowed,
             base_exposure: self.settings.exposure,
             roll: self.camera.roll.to_degrees(),
@@ -1130,7 +1131,10 @@ impl App {
             keys: Keys {
                 menu: &menu_key,
                 af_mode: &af_key,
-                first_person: first_key.as_deref().filter(|_| first_allowed),
+                first_person: first_key
+                    .as_deref()
+                    // (it opens the over-the-shoulder view with that option)
+                    .filter(|_| first_allowed && !self.settings.camera.over_the_shoulder),
             },
             isolation: &self.world.photo_isolation,
             isolate_rows: &isolate_rows,

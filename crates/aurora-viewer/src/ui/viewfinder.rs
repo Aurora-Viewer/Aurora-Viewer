@@ -161,6 +161,9 @@ pub struct Frame<'a> {
     /// The last photo's picture, for its card.
     pub review: Option<&'a egui::TextureHandle>,
     pub first_person: bool,
+    /// Mouselook, at the eyes or over the shoulder: the camera pad looks
+    /// around, and cannot slide.
+    pub mouselook: bool,
     /// Preferences allow the first person view (EnableMouselook).
     pub first_person_allowed: bool,
     pub free_camera: bool,

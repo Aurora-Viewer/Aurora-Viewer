@@ -421,7 +421,10 @@ impl Viewfinder {
         } else {
             CamMode::Orbit
         };
-        let (look, slide, zoom) = match mode {
+        // what the sticks do: over the shoulder, the camera follows the aim as
+        // at the eyes (`App::viewfinder_pad`)
+        let drives = if f.mouselook { CamMode::First } else { mode };
+        let (look, slide, zoom) = match drives {
             CamMode::Orbit => (
                 aurora_i18n::tr!("photo-vf-pad-turn"),
                 aurora_i18n::tr!("photo-vf-pad-slide"),
@@ -481,7 +484,7 @@ impl Viewfinder {
                                     egui::Layout::top_down(egui::Align::Center),
                                     |ui| {
                                         ui.set_width(STICK);
-                                        let tip = if mode == CamMode::Orbit {
+                                        let tip = if drives == CamMode::Orbit {
                                             aurora_i18n::tr!("photo-vf-pad-turn-tip")
                                         } else {
                                             aurora_i18n::tr!("photo-vf-pad-look-tip")
@@ -495,8 +498,8 @@ impl Viewfinder {
                                     egui::Layout::top_down(egui::Align::Center),
                                     |ui| {
                                         ui.set_width(STICK);
-                                        let enabled = mode != CamMode::First;
-                                        let tip = if mode == CamMode::Free {
+                                        let enabled = drives != CamMode::First;
+                                        let tip = if drives == CamMode::Free {
                                             aurora_i18n::tr!("photo-vf-pad-glide-tip")
                                         } else {
                                             aurora_i18n::tr!("photo-vf-pad-slide-tip")
@@ -542,7 +545,7 @@ impl Viewfinder {
                         ui.allocate_ui_with_layout(Vec2::new(32.0, 200.0), egui::Layout::top_down(egui::Align::Center), |ui| {
                             ui.set_width(32.0);
                             ui.spacing_mut().item_spacing.y = 4.0;
-                            let (in_tip, out_tip) = if mode == CamMode::Free {
+                            let (in_tip, out_tip) = if drives == CamMode::Free {
                                 (
                                     aurora_i18n::tr!("photo-vf-pad-forward-tip"),
                                     aurora_i18n::tr!("photo-vf-pad-back-tip"),

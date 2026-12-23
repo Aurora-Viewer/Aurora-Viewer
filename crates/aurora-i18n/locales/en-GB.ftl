@@ -935,4 +935,4 @@ import-try-look-full-tip = The file's whole materials: normal, metal and roughne
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
 
-ui-options-camera-ots-height-tip = How high above your avatar's centre the camera sits
+ui-options-camera-ots-height-tip = How far above your avatar's centre the camera sits when you look straight ahead. It turns with your aim.
