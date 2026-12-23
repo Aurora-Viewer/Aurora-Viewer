@@ -17307,7 +17307,7 @@ impl App {
             if picture.is_some() {
                 self.inventory_images.auto_capture_pending = false;
             }
-            if let Some((w, h, px)) = picture.filter(|_| !gfx.renderer.order_pending())
+            if let Some((w, h, px)) = picture.filter(|_| !gfx.renderer.captured_order_pending())
                 && !files.is_empty()
             {
                 let (at, file) = files.remove(0);

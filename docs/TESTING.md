@@ -5993,8 +5993,10 @@ both open states and the selection count. Capture at frame 620.
   at the next change, or 1,800 frames later; a picture the render thread
   holds counts for as long as it is held. The frames keep the sorted order
   until the stochastic one's pipelines are ready; `AURORA_CAPTURE` waits for
-  them. To see the driver compile the stochastic order's pipelines as on a
-  first use, start in another order (`AURORA_BLEND_ORDER=0`) and add
+  them. A capture still waiting when the next change comes is saved in that
+  later order: leave the pipelines time to be made between two changes. To
+  see the driver compile the stochastic order's pipelines as on a first use,
+  start in another order (`AURORA_BLEND_ORDER=0`) and add
   `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
   `__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`, a new one for each run.
 - **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
@@ -18577,8 +18579,9 @@ What the inventory must show with these scenarios:
   shader" notice shows where the choice was made with the world in view.
   `AURORA_DEMO_BLEND_ORDER_SWITCH` measures it. Where the driver refuses
   them, the log says `no pipelines for <n> sample(s)` and the sorted order
-  stays until the method is turned off and on again. Off, nothing of it
-  exists and the scene module does not hold its shaders.
+  stays with that number of samples until the method is turned off and on
+  again or the shaders are reloaded; another number is tried for itself.
+  Off, nothing of it exists and the scene module does not hold its shaders.
   A face that gives a value that is not a finite number (a NaN alpha, an
   infinite light) costs its own pixel at most: the resolve counts such a
   sample for nothing (an infinite one for the most the target holds), and

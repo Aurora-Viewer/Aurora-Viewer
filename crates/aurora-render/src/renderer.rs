@@ -3255,9 +3255,9 @@ pub(crate) struct Backend {
     st_pipes: Option<crate::oit_stochastic::Pipes>,
     /// Those pipelines being made on a worker thread, and the samples it
     /// could not make them for: nothing more is made for those until the
-    /// method is turned off and on again.
+    /// method is turned off and on again or the shaders are reloaded.
     st_build: Option<StBuild>,
-    st_failed: Option<u32>,
+    st_failed: StFailed,
     /// What `make_st` needs that the Backend does not keep.
     st_init: StInit,
     ssao: Ssao,
@@ -6212,6 +6212,23 @@ struct StBuild {
     done: std::sync::mpsc::Receiver<Result<crate::oit_stochastic::Pipes, String>>,
 }
 
+/// The samples whose stochastic pipelines could not be made: each stays
+/// known when others fail too, or going back to it would compile it again,
+/// for nothing, and make a capture wait for it again.
+#[derive(Debug, Default)]
+struct StFailed(std::collections::BTreeSet<u32>);
+
+impl StFailed {
+    fn note(&mut self, samples: u32) {
+        self.0.insert(samples);
+    }
+
+    /// `samples`, if they are among them (as [`st_step`] takes it).
+    fn of(&self, samples: u32) -> Option<u32> {
+        self.0.get(&samples).copied()
+    }
+}
+
 /// What a frame that wants the stochastic transparency does
 /// (`Backend::ensure_st`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7962,7 +7979,7 @@ impl Backend {
             st: None,
             st_pipes: None,
             st_build: None,
-            st_failed: None,
+            st_failed: StFailed::default(),
             st_init,
             ssao,
             gtao,
@@ -8343,7 +8360,7 @@ impl Backend {
             || crate::oit_stochastic::method(self.settings.oit) == crate::oit_stochastic::Method::Stochastic;
         if !on {
             self.st_build = None;
-            self.st_failed = None;
+            self.st_failed = StFailed::default();
             return;
         }
         let Some(build) = &self.st_build else { return };
@@ -8372,10 +8389,10 @@ impl Backend {
             }
             Err(why) => {
                 log::error!(
-                    "oit stochastic: no pipelines for {} sample(s) ({why}): the sorted order is drawn until the method is turned off and on again",
+                    "oit stochastic: no pipelines for {} sample(s) ({why}): the sorted order is drawn with them until the method is turned off and on again or the shaders are reloaded",
                     build.samples
                 );
-                self.st_failed = Some(build.samples);
+                self.st_failed.note(build.samples);
             }
         }
         self.st_build = None;
@@ -12301,7 +12318,7 @@ impl Backend {
             pipes.scene_matches = scene && stochastic;
         }
         // (the new files may make what the ones before could not)
-        self.st_failed = None;
+        self.st_failed = StFailed::default();
         if !done {
             // what was made or asked meanwhile (a settings change, a resize
             // of the water) may come from the files before the reload
@@ -20590,7 +20607,7 @@ impl Backend {
                 &mut self.st,
                 self.st_pipes.as_ref().map(|p| p.samples),
                 &mut self.st_build,
-                self.st_failed,
+                self.st_failed.of(samples),
                 &mut self.pipeline_workers,
                 &self.st_init,
                 &self.device,
@@ -20599,7 +20616,7 @@ impl Backend {
                 self.pipeline_build.is_none() && self.reload_build.is_none() && !self.lost.get(),
                 self.settings_applied,
             );
-            stats.order_pending = step.is_some_and(|s| s.pending(samples, self.st_failed, self.lost.get()));
+            stats.order_pending = step.is_some_and(|s| s.pending(samples, self.st_failed.of(samples), self.lost.get()));
             step == Some(StStep::Draw) && self.st.as_mut().is_some_and(|s| s.prepare(&self.device, &self.queue, &frame))
         };
         // the targets go with the method (as `Bloom::release`), with a photo
@@ -23503,6 +23520,22 @@ mod tests {
         // samples may still be made
         assert_eq!(st_step(4, None, None, Some(4), true), StStep::Wait);
         assert_eq!(st_step(1, None, None, Some(4), true), StStep::Start);
+    }
+
+    #[test]
+    fn a_second_refusal_of_the_stochastic_pipelines_keeps_the_first() {
+        let mut failed = StFailed::default();
+        let step = |failed: &StFailed, samples| st_step(samples, None, None, failed.of(samples), true);
+        failed.note(2);
+        assert_eq!(step(&failed, 4), StStep::Start, "other samples may still be made");
+        failed.note(4);
+        for samples in [2, 4] {
+            // neither compiled again nor waited for by a capture
+            let step = step(&failed, samples);
+            assert_eq!(step, StStep::Wait, "{samples} samples");
+            assert!(!step.pending(samples, failed.of(samples), false), "{samples} samples");
+        }
+        assert_eq!(step(&failed, 8), StStep::Start);
     }
 
     #[test]
