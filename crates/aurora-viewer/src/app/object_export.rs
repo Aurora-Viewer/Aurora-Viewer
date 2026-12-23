@@ -1522,6 +1522,7 @@ mod tests {
         let [entry, base, normal] = [1, 2, 3].map(Uuid::from_u128);
         let mut writer = model_writer(Format::Gltf);
         writer.files = vec![(entry, "entry".into()), (base, "steel".into())];
+        writer.permits = HashMap::from([entry, base].map(|id| (id, TexturePermit::Inventory)));
         // offered in the window, then kept out by the checks of the save
         let offered = [writer.files.clone(), vec![(normal, "bumps".into())]].concat();
         writer.missing = Missing::offered(&[], &offered);
@@ -1538,11 +1539,15 @@ mod tests {
             [Some(base), None, None, None],
             "the rights keep the normal map out"
         );
-        let mut prim = textured_prim(&[entry]);
-        prim.faces[0].pbr = Some(Arc::new(model::Pbr {
+        // the second face's own entry, unused too, is the normal map kept out
+        let mut prim = textured_prim(&[entry, normal]);
+        let pbr = Arc::new(model::Pbr {
             name: "Steel".into(),
             material,
-        }));
+        });
+        for face in &mut prim.faces {
+            face.pbr = Some(pbr.clone());
+        }
         let path = dir.join("model.glb");
         let missing = writer
             .write(&path, [(Uuid::new_v4(), Ok(prim))], |saver| {
