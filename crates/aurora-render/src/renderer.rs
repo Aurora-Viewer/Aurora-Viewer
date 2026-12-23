@@ -10993,6 +10993,15 @@ impl Backend {
         );
     }
 
+    /// `remake_frame_groups`, checked: nothing draws the world without them,
+    /// so refused, the interface alone until the next try makes every
+    /// target, and these groups, again.
+    fn remake_frame_groups_checked(&mut self, what: &str) {
+        let device = self.device.clone();
+        let (_, refused) = crate::gpu_alloc::scoped(&device, || self.remake_frame_groups());
+        first_use(&mut self.oom, what, true, refused && !self.lost.get());
+    }
+
     /// Recreate every bind group that references size- or setting-dependent targets.
     fn rebuild_bind_groups(&mut self) {
         self.remake_frame_groups();
@@ -17252,7 +17261,17 @@ impl Backend {
         water_settings.enabled &= !f.hide_water;
         water_settings.foam_texture = f.rain_look.water_foam;
         water_settings.particle_budget = crate::water_effects::water_particle_budget(water_settings.particle_budget, n_particles);
-        if self.water_effects.prepare(
+        // the fine sea's maps, on their first use: refused by the video
+        // memory, the surface keeps the CPU's and they are tried again later
+        let mut rebind = false;
+        if self.water_effects.wants_ocean(water_settings, &lists.water_ground) {
+            let lost = self.lost.get();
+            if let Some(made) = extra(&mut self.oom, &self.device, lost, "fine sea", crate::water_ocean_gpu::OceanGpu::new) {
+                self.water_effects.install_ocean(made);
+                rebind = true;
+            }
+        }
+        rebind |= self.water_effects.prepare(
             &self.device,
             &self.queue,
             water_settings,
@@ -17263,10 +17282,11 @@ impl Backend {
             lists.water_spray,
             &lists.water_events,
             &lists.water_contacts,
-        ) {
+        );
+        if rebind {
             // (only the frame groups bind the water's maps: the TAA history
             // stays, as the fine sea can come some frames after the waves)
-            self.remake_frame_groups();
+            self.remake_frame_groups_checked("frame groups after a water effects change");
         }
         stats.particles += self.water_effects.particles;
         prof.mark("lists");

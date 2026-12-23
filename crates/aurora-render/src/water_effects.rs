@@ -39,6 +39,11 @@ const _: () = assert!(SEA_LABEL_ROW == 1792);
 pub const SEA_EXTENT: f32 = 512.0;
 const MAX_WATER_IMPULSES: usize = 192;
 
+/// Whether `ground` holds a whole grid.
+fn valid_ground(ground: &WaterGround) -> bool {
+    ground.heights.len() == (WATER_GROUND_SIZE * WATER_GROUND_SIZE) as usize && ground.extent > 0.0
+}
+
 fn uses_fine_ocean(valid_ground: bool, flags: u32, quality: u8, maps: &crate::water_fft::OceanMaps) -> bool {
     valid_ground && flags & 1 != 0 && quality > 0 && crate::water_ocean_gpu::valid_spectrum(maps).is_some()
 }
@@ -1469,6 +1474,19 @@ impl WaterGpu {
         );
     }
 
+    /// Whether this frame draws the wind sea's finer maps and they are not
+    /// made yet: `install_ocean` takes them. Without them the surface keeps
+    /// the CPU's maps, so a full video memory may refuse them.
+    pub(crate) fn wants_ocean(&self, settings: WaterEffects, ground: &WaterGround) -> bool {
+        self.ocean_gpu.is_none() && uses_fine_ocean(valid_ground(ground), settings.flags(), settings.quality, &ground.ocean)
+    }
+
+    /// Install the finer maps, made and checked by the renderer (the frame
+    /// groups then take them in place of the placeholder).
+    pub(crate) fn install_ocean(&mut self, made: crate::water_ocean_gpu::OceanGpu) {
+        self.ocean_gpu = Some(made);
+    }
+
     /// Returns whether the sampled view changed (the frame groups then rebind it).
     pub fn prepare(
         &mut self,
@@ -1483,7 +1501,7 @@ impl WaterGpu {
         events: &[WaterEvent],
         contacts: &[WaterEvent],
     ) -> bool {
-        let valid_ground = ground.heights.len() == (WATER_GROUND_SIZE * WATER_GROUND_SIZE) as usize && ground.extent > 0.0;
+        let valid_ground = valid_ground(ground);
         let resolution = if valid_ground { settings.resolution() } else { 1 };
         // (the sea's rows of the bathymetry texture while it is on: `new`)
         let sea_rows = settings.flags() != 0;
@@ -1526,15 +1544,15 @@ impl WaterGpu {
             );
         }
         let flags = settings.flags();
-        // Low reads only the CPU's maps; don't allocate or upload GPU detail
-        // until a drawable spectrum can replace the placeholder binding.
+        // Low reads only the CPU's maps: nothing is uploaded for it, and the
+        // finer maps are not made before they are drawn (`wants_ocean`)
         let uses_fine = uses_fine_ocean(valid_ground, flags, settings.quality, &ground.ocean);
-        let ocean_made = uses_fine && self.ocean_gpu.is_none();
-        if uses_fine {
-            let ocean = self.ocean_gpu.get_or_insert_with(|| crate::water_ocean_gpu::OceanGpu::new(device));
-            ocean.prepare(queue, &ground.ocean);
-        } else if let Some(ocean) = &mut self.ocean_gpu {
-            ocean.ready = false;
+        if let Some(ocean) = &mut self.ocean_gpu {
+            if uses_fine {
+                ocean.prepare(queue, &ground.ocean);
+            } else {
+                ocean.ready = false;
+            }
         }
         let u = Uniform {
             area: [origin.x, origin.y, extent, self.size as f32 / extent],
@@ -1825,7 +1843,7 @@ impl WaterGpu {
         self.region = ground.region;
         self.origin = origin;
         self.last_time = Some(time);
-        resized || ocean_made
+        resized
     }
 
     /// The wind sea's finer maps (frame group binding 45), or their
