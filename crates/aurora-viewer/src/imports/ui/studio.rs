@@ -2414,6 +2414,8 @@ fn queue_row(
             Status::Ready if !crate::imports::checks::open(entry, imports.sound_limit, prices).is_empty() => {
                 paint_icon(ui, "alert-triangle-filled", mark, on_face(p.warn));
             }
+            // it may be in the inventory already: the tooltip says so
+            Status::Ready if entry.unsure.is_some() => paint_icon(ui, "alert-triangle-filled", mark, on_face(p.warn)),
             // a local preview is never uploaded: its eye, not a tick
             Status::Ready if local => paint_icon(ui, widgets::local_texture::ICON, mark, on_face(p.muted)),
             Status::Ready | Status::Done(_) => paint_icon(ui, "circle-check-filled", mark, on_face(p.success)),

@@ -265,13 +265,31 @@ pub fn error(error: Error) -> String {
 }
 
 fn status(entry: &Entry) -> String {
-    match &entry.status {
+    let said: String = match &entry.status {
+        Status::Ready if entry.unsure.is_some() => String::new(),
         Status::Ready => aurora_i18n::tr!("import-ready").into(),
         Status::Preparing => aurora_i18n::tr!("import-preparing").into(),
         Status::Uploading => aurora_i18n::tr!("import-uploading").into(),
         Status::Done(_) => aurora_i18n::tr!("import-done").into(),
         Status::Cancelled => aurora_i18n::tr!("import-cancelled").into(),
         Status::Error(error) => error.clone(),
+    };
+    match doubt(entry) {
+        Some(doubt) if said.is_empty() => doubt.to_owned(),
+        Some(doubt) => format!("{said}\n{doubt}"),
+        None => said,
+    }
+}
+
+/// What an earlier upload of the row left in doubt, while the row waits to be
+/// sent again: a refusal since does not settle it. None when the row's own
+/// error is that doubt.
+fn doubt(entry: &Entry) -> Option<&str> {
+    let doubt = entry.unsure.as_deref()?;
+    match &entry.status {
+        Status::Error(error) if error == doubt => None,
+        Status::Ready | Status::Cancelled | Status::Error(_) => Some(doubt),
+        Status::Preparing | Status::Uploading | Status::Done(_) => None,
     }
 }
 
