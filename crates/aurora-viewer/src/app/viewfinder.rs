@@ -1180,7 +1180,7 @@ impl App {
                 Out::Isolate(o) => self.photo_isolate_out(o, ctx.pixels_per_point()),
                 Out::Preset(o) => self.vf_preset(o, ctx.pixels_per_point()),
                 Out::Poser => {
-                    if self.ik_editor.toggle_poser() {
+                    if self.ik_editor.toggle_poser(ctx) {
                         let window = self.ik_editor.poser_window(&self.settings.poser);
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }

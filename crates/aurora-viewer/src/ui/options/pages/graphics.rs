@@ -1026,8 +1026,9 @@ fn quality(cx: &mut Cx) {
         );
     });
     // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
-    // Alchemy draw every level of a mesh as uploaded. Marked experimental
-    // until it is validated on the grid (the human's request, 2026-12-09)
+    // Alchemy draw every level of a mesh as uploaded. Both are marked
+    // experimental (the human's request, 2026-12-09); the repair is off by
+    // default, the lighter versions are on (their request, 2026-12-22)
     cx.group(tr!("ui-options-mesh-optimization"), |cx| {
         cx.keywords("LOD mesh decimate simplify collapse optimization")
             .experimental()

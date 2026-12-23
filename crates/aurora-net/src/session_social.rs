@@ -39,8 +39,6 @@ const LL_PATH_CACHE: u8 = 4;
 const LAST_PACKET: u32 = 0x8000_0000;
 /// LL_XFER_LARGE_PAYLOAD + the size prefix of the first packet.
 const MAX_XFER_PACKET: usize = 7680 + 4;
-/// Largest mute list file accepted (MuteListLimit 1000 entries × ~300 bytes).
-const MAX_MUTE_FILE: usize = 1 << 20;
 
 /// File download in progress (LLXfer_File, receive side).
 #[derive(Debug)]
@@ -473,7 +471,7 @@ impl Session<'_> {
         }
         x.next += 1;
         let id = x.id;
-        let too_big = x.data.len() > MAX_MUTE_FILE;
+        let too_big = x.data.len() > social::MAX_MUTE_FILE;
         confirm(self, id, num);
         if too_big {
             log::warn!("mute list file too large, dropped");

@@ -29,7 +29,7 @@ exit /b
   Double-click                 installs, or updates when there is something new
   "<this .bat>" -Stable        the same, Stable without asking
   "<this .bat>" -Dev           the same, Dev without asking
-  "<this .bat>" -Check         only says where things stand, changes nothing
+  "<this .bat>" -Check         only says where things stand, installs nothing
   "<this .bat>" -Force         rebuilds and reinstalls even when up to date
   "<this .bat>" -Clean         deletes the build folder (frees the space; the
                                next update rebuilds everything)
@@ -59,6 +59,8 @@ exit /b
 
 $ErrorActionPreference = 'Continue'   # git, cargo and winget are judged by their exit code
 $argsText = " $env:AURORA_ARGS "
+$unknown = @($argsText -split '\s+' | Where-Object { $_ -and $_ -notmatch '^[-/](Check|Force|Clean|Demo|Dev|Stable)$' })
+if ($unknown.Count -gt 0) { throw "Unknown option: $($unknown -join ' ') (-Stable, -Dev, -Check, -Force, -Clean or -Demo)." }
 $Check = $argsText -match '\s[-/]Check\s'
 $Force = $argsText -match '\s[-/]Force\s'
 $Clean = $argsText -match '\s[-/]Clean\s'
@@ -72,6 +74,9 @@ $exeName = 'aurora-viewer.exe'
 $viewerDir = Join-Path $dest 'viewer'
 $previousName = 'viewer-previous'
 $previousDir = Join-Path $dest $previousName
+# The two sides of an install while it swaps them (Complete-Swap).
+$newDir = Join-Path $dest 'viewer-update-new'
+$oldDir = Join-Path $dest 'viewer-update-old'
 $shortcutName = 'Aurora Viewer (DLSS).lnk'
 $shortcutPath = Join-Path $dest $shortcutName
 # The shortcut's name before Stable and Dev, replaced at the next install.
@@ -474,12 +479,12 @@ function Show-Card {
     Write-Parts $parts.ToArray()
     Write-NewLine
 }
-# Yes by default: Enter alone accepts, only an answer starting with n refuses.
+# Yes by default: Enter alone accepts, like y and yes; any other answer refuses.
 function Confirm-Yes([string]$Question) {
     Write-NewLine
     Out-Parts '   ? ' 'accent' $Question 'strong' '  (' 'dim' 'Y' 'strong' '/n) ' 'dim'
     try { [Console]::CursorVisible = $true } catch {}
-    -not ((Read-Host) -match '^\s*[nN]')
+    [bool]((Read-Host) -match '^\s*(y|yes)?\s*$')
 }
 # Stable or Dev: Enter alone keeps the default (the version installed).
 function Read-Channel([string]$Default) {
@@ -729,7 +734,7 @@ $cargoParse = {
 
 function ConvertTo-Arg([string]$Value) {
     if ($Value -eq '') { return '""' }
-    if ($Value -notmatch '[\s"]') { return $Value }
+    if ($Value -notmatch '[\s"%]') { return $Value }
     '"' + (($Value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
 }
 function Invoke-Live {
@@ -983,7 +988,8 @@ function Show-Done([TimeSpan]$Elapsed, [string]$Version, [string]$Ref, [bool]$Ha
     Show-Card 'ok' $G.ok 'ok' "  Done in $(Format-Human $Elapsed)" 'strong'
     Show-Card 'ok' "   Aurora $Version $($G.mid) $Ref $($G.mid) DLSS" 'muted'
     Show-Card 'ok'
-    Show-Card 'ok' '   Start      ' 'dim' $shortcutName 'ink'
+    $start = if ($Demo -or (Test-Path -LiteralPath $shortcutPath)) { $shortcutName } else { "viewer\$exeName" }
+    Show-Card 'ok' '   Start      ' 'dim' $start 'ink'
     if ($HadViewer) { Show-Card 'ok' '   Before     ' 'dim' "$previousName\$exeName" 'ink' }
     if ($DlssFiles) {
         Show-Card 'ok' '   DLSS       ' 'dim' 'NVIDIA files already installed' 'ink'
@@ -1048,11 +1054,65 @@ function Wait-Close([bool]$CanLaunch) {
     }
     Set-Taskbar 0 0
     if ($CanLaunch -and -not $Demo -and $key -and $key.VirtualKeyCode -eq 13) {
-        Start-Process -FilePath (Join-Path $viewerDir $exeName) -WorkingDirectory $viewerDir
+        Start-Process -FilePath (Join-Path $viewerDir $exeName) -WorkingDirectory ([WildcardPattern]::Escape($viewerDir))
     }
 }
 
 # --- The update ------------------------------------------------------------------
+# This .bat deletes and replaces these folders: one it does not know as its
+# own is someone else's, and stops it.
+function Assert-OwnFolders {
+    foreach ($dir in $buildRoot, $viewerDir, $previousDir, $newDir, $oldDir) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        if (Test-Path -LiteralPath $dir -PathType Container) {
+            if (-not (Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop | Select-Object -First 1)) { continue }
+            if ($dir -eq $buildRoot) {
+                # (the lock is always empty: the first file made, the last deleted)
+                $lock = Get-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+                if ($lock -and $lock.Length -eq 0) { continue }
+            } elseif ((Test-Path -LiteralPath (Join-Path $dir $exeName)) -or
+                (Test-Path -LiteralPath (Join-Path $dir 'aurora-install.json'))) { continue }
+        }
+        throw "$dir is there already, and this .bat does not know it as its own. If it is left from a run of this .bat that was cut short, delete it yourself. Otherwise put the .bat in a new folder (for example an ""Aurora DLSS"" folder on the Desktop), then run it from there."
+    }
+}
+# Deletes a viewer folder, what Assert-OwnFolders knows it by last: one that
+# could only be deleted in part is still this .bat's own at the next run.
+function Remove-Viewer([string]$Dir) {
+    if (-not (Get-Item -LiteralPath $Dir -Force -ErrorAction Stop).LinkType) {
+        @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction Stop) | Where-Object { $exeName, 'aurora-install.json' -notcontains $_.Name } |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop }
+    }
+    Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction Stop
+}
+# The version before, set aside as viewer-update-old, becomes the backup.
+function Save-Backup {
+    if (Test-Path -LiteralPath $previousDir) {
+        # (without its exe it is no version before: the backup stays)
+        if (-not (Test-Path -LiteralPath (Join-Path $oldDir $exeName))) {
+            Invoke-Retry 'Deleting an incomplete viewer' { Remove-Viewer $oldDir }
+            return
+        }
+        Invoke-Retry 'Deleting the old backup' { Remove-Viewer $previousDir }
+    }
+    Invoke-Retry 'Keeping the version before' { Rename-Item -LiteralPath $oldDir -NewName $previousName -ErrorAction Stop }
+}
+# An install cut short between two names is undone or finished.
+function Complete-Swap {
+    if (-not (Test-Path -LiteralPath $oldDir)) { return }
+    # (an empty folder is no version before: the backup stays)
+    if (-not (Get-ChildItem -LiteralPath $oldDir -Force)) { Remove-Item -LiteralPath $oldDir -Force -ErrorAction Stop; return }
+    # (nor is an empty one the new version)
+    if ((Test-Path -LiteralPath $viewerDir) -and -not (Get-ChildItem -LiteralPath $viewerDir -Force)) { Remove-Item -LiteralPath $viewerDir -Force -ErrorAction Stop }
+    if (Test-Path -LiteralPath $viewerDir) { Save-Backup; return }
+    Invoke-Retry 'Putting the installed version back' { Rename-Item -LiteralPath $oldDir -NewName 'viewer' -ErrorAction Stop }
+}
+# The places of the viewer cargo builds: a Cargo configuration that names a
+# target puts it one folder deeper.
+function Get-BuiltExe {
+    $dirs = @($cacheDir) + @(Get-ChildItem -LiteralPath $cacheDir -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $dirs | ForEach-Object { Join-Path $_ "release\$exeName" } | Where-Object { Test-Path -LiteralPath $_ }
+}
 function Invoke-Update {
     $total = [Diagnostics.Stopwatch]::StartNew()
     if ($Clean) { $ctx.Steps = @() }
@@ -1081,23 +1141,36 @@ function Invoke-Update {
         }
     }
 
+    Assert-OwnFolders
+    # Git works in the source folder only: not in the folder these variables
+    # name, nor in a repository further up.
+    $env:GIT_DIR = $env:GIT_WORK_TREE = $env:GIT_INDEX_FILE = $null
+    $env:GIT_CEILING_DIRECTORIES = $buildRoot
     New-Item -ItemType Directory -Force -Path $buildRoot -ErrorAction Stop | Out-Null
-    $readme = Join-Path $buildRoot 'README.txt'
-    if (-not (Test-Path -LiteralPath $readme)) {
-        [IO.File]::WriteAllText($readme, ($readmeText -replace "`r?`n", "`r`n"), [Text.UTF8Encoding]::new($false))
-    }
     # One update at a time (the build folder is shared).
     try {
         $ctx.Lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     } catch {
         throw 'Another update is already running on this PC: wait for it to finish, then run this again.'
     }
+    $readme = Join-Path $buildRoot 'README.txt'
+    if (-not (Test-Path -LiteralPath $readme)) {
+        [IO.File]::WriteAllText($readme, ($readmeText -replace "`r?`n", "`r`n"), [Text.UTF8Encoding]::new($false))
+    }
 
     if ($Clean) {
+        Write-NewLine
+        if ((Get-Item -LiteralPath $buildRoot -Force).LinkType) { throw "$buildRoot is a link: delete it and the folder it leads to yourself." }
+        # The path in a variable, inside quotes: cmd would cut it at an "&" and
+        # delete another folder. The lock, held open, outlives the rest: a
+        # deletion cut short can be run again. \\?\ for paths over 260 characters.
+        $path = if ($buildRoot.StartsWith('\\')) { $buildRoot } else { "\\?\$buildRoot" }
+        [void](Invoke-Live 'Deleting' 'cmd' @('/d', '/v:off', '/c', 'rd', '/s', '/q', '%AURORA_BUILD%') -Env @{ AURORA_BUILD = $path })
         $ctx.Lock.Dispose()
         $ctx.Lock = $null
-        Write-NewLine
-        [void](Invoke-Live 'Deleting' 'cmd' @('/c', 'rd', '/s', '/q', $buildRoot))
+        if (-not (Get-ChildItem -LiteralPath $buildRoot -Force | Where-Object { $_.Name -ne 'run.lock' })) {
+            Remove-Item -LiteralPath $buildRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
         if (Test-Path -LiteralPath $buildRoot) { throw "$buildRoot could not be deleted entirely (a file still open?)." }
         Write-NewLine
         Show-Card 'ok' $G.ok 'ok' '  Build folder deleted' 'strong'
@@ -1107,6 +1180,8 @@ function Invoke-Update {
         $ctx.CanLaunch = $true
         return
     }
+    if (-not $Check -and $buildRoot.StartsWith('\\')) { throw 'This .bat is in a network folder: put it in a folder of this PC.' }
+    if (-not $Check) { Complete-Swap }
 
     # Stable or Dev: asked unless given (-Stable, -Dev); -Check looks at the
     # version installed.
@@ -1170,7 +1245,15 @@ function Invoke-Update {
         $sha = $release.Sha
         $ref = $release.Tag
     }
-    $haveSources = Test-Path -LiteralPath (Join-Path $srcDir '.git')
+    # (a download cut short, or half deleted, starts again, and a link to a
+    # copy of yours is not touched. Git would write and delete through a linked
+    # folder inside: that source starts again too. \\?\ as for -Clean.)
+    $scanDir = if ($srcDir.StartsWith('\\')) { $srcDir } else { "\\?\$srcDir" }
+    $haveSources = -not (Get-Item -LiteralPath $srcDir -Force -ErrorAction SilentlyContinue).LinkType -and
+        (Test-Path -LiteralPath (Join-Path $srcDir '.git')) -and
+        ("$(git -C $srcDir config --get remote.origin.url 2>$null)" -eq $repoUrl) -and
+        -not (Get-ChildItem -LiteralPath $scanDir -Recurse -Force -Attributes Directory+ReparsePoint -ErrorAction Stop |
+                Where-Object { $_.LinkType } | Select-Object -First 1)
     $subject = ''
     $date = ''
     if ($haveSources) {
@@ -1201,6 +1284,8 @@ function Invoke-Update {
         Show-Note "$commit $($G.mid) $what"
     } elseif ($installed) {
         Show-Row '' 'Installed' 'unknown version' 'warn'
+    } elseif (Test-Path -LiteralPath $oldDir) {
+        Show-Row '' 'Installed' 'an install was cut short: an update puts the viewer back first' 'warn'
     } else {
         Show-Row '' 'Installed' 'nothing yet' 'dim'
     }
@@ -1224,9 +1309,18 @@ function Invoke-Update {
     }
 
     $upToDate = ($installedSha -eq $sha) -and $hasDlss
+    # The same commit, from Dev to Stable: one built before its release was
+    # tagged has not the release's version. From there on, the other channel.
+    if ($upToDate -and $ctx.Channel -ne (Get-InstalledChannel)) {
+        if ($ctx.Channel -eq 'stable' -and $installedVersion -ne $ref.Substring(1)) { $upToDate = $false }
+        elseif (-not $Check -and -not $Force) {
+            @($notes | Where-Object { $_ -notmatch '^channel: ' }) + "channel: $($ctx.Channel)" |
+                Set-Content -LiteralPath $notesPath -Encoding UTF8
+        }
+    }
     if ($Check -or ($upToDate -and -not $Force)) {
         $ctx.CanLaunch = $installed
-        if ($installed) { [void](Set-Shortcut) }
+        if ($installed -and -not $Check) { [void](Set-Shortcut) }
         Write-NewLine
         if ($upToDate) {
             Show-Card 'ok' $G.ok 'ok' '  Up to date' 'strong' "  $($G.mid)  nothing to do" 'muted'
@@ -1246,7 +1340,7 @@ function Invoke-Update {
         if (Test-Path -LiteralPath $srcDir) { Remove-Item -LiteralPath $srcDir -Recurse -Force -ErrorAction Stop }
         # Without the old versions of the files, but with the history: the
         # viewer's version number comes from git describe.
-        $r = Invoke-Live 'Downloading' 'git' @('clone', '--progress', '--filter=blob:none', '--no-checkout',
+        $r = Invoke-Live 'Downloading' 'git' @('clone', '--progress', '--origin', 'origin', '--filter=blob:none', '--no-checkout',
             '-c', 'core.longpaths=true', $repoUrl, $srcDir) -LogName 'git-clone' -Parse $gitParse
         if ($r.Code -ne 0) { Stop-Step 'Downloading the source' $r }
     }
@@ -1332,6 +1426,8 @@ function Invoke-Update {
     Write-NewLine
     Show-Note "$duration; the installed viewer stays usable."
     Write-NewLine
+    # The old ones go first: the one there afterwards is this build's.
+    Get-BuiltExe | ForEach-Object { Remove-Item -LiteralPath $_ -Force -ErrorAction Stop }
     $cargoEnv = @{
         CARGO_TARGET_DIR = $target
         CARGO_TERM_PROGRESS_WHEN = 'always'
@@ -1357,8 +1453,10 @@ function Invoke-Update {
     # --- 5. Install --------------------------------------------------------
     Enter-Step 5
     Show-Row 'ok' 'Built' "in $(Format-Human $r.Elapsed)" 'ink'
-    $builtExe = Join-Path $cacheDir "release\$exeName"
-    $reported = (& $builtExe --version | Out-String).Trim()
+    $builtExe = Get-BuiltExe | Select-Object -First 1
+    if (-not $builtExe) { throw 'The build left no viewer: the installed viewer was not touched.' }
+    # (in English, whatever the system's language)
+    $reported = (& $builtExe --version --language=en | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or -not ($reported -match '^Aurora Viewer (\S+)$')) {
         throw "The built viewer gave no valid version ('$reported'): the installed viewer was not touched."
     }
@@ -1366,7 +1464,15 @@ function Invoke-Update {
 
     # The package: the same files as the published release, plus dlss-setup.ps1.
     if (Test-Path -LiteralPath $packageDir) { Remove-Item -LiteralPath $packageDir -Recurse -Force -ErrorAction Stop }
-    & (Join-Path $srcDir 'scripts\package.ps1') -Exe $builtExe -Out $packageDir -Source $srcDir -Dlss *> $null
+    try {
+        & (Join-Path $srcDir 'scripts\package.ps1') -Exe $builtExe -Out $packageDir -Source $srcDir -Dlss *> $null
+    } catch {
+        # Its last step, the file with the version, asks the viewer in the
+        # system's language, and refuses a Japanese answer: written here then.
+        if ("$_" -ne 'Invalid package version.') { throw }
+        [IO.File]::WriteAllText((Join-Path $packageDir 'aurora-install.json'),
+            (@{ schema = 1; version = $newVersion } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $packageDir $exeName))) { throw 'The viewer package could not be prepared.' }
     @(
         "Aurora Viewer $newVersion"
@@ -1387,25 +1493,43 @@ function Invoke-Update {
 
     # The old viewer becomes viewer-previous; the new one takes its place.
     $hadViewer = Test-Path -LiteralPath (Join-Path $viewerDir $exeName)
+    # A skins folder of yours follows the viewer.
+    $oldSkins = Join-Path $viewerDir 'skins'
+    if (Test-Path -LiteralPath $oldSkins) {
+        try { Copy-Item -LiteralPath $oldSkins -Destination $packageDir -Recurse -Force -ErrorAction Stop }
+        catch { throw "Your skins folder could not be copied ($($_.Exception.Message)): the installed viewer was not touched." }
+    }
+    # The new one is copied whole next to it first: after that, only names
+    # change, and the old backup goes last.
+    if (Test-Path -LiteralPath $newDir) { Remove-Viewer $newDir }
+    try {
+        # (first the file this .bat knows its folders by: one cut short is its own)
+        New-Item -ItemType Directory -Path $newDir -ErrorAction Stop | Out-Null
+        Copy-Item -LiteralPath (Join-Path $packageDir 'aurora-install.json') -Destination $newDir -ErrorAction Stop
+        Get-ChildItem -LiteralPath $packageDir -Force | Copy-Item -Destination $newDir -Recurse -Force -ErrorAction Stop
+    }
+    catch { throw "The new viewer could not be copied ($($_.Exception.Message)): the installed viewer was not touched." }
     if (Test-Path -LiteralPath $viewerDir) {
-        if (Test-Path -LiteralPath $previousDir) {
-            Invoke-Retry 'Deleting the old backup' { Remove-Item -LiteralPath $previousDir -Recurse -Force -ErrorAction Stop }
-        }
-        Invoke-Retry 'Setting the installed version aside' { Rename-Item -LiteralPath $viewerDir -NewName $previousName -ErrorAction Stop }
+        Invoke-Retry 'Setting the installed version aside' { Rename-Item -LiteralPath $viewerDir -NewName 'viewer-update-old' -ErrorAction Stop }
     }
     try {
-        Copy-Item -LiteralPath $packageDir -Destination $viewerDir -Recurse -ErrorAction Stop
+        Invoke-Retry 'Putting the new version in place' { Rename-Item -LiteralPath $newDir -NewName 'viewer' -ErrorAction Stop }
     } catch {
-        if (Test-Path -LiteralPath $viewerDir) { Remove-Item -LiteralPath $viewerDir -Recurse -Force -ErrorAction SilentlyContinue }
-        if (Test-Path -LiteralPath $previousDir) { Rename-Item -LiteralPath $previousDir -NewName 'viewer' -ErrorAction SilentlyContinue }
-        throw "The install failed ($($_.Exception.Message)): the version before is back in place."
-    }
-    # A skins folder of yours follows the viewer.
-    $oldSkins = Join-Path $previousDir 'skins'
-    if ($hadViewer -and (Test-Path -LiteralPath $oldSkins)) {
-        Copy-Item -LiteralPath $oldSkins -Destination $viewerDir -Recurse -Force -ErrorAction SilentlyContinue
+        $reason = $_.Exception.Message
+        Complete-Swap
+        throw "$reason $(if ($hadViewer) { 'The version before is back in place.' } else { 'Nothing was installed.' })"
     }
     Show-Row 'ok' 'Viewer' "Aurora $newVersion" 'ink'
+    if (Test-Path -LiteralPath $oldDir) {
+        try { Save-Backup } catch {
+            # (what is left of an incomplete viewer goes at the next run)
+            if ($hadViewer) {
+                Show-Row 'warn' 'Backup' "$previousName\ could not be replaced" 'warn'
+                Show-Note "$($_.Exception.Message) Delete $previousName\ yourself. The version before is in viewer-update-old\."
+            }
+            $hadViewer = $false
+        }
+    }
     if ($hadViewer) { Show-Row 'ok' 'Backup' "$previousName\ $($G.mid) the version before" }
     if (Set-Shortcut) { Show-Row 'ok' 'Shortcut' $shortcutName }
     $ctx.CanLaunch = $true

@@ -182,6 +182,18 @@ impl Staged {
         self.chunk.unmapped.load(Ordering::Acquire)
     }
 
+    /// A separately held part of a completed write. Keeping the parent
+    /// alive until all parts exist prevents recycling between faces.
+    fn region(&self, offset: u64, size: u64) -> Staged {
+        assert!(offset <= self.size && size <= self.size - offset);
+        self.chunk.staged.fetch_add(1, Ordering::Relaxed);
+        Staged {
+            chunk: self.chunk.clone(),
+            offset: self.offset + offset,
+            size,
+        }
+    }
+
     fn buffer(&self) -> &wgpu::Buffer {
         &self.chunk.buffer
     }
@@ -642,35 +654,112 @@ pub struct StagedMesh {
     pub data: Staged,
 }
 
-impl StagedMesh {
-    /// Stage a mesh; None when the pool is full or the mesh is empty (the
-    /// caller keeps its data for `upload_mesh`).
-    pub fn new(pool: &StagingPool, vertices: &[Vertex], skin: Option<&[SkinVertex]>, indices: &[u16]) -> Option<Self> {
+/// The three byte streams of one face. The arena expects an even
+/// index count, with a repeated final index when padding is needed.
+struct MeshStreams<'a> {
+    vertices: &'a [u8],
+    skin: &'a [u8],
+    indices: &'a [u8],
+    vertex_count: u32,
+    index_count: u32,
+}
+
+impl<'a> MeshStreams<'a> {
+    fn new(vertices: &'a [Vertex], skin: Option<&'a [SkinVertex]>, indices: &'a [u16]) -> Option<Self> {
         if vertices.is_empty() || indices.is_empty() || vertices.len() > u32::MAX as usize / 2 {
             return None;
         }
-        let skin = skin.filter(|s| s.len() == vertices.len());
-        let v: &[u8] = bytemuck::cast_slice(vertices);
-        let sk: &[u8] = skin.map(bytemuck::cast_slice).unwrap_or_default();
-        let i: &[u8] = bytemuck::cast_slice(indices);
-        let odd = indices.len() % 2 == 1;
-        let size = (v.len() + sk.len() + i.len() + if odd { 2 } else { 0 }) as u64;
-        let data = pool.stage(size, |dst| {
-            dst.slice(..v.len()).copy_from_slice(v);
-            dst.slice(v.len()..v.len() + sk.len()).copy_from_slice(sk);
-            let at = v.len() + sk.len();
-            dst.slice(at..at + i.len()).copy_from_slice(i);
-            if odd {
-                // the padding repeats the last index
-                dst.slice(at + i.len()..at + i.len() + 2).copy_from_slice(&i[i.len() - 2..]);
-            }
-        })?;
-        Some(StagedMesh {
+        let skin = skin.filter(|s| s.len() == vertices.len()).unwrap_or_default();
+        Some(Self {
+            vertices: bytemuck::cast_slice(vertices),
+            skin: bytemuck::cast_slice(skin),
+            indices: bytemuck::cast_slice(indices),
             vertex_count: vertices.len() as u32,
-            index_count: indices.len() as u32,
-            skinned: skin.is_some(),
-            data,
+            index_count: u32::try_from(indices.len()).ok()?,
         })
+    }
+
+    fn size(&self) -> u64 {
+        (self.vertices.len() + self.skin.len() + self.indices.len().next_multiple_of(4)) as u64
+    }
+
+    fn write(&self, dst: &mut wgpu::WriteOnly<'_, [u8]>) {
+        let v = self.vertices.len();
+        let at = v + self.skin.len();
+        let len = self.indices.len();
+        dst.slice(..v).copy_from_slice(self.vertices);
+        dst.slice(v..at).copy_from_slice(self.skin);
+        dst.slice(at..at + len).copy_from_slice(self.indices);
+        if self.index_count % 2 == 1 {
+            dst.slice(at + len..at + len + 2).copy_from_slice(&self.indices[len - 2..]);
+        }
+    }
+
+    fn staged(&self, data: Staged) -> StagedMesh {
+        StagedMesh {
+            vertex_count: self.vertex_count,
+            index_count: self.index_count,
+            skinned: !self.skin.is_empty(),
+            data,
+        }
+    }
+}
+
+impl StagedMesh {
+    /// Stage a mesh; None when the pool is full or the mesh is empty (the
+    /// caller keeps its data for upload_mesh).
+    pub fn new(pool: &StagingPool, vertices: &[Vertex], skin: Option<&[SkinVertex]>, indices: &[u16]) -> Option<Self> {
+        let streams = MeshStreams::new(vertices, skin, indices)?;
+        let data = pool.stage(streams.size(), |dst| streams.write(dst))?;
+        Some(streams.staged(data))
+    }
+
+    /// Keep a mesh that fits in even the smallest chunk in one write.
+    /// The scene can only draw a complete mesh. Splitting its faces over
+    /// multiple chunks can keep a closed chunk alive while another face
+    /// waits for that same memory. Larger groups retain per-face staging.
+    ///
+    /// None selects individual writes. After a single allocation timeout
+    /// return empty slots so the caller can use the bytes it already has.
+    pub fn together(pool: &StagingPool, faces: &[Option<aurora_mesh::build::Geometry>]) -> Option<Vec<Option<Self>>> {
+        if faces.len() < 2 {
+            return None;
+        }
+        let mut size = 0;
+        let mut parts = Vec::with_capacity(faces.len());
+        let mut count = 0;
+        for face in faces {
+            let Some(f) = face else {
+                parts.push(None);
+                continue;
+            };
+            let streams = MeshStreams::new(&f.vertices, f.skin.as_deref(), &f.indices)?;
+            let len = align(streams.size());
+            let start = size;
+            size += len;
+            if size > CHUNKS_WINDOW[0] {
+                return None;
+            }
+            parts.push(Some((start, len, streams)));
+            count += 1;
+        }
+        if count < 2 {
+            return None;
+        }
+        let batch = pool.stage(size, |dst| {
+            for (start, len, streams) in parts.iter().flatten() {
+                streams.write(&mut dst.slice(*start as usize..(*start + *len) as usize));
+            }
+        });
+        Some(
+            parts
+                .into_iter()
+                .map(|part| {
+                    let (start, len, streams) = part?;
+                    Some(streams.staged(batch.as_ref()?.region(start, len)))
+                })
+                .collect(),
+        )
     }
 
     /// Byte ranges (offset, size) of the vertices, the skin stream and the
@@ -1056,6 +1145,102 @@ mod tests {
             }
             dst.unmap();
         }
+    }
+
+    #[test]
+    fn mesh_streams_count_index_padding_and_omit_a_short_skin() {
+        let v = [Vertex::default(); 3];
+        let sk = [SkinVertex::default(); 3];
+        let i = [2, 0, 1];
+        let short = MeshStreams::new(&v, Some(&sk[..2]), &i).unwrap();
+        assert_eq!(short.size(), 80);
+        assert!(short.skin.is_empty());
+        assert_eq!(MeshStreams::new(&v, Some(&sk), &i).unwrap().size(), 116);
+        assert_eq!(MeshStreams::new(&v, None, &[2, 0, 1, 1]).unwrap().size(), 80);
+        assert!(MeshStreams::new(&[], None, &i).is_none());
+        assert!(MeshStreams::new(&v, None, &[]).is_none());
+    }
+
+    /// The two material slots have different stream layouts. Only one
+    /// face would fit in the remaining space of the first chunk.
+    #[test]
+    #[ignore]
+    fn mesh_materials_share_a_chunk_and_release_their_own_regions() {
+        use aurora_mesh::build::Geometry;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let mut uploads = UploadQueue::sized(&device, PoolSize::Window);
+        let pool = uploads.pool().clone();
+        let v = Vertex::new([1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [0.75, 0.5]);
+        let sk = SkinVertex {
+            joints: [3, 2, 1, 0],
+            weights: [32768, 32767, 0, 0],
+        };
+        let first = Geometry {
+            vertices: vec![v; 3],
+            indices: vec![2, 0, 1],
+            skin: None,
+        };
+        let second = Geometry {
+            vertices: vec![v; 4],
+            indices: vec![0, 1, 3, 2, 1, 0],
+            skin: Some(vec![sk; 4]),
+        };
+        let mut expected = Vec::<u8>::new();
+        expected.extend_from_slice(bytemuck::cast_slice(&first.vertices));
+        expected.extend_from_slice(bytemuck::cast_slice(&[2u16, 0, 1, 1]));
+        expected.extend_from_slice(bytemuck::cast_slice(&second.vertices));
+        expected.extend_from_slice(bytemuck::cast_slice(second.skin.as_ref().unwrap()));
+        expected.extend_from_slice(bytemuck::cast_slice(&second.indices));
+        let faces = [None, Some(first), None, Some(second)];
+        assert!(StagedMesh::together(&pool, &faces[..2]).is_none());
+        let previous = pool.stage(pool.max_region_bytes() - STAGING_ALIGN, |_| {}).unwrap();
+        let mut batch = StagedMesh::together(&pool, &faces).expect("group");
+        assert!(batch[0].is_none() && batch[2].is_none());
+        let a = batch[1].take().unwrap();
+        let b = batch[3].take().unwrap();
+        assert!(!Arc::ptr_eq(&previous.chunk, &a.data.chunk));
+        assert!(Arc::ptr_eq(&a.data.chunk, &b.data.chunk));
+        assert_eq!(b.data.offset, a.data.offset + STAGING_ALIGN);
+        assert_eq!((a.skinned, a.index_count, b.skinned, b.index_count), (false, 3, true, 6));
+        let chunk = a.data.chunk.clone();
+        assert_eq!(chunk.staged.load(Ordering::Acquire), 2);
+        // Keep the first chunk alive until all copies are recorded.
+        for _ in 0..=OPEN_FRAMES {
+            uploads.prepare();
+        }
+        let dst = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: crate::readback::readback_size(expected.len() as u64),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut offset = 0;
+        for (face, remaining) in [(a, 1), (b, 0)] {
+            assert!(face.data.ready() && face.data.is_from(&pool));
+            for range in face.ranges() {
+                if range.1 > 0 {
+                    uploads.copy_to_buffer(&device, &face.data, range, &dst, offset);
+                    offset += range.1;
+                }
+            }
+            drop(face);
+            assert_eq!(chunk.staged.load(Ordering::Acquire), remaining);
+        }
+        assert_eq!(offset, expected.len() as u64);
+        drop(previous);
+        let mut frame = uploads.take_frame();
+        queue.submit(frame.take_commands());
+        frame.after_submit();
+        dst.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        assert_eq!(&dst.get_mapped_range(..).unwrap()[..expected.len()], &expected);
+        dst.unmap();
     }
 
     #[test]

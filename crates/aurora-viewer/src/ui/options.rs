@@ -2335,12 +2335,14 @@ fn reset_rows(
     r: &mut OptionsResult,
     page: Option<Page>,
 ) {
-    let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
-    for each in Page::ALL {
-        if page.is_none_or(|only| only == each) {
-            run_page(&mut cx, each, None);
+    s.choose(|s| {
+        let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
+        for each in Page::ALL {
+            if page.is_none_or(|only| only == each) {
+                run_page(&mut cx, each, None);
+            }
         }
-    }
+    });
 }
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
@@ -2381,6 +2383,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     let _modals = crate::frame_profile::Scope::new("options_modals");
     if close {
         *open = false;
+        super::widgets::closed_by_user(ctx, WINDOW);
     }
     st.was_open = *open && !super::widgets::floater_minimized(ctx, WINDOW);
     if !st.was_open || st.joystick_capture.as_ref().is_some_and(|capture| !capture.visible()) {

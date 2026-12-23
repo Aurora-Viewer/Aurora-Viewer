@@ -26,29 +26,31 @@
 //! waiting its turn to bind in the scene's sync backlog.
 
 use super::{FastMap, GEOM_KEEP_FRAMES, GeomKey, GpuGeom};
+use aurora_render::arena::MeshSpace;
+#[cfg(test)]
 use aurora_render::{SkinVertex, Vertex};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// Both vertex streams share offsets even for an unskinned mesh. The
-/// 16-bit indices are allocated in pairs (GeometryArena::reserve).
-fn arena_bytes(g: &GpuGeom) -> u64 {
-    g.faces
-        .iter()
-        .flatten()
-        .map(|f| {
-            u64::from(f.vertex_count) * (size_of::<Vertex>() + size_of::<SkinVertex>()) as u64
-                + u64::from(f.index_count).next_multiple_of(2) * 2
-        })
-        .sum()
+fn arena_space(g: &GpuGeom) -> MeshSpace {
+    MeshSpace::from_faces(g.faces.iter().flatten().map(|f| (f.vertex_count, f.index_count)))
 }
 
 #[derive(Default)]
 struct Charge {
-    bytes: u64,
+    space: MeshSpace,
     repeated: bool,
     protected: bool,
 }
+
+struct RefusedLevel {
+    key: GeomKey,
+    stamp: u32,
+    at: Instant,
+    space: MeshSpace,
+}
+
+const UPLOAD_CHECKS: usize = super::GEOM_FREED_PER_FRAME / 8;
 
 #[derive(Default)]
 pub(super) struct IdleGeometry {
@@ -56,12 +58,15 @@ pub(super) struct IdleGeometry {
     /// Separate from GeomEntry::refs, which counts bindings and pins.
     wanted: FastMap<GeomKey, usize>,
     superseded: VecDeque<GeomKey>,
-    refused: VecDeque<(GeomKey, u32, Instant)>,
+    refused: VecDeque<RefusedLevel>,
     refusals: u64,
     /// Pace retries together. Hundreds of meshes can all have failed in
     /// the same frame and a retry builds the faces again on the CPU.
     retry_window: Option<Instant>,
     retry_slots: usize,
+    retry_cursor: usize,
+    retry_checks: usize,
+    retry_deferred: u64,
     retry_released: u64,
     // A rebind cancels its charge at once. Its old queue entry is cheap
     // to skip later using GeomEntry::zero_since, as in the ordinary queue.
@@ -69,6 +74,8 @@ pub(super) struct IdleGeometry {
     compact: VecDeque<(GeomKey, u32)>,
     repeated: VecDeque<(GeomKey, u32)>,
     charges: FastMap<GeomKey, Charge>,
+    upload_checks: usize,
+    released_for_upload: u64,
     adaptive_reuse: bool,
     idle: u64,
     reused: u64,
@@ -100,7 +107,8 @@ impl IdleGeometry {
     }
 
     pub(super) fn keep(&mut self, key: GeomKey, frame: u32, geom: &GpuGeom, (rebuilt, preferred): (bool, bool)) {
-        let bytes = arena_bytes(geom);
+        let space = arena_space(geom);
+        let bytes = space.bytes();
         let small = bytes <= 512 << 10;
         let repeated = rebuilt && small;
         let protected = self.adaptive_reuse && small && (rebuilt || preferred);
@@ -109,15 +117,15 @@ impl IdleGeometry {
             .insert(
                 key,
                 Charge {
-                    bytes,
+                    space,
                     repeated,
                     protected,
                 },
             )
             .unwrap_or_default();
-        self.idle = self.idle - old.bytes + bytes;
+        self.idle = self.idle - old.space.bytes() + bytes;
         if old.protected {
-            self.protected -= old.bytes;
+            self.protected -= old.space.bytes();
         }
         if protected {
             self.protected += bytes;
@@ -138,9 +146,9 @@ impl IdleGeometry {
 
     fn take(&mut self, key: &GeomKey) -> Option<Charge> {
         let charge = self.charges.remove(key)?;
-        self.idle -= charge.bytes;
+        self.idle -= charge.space.bytes();
         if charge.protected {
-            self.protected -= charge.bytes;
+            self.protected -= charge.space.bytes();
         }
         self.changed = true;
         Some(charge)
@@ -148,7 +156,7 @@ impl IdleGeometry {
 
     pub(super) fn reuse(&mut self, key: &GeomKey) -> bool {
         let Some(charge) = self.take(key) else { return false };
-        self.reused += charge.bytes;
+        self.reused += charge.space.bytes();
         self.repeated_hits += u64::from(charge.repeated);
         self.protected_hits += u64::from(charge.protected);
         let mesh = matches!(key, GeomKey::Mesh { .. });
@@ -158,13 +166,13 @@ impl IdleGeometry {
 
     pub(super) fn retire(&mut self, key: &GeomKey) {
         if let Some(charge) = self.take(key) {
-            self.released += charge.bytes;
+            self.released += charge.space.bytes();
         }
     }
 
     /// Return cold ranges before compact and proven levels, in the same
     /// 8 or 32 MiB. A burst can only evict a protected level early if the
-    /// protected levels alone exceed the budget or an upload was refused.
+    /// protected levels alone exceed the budget or an upload needs room.
     /// Leave this frame's uploads alone until the journal is submitted.
     pub(super) fn pop_due(&mut self, frame: u32, pressure: u8) -> Option<(GeomKey, u32)> {
         let (budget, normal, long, grace) = match pressure {
@@ -194,9 +202,65 @@ impl IdleGeometry {
             .or_else(|| self.repeated.pop_front_if(|(_, since)| frame.wrapping_sub(*since) > repeated))
     }
 
-    pub(super) fn retry(&mut self, now: Instant) -> Option<(GeomKey, u32)> {
-        let &(_, _, at) = self.refused.front()?;
-        if now.saturating_duration_since(at) < Duration::from_secs(8) {
+    /// An upload about to grow the buffers may use a few of the
+    /// ordinary eviction checks early. Spend at most an eighth of
+    /// this frame's budget here, including discarded stale tickets.
+    pub(super) fn can_reclaim(&self) -> bool {
+        self.adaptive_reuse && self.idle > 0 && self.upload_checks < UPLOAD_CHECKS
+    }
+
+    pub(super) fn remaining_checks(&mut self) -> usize {
+        super::GEOM_FREED_PER_FRAME - std::mem::take(&mut self.upload_checks)
+    }
+
+    /// Only evict a level that by itself can satisfy the face. Keep
+    /// small and previously reused levels for last. A stale ticket or
+    /// pending demand at the front must not block later candidates.
+    fn reclaimable(&mut self, frame: u32, need: MeshSpace, geoms: &FastMap<GeomKey, super::GeomEntry>) -> Option<GeomKey> {
+        for queue in [&mut self.queue, &mut self.compact, &mut self.repeated] {
+            let mut index = 0;
+            while let Some(&(key, since)) = queue.get(index) {
+                if self.upload_checks >= UPLOAD_CHECKS {
+                    return None;
+                }
+                // Never reuse a range touched in this frame's copy journal.
+                if since == frame {
+                    break;
+                }
+                self.upload_checks += 1;
+                let charge = self.charges.get(&key).filter(|_| {
+                    geoms
+                        .get(&key)
+                        .is_some_and(|e| e.refs == 0 && e.zero_since == since && matches!(e.state, super::GeomState::Ready(_)))
+                });
+                let Some(charge) = charge else {
+                    queue.remove(index);
+                    continue;
+                };
+                let mut space = charge.space;
+                if !self.wanted.contains_key(&key) && space.admit(need) {
+                    queue.remove(index);
+                    return Some(key);
+                }
+                index += 1;
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    fn retry(&mut self, now: Instant) -> Option<(GeomKey, u32)> {
+        self.retry_in_room(now, &mut None, &FastMap::default())
+    }
+
+    pub(super) fn retry_in_room(
+        &mut self,
+        now: Instant,
+        room: &mut Option<MeshSpace>,
+        geoms: &FastMap<GeomKey, super::GeomEntry>,
+    ) -> Option<(GeomKey, u32)> {
+        let due = |level: &RefusedLevel| now.saturating_duration_since(level.at) >= Duration::from_secs(8);
+        if !due(self.refused.front()?) {
             return None;
         }
         // Keep probing a full arena, but leave the workers to first
@@ -209,10 +273,47 @@ impl IdleGeometry {
             self.retry_slots = 2 + (freed / (128 << 10)).min(30) as usize;
             self.retry_released = self.released;
             self.retry_window = Some(now);
+            // Tickets are appended in time order. Do not visit the
+            // same old failure 32 times while newer ones are too young.
+            self.retry_checks = self.refused.partition_point(due).min(32);
         }
-        self.retry_slots = self.retry_slots.checked_sub(1)?;
+        if self.retry_slots == 0 {
+            return None;
+        }
+
+        // Fast path: growth is possible again. Resume in original order.
+        if let Some(room) = room {
+            // Bound the search even when every waiting level is too big.
+            // Keep each deadline: a smaller level may already fit and the
+            // oldest must not wait eight more seconds for the next opening.
+            loop {
+                self.retry_checks = self.retry_checks.checked_sub(1)?;
+                if !self.refused.get(self.retry_cursor).is_some_and(due) {
+                    self.retry_cursor = 0;
+                }
+                let level = &self.refused[self.retry_cursor];
+                let key = &level.key;
+                // Stale generations and unwanted entries can be retired
+                // without preparing any vertices, even with no free room.
+                let rebuild = geoms.get(key).is_some_and(|entry| {
+                    entry.zero_since == level.stamp
+                        && matches!(entry.state, super::GeomState::Refused)
+                        && (entry.refs != 0 || self.wanted(key))
+                });
+                if !rebuild || room.admit(level.space) {
+                    break;
+                }
+                self.retry_cursor += 1;
+                self.retry_deferred += 1;
+                self.changed = true;
+            }
+        } else {
+            self.retry_cursor = 0;
+        }
+        let level = self.refused.remove(self.retry_cursor)?;
+        self.retry_slots -= 1;
         self.changed = true;
-        self.refused.pop_front().map(|(key, stamp, _)| (key, stamp))
+        Some((level.key, level.stamp))
     }
 
     /// Totals since the renderer started, so a busy teleport needs at
@@ -223,7 +324,7 @@ impl IdleGeometry {
             self.logged = Some(Instant::now());
             log::info!(
                 "mesh cache: pressure={pressure} idle_kb={} reused_kb={} released_kb={} refused={} retry_queue={} repeated_hits={} \
-                 adaptive_reuse={} mesh_hits={} protected_hits={} protected_kb={}",
+                 adaptive_reuse={} mesh_hits={} protected_hits={} protected_kb={} retry_deferred={} released_for_upload={}",
                 self.idle >> 10,
                 self.reused >> 10,
                 self.released >> 10,
@@ -233,13 +334,27 @@ impl IdleGeometry {
                 self.adaptive_reuse,
                 self.mesh_hits,
                 self.protected_hits,
-                self.protected >> 10
+                self.protected >> 10,
+                self.retry_deferred,
+                self.released_for_upload
             );
         }
     }
 }
 
 impl super::Scene {
+    /// The allocator can reuse these exact ranges at once.
+    pub(super) fn reclaim_geometry(&mut self, need: MeshSpace, free: impl FnMut(aurora_render::MeshAlloc)) -> bool {
+        if self.idle_geometry.can_reclaim()
+            && let Some(key) = self.idle_geometry.reclaimable(self.frame, need, &self.geoms)
+        {
+            self.idle_geometry.released_for_upload += 1;
+            self.remove_unused_geometry(key, free);
+            return true;
+        }
+        false
+    }
+
     /// Track both requested levels and stand-ins even with the adaptive
     /// policy off. It can change while the objects remain in the scene.
     pub(super) fn mesh_demand_changed(&mut self, old: Option<GeomKey>, new: Option<GeomKey>) {
@@ -289,11 +404,12 @@ impl super::Scene {
     }
 
     /// A failed streamed level is retried like an ordinary expired
-    /// geometry. Only keep its key and the cache entry's generation.
+    /// geometry. Retain its identity, generation and space requirement.
     pub(super) fn refuse_mesh(
         &mut self,
         key: GeomKey,
         faces: Vec<Option<aurora_render::MeshAlloc>>,
+        space: MeshSpace,
         mut free: impl FnMut(aurora_render::MeshAlloc),
     ) {
         for face in faces.into_iter().flatten() {
@@ -309,7 +425,12 @@ impl super::Scene {
             if self.idle_geometry.refused.is_empty() {
                 self.idle_geometry.retry_released = self.idle_geometry.released;
             }
-            self.idle_geometry.refused.push_back((key, e.zero_since, Instant::now()));
+            self.idle_geometry.refused.push_back(RefusedLevel {
+                key,
+                stamp: e.zero_since,
+                at: Instant::now(),
+                space,
+            });
             self.meshes.level_refused(key);
             self.idle_geometry.refusals += 1;
             self.idle_geometry.changed = true;
@@ -327,6 +448,15 @@ mod tests {
 
     fn key(hash: u64) -> GeomKey {
         GeomKey::Prim { hash, lod: 2 }
+    }
+
+    fn ticket(key: GeomKey, stamp: u32, at: Instant) -> RefusedLevel {
+        RefusedLevel {
+            key,
+            stamp,
+            at,
+            space: MeshSpace::default(),
+        }
     }
 
     fn ready(vertices: u32) -> GeomState {
@@ -450,8 +580,109 @@ mod tests {
         assert_eq!(idle.pop_due(40, 2), Some((key(4), 35)));
         idle.retire(&key(4));
         idle.keep(key(5), 40, &small, (true, false));
-        idle.refused.push_back((key(6), 40, Instant::now()));
+        idle.refused.push_back(ticket(key(6), 40, Instant::now()));
         assert_eq!(idle.pop_due(71, 2), Some((key(5), 40)));
+    }
+
+    #[test]
+    fn reclaim_only_unreferenced_older_geometry_before_an_upload() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        scene.idle_geometry.adaptive_reuse = true;
+        scene.geometry_pressure = 2;
+        scene.frame = 2;
+        let mesh = |n| GeomKey::Mesh {
+            id: uuid::Uuid::from_u128(n),
+            lod: 3,
+            alt: 0,
+        };
+        let [again, cold, requested, tiny, current] = [1, 2, 3, 4, 5].map(mesh);
+        for (key, vertices) in [(again, 1100), (cold, 4300), (requested, 1500), (tiny, 40)] {
+            scene.geom_insert(key, ready(vertices));
+            scene.geom_ref(key);
+            scene.geom_unref(key);
+        }
+        // A stale ticket in front. A stand-in waiting for a user's sync
+        // is live too even if the reference count is still zero.
+        scene.geom_ref(again);
+        scene.mesh_demand_changed(None, Some(requested));
+        assert!(
+            !scene.reclaim_geometry(MeshSpace::from_faces([(32, 4)]), |_| unreachable!()),
+            "active journal"
+        );
+        scene.frame += 1;
+        scene.geom_insert(current, ready(4500));
+        scene.geom_ref(current);
+        scene.geom_unref(current);
+        let mut released = Vec::new();
+        assert!(scene.reclaim_geometry(MeshSpace::from_faces([(32, 4)]), |f| released.push(f.vertex_count)));
+        assert_eq!(released, [4300]);
+        assert!(!scene.geoms.contains_key(&cold));
+        assert!(scene.geoms.contains_key(&tiny));
+        assert!(scene.reclaim_geometry(MeshSpace::from_faces([(32, 4)]), |f| released.push(f.vertex_count)));
+        assert_eq!(released, [4300, 40]);
+        assert!(!scene.reclaim_geometry(MeshSpace::from_faces([(32, 4)]), |_| unreachable!()));
+        assert_eq!(scene.idle_geometry.released_for_upload, 2);
+        for key in [again, requested, current] {
+            assert!(scene.geoms.contains_key(&key));
+        }
+        scene.mesh_demand_changed(Some(requested), None);
+        assert!(scene.reclaim_geometry(MeshSpace::from_faces([(32, 4)]), |f| assert_eq!(f.vertex_count, 1500)));
+        assert!(!scene.reclaim_geometry(MeshSpace::from_faces([(32, 4)]), |_| unreachable!()));
+        assert_eq!(scene.idle_geometry.remaining_checks(), super::super::GEOM_FREED_PER_FRAME - 6);
+        assert_eq!(scene.idle_geometry.remaining_checks(), super::super::GEOM_FREED_PER_FRAME);
+    }
+
+    #[test]
+    fn only_a_single_sufficient_range_can_go_before_the_usual_eviction() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        scene.idle_geometry.adaptive_reuse = true;
+        scene.geometry_pressure = 2;
+        for (i, vertices) in [1200, 1300, 2400].into_iter().enumerate() {
+            let k = key(i as u64);
+            scene.geom_insert(k, ready(vertices));
+            scene.geom_ref(k);
+            scene.geom_unref(k);
+        }
+        scene.frame += 1;
+        let need = |v, i| MeshSpace::from_faces([(v, i)]);
+        let before = scene.idle_geometry.idle;
+        assert!(!scene.reclaim_geometry(need(3000, 3), |_| unreachable!()));
+        assert!(!scene.reclaim_geometry(need(10, 5), |_| unreachable!()));
+        assert_eq!(scene.idle_geometry.idle, before);
+        assert!(scene.reclaim_geometry(need(1900, 4), |a| assert_eq!(a.vertex_count, 2400)));
+        assert_eq!(scene.idle_geometry.released_for_upload, 1);
+        assert!(scene.geoms.contains_key(&key(0)));
+        assert!(scene.geoms.contains_key(&key(1)));
+        assert!(!scene.geoms.contains_key(&key(2)));
+        scene.frame += 121;
+        let mut released = Vec::new();
+        scene.collect_unused_geometry(|a| released.push(a.vertex_count));
+        assert_eq!(released, [1200, 1300]);
+    }
+
+    #[test]
+    fn reclaimed_ranges_share_the_frame_budget_and_respect_opt_out() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        scene.geometry_pressure = 1;
+        let limit = UPLOAD_CHECKS;
+        for i in 0..=limit {
+            let k = key(i as u64);
+            scene.geom_insert(k, ready(4200));
+            scene.geom_ref(k);
+            scene.geom_unref(k);
+        }
+        scene.frame += 1;
+        scene.idle_geometry.adaptive_reuse = false;
+        assert!(!scene.reclaim_geometry(MeshSpace::from_faces([(32, 4)]), |_| unreachable!()));
+        scene.idle_geometry.adaptive_reuse = true;
+        let mut freed = 0;
+        while scene.reclaim_geometry(MeshSpace::from_faces([(32, 4)]), |_| freed += 1) {}
+        assert_eq!(freed, limit);
+        scene.collect_unused_geometry(|_| unreachable!());
+        scene.frame += 1;
+        assert!(scene.reclaim_geometry(MeshSpace::from_faces([(32, 4)]), |_| freed += 1));
+        assert_eq!(freed, limit + 1);
+        assert_eq!(scene.idle_geometry.idle, 0);
     }
 
     #[test]
@@ -497,7 +728,7 @@ mod tests {
             ..Default::default()
         };
         let GeomState::Ready(level) = ready(10_000) else { unreachable!() };
-        let count = (8 << 20) / arena_bytes(&level) + 1;
+        let count = (8 << 20) / arena_space(&level).bytes() + 1;
         for n in 1..=count {
             idle.keep(key(n), 0, &level, (false, true));
         }
@@ -506,7 +737,7 @@ mod tests {
         assert_eq!(idle.pop_due(1, 2), Some((key(1), 0)));
         idle.retire(&key(1));
         assert_eq!(idle.pop_due(1, 2), None);
-        idle.refused.push_back((key(100), 0, Instant::now()));
+        idle.refused.push_back(ticket(key(100), 0, Instant::now()));
         for n in 2..=count {
             assert_eq!(idle.pop_due(1, 2), Some((key(n), 0)));
             idle.retire(&key(n));
@@ -546,7 +777,7 @@ mod tests {
         let mut idle = IdleGeometry::default();
         let start = Instant::now();
         for i in 0..100 {
-            idle.refused.push_back((key(i), 0, start));
+            idle.refused.push_back(ticket(key(i), 0, start));
         }
         let due = start + Duration::from_secs(8);
         assert!(idle.retry(due - Duration::from_millis(1)).is_none());
@@ -561,6 +792,116 @@ mod tests {
         assert!(idle.retry(later).is_none());
         let next = later + Duration::from_millis(250);
         assert_eq!(std::iter::from_fn(|| idle.retry(next)).count(), 2);
+    }
+
+    #[test]
+    fn blocked_levels_keep_their_deadlines_while_a_smaller_mesh_can_retry() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let start = Instant::now();
+        let levels = [1u128, 2, 3, 4].map(|n| GeomKey::Mesh {
+            id: uuid::Uuid::from_u128(n),
+            lod: 3,
+            alt: 0,
+        });
+        for (i, &key) in levels.iter().enumerate() {
+            scene.geom_insert(key, GeomState::Pending);
+            if i == 0 {
+                scene.mesh_demand_changed(None, Some(key));
+            } else {
+                scene.geom_ref(key);
+            }
+            let need = MeshSpace::from_faces([(if i == 0 { 900 } else { 6 }, 9)]);
+            scene.refuse_mesh(key, Vec::new(), need, |_| unreachable!());
+            scene.idle_geometry.refused[i].at = start;
+        }
+        let due = start + Duration::from_secs(8);
+        let small = MeshSpace::from_faces([(9, 12)]);
+        scene.collect_geometry(due, Some(small), |_| unreachable!());
+        assert_eq!(scene.idle_geometry.refused.len(), 3);
+        assert_eq!(scene.geom_pending, 1);
+        assert!(matches!(scene.geoms[&levels[1]].state, GeomState::Pending));
+        assert!(matches!(scene.geoms[&levels[0]].state, GeomState::Refused));
+        assert_eq!(scene.idle_geometry.retry_deferred, 3);
+        assert_eq!(scene.idle_geometry.refused[0].at, start);
+        // The large unpinned level must wake its waiters once growth
+        // is possible. Its existing deadline has already elapsed.
+        scene.collect_geometry(due + Duration::from_millis(1), None, |_| unreachable!());
+        assert!(!scene.geoms.contains_key(&levels[0]));
+        assert_eq!(scene.idle_geometry.refused.len(), 2);
+        // A newly freed range makes one more level viable during cooldown.
+        scene.collect_geometry(due + Duration::from_millis(250), Some(small), |_| unreachable!());
+        assert_eq!(scene.geom_pending, 2);
+        assert!(matches!(scene.geoms[&levels[2]].state, GeomState::Pending));
+        assert_eq!(scene.idle_geometry.refused.len(), 1);
+    }
+
+    #[test]
+    fn only_a_single_check_when_the_rest_of_the_queue_is_still_young() {
+        let mut idle = IdleGeometry::default();
+        let start = Instant::now();
+        let mut geoms = FastMap::default();
+        let due = start + Duration::from_secs(8);
+        let mut first = ticket(key(1), 0, start);
+        first.space = MeshSpace::from_faces([(23, 3)]);
+        idle.refused.push_back(first);
+        geoms.insert(
+            key(1),
+            super::super::GeomEntry {
+                state: GeomState::Refused,
+                refs: 1,
+                zero_since: 0,
+            },
+        );
+        idle.refused.extend((2..40).map(|i| ticket(key(i), 0, due)));
+        let mut full = Some(MeshSpace::default());
+        for _ in 0..5 {
+            assert_eq!(idle.retry_in_room(due, &mut full, &geoms), None);
+        }
+        assert_eq!(idle.retry_deferred, 1);
+        assert_eq!(idle.retry_in_room(due + Duration::from_millis(250), &mut full, &geoms), None);
+        assert_eq!(idle.retry_deferred, 2);
+        let mut free = Some(MeshSpace::from_faces([(23, 4)]));
+        assert_eq!(
+            idle.retry_in_room(due + Duration::from_millis(500), &mut free, &geoms),
+            Some((key(1), 0))
+        );
+    }
+
+    #[test]
+    fn retry_work_is_bounded_and_stale_entries_need_no_free_range() {
+        let mut idle = IdleGeometry::default();
+        let start = Instant::now();
+        let mut geoms = FastMap::default();
+        for n in 0..70 {
+            let key = key(n);
+            idle.refused.push_back(RefusedLevel {
+                key,
+                stamp: 5,
+                at: start,
+                space: MeshSpace::from_faces([(900, 3)]),
+            });
+            geoms.insert(
+                key,
+                super::super::GeomEntry {
+                    state: GeomState::Refused,
+                    refs: u32::from(n != 50),
+                    zero_since: if n == 49 { 6 } else { 5 },
+                },
+            );
+        }
+        let mut full = Some(MeshSpace::default());
+        let due = start + Duration::from_secs(8);
+        for _ in 0..100 {
+            assert!(idle.retry_in_room(due, &mut full, &geoms).is_none());
+        }
+        assert_eq!(idle.retry_deferred, 32);
+        let later = due + Duration::from_millis(250);
+        // An outdated ticket, followed by a level with no more users.
+        for n in [49, 50] {
+            assert_eq!(idle.retry_in_room(later, &mut full, &geoms), Some((key(n), 5)));
+        }
+        assert_eq!(idle.refused.len(), 68);
+        assert_eq!(idle.retry(later + Duration::from_millis(250)), Some((key(0), 5)));
     }
 
     #[test]
@@ -582,20 +923,20 @@ mod tests {
         scene.geom_insert(key, GeomState::Pending);
         let GeomState::Ready(first) = ready(9) else { unreachable!() };
         let mut released = 0;
-        scene.refuse_mesh(key, first.faces.clone(), |f| released += f.vertex_count);
+        scene.refuse_mesh(key, first.faces.clone(), MeshSpace::default(), |f| released += f.vertex_count);
         assert_eq!(released, 9);
         assert!(!scene.geom_failed(&key));
         assert_eq!(scene.stand_in(key, None), Some(lesser));
         scene.frame += GEOM_KEEP_FRAMES + 1;
         scene.collect_unused_geometry(|_| panic!("retry too early"));
         assert!(matches!(scene.geoms[&key].state, GeomState::Refused));
-        scene.idle_geometry.refused[0].2 -= Duration::from_secs(9);
+        scene.idle_geometry.refused[0].at -= Duration::from_secs(9);
         scene.collect_unused_geometry(|_| panic!("released twice"));
         assert!(!scene.geoms.contains_key(&key));
         scene.geom_insert(key, GeomState::Pending);
-        scene.refuse_mesh(key, Vec::new(), |_| unreachable!());
+        scene.refuse_mesh(key, Vec::new(), MeshSpace::default(), |_| unreachable!());
         scene.geom_insert(key, ready(12));
-        scene.idle_geometry.refused[0].2 -= Duration::from_secs(9);
+        scene.idle_geometry.refused[0].at -= Duration::from_secs(9);
         scene.collect_unused_geometry(|_| panic!("dropped a replacement"));
         assert!(scene.geom_drawn(&key));
     }
@@ -611,12 +952,12 @@ mod tests {
             };
             scene.geom_insert(key, GeomState::Pending);
             scene.geom_ref(key);
-            scene.refuse_mesh(key, vec![], |_| unreachable!());
+            scene.refuse_mesh(key, vec![], MeshSpace::default(), |_| unreachable!());
             scene.frame += 1;
             if !pinned {
                 scene.geom_unref(key);
             }
-            scene.idle_geometry.refused[0].2 -= Duration::from_secs(9);
+            scene.idle_geometry.refused[0].at -= Duration::from_secs(9);
             scene.collect_unused_geometry(|_| unreachable!());
             if pinned {
                 assert!(matches!(scene.geoms[&key].state, GeomState::Pending));

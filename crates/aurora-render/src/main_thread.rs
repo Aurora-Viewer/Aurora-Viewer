@@ -531,6 +531,9 @@ pub struct Renderer {
     pub capture_scene: bool,
     /// Last captured frame (width, height, RGBA8).
     pub captured: Option<(u32, u32, Vec<u8>)>,
+    /// `order_pending` of the frame `captured` shows: `last_stats` may be a
+    /// later frame's when the picture came late (`CAPTURE_WAIT`).
+    captured_order_pending: bool,
     /// A frame of a film for the next frame (film_readback.rs): not waited
     /// for, its pixels come in `films` with a later frame. A photo asked
     /// meanwhile goes first.
@@ -582,6 +585,9 @@ pub struct Renderer {
     /// The second camera's view to draw after the next frame
     /// (second_view.rs); asked again every frame the window is open.
     pub second_view: Option<crate::second_view::SecondViewJob>,
+    /// The window's present gate, for the next frame to take
+    /// ([`Renderer::set_present_gate`]).
+    present_gate: Option<Box<dyn crate::present_gate::PresentGate>>,
     /// Set by the device-lost callback (device_lost.rs).
     lost: DeviceLost,
     /// Reads the driver's fault report at a loss; `lost` holds it weakly.
@@ -1198,6 +1204,7 @@ impl Renderer {
             capture_request: false,
             capture_scene: false,
             captured: None,
+            captured_order_pending: false,
             film_request: None,
             films: Vec::new(),
             films_sent: 0,
@@ -1215,6 +1222,7 @@ impl Renderer {
             shore_maps: Vec::new(),
             lost_textures: Vec::new(),
             second_view: None,
+            present_gate: None,
             lost,
             _fault_report: fault_report,
             // one of the list for each renderer of the run (a recovery's
@@ -1536,6 +1544,11 @@ impl Renderer {
         &self.msaa_supported
     }
 
+    /// The surface can be read back: a capture asked of it answers.
+    pub fn can_capture(&self) -> bool {
+        self.can_capture
+    }
+
     /// Whether the device can draw the blended faces in the exact order of
     /// their fragments (`RiggedBlendDepth::Exact`).
     pub fn blend_exact_supported(&self) -> bool {
@@ -1671,6 +1684,14 @@ impl Renderer {
         self.vsync = vsync;
     }
 
+    /// The windowing side of the window's present gate (present_gate.rs):
+    /// on a Wayland compositor without `wp_fifo_manager_v1`, a Fifo present
+    /// then waits a bounded time for the compositor instead of the driver's
+    /// unbounded wait. Sent with the next frame.
+    pub fn set_present_gate(&mut self, gate: Box<dyn crate::present_gate::PresentGate>) {
+        self.present_gate = Some(gate);
+    }
+
     /// Frame generation may run on the next frames: only while the
     /// window is in front, or for a timed run, and not while power saving
     /// holds the frame rate (the viewer's `frame_generation_allowed`).
@@ -1712,6 +1733,28 @@ impl Renderer {
     /// (#1746), and until the backend has seen them.
     pub fn settings_applied(&self) -> bool {
         self.last_stats.settings == Some(self.settings)
+    }
+
+    /// A photo taken now has everything the settings last applied draw:
+    /// [`Self::settings_applied`], or the pipelines still compiling would
+    /// draw the same picture (a set that only leaves unused shader paths out,
+    /// or the photo window's, made before a mirror is in the view).
+    pub fn photo_ready(&self) -> bool {
+        self.last_stats.photo_settings == Some(self.settings)
+    }
+
+    /// The last frame the backend finished had the sorted order in place of
+    /// the stochastic one, whose pipelines are still to come. Apart from
+    /// [`Self::settings_applied`] and [`Self::photo_ready`]: a photo does not
+    /// wait for them.
+    pub fn order_pending(&self) -> bool {
+        self.last_stats.order_pending
+    }
+
+    /// [`Self::order_pending`] for the frame the last picture in `captured`
+    /// shows.
+    pub fn captured_order_pending(&self) -> bool {
+        self.captured_order_pending
     }
 
     /// Enhanced water's settings last applied (the scene's camera waterline,
@@ -1907,6 +1950,7 @@ impl Renderer {
             self.snapshot = Some(r.captured);
         } else if let Some(c) = r.captured {
             self.captured = Some(c);
+            self.captured_order_pending = r.stats.order_pending;
             self.capture_request = false;
             self.capture_scene = false;
         }
@@ -2266,6 +2310,7 @@ impl Renderer {
                         huds: film.huds,
                         photo: (width, height),
                         cube: None,
+                        id: 0,
                     });
                     Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
@@ -2357,6 +2402,7 @@ impl Renderer {
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
             second_view: self.second_view.take(),
+            present_gate: self.present_gate.take(),
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
@@ -2460,6 +2506,7 @@ impl Renderer {
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,
+                gpu_snapshot: self.last_stats.gpu_snapshot,
                 gpu_elements: self.last_stats.gpu_elements,
                 shadow: ShadowStats {
                     gpu_ms: self.last_stats.shadow.gpu_ms,

@@ -21,7 +21,7 @@
 //   newview/llpreviewscript.cpp, newview/llsidepaneliteminfo.cpp,
 //   newview/llsidepaneliteminfo.h, newview/lltexturectrl.cpp,
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
-//   newview/llviewerinventory.cpp, newview/llvoavatar.cpp,
+//   newview/llviewerinventory.cpp, newview/llviewermenu.cpp, newview/llvoavatar.cpp,
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -163,6 +163,22 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
         item.everyone_mask
     };
     copy & COPY != 0 && item.owner_mask & TRANSFER != 0
+}
+
+/// Transfer check for taking a rezzed object: Second Life viewer and
+/// Firestorm, get_derezzable_objects (indra/newview/llviewermenu.cpp) and
+/// LLPermissions::allowTransferTo (indra/llinventory/llpermissions.cpp).
+/// Effective ownership already authorizes Take; otherwise the current
+/// owner's transfer bit,
+/// not the agent's inventory mask or the next-owner mask, must permit it.
+/// None means the simulator's object properties are still needed. The
+/// caller separately checks effective modify/transfer and removal rights.
+pub fn object_take_transfer(effective_owner: bool, properties: Option<&aurora_net::build::ObjectProps>) -> Option<bool> {
+    if effective_owner {
+        Some(true)
+    } else {
+        properties.map(|p| p.owner_mask & TRANSFER != 0)
+    }
 }
 
 /// Rights on a script of an object's contents, as the Second Life viewer's
@@ -348,15 +364,16 @@ pub fn asset_export_allowed(item: &InvItem, agent: Uuid, grid: ExportGrid) -> bo
     }
 }
 
-/// Whether the agent may write a wearable's slider values to an appearance
-/// XML file (the Export XML button of the shape, physics and layer editors).
-/// Stricter than the Legacy Viewer, whose Advanced > Character > Appearance
-/// to XML (LLVOAvatar::dumpArchetypeXML, indra/newview/llvoavatar.cpp)
-/// checks nothing: it asks modify rights, like the Import button
+/// Whether the agent may write one wearable's slider values to an appearance
+/// XML file (the Export XML button of the shape, physics and layer editors,
+/// and nothing else). The Second Life viewer's editors have no such button,
+/// so it is Aurora's own rule: it asks modify rights, like the Import button
 /// (LLPanelEditWearable `import_btn`, allowModifyBy,
 /// indra/newview/llpaneleditwearable.cpp). A no-modify shape is often a
 /// bought one; its sliders stay visible, but it is not written to a file.
-/// The file never carries a texture id.
+/// The file never carries a texture id. The export of the whole appearance
+/// (`world::appearance_xml`) asks nothing, as the reference viewers'
+/// LLVOAvatar::dumpArchetypeXML (indra/newview/llvoavatar.cpp).
 pub fn appearance_xml_export_allowed(item: &InvItem, agent: Uuid) -> bool {
     agent_mask(item, agent) & MODIFY != 0
 }
@@ -1035,6 +1052,7 @@ pub fn demo_mutate(inv: &mut Inventory, agent: Uuid, change: Mutation) -> Result
                     }
                     if body.has("thumbnail") {
                         it.thumbnail = body["thumbnail"]["asset_id"].as_uuid();
+                        it.thumbnail_known = true;
                     }
                     if body.has("flags") {
                         it.flags = body["flags"].as_u32();
@@ -1855,5 +1873,26 @@ mod environment_local_tests {
             ..environment(FULL)
         };
         assert!(!environment_applies_locally(&texture));
+    }
+}
+
+#[cfg(test)]
+mod object_take_transfer_tests {
+    use super::*;
+
+    #[test]
+    fn ownership_and_the_current_owner_mask_decide_transfer() {
+        assert_eq!(object_take_transfer(true, None), Some(true));
+        assert_eq!(object_take_transfer(false, None), None);
+        for owner_mask in [0, COPY, MODIFY, TRANSFER, FULL] {
+            let props = aurora_net::build::ObjectProps {
+                owner_mask,
+                everyone_mask: FULL,
+                next_owner_mask: 0,
+                ..Default::default()
+            };
+            assert_eq!(object_take_transfer(true, Some(&props)), Some(true));
+            assert_eq!(object_take_transfer(false, Some(&props)), Some(owner_mask & TRANSFER != 0));
+        }
     }
 }

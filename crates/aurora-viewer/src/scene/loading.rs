@@ -742,8 +742,9 @@ impl Scene {
 
     /// Our own avatar fully shown in its new look: not loading, its bakes
     /// downloaded and shown (none held behind the last good one), what it
-    /// wears built; what the rez effect waits for after an outfit change.
-    /// The outfit's batch portraits wait for it before each photo.
+    /// wears built and its faces' base textures loaded; what the rez effect
+    /// waits for after an outfit change. The outfit's batch portraits wait
+    /// for it before each photo.
     pub fn own_look_complete(&self, world: &World) -> bool {
         let Some(idx) = world.objects.index_of_uuid(&world.agent_id) else {
             return false;
@@ -751,7 +752,49 @@ impl Scene {
         !self.loading.indices.contains(&idx)
             && self.gpu.get(idx).is_some_and(|g| !g.faces.is_empty())
             && self.avatar_complete(world, idx)
+            && self.worn_textures_loaded(world, idx)
             && !self.holds_bake(&world.agent_id)
+    }
+
+    /// Every base texture on what an avatar wears is there. Kept out of
+    /// `avatar_walk` so the loading cloud does not wait on it: only the
+    /// batch portraits need the outfit's faces fully textured, not just
+    /// built. Only the base texture is waited for, as in `avatar_walk`:
+    /// secondary maps refine the lighting once the outfit shows. `is_settled`
+    /// counts a texture as there when it is loaded (`is_loaded`, as for
+    /// bakes), local, unavailable, or viewer-painted (blank, default grey,
+    /// transparent): a texture that will never load must not hold a batch
+    /// until its limit. A pending PBR material also waits: its default base
+    /// texture is nil and would otherwise look settled. HUDs are not in the
+    /// portrait, as in `avatar_walk`. Faces that are never drawn (`Hidden`,
+    /// as in `avatar_walk`'s strict walk) are not waited for either: nothing
+    /// requests their texture once the avatar has shown, so waiting on one
+    /// would hold the batch until its limit.
+    fn worn_textures_loaded(&self, world: &World, idx: usize) -> bool {
+        let Some(av) = world.objects.get(idx) else {
+            return false;
+        };
+        for &att in world.objects.children_of(&av.key) {
+            let Some(root) = world.objects.get(att) else {
+                continue;
+            };
+            if (31..=38).contains(&root.attachment_point()) {
+                continue; // HUD
+            }
+            let prims = std::iter::once(att).chain(world.objects.children_of(&root.key).iter().copied());
+            for p in prims {
+                let Some(g) = self.gpu.get(p) else {
+                    continue;
+                };
+                if g.faces
+                    .iter()
+                    .any(|f| drawn_face(f) && (f.waiting_pbr || !self.textures.is_settled(&f.tex_id)))
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Diagnostic: the first missing parts with the state of what they wait
@@ -1878,6 +1921,54 @@ mod tests {
         scene.update_loading(&world, t0 + secs(6.0));
         assert!(!scene.loading_avatars().contains_key(&id));
         assert!(!scene.loading.indices.contains(&own));
+    }
+
+    #[test]
+    fn own_look_waits_for_worn_face_textures() {
+        let (world, mut scene, own, _) = cloud_self();
+        scene
+            .gpu
+            .get_mut(own)
+            .expect("own gpu")
+            .faces
+            .push(crate::scene::tests::test_face(crate::scene::Pass::Opaque, false));
+        assert!(scene.own_look_complete(&world), "nothing worn textured yet");
+        let mesh = worn(&world, own, 1);
+        let pending = Uuid::from_u128(0x6504);
+        scene.textures.test_used(pending, 1, None);
+        let face = crate::scene::FaceDraw {
+            tex_id: pending,
+            ..crate::scene::tests::test_face(crate::scene::Pass::Opaque, false)
+        };
+        scene.gpu[mesh].faces.push(face);
+        assert!(scene.avatar_complete(&world, own), "geometry is built; only the texture is missing");
+        assert!(!scene.own_look_complete(&world), "base texture still downloading");
+        scene.textures.test_used(pending, 1, Some(0));
+        assert!(scene.own_look_complete(&world), "first pixels are there");
+        // a texture the server does not have never blocks the photo
+        let gone = Uuid::from_u128(0x6505);
+        scene.textures.test_missing(gone);
+        scene.gpu[mesh].faces.push(crate::scene::FaceDraw { tex_id: gone, ..face });
+        assert!(scene.own_look_complete(&world), "unavailable, as settled");
+        // a pending PBR material draws a default with no base texture, which
+        // is settled; it must wait for the material itself (#6504)
+        let last = scene.gpu[mesh].faces.len() - 1;
+        scene.gpu[mesh].faces[last].waiting_pbr = true;
+        assert!(!scene.own_look_complete(&world), "the material is still pending");
+        scene.gpu[mesh].faces[last].waiting_pbr = false;
+        assert!(scene.own_look_complete(&world), "the material is there");
+        // a face that is never drawn (Hidden) is not waited for: its texture
+        // is never requested once the avatar has shown, and a pending PBR
+        // material on it must not hold the batch either
+        let hidden_tex = Uuid::from_u128(0x6506);
+        scene.textures.test_used(hidden_tex, 1, None);
+        let hidden = crate::scene::FaceDraw {
+            tex_id: hidden_tex,
+            waiting_pbr: true,
+            ..crate::scene::tests::test_face(crate::scene::Pass::Hidden, false)
+        };
+        scene.gpu[mesh].faces.push(hidden);
+        assert!(scene.own_look_complete(&world), "a Hidden face holds nothing");
     }
 
     #[test]

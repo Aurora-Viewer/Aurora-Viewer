@@ -122,21 +122,41 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   author may ask in a comment), remove its label by hand: it takes a slot
   and the author's newest other PR in review waits instead. PRs a
   maintainer has started reviewing, or in the merge queue, keep their slot;
-  the team's PRs never wait. To see the
+  the team's PRs never wait. The team is the organisation's members and the
+  repository's collaborators. The workflow cannot see a private
+  membership, so it also counts anyone with write access to the repository
+  as the team; a member with read or triage access and a private membership
+  counts as outside until they make their membership public (the
+  organisation's People page). To see the
   plan without changing anything: Actions › Review slots › Run workflow
   (dry run ticked), or `./scripts/pr-slots.ps1 -Sweep -DryRun`.
-- **Bugfix freeze** (since 2026-12-09): until the major bugs are fixed,
-  only bugfixes are reviewed. The PR description workflow's freeze job puts
-  every new PR that is not a bugfix on hold: the `on-hold` label and one
-  comment saying why (the team's PRs too). A bugfix is a PR whose title
-  starts with `fix`, `perf` or `revert`, unless it links a Feature or Epic
-  issue and no Bug issue. Dependabot's PRs are not touched. A PR that
-  really fixes a bug: remove its label by hand, and the freeze leaves it
-  alone from then on. To see what the job would do with a PR:
-  `./scripts/pr-freeze.ps1 -Pr <n> -DryRun`. **To end the freeze**: set
-  the repository variable `BUGFIX_FREEZE` to `off` (Settings › Secrets and
-  variables › Actions › Variables); the PRs already on hold keep their
-  label until a maintainer removes it.
+- **Bugfix freeze** (off; the last one ran from 2026-12-09 to 2026-12-21):
+  while it is on, only bugfixes are reviewed. The PR description workflow's
+  freeze job puts every new PR that is not a bugfix on hold: the `on-hold`
+  label and one comment saying why (the team's PRs too). A bugfix is a PR
+  whose title starts with `fix`, `perf` or `revert`, unless it links a
+  Feature or Epic issue and no Bug issue. Dependabot's PRs are not touched.
+  A PR that really fixes a bug: remove its label by hand, and the freeze
+  leaves it alone from then on. To see what the job would do with a PR:
+  `./scripts/pr-freeze.ps1 -Pr <n> -DryRun`. **To start a freeze**: first
+  merge the update of the bugs its comment names (`Format-PrFreezeComment`
+  in `scripts/tools/pr-freeze.ps1`: the job runs main's script), then set
+  the repository variable `BUGFIX_FREEZE` to `on` (any value but `off`;
+  Settings › Secrets and variables › Actions › Variables). The job acts on
+  a PR only through its events (opened, pushed to, edited, reopened, ready
+  for review) or a manual run with its number, and leaves alone a PR that
+  already has a freeze comment, an earlier freeze's included: put the open
+  PRs that are not bugfixes, Dependabot's aside, on hold by hand when the
+  freeze starts, with the same comment (130 of them on 2026-12-09).
+  **To end it**: set the
+  variable to `off`. The PRs already on hold keep their label until a
+  maintainer removes it: remove it from those that carry the freeze's
+  comment (it promises a review once the freeze is over), except a PR also
+  held for another reason (a maintainer's own on-hold comment, a
+  decision still pending), then run the Review slots sweep
+  (Actions › Review slots › Run workflow, dry run off), so that an author
+  back over 10 PRs in review waits at once rather than at the next daily
+  sweep.
 - **Review claims**: several maintainers review at once, so whoever starts
   on someone else's PR claims it first: `./scripts/review-claim.ps1 -Claim
   <n>` makes you its assignee, and refuses a PR another maintainer has

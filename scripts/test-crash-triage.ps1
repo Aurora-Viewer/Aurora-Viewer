@@ -290,6 +290,102 @@ try {
     Assert-Triage ((Get-ReportSignature $bare @()).Frames[2] -eq 'loss not described') 'A loss without its work row has its own group.'
     $linux = Read-CrashReport ((New-Report 'GPU device lost' @() $hangRow).Replace('Windows 11 Pro (26200, x86_64)', 'Linux (CachyOS Linux rolling) (7.0.1, x86_64)'))
     Assert-Triage ((Get-ReportSignature $linux @()).Id -ne $lostSig.Id) 'The same card on another system is another group.'
+    # The triage's endings are the viewer's (GPU_WORK_VERDICTS, in its order).
+    $deviceLost = [IO.File]::ReadAllText("$PSScriptRoot/../crates/aurora-render/src/device_lost.rs")
+    $listed = [regex]::Match($deviceLost, '(?s)pub const GPU_WORK_VERDICTS: .*?= \[(.*?)\n\];').Groups[1].Value
+    $viewerEndings = @([regex]::Matches($listed, '(?m)^\s*"([^"]+)",') | ForEach-Object { $_.Groups[1].Value })
+    $endings = @($GpuLossEndings | ForEach-Object { $_.Ending })
+    Assert-Triage ($viewerEndings.Count -gt 0 -and ($viewerEndings -join '|') -ceq ($endings -join '|')) "The viewer's endings of a loss ($($viewerEndings -join ', ')) must be the triage's ($($endings -join ', '))."
+    # Each ending has its kind, with or without the note the viewer adds.
+    $workRow = '| GPU work at the loss | last submission frame 44795, 12.988 s before, finished, frame 44795 finished 3.456 s before, {0} |'
+    $kinds = @('fault after its frame', 'hang', 'fault', 'hang or fault', 'hang')
+    $byEnding = @()
+    for ($i = 0; $i -lt $viewerEndings.Count; $i++) {
+        foreach ($note in @('', '; noticed after about 1 s (detection latency; actual hang duration unknown)')) {
+            $read = Get-ReportSignature (Read-CrashReport (New-Report 'GPU device lost' @() ($workRow -f "$($viewerEndings[$i])$note"))) @()
+            Assert-Triage ($read.Frames[2] -eq $kinds[$i]) "The ending '$($viewerEndings[$i])$note' must be read as $($kinds[$i]) ($($read.Frames[2]))."
+        }
+        $byEnding += $read.Id
+    }
+    Assert-Triage (@($byEnding | Sort-Object -Unique).Count -eq 4 -and $byEnding[1] -eq $byEnding[4]) 'Each kind of loss is its own group, the two hangs one.'
+    Assert-Triage ($byEnding[1] -eq $lostSig.Id) 'The hangs keep the signature of the issues already filed.'
+    $unknown = Read-CrashReport (New-Report 'GPU device lost' @() ($workRow -f 'an ending of a later version'))
+    Assert-Triage ((Get-ReportSignature $unknown @()).Id -eq (Get-ReportSignature $bare @()).Id) 'An ending the triage does not know is a loss not described.'
+
+    # The issues signed before the triage told these two kinds apart keep
+    # that signature: each is still the reference of its own kind, and of
+    # no other. The ids are those of issues filed then (RTX 50, RX 7000).
+    $filed = @(
+        @{ Gpu = 'NVIDIA GeForce RTX 5090 (Vulkan, driver NVIDIA 621.01, memory 32187 MB dedicated)'; Id = '5d0266431ee56473' },
+        @{ Gpu = 'AMD Radeon RX 7900 XTX (Vulkan, driver AMD 25.11.1)'; Id = '74955fdd4b6636fb' })
+    foreach ($old in $filed) {
+        $after = (New-Report 'GPU device lost' @() ($workRow -f $viewerEndings[0])).Replace('NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57)', $old.Gpu)
+        Assert-Triage ((Get-UndescribedSignatureId (Read-CrashReport $after)) -eq $old.Id) "The former signature must be the one filed ($($old.Gpu))."
+    }
+    function New-SignedIssue([int]$Number, [string]$Text, [string]$Id) {
+        $section = Format-TriageSection @() $null @{ Id = $Id; Frames = @('GPU device lost'); Grouped = $true }
+        @{ Number = $Number; Body = (Merge-TriageSection $Text $section); Labels = $signed }
+    }
+    $afterText = New-Report 'GPU device lost' @() ($workRow -f $viewerEndings[0])
+    $eitherText = New-Report 'GPU device lost' @() ($workRow -f $viewerEndings[3])
+    $afterReport = Read-CrashReport $afterText
+    $eitherReport = Read-CrashReport $eitherText
+    $bareText = New-Report 'GPU device lost' @()
+    $bareId = (Get-ReportSignature $bare @()).Id
+    $afterId = (Get-ReportSignature $afterReport @()).Id
+    $eitherId = (Get-ReportSignature $eitherReport @()).Id
+    Assert-Triage ((Get-UndescribedSignatureId $afterReport) -eq $bareId -and (Get-UndescribedSignatureId $eitherReport) -eq $bareId) 'Both kinds were signed as not described.'
+    foreach ($same in @($lost, $fault, $stall, $start, $startKind)) {
+        Assert-Triage ($null -eq (Get-UndescribedSignatureId $same)) 'The other losses keep their signature.'
+    }
+    $formerIssues = @(
+        (New-SignedIssue 24 $bareText $bareId), (New-SignedIssue 21 $eitherText $bareId),
+        (New-SignedIssue 22 $afterText $bareId), (New-SignedIssue 23 $afterText $afterId))
+    Assert-Triage ((Find-DuplicateIssue $formerIssues $afterId 50 $afterReport) -eq 22) 'A fault after its frame must join the open issue signed before.'
+    Assert-Triage ((Find-DuplicateIssue $formerIssues $eitherId 50 $eitherReport) -eq 21) 'An undecided loss must join its own open issue, not the other kind''s.'
+    Assert-Triage ((Find-DuplicateIssue $formerIssues $bareId 50 $bare) -eq 24) 'A loss without its row joins an issue without it, not one signed alike before.'
+    Assert-Triage ($null -eq (Find-DuplicateIssue @($formerIssues[0], $formerIssues[2]) $eitherId 50 $eitherReport)) 'An issue of another kind signed alike must not be the reference.'
+    Assert-Triage ($null -eq (Find-DuplicateIssue @($formerIssues[2]) $afterId 22 $afterReport)) 'An issue triaged again is not its own duplicate.'
+    Assert-Triage ($null -eq (Find-DuplicateIssue @(@{ Number = 22; Body = $formerIssues[2].Body; Labels = @() }) $afterId 50 $afterReport)) 'An issue without the label is no reference, signed before or not.'
+
+    # The render pass the card stopped in, where the report names one.
+    $passRow = '| GPU pass at the first loss | {0} |'
+    $inPass = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f 'the ray-traced passes [ray-traced]')")
+    $inPassSig = Get-ReportSignature $inPass @()
+    Assert-Triage ((@($inPassSig.Frames) -join '|') -eq 'GPU device lost|NVIDIA RTX 40|hang|pass ray-traced|Windows') "GPU loss in a pass keys: $(@($inPassSig.Frames) -join '|')"
+    Assert-Triage ((Get-TriageTitle $inPass $inPassSig) -eq 'Crash: GPU device lost, NVIDIA RTX 40, hang, pass ray-traced (Windows)') "GPU loss in a pass title: $(Get-TriageTitle $inPass $inPassSig)"
+    $inScene = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f 'scene pass A (sky, terrain, objects, far terrain) [scene-a]')")
+    Assert-Triage ((Get-ReportSignature $inScene @()).Frames[3] -eq 'pass scene-a') 'A pass whose name has brackets of its own must be read.'
+    $between = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f "after the frame's last pass, or at the next frame's start (the markers cannot tell which)")")
+    Assert-Triage ((Get-ReportSignature $between @()).Frames[3] -eq 'between frames') 'A loss between two frames has its own group.'
+    Assert-Triage (@($inPassSig.Id, (Get-ReportSignature $inScene @()).Id, (Get-ReportSignature $between @()).Id, $lostSig.Id | Sort-Object -Unique).Count -eq 4) 'Each pass is its own group.'
+    # A row without a pass, or with one the viewer never writes, keeps the
+    # group of the reports without the row.
+    foreach ($noPass in @(
+            'asked for; the driver does not offer them', 'asked for; this device opened without them', 'on; not read yet',
+            'on; not saved at the loss', 'not read: the loss was simulated', 'not read: Vulkan did not confirm the loss',
+            'none: no pass had finished', 'unreadable: values no frame sent',
+            'the ray-traced passes [evil]', 'the ray-traced passes [RAY-TRACED]', '<img src=x> [ray-traced] x', '[ray-traced]')) {
+        $without = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f $noPass)")
+        Assert-Triage ((Get-ReportSignature $without @()).Id -eq $lostSig.Id) "A report without a pass ($noPass) must stay in the group of those before the row."
+    }
+    $startPass = Read-CrashReport (New-Report 'GPU device lost' @() "| GPU work at the loss | nothing submitted yet (lost while starting) |`n$($passRow -f 'the ray-traced passes [ray-traced]')")
+    Assert-Triage ((Get-ReportSignature $startPass @()).Id -eq (Get-ReportSignature $startKind @()).Id) 'A loss at startup has no pass.'
+    # The triage's list is the viewer's (PASSES, in its order).
+    $model = [IO.File]::ReadAllText("$PSScriptRoot/../crates/aurora-render/src/gpu_diagnostics/model.rs")
+    $listed = [regex]::Match($model, '(?s)const PASSES: .*?= \[(.*?)\n\];').Groups[1].Value
+    $viewerPasses = @([regex]::Matches($listed, '(?m)^\s*\("([^"]+)",') | ForEach-Object { $_.Groups[1].Value })
+    Assert-Triage ($viewerPasses.Count -gt 0 -and ($viewerPasses -join '|') -ceq ($GpuPasses -join '|')) "The viewer's passes ($($viewerPasses -join ', ')) must be the triage's ($($GpuPasses -join ', '))."
+    foreach ($pass in $viewerPasses) {
+        $read = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f "its name [$pass]")")
+        Assert-Triage ($read.GpuPass -ceq "pass $pass") "The pass $pass must be read ($($read.GpuPass))."
+    }
+    # A row the user pasted above the viewer's report is not this report's.
+    $pasted = ($passRow -f 'the ray-traced passes [ray-traced]') + "`n`n"
+    foreach ($own in @($hangRow, "$hangRow`n$($passRow -f 'none: no pass had finished')")) {
+        $quoting = Read-CrashReport ($pasted + (New-Report 'GPU device lost' @() $own))
+        Assert-Triage ((Get-ReportSignature $quoting @()).Id -eq $lostSig.Id) 'A row above the marker must not be read.'
+    }
     $section = Format-TriageSection @() $null $lostSig
     Assert-Triage ($section.Contains('Grouped by card family') -and (Get-TriageSignature ("x`n" + $section + "`n")) -eq $lostSig.Id) 'A grouped section must say so and give its signature.'
     $hostileRisk = Read-CrashReport (New-Report 'GPU device lost' @() '| Risk factors | <img src=x> |')
@@ -304,6 +400,8 @@ try {
             @('AMD Radeon RX 9070 XT (Vulkan, driver AMD proprietary driver 26.10.2 (LLPC), memory 16304 MB dedicated)', 'AMD RX 9000'),
             @('AMD Radeon RX 580 Series', 'AMD RX 500'),
             @('AMD Radeon(TM) Graphics (Vulkan)', 'AMD integrated'),
+            @('AMD Radeon (TM) Graphics (Vulkan, driver AMD proprietary driver 25.8.1 (AMD proprietary shader compiler), memory 2816 MB dedicated + 14542 MB shared)', 'AMD integrated'),
+            @('Intel (R) Arc (TM) A770 Graphics (Vulkan)', 'Intel Arc'),
             @('AMD Radeon 780M Graphics', 'AMD integrated'),
             @('Intel(R) Iris(R) Xe Graphics', 'Intel integrated'),
             @('Intel(R) Arc(TM) A770 Graphics', 'Intel Arc'),
@@ -327,6 +425,8 @@ try {
     $hungBare = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF |`n| Window | answering until the end |")
     Assert-Triage ((@((Get-ReportSignature $hung @()).Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|exit code 0xCFFFFFFF|window answering|Windows') "A named exit code keys: $(@((Get-ReportSignature $hung @()).Frames) -join '|')"
     Assert-Triage ((Get-ReportSignature $hung @()).Id -eq (Get-ReportSignature $hungBare @()).Id) 'A named exit code is the group of the bare one.'
+    $hungPass = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF |`n| Window | answering until the end |`n$($passRow -f 'the ray-traced passes [ray-traced]')")
+    Assert-Triage ((Get-ReportSignature $hungPass @()).Id -eq (Get-ReportSignature $hungBare @()).Id) 'The pass of a recovered loss does not group a shutdown.'
     $restart = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | not seen: Windows started again right after (system crash, power loss or forced restart) |')
     Assert-Triage ((Get-ReportSignature $restart @()).Frames[2] -eq 'system restarted') 'A restart of the system has its own group.'
     Assert-Triage ((Get-ReportSignature $restart @()).Id -ne $shutdownSig.Id -and $shutdownSig.Id -ne $lostSig.Id) 'Each way of ending is its own group.'

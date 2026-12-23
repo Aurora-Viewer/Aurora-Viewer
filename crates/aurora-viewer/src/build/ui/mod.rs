@@ -45,6 +45,7 @@ mod common;
 pub(crate) use common::swatch as texture_swatch;
 mod compact;
 pub(crate) mod contents;
+pub(crate) mod contents_delete;
 pub(crate) mod contents_permissions;
 mod contents_selection;
 mod detach;
@@ -69,7 +70,7 @@ mod shape_preview;
 pub(in crate::build) mod texture;
 mod texture_preview;
 mod tool_floaters;
-pub(crate) use tool_floaters::TOOL_WINDOWS;
+pub(crate) use tool_floaters::{TOOL_WINDOWS, user_step};
 mod tools;
 mod workspace;
 
@@ -342,6 +343,10 @@ pub struct FloaterState {
     pub group_picker_open: bool,
     pub media_settings: Option<MediaSettingsState>,
     pub confirm: Option<Confirm>,
+    /// Items of an object's contents waiting for the DeleteItems answer.
+    pub contents_delete: Option<contents_delete::ContentsDelete>,
+    /// The list that asked it, to get the keyboard back once answered.
+    pub contents_delete_refocus: Option<egui::Id>,
     pub link_error: Option<String>,
     pub picker: TexturePicker,
     pub pick_target: Option<PickTarget>,
@@ -454,6 +459,19 @@ fn press_takes_build_field_focus(ctx: &egui::Context) {
     ctx.memory_mut(|m| m.surrender_focus(focused));
 }
 
+/// Demo `contents-delete`: Delete on the Contents selection, as the key and
+/// the menu do (`contents_selection::delete_selected`).
+pub(crate) fn demo_delete_contents(tool: &mut BuildTool, world: &World) {
+    if let Some(object) = tool
+        .contents_target(world)
+        .and_then(|idx| world.objects.get(idx))
+        .map(|o| o.full_id)
+    {
+        tool.ui.contents_selection.object = Some(object);
+    }
+    contents_selection::delete_selected(tool, world);
+}
+
 /// Build shortcuts (menu_viewer.xml): Ctrl+B, Ctrl+1..5, delete, duplicate,
 /// link, edit linked parts, grid, undo...
 pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings) {
@@ -476,8 +494,28 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     if typing_before && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         return;
     }
-    if tool.ui.link_error.is_some() {
+    // A question over the build window owns the keyboard: its Escape is
+    // Cancel (drawn later in the frame, `contents_delete::show`), never
+    // the build tools' Close, which would leave it over the world.
+    if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() {
         return;
+    }
+    // Just answered: the list that asked gets the keyboard back only once
+    // egui no longer holds the closed dialog as the top modal
+    // (`contents_delete::show`). A Delete in those passes is the list's,
+    // never the build tools' object delete.
+    if tool.ui.contents_delete_refocus.is_some() {
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Delete,
+                        ..
+                    }
+                )
+            });
+        });
     }
     tool.ui.legacy_window = s.legacy_window;
     if tool.ui.layout.organizing || tool.ui.notecards.open.is_some() {
@@ -537,7 +575,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 // when nothing can go (LLSelectMgr::canDoDelete), and then
                 // closes nothing.
                 let deletes = command == Shortcut::Delete && tool.can_delete(world);
-                command.run(tool, world, s);
+                tool_floaters::user_step(ctx, tool, |tool| command.run(tool, world, s));
                 if deletes {
                     crate::ui::menu::hide_menus(ctx);
                 }
@@ -797,7 +835,7 @@ pub fn show(
         widgets::size_floater(ctx, INSPECTOR_ID, Vec2::new(width, height));
     }
     if summary_clicked {
-        tool.ui.weights_open = !tool.ui.weights_open;
+        widgets::flip_floater(ctx, "object_weights", &mut tool.ui.weights_open);
     }
     if settings_clicked {
         layout::toggle_settings(tool);
