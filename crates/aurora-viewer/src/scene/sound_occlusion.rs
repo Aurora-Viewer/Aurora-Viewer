@@ -878,13 +878,17 @@ impl Scene {
     /// or leaves that let a sound through too (they hide the avatar), and
     /// the terrain; avatars and what they wear never do. The Shape
     /// Studio's camera keeps out of walls with it (MCD Next's wall check).
-    /// On the main thread: a few objects, a few times a second.
+    /// On the main thread: a few objects, a few times a second, and no
+    /// face hierarchy is built here (`nearest_hit_from`).
     pub fn segment_block(&self, world: &World, from: Vec3, to: Vec3, now: Instant) -> Option<f32> {
         let mut candidates = Vec::new();
         self.pick.segment_candidates(&[(from, to)], 0.05, &mut candidates);
         let wall = candidates
             .iter()
-            .filter_map(|&(idx, _)| nearest_hit(&self.surface_of(world, idx, now, |_, _| true)?, from, to - from, true))
+            .filter_map(|&(idx, _)| {
+                let surface = self.surface_of(world, idx, now, |_, _| true)?;
+                nearest_hit_from(&surface, from, to - from, true, Some(&self.jobs))
+            })
             .reduce(f32::min);
         // the land, for the camera: from the very start of the way to its
         // end (a sound's way leaves both ends out), the eye kept a little
@@ -1484,8 +1488,17 @@ fn crossing_points(b: &Surface, from: Vec3, to: Vec3, (gap_from, gap_to): (f32, 
 
 /// Where the segment `from`..`from + span` first meets a drawn surface of
 /// `s`, as a share of `span` (0..1); `two_sided`: back faces too, else
-/// front faces only, as they are drawn.
+/// front faces only, as they are drawn. For a background job: a large
+/// face's hierarchy is built here if it is not there yet.
 pub(super) fn nearest_hit(s: &Surface, from: Vec3, span: Vec3, two_sided: bool) -> Option<f32> {
+    nearest_hit_from(s, from, span, two_sided, None)
+}
+
+/// `nearest_hit` for a caller on a frame, which passes `jobs`: a hierarchy
+/// is never built there. It is asked from a worker, and until then the
+/// face's triangles are tried one by one, as for a mouse pick
+/// (`PickAccel::for_ray`).
+pub(super) fn nearest_hit_from(s: &Surface, from: Vec3, span: Vec3, two_sided: bool, jobs: Option<&super::jobs::Jobs>) -> Option<f32> {
     // (the segment's parameter is the same in both spaces)
     let o = s.inv.transform_point3(from);
     let d = s.inv.transform_vector3(span);
@@ -1498,11 +1511,14 @@ pub(super) fn nearest_hit(s: &Surface, from: Vec3, span: Vec3, two_sided: bool) 
             continue;
         };
         if s.hierarchy && f.indices.len() >= MIN_TRIANGLES * 3 {
-            best = f
-                .accel
-                .get_or_build(&f.positions, &f.indices)
-                .nearest(&f.positions, &f.indices, o, d, two_sided, best);
-            continue;
+            let accel = match jobs {
+                Some(jobs) => f.accel.for_ray(jobs, &s.geom, face),
+                None => Some(f.accel.get_or_build(&f.positions, &f.indices)),
+            };
+            if let Some(accel) = accel {
+                best = accel.nearest(&f.positions, &f.indices, o, d, two_sided, best);
+                continue;
+            }
         }
         for tri in f.indices.as_chunks::<3>().0 {
             let p = |i: u16| f.positions.get(i as usize).map(|p| Vec3::from_array(*p));
