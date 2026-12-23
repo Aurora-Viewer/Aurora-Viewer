@@ -132,7 +132,7 @@ pub(super) fn column(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, set: &st
     job.wrap.max_width = (ui.available_width() - 4.0).max(1.0);
     let hint = ui.painter().layout_job(job);
     let hint_h = hint.size().y;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-sets-side-rows")
         .auto_shrink([false, false])
         .max_height((ui.available_height() - hint_h - 12.0).max(0.0))

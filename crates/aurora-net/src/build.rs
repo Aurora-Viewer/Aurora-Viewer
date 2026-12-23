@@ -10,6 +10,7 @@
 //   newview/llviewerobject.cpp, newview/llviewerobject.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, OpenSim export permission)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -562,6 +563,7 @@ impl TaskItem {
             everyone_mask: self.everyone_mask,
             next_owner_mask: self.next_owner_mask,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: self.base_mask,
             owner_mask: self.owner_mask,
             last_owner: self.last_owner_id,

@@ -126,6 +126,16 @@ struct SoleSnapshot {
     root_height: f32,
 }
 
+// Use the same joint matrices as the renderer for rigged and system feet,
+// the knee threshold and the transforms of rigid attachments.
+fn neutral_matrices(rig: &anim::Rig, base: &anim::SkeletonBase) -> Vec<Mat4> {
+    let mut matrices = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+    for matrix in &mut matrices {
+        *matrix = super::skin_binds::safe_matrix(*matrix);
+    }
+    matrices
+}
+
 impl AutoHover {
     /// A new login: its outfit restore is waited for again.
     fn new_login(&mut self) {
@@ -206,7 +216,7 @@ impl AutoHover {
                     bits(&point.to_array(), &mut hash);
                 }
                 self.base_hash = hash.finish();
-                self.matrices = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+                self.matrices = neutral_matrices(rig, base);
             }
             self.base = Some(base.clone());
         }
@@ -840,7 +850,7 @@ fn mesh_limb_min(
         .zip(&skin.inverse_bind)
         .map(|(name, inv)| {
             let (joint, inv) = rig.skin_bind(name, *inv);
-            matrices.get(joint).copied().unwrap_or(Mat4::IDENTITY) * inv
+            matrices.get(joint).copied().unwrap_or(Mat4::IDENTITY) * super::skin_binds::safe_matrix(inv)
         })
         .collect();
     // Same packing as jobs::mesh_to_faces, without rebuilding normals, UVs
@@ -853,14 +863,24 @@ fn mesh_limb_min(
         {
             continue;
         }
+        // Visit only drawn vertices, in first-use order within this face.
+        let mut seen = if face.indices.len() > face.positions.len() {
+            vec![false; face.positions.len()]
+        } else {
+            Vec::new()
+        };
         for &index in &face.indices {
             let i = index as usize;
             let Some(position) = face.positions.get(i) else { continue };
-            let mut vertex = SkinVertex::default();
-            for k in 0..4 {
-                vertex.joints[k] = (face.joints[i][k] as usize).min(skin.joint_names.len() - 1) as u8;
-                vertex.weights[k] = aurora_render::pack_skin_weight(face.weights[i][k]);
+            if let Some(flag) = seen.get_mut(i)
+                && std::mem::replace(flag, true)
+            {
+                continue;
             }
+            let vertex = SkinVertex {
+                joints: face.joints[i].map(|j| (j as usize).min(skin.joint_names.len() - 1) as u8),
+                weights: aurora_render::pack_skin_weights(face.weights[i]),
+            };
             if let Some(point) = skinned_point(
                 skin.bind_shape.transform_point3(Vec3::from_array(*position)),
                 &vertex,
@@ -891,7 +911,7 @@ fn system_foot_min(lib: &AvatarLibrary, values: &[u8], matrices: &[Mat4]) -> Opt
     let transforms: Vec<_> = matrices
         .iter()
         .zip(&lib.rig.default_world_inv)
-        .map(|(world, inv)| *world * *inv)
+        .map(|(world, inv)| *world * super::skin_binds::safe_matrix(*inv))
         .collect();
     let feet: Vec<_> = (0..lib.rig.len()).map(|joint| foot_joint(&lib.rig, joint)).collect();
     let mut min = None;
@@ -909,7 +929,7 @@ fn system_foot_min(lib: &AvatarLibrary, values: &[u8], matrices: &[Mat4]) -> Opt
 impl Estimate {
     fn calculate(self) -> Option<Measurement> {
         let rig = &self.lib.rig;
-        let matrices = rig.world_with(&rig.local_rot, Vec3::ZERO, &self.base.local_pos, &self.base.scale);
+        let matrices = neutral_matrices(rig, &self.base);
         let surfaces = self.surfaces.len();
         // No sole stands above both knees. While an outfit arrives, a rigged
         // piece that carries a little foot weight high up (an upper body, a
@@ -1095,6 +1115,28 @@ mod tests {
     }
 
     #[test]
+    fn repeated_indices_measure_each_shown_face_and_each_weighted_foot() {
+        let lib = library();
+        let matrices = vec![Mat4::IDENTITY; lib.rig.len()];
+        let mut skin = skin();
+        skin.bind_shape = Mat4::IDENTITY;
+        skin.joint_names.push("mFootRight".into());
+        skin.inverse_bind.push(Mat4::IDENTITY);
+        let mut first = face();
+        first.indices = vec![0, 1, 2, 0, 2, 1];
+        let mut second = first.clone();
+        second.positions[0][2] = -2.0;
+        second.joints[0] = [0, 2, 0, 0];
+        second.weights[0] = [0.5, 0.5, 0.0, 0.0];
+        second.indices.extend([0, u16::MAX, 0]);
+        let mut hidden = second.clone();
+        hidden.positions[0][2] = -99.0;
+        let faces = [first, second, hidden];
+        let min = mesh_limb_min(&faces, 1 << 2, Some(&skin), None, &lib.rig, &matrices);
+        assert_eq!(min, [Some(-2.0), Some(-2.0), None, None]);
+    }
+
+    #[test]
     fn tiny_weights_rounded_to_zero_do_not_select_low_vertices() {
         let lib = library();
         let mut geometry = face();
@@ -1114,6 +1156,38 @@ mod tests {
         assert!((point.z - 32767.0 / 65535.0).abs() < 1e-6);
         assert_eq!(skinned_point(Vec3::ZERO, &vertex, &matrices, &[false, false]), None);
         assert_eq!(skinned_point(Vec3::ZERO, &SkinVertex::default(), &matrices, &[true, true]), None);
+    }
+
+    #[test]
+    fn sole_calibration_repairs_the_same_neutral_joints_as_rendering() {
+        let lib = library();
+        let rig = &lib.rig;
+        let mut base = anim::SkeletonBase {
+            local_pos: rig.local_pos.clone(),
+            scale: rig.scale.clone(),
+        };
+        let toe = rig.names["mToeLeft"];
+        base.local_pos[toe].z = -((1u64 << 63) as f32);
+        let original = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+        let repaired = neutral_matrices(rig, &base);
+        assert_ne!(original[toe], Mat4::IDENTITY);
+        assert_eq!(repaired[toe], Mat4::IDENTITY);
+        for (pose, actual) in original.iter().zip(repaired) {
+            let mut columns = pose.to_cols_array_2d();
+            assert_eq!(actual, crate::scene::skin_binds::checked_pose(&mut columns));
+        }
+    }
+
+    #[test]
+    fn repaired_inverse_bind_keeps_the_sole_at_its_drawn_height() {
+        let lib = library();
+        let matrices = vec![Mat4::IDENTITY; lib.rig.len()];
+        let mut skin = skin();
+        for z in [f32::NAN, f32::NEG_INFINITY, -((1u64 << 61) as f32)] {
+            skin.inverse_bind[0] = Mat4::from_translation(Vec3::new(0.0, 0.0, z));
+            let sole = mesh_min(&[face()], 0, Some(&skin), None, &lib.rig, &matrices).unwrap();
+            assert!((sole + 0.3).abs() < 1e-5, "unexpected sole height {sole}");
+        }
     }
 
     #[test]

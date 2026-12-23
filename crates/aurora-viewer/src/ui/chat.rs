@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fschathistory.cpp, newview/fschathistory.h,
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h,
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
 //   llcharacter/llanimationstates.cpp, newview/llavataractions.cpp,
@@ -20,28 +20,37 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fscommon.cpp, newview/fscommon.h,
+//     with changes by Ansariel Hiller (FS:Ansariel, group chat snooze; typing
+//     chevron prefix), Kitty Barnett (Catznip viewer, group chat snooze) and
+//     Zi Ree (FS:Zi, redirect chat channel messages, FIRE-24133)
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     with changes by Satomi Ahn (patch provided, MU* poses and OOC closing)
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
 //   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
 //   newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
+//     with changes by Ansariel Hiller (typing animation during emotes)
+//   [Firestorm] newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     Copyright (c) 2015 Ansariel Hiller
 //     originally LGPL 2.1 only
-//   newview/rlvcommon.cpp, newview/rlvcommon.h
+//   [Firestorm] newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Alchemy] newview/llchathistory.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -889,7 +898,10 @@ impl ChatUi {
                 super::widgets::open_floater(ctx, "conversations", conversations_open);
                 super::widgets::bring_floater_front(ctx, "conversations");
             }
-            NearbyChatShortcut::CloseDocked => *conversations_open = false,
+            NearbyChatShortcut::CloseDocked => {
+                *conversations_open = false;
+                super::widgets::closed_by_user(ctx, "conversations");
+            }
         }
     }
 
@@ -920,6 +932,21 @@ impl ChatUi {
         self.show_profile = false;
         self.contacts = false;
         self.conv_focus_request = true;
+    }
+
+    /// Show what follows a closed conversation (`keys::after_close`). The
+    /// nearby chat torn off into its own window is not brought back for it:
+    /// closing an IM leaves a window the user minimized or moved away alone.
+    /// The selection stays on the closed conversation then, and
+    /// `select_main` picks what the window shows next, once it is closed:
+    /// selecting the nearby chat here would draw it in the window for one
+    /// pass and mark its lines read (`mark_read`) while its own window
+    /// stays minimized.
+    fn select_after_close(&mut self, next: Option<uuid::Uuid>) {
+        if next.is_none() && self.popped.contains(None) {
+            return;
+        }
+        self.select_tab(next);
     }
 
     /// The style of the settings, every frame. A change made in the
@@ -1173,6 +1200,24 @@ pub fn parse_channel(text: &str) -> (i32, String) {
     (0, text.to_owned())
 }
 
+/// The channel and message of a conversation line that opens with a channel
+/// ("/1 hello", "/-5 ping"): FSFloaterIM::sendMsgFromInputEditor
+/// (fsfloaterim.cpp, FIRE-24133) says such a line in nearby chat on that
+/// channel, through FSNearbyChat::sendChatFromViewer, instead of sending it
+/// to the conversation, in a 1:1 conversation as in a group. It is checked
+/// after the Alt+Enter OOC wrap, which hides the channel behind "((", and
+/// before the OOC close and the MU* pose, which the line does not take. A
+/// number too long for a channel is not redirected and stays in the
+/// conversation, where Firestorm would say it on channel 0 in public:
+/// Aurora's own, safer rule. The line is trimmed first, as
+/// sendMsgFromInputEditor trims it.
+pub fn im_channel_redirect(text: &str) -> Option<(i32, String)> {
+    let text = text.trim();
+    let (channel, message) = parse_channel(text);
+    // parse_channel gives the text back unchanged when it has no `/n`
+    (message != text).then_some((channel, message))
+}
+
 /// The nearby chat's chat-type triggers (sChatTypeTriggers), in the
 /// Second Life viewer's and Firestorm's order.
 const CHAT_TYPE_TRIGGERS: [(&str, ChatType); 2] = [("/whisper", ChatType::Whisper), ("/shout", ChatType::Shout)];
@@ -1324,15 +1369,17 @@ fn message_emphasis(kind: ChatKind, italics: bool) -> super::fonts::TextEmphasis
 /// of its own for `/me`, only the italics (`message_emphasis`).
 /// A keyword wins over a contact set's colour (`keyword_or_contact_color`);
 /// a history line keeps its tone unless its contact set colours it.
+/// A whisper or a shout keeps its sender's colour (an object's whisper in
+/// Preferences' Objects colour, #6040): FSChatHistory::appendMessage
+/// (Firestorm, indra/newview/fschathistory.cpp) and LLChatHistory::appendMessage
+/// (Alchemy, indra/newview/llchathistory.cpp) take the colour of
+/// LLViewerChat::getChatColor, which has none by volume, and mark the volume
+/// with the font only (`message_emphasis`) and the WHISPERS / SHOUTS tag.
 fn message_color(line: &crate::world::ChatLine, p: &Palette, world: &World) -> Color32 {
     let tone = history_tone(p, line.origin);
     super::colors::keyword_or_contact_color_toned(line, world, tone.is_some())
         .or(tone)
-        .unwrap_or_else(|| match line.kind.volume() {
-            Some(ChatType::Whisper) => p.muted,
-            Some(ChatType::Shout) => p.ink,
-            _ => super::colors::chat_color(line, world),
-        })
+        .unwrap_or_else(|| super::colors::chat_color(line, world))
 }
 
 /// Time of a chat line, in Second Life time as the Legacy Viewer shows it
@@ -1800,10 +1847,9 @@ fn line_job(
         message_color(line, p, world)
     } else {
         super::colors::keyword_or_contact_color(line, world).unwrap_or_else(|| {
+            // a whisper in its sender's colour too (`message_color`)
             if compact {
                 object_row::text_color(line, p)
-            } else if line.kind.volume() == Some(ChatType::Whisper) {
-                p.muted
             } else {
                 color_for(line.kind, p)
             }
@@ -3656,10 +3702,7 @@ fn select_lines(
 /// last line drawn but two to the middle of the last one.
 fn demo_selection(sel: &mut select::Selection, mode: &str, drawn: &[select::Row], ends: Option<(u64, u64)>) {
     if mode == "part" {
-        let middle = |r: &select::Row| select::Point {
-            seq: r.seq,
-            at: r.text.chars().count() / 2,
-        };
+        let middle = |r: &select::Row| select::Point::text(r.seq, r.text.chars().count() / 2);
         let (Some(a), Some(b)) = (drawn.get(drawn.len().saturating_sub(3)), drawn.last()) else {
             return;
         };
@@ -3778,7 +3821,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     let mut opened_fold = None;
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
-    let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    let area = super::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), ("conv", st.selected));
     // our own live line brings the end back; others stay put (#5590)
     let mut follow_own = false;
     let out = area
@@ -3871,7 +3914,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                 } else {
                     let seq = clock.first + row.line as u64;
                     line_menu::highlight(ui, menu, seq, line, p, |ui| {
-                        select::row(ui, seq, selection.of_row(seq), painted, draw);
+                        select::row_with_head(ui, seq, selection.of_row(seq), selection.covers_head(seq), painted, draw);
                     });
                 }
                 ui.set_opacity(opacity);
@@ -4033,7 +4076,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
         ui.horizontal_top(|ui| {
             let time = hhmm(line.time);
             if !time.is_empty() {
-                ui.label(header_time(ui, p, time));
+                let behind = select::head_begin(ui);
+                let r = ui.label(header_time(ui, p, time));
+                select::head_end(ui, behind, r.rect);
             }
             ui.vertical(|ui| {
                 chat_text_bracketed(
@@ -4110,7 +4155,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                     let time = header_time(ui, p, hhmm(line.time));
                     let reserve = time.size().x + ui.spacing().item_spacing.x;
                     let emphasis = moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
+                    let behind = select::head_begin(ui);
                     let r = header_names(ui, p, shown_name(line, &name), username.as_deref(), col, reserve, emphasis);
+                    select::head_end(ui, behind, r.rect);
                     // the inspector in the Legacy Viewer; Aurora opens the
                     // profile (a history line's when its sender is known)
                     let avatar = match (logged, own) {
@@ -4132,7 +4179,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         super::profile::request_open_in(ui.ctx(), env.names, avatar);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(time);
+                        let behind = select::head_begin(ui);
+                        let r = ui.label(time);
+                        select::head_end(ui, behind, r.rect);
                     });
                 });
             });
@@ -4381,7 +4430,7 @@ fn list_entry(
 /// shows at its right edge reaches the others. An entry asked into view
 /// (`scroll_to_me`) is there at once, the window may just have opened.
 fn scrolling_list<R>(ui: &mut egui::Ui, height: f32, entries: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("conversation_list")
         .max_height(height.max(LIST_ENTRY_H))
         .animated(false)
@@ -4839,7 +4888,7 @@ pub fn show(
         && actions.iter().any(|a| matches!(a, ConvAction::Close(id) if *id == closed))
     {
         let next = keys::after_close(order, closed);
-        st.select_tab(next);
+        st.select_after_close(next);
         st.reveal = next;
     }
     select_main(st, open);
@@ -4939,7 +4988,7 @@ fn classic_pane(
                             .color(p.muted),
                     );
                 }
-                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (id, n, moderator) in names {
                             let t = RichText::new(n).size(12.0).color(if moderator { p.violet_light } else { p.ink });
@@ -5295,7 +5344,10 @@ pub fn local_chat_shown(ctx: &egui::Context, st: &ChatUi) -> bool {
 /// LLFloaterIMNearbyChatHandler::processChat likewise tests the history's
 /// visibility before showing nearby chat toasts.
 pub fn nearby_chat_shown(ctx: &egui::Context, st: &ChatUi, conversations_open: bool) -> bool {
-    st.nearby_window_shown(ctx) || (conversations_open && !st.nearby_apart() && local_chat_shown(ctx, st))
+    if st.nearby_apart() {
+        return st.nearby_window_shown(ctx) && !super::widgets::chat_hidden_by_mouselook(ctx, &popout::floater_id(None));
+    }
+    conversations_open && local_chat_shown(ctx, st) && !super::widgets::chat_hidden_by_mouselook(ctx, "conversations")
 }
 
 /// A demo's window of its own for `conversation`, at `pos` (whatever the
@@ -6778,6 +6830,64 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn only_mouselook_hiding_nearby_history_restores_toasts() {
+        use crate::ui::{interface::Interface, widgets::Floater};
+        let palette = crate::theme::Theme::default().palette();
+        for detached in [false, true] {
+            let ctx = egui::Context::default();
+            let mut interface = Interface::default();
+            let mut st = ChatUi::default();
+            let id = if detached {
+                st.popped.pop_out(None, false, false, false);
+                popout::floater_id(None)
+            } else {
+                "conversations".to_owned()
+            };
+            let frame = |visible, suppress_toasts| {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    // The overlay is decided before the chat window draws.
+                    assert_eq!(nearby_chat_shown(ui.ctx(), &st, !detached), suppress_toasts);
+                    let mut open = true;
+                    let drawn = Floater::new(&id, "Chat", egui::pos2(10.0, 10.0), egui::vec2(320.0, 240.0))
+                        .chat()
+                        .show(ui.ctx(), &palette, &mut open, |_| ())
+                        .is_some();
+                    assert_eq!(drawn, visible);
+                    assert!(open);
+                });
+                output.textures_delta.clear();
+            };
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, false);
+            frame(false, false);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, true);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, false, true);
+            // Hiding the interface manually preserves the old suppression,
+            // even if we enter and leave mouselook while it stays hidden.
+            interface.set_hidden(&ctx, true);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(false, true);
+            interface.set_hidden(&ctx, false);
+            frame(true, true);
+            interface.set_immersive(&ctx);
+            frame(true, true);
+            interface.set_hidden(&ctx, false);
+            let window = egui::Id::unique(id.as_str());
+            crate::outside::want(&ctx, window, true);
+            crate::outside::set_native(&ctx, window, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            assert!(nearby_chat_shown(&ctx, &st, !detached), "outside chat remains visible");
+        }
+    }
+
     /// A detached nearby window hides the overlay independently of the
     /// container; hidden or minimized nearby windows never do (#2546).
     #[test]
@@ -7620,6 +7730,45 @@ mod tests {
         }
     }
 
+    /// A whisper and a shout keep their sender's colour, an object's the
+    /// Objects colour of Preferences (#6040), as FSChatHistory::appendMessage:
+    /// only the font tells the volume (italic whisper, bold shout).
+    #[test]
+    fn whispers_and_shouts_keep_their_senders_colour() {
+        let p = crate::theme::Theme::default().palette();
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        type Kind = fn(ChatType) -> ChatKind;
+        let senders: [(Kind, u128); 3] = [(ChatKind::Object, 9), (ChatKind::Local, 7), (ChatKind::Own, 0)];
+        for (sender, source) in senders {
+            let line = |volume| crate::world::ChatLine {
+                time: std::time::UNIX_EPOCH,
+                from: "Jane Doe".into(),
+                text: "psst".into(),
+                kind: sender(volume),
+                source: uuid::Uuid::from_u128(source),
+                origin: Origin::Live,
+                blocked: false,
+                beyond_range: false,
+                speaker: Default::default(),
+                private_history: false,
+            };
+            let said = message_color(&line(ChatType::Normal), &p, &world);
+            assert_eq!(said, crate::ui::colors::chat_color(&line(ChatType::Normal), &world));
+            if source == 9 {
+                assert_eq!(said, crate::ui::colors::text(crate::ui::colors::get().chat_objects));
+                assert_ne!(said, p.muted, "not the fixed grey of before");
+            }
+            for volume in [ChatType::Whisper, ChatType::Shout] {
+                let line = line(volume);
+                assert_eq!(message_color(&line, &p, &world), said, "{:?}", line.kind);
+            }
+            let whisper = message_emphasis(sender(ChatType::Whisper), false);
+            assert!(whisper.italics && !whisper.strong);
+            let shout = message_emphasis(sender(ChatType::Shout), false);
+            assert!(shout.strong && !shout.italics);
+        }
+    }
+
     /// The thread's and the nearby cards' body colour of a contact set's
     /// member: a live keyword line takes the keyword colour, the same line
     /// without the keyword the set's, and the keyword line from the history
@@ -7776,6 +7925,36 @@ mod tests {
         assert_eq!(parse_channel("/5-3"), (5, "-3".into()), "the sign only before the digits");
         assert_eq!(parse_channel("/-"), (0, "/-".into()));
         assert_eq!(parse_channel("/--5 x"), (0, "/--5 x".into()));
+    }
+
+    /// FIRE-24133: a conversation line opening with `/n` is said on channel
+    /// n in nearby chat; any other line stays in the conversation.
+    #[test]
+    fn a_conversation_line_with_a_channel_goes_to_that_channel() {
+        assert_eq!(im_channel_redirect("/1 example"), Some((1, "example".into())));
+        assert_eq!(im_channel_redirect("/-42 ping"), Some((-42, "ping".into())));
+        assert_eq!(im_channel_redirect("/7cmd"), Some((7, "cmd".into())));
+        assert_eq!(im_channel_redirect("/0 hello"), Some((0, "hello".into())));
+        // a bare channel says an empty line on it, as in nearby chat
+        assert_eq!(im_channel_redirect("/5"), Some((5, String::new())));
+        assert_eq!(im_channel_redirect("/2147483647 max"), Some((i32::MAX, "max".into())));
+        assert_eq!(im_channel_redirect("/-2147483648 min"), Some((i32::MIN, "min".into())));
+        // trimmed first, as sendMsgFromInputEditor does
+        assert_eq!(im_channel_redirect(" /5 hi \n"), Some((5, "hi".into())));
+        for stays in [
+            "hello",
+            "/me waves",
+            "/sysinfo",
+            "/-",
+            "//5 again",
+            "(( /5 hi ))",
+            "/99999999999 too long",
+            "/2147483648 too long",
+            "/-2147483649 too long",
+            "/--5 x",
+        ] {
+            assert_eq!(im_channel_redirect(stays), None, "{stays}");
+        }
     }
 
     /// A line that is only a channel says an empty line on it, as the Legacy
@@ -8625,8 +8804,11 @@ mod tests {
         let text = copied(&out).expect("the selection is copied");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text:?}");
-        // a drag copies the texts, never the times and names (#5416)
-        assert_eq!(lines, ["hello there", "hi Jane"], "{text:?}");
+        // a drag from the first message's first letter copies its text
+        // alone (#5416); the second one takes the time and name the drag
+        // crosses to reach it, as in Firestorm's transcript
+        assert_eq!(lines[0], "hello there", "{text:?}");
+        assert!(lines[1].starts_with('[') && lines[1].ends_with("] Bob: hi Jane"), "{text:?}");
         // Ctrl+A: the whole conversation, as a transcript
         let ctrl_a = egui::Event::Key {
             key: egui::Key::A,

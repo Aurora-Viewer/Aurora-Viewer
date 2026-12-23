@@ -208,6 +208,11 @@ pub fn init_filters(st: &mut InventoryUi, prefs: &InventoryPreferences) {
     }
 }
 
+/// The Filters button shows or hides their window.
+pub(super) fn flip_filters(ctx: &egui::Context, st: &mut InventoryUi) {
+    widgets::flip_floater(ctx, &format!("inventory_filters_{}", st.ui_id), &mut st.filters_open);
+}
+
 fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     if underlined_button(
         ui,
@@ -217,10 +222,10 @@ fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     )
     .clicked()
     {
-        st.filters_open = !st.filters_open;
+        flip_filters(ui.ctx(), st);
     }
     if underlined_button(ui, p, aurora_i18n::tr!("common-preferences"), st.preferences_open).clicked() {
-        st.preferences_open = !st.preferences_open;
+        widgets::flip_floater(ui.ctx(), &format!("inventory_preferences_{}", st.ui_id), &mut st.preferences_open);
     }
     // LLPanelMainInventory::toggleViewMode hides `collapse_expand_buttons`
     // in single folder mode: its list opens no folder in place.
@@ -272,7 +277,9 @@ pub fn search(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut Inventor
                     (SearchField::Uuid, "UUID"),
                     (SearchField::All, aurora_i18n::tr!("ui-inventory-controls-all-fields")),
                 ] {
-                    ui.selectable_value(&mut prefs.search_field, field, label);
+                    if ui.selectable_value(&mut prefs.search_field, field, label).changed() {
+                        st.view_changed();
+                    }
                 }
                 // A mode, not a field: it keeps the typed text as rules.
                 if ui
@@ -336,12 +343,14 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     });
 }
 
-/// The filter field and its clear action: a search, the filters, or the
-/// mode listing an item's links. Returns the field.
+/// The filter field and its clear action: the text typed, the mode listing
+/// an item's links, or the filters when nothing is typed. Returns the field.
 pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: &str, width: f32) -> egui::Response {
     let clear_shown = !st.search.is_empty() || st.filters.active_in(st.tab) || st.links_filter.is_some();
     let tip = if st.links_filter.is_some() {
         aurora_i18n::tr!("ui-inventory-controls-exit-linked-mode")
+    } else if st.search.is_empty() {
+        aurora_i18n::tr!("ui-inventory-controls-clear-filters")
     } else {
         aurora_i18n::tr!("common-clear")
     };
@@ -352,20 +361,7 @@ pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: 
     }
     super::clipboard::demo_search(&field, st);
     if cleared {
-        if st.links_filter.take().is_some() {
-            st.restore_saved_filters();
-        } else {
-            st.search.clear();
-            // back to this tab's own defaults (the Worn tab leaves links out)
-            st.filters = Filters::for_tab(st.tab);
-            st.saved_filters = None;
-            if st.advanced {
-                // Clearing empties the rules; the window stays in advanced mode.
-                st.filters.smart = Some(Default::default());
-                st.active_smart = None;
-                st.similar = false;
-            }
-        }
+        st.clear_search_field();
     }
     field
 }
@@ -380,11 +376,14 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
     if searching && st.search.trim().is_empty() && !st.result_view() {
         st.plain_scroll_restore = Some(st.plain_scroll);
     }
-    if searching
-        && st.search.trim().is_empty()
-        && let Some(id) = st.selected.filter(|id| st.selection.contains(id))
-    {
-        st.reveal_item(inv, id);
+    if searching && st.search.trim().is_empty() {
+        // "Copy to inventory"'s folder selected in this very frame gives the
+        // selection it replaced back on a change of the view
+        // (`drop_stale_pending`): that one is revealed, not the folder
+        st.drop_stale_pending();
+        if let Some(id) = st.selected.filter(|id| st.selection.contains(id)) {
+            st.reveal_item(inv, id);
+        }
     }
 }
 
@@ -403,7 +402,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut st.preferences_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -427,7 +426,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut filters_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
