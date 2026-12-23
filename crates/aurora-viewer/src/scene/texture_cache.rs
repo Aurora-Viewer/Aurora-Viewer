@@ -47,7 +47,7 @@ const MAGIC: &[u8; 4] = b"AUTX";
 /// sealed as they are read ([`read_for`]), not decoded again.
 /// 7: BC7 chains name the JPEG 2000 bytes they came from. A rejection
 /// can then discard a bad chain without hiding a good offline fallback.
-const VERSION: u8 = 7;
+const VERSION: u8 = 8;
 const ALPHA_VERSION: u8 = 6;
 const SOURCE_BYTES: usize = 32;
 /// First version whose exact plane is the one [`VERSION`] writes.

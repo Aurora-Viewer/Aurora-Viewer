@@ -421,6 +421,7 @@ pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
     let at_most = if all { bw * bh } else { bw.div_ceil(CHECK_ONE_IN) * bh };
     let allowed = at_most * MAX_OFF_PER_MILLE / 1000;
     let (mut checked, mut off) = (0usize, 0usize);
+    let tolerance = if is_tangent_normal_map(rgba) { NORMAL_TOLERANCE } else { TOLERANCE };
     let mut decoded = [0u8; 64];
     for by in 0..bh {
         for bx in 0..bw {

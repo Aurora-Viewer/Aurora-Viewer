@@ -1910,6 +1910,7 @@ pub struct RenderSettings {
     /// Reflection probe cube slots, the default probe included
     /// (RenderReflectionProbeCount; 1..=probes::MAX_PROBES).
     pub probe_slots: u32,
+    /// Reflection probe cube face resolution in pixels (128, 256, or 512).
     pub probe_resolution: u32,
     /// GPU occlusion culling (UseOcclusion).
     pub occlusion: bool,
