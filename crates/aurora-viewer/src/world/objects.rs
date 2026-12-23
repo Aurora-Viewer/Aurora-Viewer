@@ -5,9 +5,10 @@
 //   newview/llviewerobjectlist.h, newview/llviewertextureanim.cpp,
 //   newview/llviewertextureanim.h, newview/llvoavatar.cpp,
 //   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h,
-//   newview/pipeline.cpp
+//   newview/pipeline.cpp, llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, accented objects on the map)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -51,6 +52,8 @@ pub const MAX_PARENT_DEPTH: u8 = 16;
 #[cfg(test)]
 const ALL_TES: u64 = (1u64 << aurora_prim::te::MAX_TES) - 1;
 
+#[cfg(test)]
+mod identity_tests;
 mod local_appearance;
 pub use local_appearance::{LocalAppearance, LocalTextureSlot};
 mod local_duplicates;
@@ -67,10 +70,17 @@ pub struct RenderState {
     pub local_fit: Option<Vec3>,
     /// None applies to all faces, Some(face) overrides that face only.
     pub local_appearance: HashMap<Option<u8>, LocalAppearance>,
+    /// A local mesh preview's own look, per face (a local material each,
+    /// `Entry::local_mesh_materials`), under any local appearance dropped
+    /// on the prim.
+    pub local_mesh_materials: Option<std::sync::Arc<[Option<Uuid>]>>,
     /// Temporary material-inspector display mode, one bit per face (no
     /// simulator state changes). The Blinn-Phong tab hides only the faces it
     /// edits, so the PBR faces of the same prim keep rendering (#4467).
     pub blinn_phong_faces: u64,
+    /// A floating root drawn riding the wind's sea (scene/water_ride.rs):
+    /// placed every frame while it does, as what moves by itself.
+    pub rides_water: bool,
     /// Geometry cache key currently bound (and its LOD).
     pub geom: Option<crate::scene::GeomKey>,
     /// Geometry requested but not ready yet.
@@ -231,6 +241,23 @@ impl Object {
         face < u64::BITS as usize && self.render.blinn_phong_faces & (1u64 << face) != 0
     }
 
+    /// A local mesh preview's own material on `face`, under no local
+    /// appearance dropped on it.
+    fn local_mesh_material(&self, face: usize) -> Option<Uuid> {
+        self.render.local_volume.as_ref()?;
+        self.render
+            .local_mesh_materials
+            .as_ref()
+            .and_then(|m| m.get(face).copied().flatten())
+    }
+
+    /// Whether the simulator's material override of `face` is drawn: not
+    /// over a local look (a dropped surface, or a local mesh preview's own
+    /// material), which is ours alone.
+    pub fn takes_simulator_override(&self, face: usize) -> bool {
+        self.local_appearance(face).and_then(LocalAppearance::surface).is_none() && self.local_mesh_material(face).is_none()
+    }
+
     pub fn visual_material(&self, face: usize) -> Option<Uuid> {
         if self.is_blinn_phong_preview(face) {
             return None;
@@ -239,6 +266,7 @@ impl Object {
             Some(LocalAppearance::Texture(_)) => None,
             Some(LocalAppearance::Material(id)) => Some(id),
             Some(LocalAppearance::Channels(_)) => None,
+            None if let Some(id) = self.local_mesh_material(face) => Some(id),
             None => self
                 .extra
                 .render_materials
@@ -400,6 +428,7 @@ impl Object {
             self.render.local_volume = None;
             self.render.local_scale = None;
             self.render.local_fit = None;
+            self.render.local_mesh_materials = None;
             self.render.local_appearance.clear();
             self.render.blinn_phong_faces = 0;
             self.foot_plane = None;
@@ -630,6 +659,59 @@ impl Object {
         self.pcode == aurora_prim::params::LL_PCODE_VOLUME && self.state != 0
     }
 
+    /// Whether a map may draw the object: a prim of the world that is ours,
+    /// large, or of a kind the map's options accent. The test of
+    /// LLViewerObject::setScale that fills LLViewerObjectList::mMapObjects
+    /// (indra/newview/llviewerobject.cpp), without the options: Firestorm
+    /// reads FSNetMapPhysical, FSNetMapScripted and FSNetMapTempOnRez there,
+    /// so a prim only joins its map at its next resize once one is turned
+    /// on; here the map applies them itself, at once.
+    pub fn on_map(&self) -> bool {
+        self.pcode == aurora_prim::params::LL_PCODE_VOLUME
+            && !self.is_attachment()
+            && (self.update_flags & MAP_FLAGS != 0 || self.scale.length_squared() > MAP_MIN_SIZE * MAP_MIN_SIZE)
+    }
+
+    /// Whether a prim of [`Self::on_map`] is there for its kind only:
+    /// someone's small scripted, physical or temporary prim, which a map
+    /// draws when the option of that kind is on.
+    fn on_map_for_its_kind(&self) -> bool {
+        self.update_flags & crate::ui::context::flags::OBJECT_YOU_OWNER == 0 && self.scale.length_squared() <= MAP_MIN_SIZE * MAP_MIN_SIZE
+    }
+
+    /// Whether the prim is large enough to be drawn as a part of someone's
+    /// large object ([`ObjectStore::map_part`]).
+    fn is_map_part(&self) -> bool {
+        self.is_world_prim() && self.scale.length_squared() > MAP_PART_MIN_SIZE * MAP_PART_MIN_SIZE
+    }
+
+    /// A prim of the world: not an avatar, a tree or grass, nor worn.
+    fn is_world_prim(&self) -> bool {
+        self.pcode == aurora_prim::params::LL_PCODE_VOLUME && !self.is_attachment()
+    }
+
+    /// What a map draws of the object, as one number: where it is, how it
+    /// is turned, its size, its shape, its link, and the flags of its owner
+    /// and kind. An update that changes none of them (a hover text, a
+    /// colour, a texture) changes nothing on a map.
+    fn map_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let placed = self
+            .position
+            .to_array()
+            .into_iter()
+            .chain(self.rotation.to_array())
+            .chain(self.scale.to_array());
+        for v in placed {
+            v.to_bits().hash(&mut h);
+        }
+        (self.update_flags & MAP_LOOK_FLAGS, self.parent_id, self.state).hash(&mut h);
+        let (profile, path) = (self.volume.profile.curve_type, self.volume.path.curve_type);
+        (profile, path, self.volume.sculpt.is_some(), self.extra.sculpt.is_some()).hash(&mut h);
+        h.finish()
+    }
+
     /// Velocity and acceleration the object moves with. An attachment only
     /// spins (LLViewerObject::idleUpdate returns before
     /// interpolateLinearMotion): a velocity in the update of a worn prim
@@ -725,27 +807,59 @@ impl Object {
     }
 }
 
+/// The flags of the object update (llprimitive/object_flags.h) a map draws
+/// a prim for whatever its size: ours, scripted, physical, temporary.
+const MAP_FLAGS: u32 = crate::ui::context::flags::OBJECT_YOU_OWNER
+    | crate::ui::context::flags::SCRIPTED
+    | crate::build::edits::FLAGS_USE_PHYSICS
+    | crate::build::edits::FLAGS_TEMPORARY_ON_REZ;
+/// The flags a map reads to paint a prim: those, its group and phantom.
+const MAP_LOOK_FLAGS: u32 = MAP_FLAGS | crate::ui::context::flags::OBJECT_GROUP_OWNED | crate::build::edits::FLAGS_PHANTOM;
+/// A prim of someone else is on the maps past this size, the length of its
+/// scale (LLViewerObject::setScale).
+pub const MAP_MIN_SIZE: f32 = 7.5;
+/// The parts of someone's object that passes `MAP_MIN_SIZE` with all its
+/// prims are on the maps past this size (`ObjectStore::map_part`): a wall,
+/// a floor, a table, not a door handle.
+const MAP_PART_MIN_SIZE: f32 = 1.5;
+
+/// A terse report can move a linkset, change its attachment point and
+/// replace its textures. Neither it nor the end of transform damping
+/// can change a skeleton's membership or skin.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    SameSkeleton,
+    General,
+}
+
 /// Object indices noted once each until taken: a change feed.
 #[derive(Default)]
 struct ChangeFeed {
     list: Vec<usize>,
-    mark: Vec<bool>,
+    mark: Vec<Option<Change>>,
 }
 
 impl ChangeFeed {
     fn note(&mut self, idx: usize) {
+        self.note_as(idx, Change::General);
+    }
+
+    fn note_as(&mut self, idx: usize, change: Change) {
         if self.mark.len() <= idx {
-            self.mark.resize(idx + 1, false);
+            self.mark.resize(idx + 1, None);
         }
-        if !self.mark[idx] {
-            self.mark[idx] = true;
+        if self.mark[idx].is_none() {
             self.list.push(idx);
+        }
+        // A later motion update must not hide an earlier full update.
+        if self.mark[idx] != Some(Change::General) {
+            self.mark[idx] = Some(change);
         }
     }
 
     fn take(&mut self, out: &mut Vec<usize>) {
         for &i in &self.list {
-            self.mark[i] = false;
+            self.mark[i] = None;
         }
         out.append(&mut self.list);
     }
@@ -786,6 +900,10 @@ pub struct ObjectStore {
     /// parent key -> child indices
     children: FastMap<ObjKey, Vec<usize>>,
     count: usize,
+    /// Insertions through full updates, and among them non-avatar roots.
+    /// Count here, not from packet totals (which include retransmissions)
+    /// or the size of the store (which also reflects departures).
+    additions: [u64; 2],
     /// Removed objects whose GPU resources must be released by the scene.
     pub graveyard: Vec<Object>,
     /// Their slot indices, in removal order (a slot may be reused since).
@@ -796,6 +914,10 @@ pub struct ObjectStore {
     pub killed: Vec<Vec<usize>>,
     /// Keys changed without the object being removed (`take_rekeyed`).
     rekeyed: Vec<(ObjKey, ObjKey)>,
+    /// Local ids taken from the object that had them (`displace`).
+    displaced: u32,
+    /// Parent loops cut (`break_parent_loop`), for its log.
+    loops_cut: u32,
     /// Objects changed since the scene last took them, each once.
     touched: ChangeFeed,
     /// By slot: a new object the scene has not synced yet.
@@ -813,6 +935,21 @@ pub struct ObjectStore {
     /// (llSetText), as of the last `refresh_labelled`.
     avatar_slots: BTreeSet<usize>,
     texted_slots: BTreeSet<usize>,
+    /// Slots of the prims a map may draw (`Object::on_map`, `map_part`), as
+    /// of the last `refresh_labelled`.
+    mapped_slots: BTreeSet<usize>,
+    /// Roots of the objects that pass `MAP_MIN_SIZE` with all their prims
+    /// (`spans_large`), and the roots to check again at the next refresh.
+    large_objects: HashSet<usize>,
+    map_roots: Vec<usize>,
+    /// What a map last drew of each of them and of the roots they hang
+    /// from (`Object::map_signature`), and whether the prim is there for
+    /// its kind only.
+    mapped_seen: HashMap<usize, (u64, bool)>,
+    /// Counts of the changes a map shows (`mapped_revision`): among the
+    /// prims it always draws, and among those it draws for their kind.
+    mapped_changes: u64,
+    kind_changes: u64,
     /// Clock of each region, in simulator seconds (motion.rs): what the
     /// objects of the region extrapolate along. Advanced by the world.
     motion_clocks: HashMap<RegionHandle, f64>,
@@ -1104,7 +1241,7 @@ impl ObjectStore {
             }
             if pose_ended || scale_ended {
                 o.render.needs_records = true;
-                self.touched.note(idx);
+                self.touched.note_as(idx, Change::SameSkeleton);
             }
             pose_active || scale_active
         });
@@ -1170,7 +1307,7 @@ impl ObjectStore {
                 o.correction = None;
                 o.scale_correction = None;
                 o.render.needs_records = true;
-                self.touched.note(idx);
+                self.touched.note_as(idx, Change::SameSkeleton);
             }
         }
     }
@@ -1300,7 +1437,8 @@ impl ObjectStore {
         };
         let sent = self.sent_edits.filter(key, reported, received.unwrap_or(now));
         let snap_hud = self.snap_hud_root_report(idx, t.state);
-        let Some(o) = self.get_mut(idx) else {
+        self.touch_as(idx, Change::SameSkeleton);
+        let Some(o) = self.get_mut_untracked(idx) else {
             return;
         };
         let drawn = (!snap_hud).then(|| o.predicted(now, visual_clock));
@@ -1425,6 +1563,10 @@ impl ObjectStore {
         self.count
     }
 
+    pub(crate) fn take_additions(&mut self) -> [u64; 2] {
+        std::mem::take(&mut self.additions)
+    }
+
     pub fn get(&self, idx: usize) -> Option<&Object> {
         self.slots.get(idx).and_then(|o| o.as_ref())
     }
@@ -1443,10 +1585,14 @@ impl ObjectStore {
 
     /// Note an object as changed for the scene sync.
     pub fn touch(&mut self, idx: usize) {
+        self.touch_as(idx, Change::General);
+    }
+
+    fn touch_as(&mut self, idx: usize, change: Change) {
         if self.slots.get(idx).is_none_or(|o| o.is_none()) {
             return;
         }
-        self.touched.note(idx);
+        self.touched.note_as(idx, change);
         self.media_changes.note(idx);
         self.label_changes.note(idx);
         self.note_carried(idx);
@@ -1455,6 +1601,12 @@ impl ObjectStore {
     /// The objects changed since the scene sync last took them.
     pub fn touched(&self) -> &[usize] {
         &self.touched.list
+    }
+
+    /// Changes that can affect a skeleton's rest pose. Transform and
+    /// material synchronization still see the entire `touched` list.
+    pub fn skeleton_changes(&self) -> impl Iterator<Item = &usize> {
+        self.touched.list.iter().filter(|&&i| self.touched.mark[i] == Some(Change::General))
     }
 
     /// The objects changed since the last call (appended to `out`).
@@ -1511,9 +1663,10 @@ impl ObjectStore {
     /// date with the objects changed, added or removed since the last call.
     /// Once a frame, before the interface.
     pub fn refresh_labelled(&mut self) {
+        let mut roots = std::mem::take(&mut self.map_roots);
         for i in 0..self.label_changes.list.len() {
             let idx = self.label_changes.list[i];
-            self.label_changes.mark[idx] = false;
+            self.label_changes.mark[idx] = None;
             let (avatar, texted) = match self.slots.get(idx).and_then(|o| o.as_ref()) {
                 Some(o) => (o.is_avatar(), !o.is_avatar() && !o.text.is_empty()),
                 None => (false, false),
@@ -1525,14 +1678,152 @@ impl ObjectStore {
                     set.remove(&idx);
                 }
             }
+            // the object the prim is part of may have changed its size
+            match self.get(idx) {
+                Some(o) if o.is_world_prim() => roots.extend(self.root_slot(o)),
+                Some(_) => {}
+                None => {
+                    self.large_objects.remove(&idx);
+                }
+            }
+            self.refresh_mapped(idx);
         }
         self.label_changes.list.clear();
+        roots.sort_unstable();
+        roots.dedup();
+        for &root in &roots {
+            let large = self.spans_large(root);
+            let was = if large {
+                !self.large_objects.insert(root)
+            } else {
+                self.large_objects.remove(&root)
+            };
+            if large != was {
+                // each of its prims joins or leaves the maps
+                let parts = self.get(root).map(|o| self.children_of(&o.key).to_vec()).unwrap_or_default();
+                for idx in std::iter::once(root).chain(parts) {
+                    self.refresh_mapped(idx);
+                }
+            }
+        }
+        roots.clear();
+        self.map_roots = roots;
+    }
+
+    /// Bring a slot of the maps' list up to date, and count its change if
+    /// a map shows it.
+    fn refresh_mapped(&mut self, idx: usize) {
+        let (mapped, for_its_kind) = match self.get(idx) {
+            Some(o) => {
+                let (alone, part) = (o.on_map(), self.map_part(o));
+                (alone || part, alone && !part && o.on_map_for_its_kind())
+            }
+            None => (false, false),
+        };
+        if mapped {
+            self.mapped_slots.insert(idx);
+        } else {
+            self.mapped_slots.remove(&idx);
+        }
+        // what a map shows of it, or of the prims that hang from it: most
+        // updates change none of it (a text, a colour, a texture)
+        let seen = self
+            .get(idx)
+            .filter(|o| mapped || self.leads_mapped(o))
+            .map(|o| (o.map_signature(), for_its_kind));
+        let before = match seen {
+            Some(seen) => self.mapped_seen.insert(idx, seen),
+            None => self.mapped_seen.remove(&idx),
+        };
+        if seen != before {
+            let for_its_kind = seen.is_none_or(|s| s.1) && before.is_none_or(|s| s.1);
+            let count = if for_its_kind {
+                &mut self.kind_changes
+            } else {
+                &mut self.mapped_changes
+            };
+            *count = count.wrapping_add(1);
+        }
+        // the root a listed prim hangs from is followed from then on: the
+        // prim leaves the maps with it
+        let root = self.get(idx).filter(|_| mapped).and_then(|o| self.parent_of(o));
+        if let Some(root) = root
+            && let Some(look) = self.get(root).map(Object::map_signature)
+        {
+            self.mapped_seen.entry(root).or_insert((look, false));
+        }
+    }
+
+    /// Whether the object is a root one of the map's prims hangs from: the
+    /// prim moves with it. What an avatar wears is on no map.
+    fn leads_mapped(&self, o: &Object) -> bool {
+        !o.is_avatar() && self.children_of(&o.key).iter().any(|c| self.mapped_slots.contains(c))
+    }
+
+    /// The slot of the root of the object a prim is part of: its own when
+    /// it is linked to nothing.
+    fn root_slot(&self, o: &Object) -> Option<usize> {
+        if o.parent_id != 0 {
+            self.parent_of(o)
+        } else {
+            self.index_of(&o.key)
+        }
+    }
+
+    /// Whether the object of this root passes `MAP_MIN_SIZE` with all its
+    /// prims: from one end of their centres to the other, and the largest
+    /// of them. A prim linked to nothing is `Object::on_map`'s to tell.
+    fn spans_large(&self, root: usize) -> bool {
+        let Some(root) = self.get(root).filter(|o| o.is_world_prim() && o.parent_id == 0) else {
+            return false;
+        };
+        let (mut low, mut high, mut largest) = (Vec3::ZERO, Vec3::ZERO, root.scale.length_squared());
+        let mut parts = 0;
+        for part in self.children_of(&root.key).iter().filter_map(|&c| self.get(c)) {
+            if part.is_world_prim() {
+                (low, high) = (low.min(part.position), high.max(part.position));
+                largest = largest.max(part.scale.length_squared());
+                parts += 1;
+            }
+        }
+        parts > 0 && (high - low).length() + largest.sqrt() > MAP_MIN_SIZE
+    }
+
+    /// Whether the prim is a part a map draws of someone's large object:
+    /// an object that passes `MAP_MIN_SIZE` with all its prims, the rule of
+    /// LLViewerObject::setScale for a prim applied to the object, and a
+    /// part of it past `MAP_PART_MIN_SIZE`. A difference from Firestorm, of
+    /// our own: its list holds the prims that pass the size alone, so a
+    /// house built of walls a few metres long is not on its map.
+    pub fn map_part(&self, o: &Object) -> bool {
+        o.is_map_part() && self.root_slot(o).is_some_and(|root| self.large_objects.contains(&root))
+    }
+
+    /// The prims a map may draw ([`Object::on_map`], [`Self::map_part`]),
+    /// without a walk over every object: LLViewerObjectList::mMapObjects.
+    pub fn mapped(&self) -> impl Iterator<Item = (usize, &Object)> {
+        self.labelled(&self.mapped_slots, move |o| o.on_map() || self.map_part(o))
+    }
+
+    /// Two counts a map keeps what it drew by, as of the last
+    /// `refresh_labelled`. The first changes each time one of the prims of
+    /// [`Self::mapped`] arrives, leaves, or changes where it is, how it is
+    /// turned, its size, its shape or its kind, or the root it hangs from
+    /// does. The second does for the prims that are there for their kind
+    /// only (someone's small scripted, physical or temporary prim): a map
+    /// without the option of a kind draws none of them.
+    pub fn mapped_revision(&self) -> (u64, u64) {
+        (self.mapped_changes, self.kind_changes)
     }
 
     /// Listed slots that still satisfy `keep`, in slot order, then the
     /// slots changed since the last `refresh_labelled` that do: right at
     /// any time, in slot order once refreshed.
-    fn labelled<'a>(&'a self, listed: &'a BTreeSet<usize>, keep: fn(&Object) -> bool) -> impl Iterator<Item = (usize, &'a Object)> {
+    fn labelled<'a>(
+        &'a self,
+        listed: &'a BTreeSet<usize>,
+        keep: impl Fn(&Object) -> bool + 'a,
+    ) -> impl Iterator<Item = (usize, &'a Object)> {
         let changed = self.label_changes.list.iter().filter(move |idx| !listed.contains(idx));
         listed
             .iter()
@@ -1597,6 +1888,57 @@ impl ObjectStore {
         if !v.contains(&idx) {
             v.push(idx);
         }
+        self.break_parent_loop(idx);
+    }
+
+    /// Every walk down a linkset (`subtree`, the kill and derender paths,
+    /// the scene) counts on the links holding no loop, and a simulator can
+    /// send one: a prim parented to itself, or a parent sent onto its own
+    /// child (a relink whose other update is lost, or a malformed region).
+    /// The rule is LLViewerObject::processUpdateMessage's
+    /// (indra/newview/llviewerobject.cpp): when a parent is sent onto its
+    /// own child, the child is unlinked first and the new link kept. Here
+    /// the link just made from `idx` wins and the older one that closes the
+    /// loop is cut, the object at its end becoming a root until its next
+    /// update. Firestorm refuses the link instead where LLXform::setParent
+    /// (indra/llmath/xform.h) catches the loop (an orphan joining its parent,
+    /// with the same result), kills both objects of a longer loop and asks
+    /// for them again, and leaves a prim parented to itself unseen as an
+    /// orphan; Aurora keeps them all in the scene, as roots, until the cut
+    /// object's next update. The store never holds a loop, so the walk up
+    /// from `idx` either ends or comes back to `idx`.
+    fn break_parent_loop(&mut self, idx: usize) {
+        let mut cur = idx;
+        for _ in 0..=self.count {
+            let Some(up) = self
+                .get(cur)
+                .and_then(Object::parent_key)
+                .and_then(|k| self.by_key.get(&k).copied())
+            else {
+                return;
+            };
+            if up == idx {
+                self.loops_cut = self.loops_cut.saturating_add(1);
+                // (a region that sends it again and again: the first ones)
+                if self.loops_cut <= 200
+                    && let Some(o) = self.get(cur)
+                {
+                    log::warn!(
+                        "object {} parented into a loop through {}: made a root ({} so far)",
+                        o.full_id,
+                        self.get(idx).map_or(Uuid::nil(), |p| p.full_id),
+                        self.loops_cut
+                    );
+                }
+                self.detach(cur);
+                return;
+            }
+            cur = up;
+        }
+        // (not reached while the store holds no loop: `idx` is made a root,
+        // which ends the walks from it)
+        log::warn!("object parent chain longer than the store from slot {idx}: made a root");
+        self.detach(idx);
     }
 
     fn unlink(&mut self, idx: usize) {
@@ -1704,6 +2046,46 @@ impl ObjectStore {
         );
     }
 
+    /// `id` comes under a local id another object has: that one stays, with
+    /// what hangs from it, under a key of the store's own until its region
+    /// sends it again. LLViewerObjectList::processObjectUpdate
+    /// (indra/newview/llviewerobjectlist.cpp) finds an object by its UUID
+    /// and only gives it the local id (`setUUIDAndLocal`): who had it before
+    /// is left alone. An avatar would otherwise take the other's place and
+    /// what it wore, and lose its own (issue #1858).
+    fn displace(&mut self, key: ObjKey, id: &Uuid) {
+        let Some(idx) = self.by_key.get(&key).copied() else {
+            return;
+        };
+        let Some(old) = self.get(idx).filter(|o| !id.is_nil() && o.full_id != *id).map(|o| o.full_id) else {
+            return;
+        };
+        let hanging = self.children_of(&key).len();
+        self.displaced += 1;
+        // (below CARRIED_LOCAL_ID, as many as the session needs)
+        let local_id = CARRIED_LOCAL_ID.wrapping_sub(self.displaced);
+        self.rekey(
+            idx,
+            ObjKey {
+                region: key.region,
+                local_id,
+            },
+        );
+        // (one line each at first: a region may renumber thousands)
+        if self.displaced <= 200 {
+            log::info!(
+                "object {old} loses local id {} to {id} ({hanging} hang from it), {} so far",
+                key.local_id,
+                self.displaced
+            );
+        }
+    }
+
+    /// Objects whose local id another one took (`displace`).
+    pub fn displaced(&self) -> u32 {
+        self.displaced
+    }
+
     /// Insert or update from a full update. Returns the slot index.
     #[cfg(test)]
     pub fn upsert(&mut self, region: RegionHandle, u: ObjectUpdate) -> usize {
@@ -1716,11 +2098,11 @@ impl ObjectStore {
             region,
             local_id: u.local_id,
         };
+        self.displace(key, &u.full_id);
         if let Some(&idx) = self.by_key.get(&key) {
             let parent_changed = self
                 .get(idx)
                 .is_some_and(|o| o.parent_id != u.parent_id || o.parent_region != region);
-            let old_uuid = self.get(idx).map(|o| o.full_id);
             if parent_changed {
                 self.unlink(idx);
             }
@@ -1728,16 +2110,8 @@ impl ObjectStore {
             if parent_changed {
                 self.link(idx);
             }
-            let new_uuid = self.get(idx).map(|o| o.full_id);
-            if let (Some(old), Some(new)) = (old_uuid, new_uuid)
-                && old != new
-            {
-                self.by_uuid.remove(&old);
-                self.blinn_phong_previews.remove(&old);
-                self.by_uuid.insert(new, idx);
-            }
             self.touch(idx);
-            self.apply_local_duplicates(idx, old_uuid != new_uuid);
+            self.apply_local_duplicates(idx, false);
             return idx;
         }
         // The same UUID under another key: the simulator renumbered it, or
@@ -1762,11 +2136,18 @@ impl ObjectStore {
             self.apply_full(old, region, u, true, received, now);
             if parent_changed {
                 self.link(old);
+            } else {
+                // (what waited under the new key now hangs from it, and may
+                // be one of its own ancestors; checked once its own parent
+                // is the one this update gives)
+                self.break_parent_loop(old);
             }
             self.touch(old);
             return old;
         }
         let mut obj = Object::from_update(region, u);
+        self.additions[0] += 1;
+        self.additions[1] += u64::from(obj.parent_id == 0 && !obj.is_avatar());
         if received.is_some() {
             obj.motion_time = self.report_clock(region, received);
         }
@@ -2074,6 +2455,20 @@ mod tests {
         );
     }
 
+    /// A local mesh preview's own material, like a dropped local look, is
+    /// drawn without the simulator's override of the prim under it.
+    #[test]
+    fn a_local_mesh_material_is_drawn_without_the_simulator_override() {
+        let mut object = Object::from_update(1, update(5, PRIM, ""));
+        let look = Uuid::new_v4();
+        object.render.local_mesh_materials = Some(std::sync::Arc::from(vec![Some(look), None]));
+        assert!(object.takes_simulator_override(0), "no local mesh shown: the prim's own look");
+        object.render.local_volume = Some(Box::default());
+        assert_eq!(object.visual_material(0), Some(look));
+        assert!(!object.takes_simulator_override(0));
+        assert!(object.takes_simulator_override(1), "a face with no material of its own keeps it");
+    }
+
     #[test]
     fn local_assembly_fits_nonuniform_anchor_sizes_without_changing_the_server_shape() {
         let mut object = Object::from_update(1, update(5, PRIM, ""));
@@ -2110,8 +2505,10 @@ mod tests {
         assert!(object.visual_scale_at(half).abs_diff_eq(size * 0.15, 1e-5));
         assert_eq!(object.scale, Vec3::splat(2.0));
         update.full_id = Uuid::new_v4();
-        objects.upsert_at(1, update, Some(half), half);
-        assert!(objects.get(index).expect("new object").render.local_fit.is_none());
+        let other = objects.upsert_at(1, update, Some(half), half);
+        assert!(objects.get(other).expect("new object").render.local_fit.is_none());
+        // (the anchor lost its local id, not what it shows)
+        assert_eq!(objects.get(index).expect("anchor").render.local_fit, Some(size));
     }
 
     fn anim(mode: u8, rate: f32) -> TextureAnim {
@@ -2203,7 +2600,7 @@ mod tests {
         assert_eq!(avatar.foot_plane, Some(plane * 2.0));
     }
 
-    fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
+    pub(super) fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
         ObjectUpdate {
             local_id,
             full_id: Uuid::from_u128(local_id as u128),
@@ -2343,6 +2740,151 @@ mod tests {
         s.refresh_labelled();
         assert_eq!(s.avatars().count() + s.texted().count(), 0);
         assert!(s.avatar_slots.is_empty() && s.texted_slots.is_empty());
+    }
+
+    #[test]
+    fn the_prims_of_the_maps_are_listed_without_a_walk() {
+        use aurora_prim::params::{LL_PCODE_LEGACY_AVATAR as AVATAR, LL_PCODE_VOLUME as PRIM};
+        let ids = |s: &ObjectStore| s.mapped().map(|(_, o)| o.key.local_id).collect::<Vec<_>>();
+        let sized = |local_id: u32, scale: f32, flags: u32| {
+            let mut u = update(local_id, PRIM, "");
+            u.scale = Vec3::splat(scale);
+            u.update_flags = flags;
+            u
+        };
+        let mut s = ObjectStore::default();
+        // someone's small prim, their large one, our small one, a scripted
+        // one, an avatar, and a large prim that is worn
+        // (too small to be drawn as a part of a large object, too)
+        s.upsert(1, sized(10, 0.5, 0));
+        s.upsert(1, sized(11, 6.0, 0));
+        s.upsert(1, sized(12, 0.5, crate::ui::context::flags::OBJECT_YOU_OWNER));
+        s.upsert(1, sized(13, 0.5, crate::ui::context::flags::SCRIPTED));
+        s.upsert(1, update(14, AVATAR, ""));
+        let mut worn = sized(15, 6.0, 0);
+        worn.state = 5;
+        s.upsert(1, worn);
+        // right before the first refresh, and the same after it
+        assert_eq!(ids(&s), [11, 12, 13]);
+        let before = s.mapped_revision();
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [11, 12, 13]);
+        let listed = s.mapped_revision();
+        assert_ne!(before, listed);
+        // what the maps do not draw changes nothing for them
+        let (small, avatar) = (
+            s.index_of(&ObjKey { region: 1, local_id: 10 }),
+            s.index_of(&ObjKey { region: 1, local_id: 14 }),
+        );
+        s.get_mut(small.unwrap()).unwrap().position.x = 4.0;
+        s.get_mut(avatar.unwrap()).unwrap().position.x = 4.0;
+        s.refresh_labelled();
+        assert_eq!(s.mapped_revision(), listed);
+        // nor does an update of a listed prim that moves nothing: a hover
+        // text, a colour, a texture
+        let large = s.index_of(&ObjKey { region: 1, local_id: 11 }).unwrap();
+        s.get_mut(large).unwrap().text = "open".into();
+        s.refresh_labelled();
+        assert_eq!(s.mapped_revision(), listed);
+        // a listed prim that moves, turns or changes its kind does
+        s.get_mut(large).unwrap().position.x = 4.0;
+        s.refresh_labelled();
+        let moved = s.mapped_revision();
+        assert_eq!((moved.0 != listed.0, moved.1), (true, listed.1));
+        s.get_mut(large).unwrap().rotation = Quat::from_rotation_z(1.0);
+        s.refresh_labelled();
+        let turned = s.mapped_revision();
+        assert_ne!(turned.0, moved.0);
+        s.get_mut(large).unwrap().update_flags |= crate::build::edits::FLAGS_PHANTOM;
+        s.refresh_labelled();
+        let phantom = s.mapped_revision();
+        assert_ne!(phantom.0, turned.0);
+        // someone's small scripted prim is there for its kind only: it has
+        // its own count, which a map without that option does not follow
+        let scripted = s.index_of(&ObjKey { region: 1, local_id: 13 }).unwrap();
+        s.get_mut(scripted).unwrap().position.x = 4.0;
+        s.refresh_labelled();
+        let kind = s.mapped_revision();
+        assert_eq!((kind.0, kind.1 != phantom.1), (phantom.0, true));
+        // a small root moves the large prim linked to it
+        let mut child = sized(16, 6.0, 0);
+        child.parent_id = 10;
+        s.upsert(1, child);
+        s.refresh_labelled();
+        let linked = s.mapped_revision();
+        s.get_mut(small.unwrap()).unwrap().position.x = 8.0;
+        s.refresh_labelled();
+        assert_ne!(s.mapped_revision().0, linked.0);
+        // a prim shrunk leaves the list, one that left the world too
+        s.get_mut(large).unwrap().scale = Vec3::ONE;
+        s.remove(&ObjKey { region: 1, local_id: 13 });
+        assert_eq!(ids(&s), [12, 16]);
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [12, 16]);
+        assert_eq!(s.mapped_slots.len(), 2);
+        s.remove_region(1, &[]);
+        s.refresh_labelled();
+        assert!(s.mapped_slots.is_empty() && s.mapped().next().is_none());
+    }
+
+    #[test]
+    fn the_parts_of_a_large_object_are_on_the_maps() {
+        use aurora_prim::params::LL_PCODE_VOLUME as PRIM;
+        let ids = |s: &ObjectStore| s.mapped().map(|(_, o)| o.key.local_id).collect::<Vec<_>>();
+        let part = |local_id: u32, parent_id: u32, at: f32, scale: Vec3| {
+            let mut u = update(local_id, PRIM, "");
+            (u.parent_id, u.position, u.scale) = (parent_id, Vec3::new(at, 0.0, 0.0), scale);
+            u
+        };
+        let (wall, knob) = (Vec3::new(4.0, 0.2, 3.0), Vec3::splat(0.3));
+        let mut s = ObjectStore::default();
+        // someone's house: a floor of 3 m and two walls 6 m apart, none
+        // large alone, and a door knob; the floor and one wall are 6 m
+        s.upsert(1, part(20, 0, 0.0, Vec3::new(3.0, 3.0, 0.2)));
+        s.upsert(1, part(21, 20, 1.0, wall));
+        s.refresh_labelled();
+        assert!(ids(&s).is_empty());
+        let small = s.mapped_revision();
+        s.upsert(1, part(22, 20, -5.0, wall));
+        s.upsert(1, part(23, 20, 1.0, knob));
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [20, 21, 22]);
+        let large = s.mapped_revision();
+        assert_ne!(large.0, small.0);
+        // a table and its chair linked together stay off the maps, and so
+        // does a wall as long that is linked to nothing
+        s.upsert(1, part(30, 0, 40.0, Vec3::splat(1.0)));
+        s.upsert(1, part(31, 30, 1.0, Vec3::splat(1.0)));
+        s.upsert(1, part(32, 0, 60.0, wall));
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [20, 21, 22]);
+        assert_eq!(s.mapped_revision(), large);
+        // what an avatar wears never counts, however far apart
+        let mut worn = part(41, 40, 9.0, wall);
+        worn.state = 5;
+        let mut wearer = part(40, 0, 80.0, wall);
+        wearer.state = 5;
+        s.upsert(1, wearer);
+        s.upsert(1, worn);
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [20, 21, 22]);
+        // the house's root moves its parts; a wall brought back in makes
+        // it small again, and its prims leave the maps
+        let root = s.index_of(&ObjKey { region: 1, local_id: 20 }).unwrap();
+        s.get_mut(root).unwrap().position.x = 3.0;
+        s.refresh_labelled();
+        assert_ne!(s.mapped_revision().0, large.0);
+        let far = s.index_of(&ObjKey { region: 1, local_id: 22 }).unwrap();
+        s.get_mut(far).unwrap().position.x = 1.0;
+        s.refresh_labelled();
+        assert!(ids(&s).is_empty() && s.mapped_slots.is_empty());
+        // and it leaves with its root
+        s.get_mut(far).unwrap().position.x = -5.0;
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [20, 21, 22]);
+        s.remove(&ObjKey { region: 1, local_id: 20 });
+        s.refresh_labelled();
+        assert!(ids(&s).is_empty());
     }
 
     #[test]
@@ -2549,6 +3091,18 @@ mod tests {
 
     fn key(region: RegionHandle, local_id: u32) -> ObjKey {
         ObjKey { region, local_id }
+    }
+
+    #[test]
+    fn additions_exclude_updates_and_renumbering_and_distinguish_scenery_roots() {
+        let (mut s, ..) = dressed();
+        assert_eq!(s.take_additions(), [3, 0]);
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, resent(21, 21, 20, PRIM));
+        s.upsert(2, resent(20, 42, 0, PRIM));
+        assert_eq!(s.take_additions(), [2, 1]);
+        assert_eq!(s.take_additions(), [0, 0]);
     }
 
     #[test]
@@ -3060,6 +3614,35 @@ mod tests {
             angular_velocity: Vec3::ZERO,
             texture_entry: None,
         }
+    }
+
+    #[test]
+    fn terse_reports_keep_sync_and_never_erase_a_skeleton_change() {
+        let mut objects = ObjectStore::default();
+        let i = objects.upsert(1, update(5, PRIM, ""));
+        let j = objects.upsert(1, update(6, PRIM, ""));
+        let mut packet = terse(5, Vec3::X, Vec3::Y);
+        packet.is_avatar = false;
+        packet.state = 0x31;
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().copied().collect::<Vec<_>>(), [i, j]);
+        objects.take_touched(&mut Vec::new());
+        objects.take_media_changes(&mut Vec::new());
+        objects.apply_terse(i, &packet);
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.touched(), [i]);
+        assert_eq!(objects.skeleton_changes().next(), None);
+        let mut media = Vec::new();
+        objects.take_media_changes(&mut media);
+        assert_eq!(media, [i]);
+        objects.touch(j);
+        objects.get_mut(i).unwrap().parent_id = 6;
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().copied().collect::<Vec<_>>(), [i, j]);
+        objects.take_touched(&mut Vec::new());
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().next(), None);
+        assert_eq!(objects.touched(), [i]);
     }
 
     fn near(a: Vec3, b: Vec3) {
@@ -3597,5 +4180,103 @@ mod tests {
         assert!((s.report_clock(1, Some(tick - Duration::from_millis(100))) - (10.12 - 0.05)).abs() < 1e-9);
         // without a time, the clock as it is
         assert_eq!(s.report_clock(1, None), s.motion_time(1));
+    }
+
+    /// Every chain of parents ends: the store holds no loop.
+    fn assert_no_parent_loop(s: &ObjectStore) {
+        for (start, _) in s.iter() {
+            let mut cur = start;
+            for _ in 0..=s.len() {
+                match s.get(cur).and_then(Object::parent_key).and_then(|k| s.index_of(&k)) {
+                    Some(up) => cur = up,
+                    None => break,
+                }
+                assert_ne!(cur, start, "slot {start} is its own ancestor");
+            }
+        }
+    }
+
+    fn parent_of(s: &ObjectStore, idx: usize) -> u32 {
+        s.get(idx).expect("object").parent_id
+    }
+
+    #[test]
+    fn a_prim_parented_to_itself_is_a_root() {
+        let mut s = ObjectStore::default();
+        let prim = s.upsert(1, resent(100, 5, 5, PRIM));
+        assert_eq!(parent_of(&s, prim), 0);
+        assert!(s.children_of(&key(1, 5)).is_empty());
+        assert_eq!(s.subtree(prim), [prim]);
+        // and again on its next update
+        let again = s.upsert(1, resent(100, 5, 5, PRIM));
+        assert_eq!((again, parent_of(&s, prim)), (prim, 0));
+        assert_no_parent_loop(&s);
+    }
+
+    /// A relink whose other update is lost: the root is sent onto its old
+    /// child, which still says it hangs from the root. The newest link wins
+    /// (LLViewerObject::processUpdateMessage).
+    #[test]
+    fn a_parent_sent_onto_its_own_child_takes_the_newest_link() {
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 0, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        s.upsert(1, resent(100, 10, 11, PRIM));
+        assert_eq!((parent_of(&s, a), parent_of(&s, b)), (11, 0));
+        assert_eq!(s.children_of(&key(1, 11)), [a]);
+        assert!(s.children_of(&key(1, 10)).is_empty());
+        assert_eq!(s.subtree(b), [b, a]);
+        assert_no_parent_loop(&s);
+        // B's own update comes after all: the linkset as the region has it
+        s.upsert(1, resent(101, 11, 0, PRIM));
+        assert_eq!(s.subtree(b), [b, a]);
+    }
+
+    #[test]
+    fn a_loop_of_children_arriving_before_their_parents_is_cut() {
+        // two: A waits for B, then B comes under A
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 11, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        assert_eq!((parent_of(&s, a), parent_of(&s, b)), (0, 10));
+        assert_eq!(s.subtree(a), [a, b]);
+        assert_no_parent_loop(&s);
+        // three: A under C under B under A
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 12, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        let c = s.upsert(1, resent(102, 12, 11, PRIM));
+        assert_eq!(parent_of(&s, a), 0, "the older link that closed the loop");
+        assert_eq!((parent_of(&s, b), parent_of(&s, c)), (10, 11));
+        assert_eq!(s.subtree(a), [a, b, c]);
+        assert_no_parent_loop(&s);
+        // an avatar in it: the seat and the avatar sitting on it
+        let mut s = ObjectStore::default();
+        let seat = s.upsert(1, resent(100, 10, 20, PRIM));
+        let avatar = s.upsert(1, resent(1, 20, 10, AVATAR));
+        assert_eq!((parent_of(&s, seat), parent_of(&s, avatar)), (0, 10));
+        assert_no_parent_loop(&s);
+    }
+
+    /// An object renumbered onto the local id a child of its own waited for.
+    #[test]
+    fn a_renumbered_object_does_not_hang_from_its_own_child() {
+        let mut s = ObjectStore::default();
+        let w = s.upsert(1, resent(101, 30, 40, PRIM));
+        let x = s.upsert(1, resent(100, 20, 30, PRIM));
+        assert_eq!(s.upsert(1, resent(100, 40, 30, PRIM)), x);
+        assert_eq!((parent_of(&s, w), parent_of(&s, x)), (0, 30));
+        assert_eq!(s.subtree(w), [w, x]);
+        assert_no_parent_loop(&s);
+        // renumbered with another parent in the same update: no loop with
+        // that parent, so what waited under the new key keeps its link
+        let mut s = ObjectStore::default();
+        let root = s.upsert(1, resent(102, 50, 0, PRIM));
+        let w = s.upsert(1, resent(101, 30, 40, PRIM));
+        let x = s.upsert(1, resent(100, 20, 30, PRIM));
+        assert_eq!(s.upsert(1, resent(100, 40, 50, PRIM)), x);
+        assert_eq!((parent_of(&s, w), parent_of(&s, x)), (40, 50));
+        assert_eq!(s.subtree(root), [root, x, w]);
+        assert_no_parent_loop(&s);
     }
 }

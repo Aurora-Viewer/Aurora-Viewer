@@ -57,8 +57,10 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "ban",
     "baseline-density-small",
     "bell-off",
+    "border-inner",
     "box",
     "box-model-2",
+    "brand-blender",
     "brand-flickr",
     "brush",
     "building-castle",
@@ -92,6 +94,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "crown",
     "cube",
     "cube-3d-sphere",
+    "cube-plus",
     "cut",
     "database-export",
     "database-import",
@@ -113,11 +116,13 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "focus-centered",
     "fingerprint",
     "flip-horizontal",
+    "folder-plus",
     "gavel",
     "gif",
     "grid-3x3",
     "grip-horizontal",
     "grip-vertical",
+    "hammer",
     "hammer-off",
     "hand-grab",
     "hand-move",
@@ -140,6 +145,8 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "layers-subtract",
     "layers-union",
     "layout-columns",
+    "letter-a",
+    "letter-t",
     "library-photo",
     "license",
     "link",
@@ -172,7 +179,9 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "paperclip",
     "phone-off",
     "plane-off",
+    "plug-connected",
     "plus",
+    "polygon",
     "power",
     "question-mark",
     "radar-2",
@@ -193,6 +202,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "rotate-clockwise-2",
     "route",
     "rss",
+    "ruler-2",
     "run",
     "scan-eye",
     "select-all",
@@ -217,6 +227,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "square",
     "star",
     "stack-2",
+    "ruler",
     "stopwatch",
     "stretching",
     "sun-moon",
@@ -269,6 +280,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "adjustments",
     "alarm-snooze",
     "alert-triangle",
+    "arrow-autofit-height",
     "arrow-big-up",
     "arrow-big-up-lines",
     "app-window",
@@ -304,6 +316,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "camera",
     "capture",
     "car",
+    "car-suv",
     "caret-down",
     "caret-left",
     "caret-right",
@@ -347,6 +360,8 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "dots",
     "download",
     "droplet",
+    "droplet-half-2",
+    "droplets",
     "edit",
     "external-link",
     "eye",
@@ -361,6 +376,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "filter",
     "filters",
     "flag",
+    "flag-2",
     "flask",
     "folder",
     "folder-open",
@@ -369,6 +385,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "ghost",
     "ghost-2",
     "gift",
+    "globe",
     "grid-pattern",
     "hanger-2",
     "headphones",
@@ -412,6 +429,8 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "lock",
     "lock-square-rounded",
     "man",
+    "plane",
+    "windsock",
     "woman",
     "mail",
     "map-pin",
@@ -529,6 +548,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "square-rounded-plus",
     "stack",
     "star",
+    "speedboat",
     "steering-wheel",
     "stack-2",
     "sun",
@@ -845,6 +865,13 @@ pub(crate) fn embedded(name: &str) -> bool {
         || generated_folder(name).is_some()
 }
 
+/// The drawing of an embedded Tabler icon, by its name here (`ban`,
+/// `lock-filled`): for what draws one outside the interface, as the label
+/// of the ban walls does.
+pub(crate) fn svg(name: &str) -> Option<&'static [u8]> {
+    OUTLINE.iter().chain(FILLED).find(|(n, _)| *n == name).map(|(_, svg)| *svg)
+}
+
 /// The embedded icon an alias stands for: the Legacy Viewer's names of `ALIASES`,
 /// the inventory's item icons by category and the clothing icons' stand-ins.
 pub(crate) fn alias_target(name: &str) -> Option<&'static str> {
@@ -923,6 +950,13 @@ enum Source {
 
 fn rasterize_svg(bytes: &[u8], px: u32) -> Option<egui::ColorImage> {
     rasterize_mask(bytes, px, false)
+}
+
+/// An embedded Tabler icon drawn `px` pixels wide, a white mask like the
+/// set's: for an icon shown far smaller than `RASTER_PX`, which the UI
+/// renderer would shrink without mipmaps (the mini-map's marks).
+pub(crate) fn raster(name: &str, px: u32) -> Option<egui::ColorImage> {
+    rasterize_svg(svg(name)?, px)
 }
 
 fn rasterize_mask(bytes: &[u8], px: u32, shortcut: bool) -> Option<egui::ColorImage> {

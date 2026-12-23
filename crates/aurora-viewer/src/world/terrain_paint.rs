@@ -15,6 +15,7 @@
 //! changing heights later does not repaint it. Workers build and stage the map.
 
 use super::{Composition, Heightmap, SurfaceState};
+use crate::scene::jobs::Jobs;
 use aurora_render::{StagedTexture, StagingPool};
 use rayon::prelude::*;
 use std::sync::{Arc, Mutex, mpsc};
@@ -32,7 +33,11 @@ pub struct PaintMap {
 pub(super) type PaintJob = Mutex<mpsc::Receiver<Option<PaintMap>>>;
 
 impl PaintMap {
-    pub fn prepare(&mut self, pool: Arc<StagingPool>) -> Option<&StagedTexture> {
+    /// The staging runs as a job of `jobs`, which the quit waits for
+    /// before it drops the renderer (`Jobs::finish_for_exit`): the job holds
+    /// the staging memory. Not started once the quit has drawn its last
+    /// frame (`Jobs::run_skipped_at_quit`): no frame would draw it.
+    pub fn prepare(&mut self, pool: Arc<StagingPool>, jobs: &Jobs) -> Option<&StagedTexture> {
         if let Some(job) = &mut self.restage {
             match job.get_mut().unwrap_or_else(|e| e.into_inner()).try_recv() {
                 Ok(staged) => {
@@ -47,7 +52,7 @@ impl PaintMap {
             let mips = self.mips.clone();
             let (tx, rx) = mpsc::channel();
             self.restage = Some(Mutex::new(rx));
-            rayon::spawn(move || {
+            jobs.run_skipped_at_quit(move || {
                 let levels: Vec<_> = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();
                 let _ = tx.send(StagedTexture::new(&pool, &levels));
             });
@@ -98,7 +103,8 @@ impl SurfaceState {
         self.paint_job = None;
     }
 
-    pub fn poll_paint(&mut self, hm: &Heightmap, comp: Composition, pool: Arc<StagingPool>, max_dimension: u32) {
+    /// The bake runs as a job of `jobs`, as [`PaintMap::prepare`]'s staging.
+    pub fn poll_paint(&mut self, hm: &Heightmap, comp: Composition, pool: Arc<StagingPool>, max_dimension: u32, jobs: &Jobs) {
         if std::mem::take(&mut self.paint_requested) {
             let hm = hm.clone();
             let (tx, rx) = mpsc::channel();
@@ -106,7 +112,7 @@ impl SurfaceState {
             // TerrainPaintResolution defaults to 2048. Keep the work and its
             // mapped staging writes off the frame thread; no GPU readback.
             let resolution = resolution(max_dimension, pool.max_region_bytes());
-            rayon::spawn(move || {
+            jobs.run_skipped_at_quit(move || {
                 let pixels = bake(&hm, comp, resolution);
                 let mips = Arc::new(aurora_render::build_mips(resolution, resolution, pixels, u32::MAX));
                 let levels: Vec<_> = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();

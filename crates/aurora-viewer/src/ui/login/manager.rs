@@ -138,7 +138,7 @@ fn show_impl(ctx: &Context, p: &Palette, icons: &Icons, settings: &mut Settings,
                 );
             });
             if form.manager.order_error {
-                ui.label(RichText::new(aurora_i18n::tr!("login-accounts-reorder-failed")).color(p.danger));
+                crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("login-accounts-reorder-failed")).color(p.danger));
             }
             ui.add_space(4.0);
             let pending = form.manager.pending.is_some();
@@ -162,7 +162,7 @@ fn show_impl(ctx: &Context, p: &Palette, icons: &Icons, settings: &mut Settings,
             let reserved = if pending { 450.0 } else { 303.0 };
             let list_height = (ctx.content_rect().height() - reserved).clamp(100.0, 440.0);
             let mut list_painter = None;
-            let scroll = egui::ScrollArea::vertical()
+            let scroll = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("managed_accounts_list")
                 .vertical_scroll_offset(form.manager.drag.scroll)
                 .scroll_source(egui::scroll_area::ScrollSource {
@@ -503,6 +503,15 @@ fn apply(settings: &mut Settings, form: &mut LoginForm, pending: Confirmation, o
             crate::credentials::forget_mfa(&account.uri, &account.username);
         }
     }
+    // the old settings' 2FA value of that account goes with its 2FA, from
+    // the file too, whichever account is shown
+    let legacy_forgotten = pending.action != Action::Password && settings.legacy_mfa_for(&account.key());
+    if legacy_forgotten {
+        settings.clear_legacy_mfa();
+        if form.mfa_migration.as_ref().is_some_and(|(_, key)| *key == account.key()) {
+            form.mfa_migration = None;
+        }
+    }
     match pending.action {
         Action::Remove => {
             if offline {
@@ -545,17 +554,17 @@ fn apply(settings: &mut Settings, form: &mut LoginForm, pending: Confirmation, o
             if current {
                 if pending.action == Action::Mfa {
                     form.remember_mfa = false;
-                    form.mfa_authorization = None;
+                    form.mfa_forgotten(account.key());
                     form.mfa_token.clear();
                 } else {
                     settings.remember_password = false;
-                    form.stored = None;
+                    form.password_forgotten(&account.key());
                     form.password.clear();
                 }
             }
         }
     }
-    if current && !offline {
+    if (current || legacy_forgotten) && !offline {
         settings.save();
     }
 }
@@ -827,5 +836,43 @@ mod tests {
             Some(form.accounts[0].key()),
             "another account's removal keeps it"
         );
+    }
+
+    #[test]
+    fn forgetting_an_accounts_2fa_drops_its_old_settings_value_whichever_is_shown() {
+        let mut settings = Settings {
+            username: "synthetic-beta".into(),
+            ..Default::default()
+        };
+        let mut alpha = Account::from_settings(&settings, true, None);
+        alpha.username = "synthetic-alpha".into();
+        let beta = Account::from_settings(&settings, true, None);
+        settings.mfa_hash = "synthetic-legacy".into();
+        settings.mfa_hash_for = Some(alpha.key());
+        let mut form = LoginForm {
+            accounts: vec![alpha.clone(), beta.clone()],
+            mfa_migration: Some((7, alpha.key())),
+            ..Default::default()
+        };
+        let forget = |settings: &mut Settings, form: &mut LoginForm, account: &Account, action| {
+            apply(
+                settings,
+                form,
+                Confirmation {
+                    account: account.clone(),
+                    action,
+                },
+                true,
+            );
+        };
+        // its password, or another account's 2FA: kept
+        forget(&mut settings, &mut form, &alpha, Action::Password);
+        forget(&mut settings, &mut form, &beta, Action::Mfa);
+        assert!(settings.legacy_mfa_for(&alpha.key()));
+        assert!(form.mfa_migration.is_some());
+        // its 2FA, while another account is shown: gone
+        forget(&mut settings, &mut form, &alpha, Action::Mfa);
+        assert!(settings.mfa_hash.is_empty() && settings.mfa_hash_for.is_none());
+        assert!(form.mfa_migration.is_none());
     }
 }

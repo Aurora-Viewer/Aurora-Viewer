@@ -4,13 +4,16 @@
 //   newview/llfloaterexperienceprofile.h
 //     Copyright (C) 2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llenvironment.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! AURORA_DEMO_EXPERIENCE=1|auto|profile|blocked|walk|arrive|edit|scenes: experiences
+//! AURORA_DEMO_EXPERIENCE=1|auto|profile|blocked|walk|arrive|edit|scenes|leave: experiences
 //! asking for permissions without a grid. In SL, llRequestExperiencePermissions
 //! can follow any event of the script: a click (touch_start), walking into
 //! an object or a phantom volume (collision_start, volume_detect), arriving
@@ -29,7 +32,10 @@
 //!   greeter object the viewer has never seen;
 //! - `edit`: the club's experience is the agent's own: its profile opens on
 //!   the Edit tab (IsExperienceAdmin), and Save is answered as
-//!   UpdateExperience would.
+//!   UpdateExperience would;
+//! - `leave`: the parcel's experience, already allowed, pushes its
+//!   environment, then the agent enters a parcel that refuses it
+//!   (ExperienceQuery): the environment fades away.
 
 use super::{HANDLE, floor_at, height, prim, shape, te};
 use aurora_llsd::{Llsd, llsd_map};
@@ -45,6 +51,8 @@ use uuid::Uuid;
 /// The club's experience (door and pad), and the parcel's (greeter).
 pub const EXPERIENCE: Uuid = Uuid::from_u128(0xde7e_e8e0_0000_4000_8000_0000_0000_0001);
 pub const GREETER_EXPERIENCE: Uuid = Uuid::from_u128(0xde7e_e8e0_0000_4000_8000_0000_0000_0006);
+/// The parcel `leave` walks into (the plaza's is 1).
+const NEXT_PARCEL: i32 = 2;
 const ARRIVE_FRAME: u64 = 300;
 const AUTO_FRAME: u64 = 420;
 /// PERMISSION_TELEPORT, PERMISSION_TRIGGER_ANIMATION, PERMISSION_CHANGE_ENVIRONMENT.
@@ -113,6 +121,7 @@ enum Mode {
     Arrive,
     Edit,
     Scenes,
+    Leave,
 }
 
 pub struct ExperienceDemo {
@@ -151,13 +160,14 @@ impl ExperienceDemo {
             "arrive" => Mode::Arrive,
             "edit" => Mode::Edit,
             "scenes" => Mode::Scenes,
+            "leave" => Mode::Leave,
             _ => Mode::Click,
         };
         let mut permissions = HashMap::new();
         if value == "blocked" {
             permissions.insert(EXPERIENCE, ExperiencePermission::Blocked);
         }
-        if mode == Mode::Scenes {
+        if matches!(mode, Mode::Scenes | Mode::Leave) {
             permissions.insert(GREETER_EXPERIENCE, ExperiencePermission::Allowed);
         }
         Some(Self::new(mode, permissions))
@@ -206,7 +216,7 @@ impl ExperienceDemo {
                 Mode::Walk => {
                     world.apply(pad());
                 }
-                Mode::Arrive | Mode::Scenes => {}
+                Mode::Arrive | Mode::Scenes | Mode::Leave => {}
                 _ => {
                     world.apply(door(world.agent.position));
                 }
@@ -236,6 +246,22 @@ impl ExperienceDemo {
                     experience: GREETER_EXPERIENCE,
                     message: llsd_map! { "action" => "ClearEnvironment", "action_data" => llsd_map! { "transition_time" => 1.0 } },
                 }])),
+                _ => None,
+            },
+            Mode::Leave => match frame {
+                620 => Some(Reply::Events(vec![environment_scene(GREETER_EXPERIENCE, false)])),
+                900 => world.parcel.as_ref().map(|parcel| {
+                    let mut next = parcel.as_ref().clone();
+                    next.local_id = NEXT_PARCEL;
+                    log::info!("demo experience: the agent enters parcel {NEXT_PARCEL}");
+                    Reply::Events(vec![
+                        NetEvent::AgentParcel(std::sync::Arc::new(next)),
+                        NetEvent::AgentParcelChanged {
+                            handle: HANDLE,
+                            local_id: NEXT_PARCEL,
+                        },
+                    ])
+                }),
                 _ => None,
             },
             Mode::Auto | Mode::Profile | Mode::Arrive if !self.asked && frame >= AUTO_FRAME => {
@@ -306,6 +332,20 @@ impl ExperienceDemo {
                         notes: Vec::new(),
                         details: Some(saved),
                     }),
+                }]))
+            }
+            NetCommand::ExperienceQuery {
+                handle,
+                parcel,
+                experiences,
+            } => {
+                // the next parcel allows no experience
+                let refused = if *parcel == NEXT_PARCEL { experiences.clone() } else { Vec::new() };
+                log::info!("demo experience: ExperienceQuery for parcel {parcel}, {} refused", refused.len());
+                Some(Reply::Events(vec![NetEvent::ExperiencesRefused {
+                    handle: *handle,
+                    parcel: *parcel,
+                    experiences: refused,
                 }]))
             }
             NetCommand::MyExperiences => Some(Reply::Events(self.lists())),

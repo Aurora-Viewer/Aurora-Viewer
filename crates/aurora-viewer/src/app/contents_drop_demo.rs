@@ -1,16 +1,24 @@
-//! `AURORA_DEMO_CONTENTS_DROP=world|panel[:ctrl][:drop]`: a selection of four
+//! `AURORA_DEMO_CONTENTS_DROP=world|hud|panel[:ctrl][:drop]`: a selection of four
 //! demo inventory entries (a notecard, a script, a sound and an object)
 //! carried from frame 700, without a press. `world` puts the pointer on the
-//! demo action object 976 (yours, modifiable; `AURORA_DEMO_ACTIONS`),
+//! demo action object 976 (yours, modifiable; `AURORA_DEMO_ACTIONS`), `hud`
+//! on one of the worn HUDs (`AURORA_DEMO_HUDS=1`),
 //! `panel` on the Contents tab of the edit window
 //! (`AURORA_DEMO_BUILD=move,object:976`, `AURORA_DEMO_BUILD_TAB=contents`).
 //! `:ctrl` holds Ctrl, `:drop` releases at frame 720.
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    World,
+    Hud,
+    Panel,
+}
+
 #[derive(Clone, Copy)]
 struct Mode {
-    panel: bool,
+    over: Over,
     ctrl: bool,
     drop: bool,
 }
@@ -23,14 +31,15 @@ fn mode() -> Option<Mode> {
         }
         let v = std::env::var("AURORA_DEMO_CONTENTS_DROP").ok()?;
         let mut parts = v.split(':');
-        let panel = match parts.next()? {
-            "world" => false,
-            "panel" => true,
+        let over = match parts.next()? {
+            "world" => Over::World,
+            "hud" => Over::Hud,
+            "panel" => Over::Panel,
             _ => return None,
         };
         let steps: Vec<_> = parts.collect();
         Some(Mode {
-            panel,
+            over,
             ctrl: steps.contains(&"ctrl"),
             drop: steps.contains(&"drop"),
         })
@@ -51,8 +60,14 @@ impl App {
         if self.frame_count == 700 {
             ui::inventory::drag::demo_carry(&ctx, ITEMS.iter().map(|&n| uuid::Uuid::from_u128(n)).collect());
         }
-        let pos = if mode.panel {
+        let pos = if mode.over == Over::Panel {
             crate::build::ui::contents::demo_zone(&ctx).map(|r| r.center())
+        } else if mode.over == Over::Hud {
+            let hud = self.world.objects.index_of_uuid(&crate::demo::hud::object(31, false).full_id);
+            hud.and_then(|idx| {
+                let [x, y] = self.scene.lists.hud_view?.pixel(self.scene.gpu.get(idx)?.center);
+                Some(egui::pos2(x, y) / ctx.pixels_per_point())
+            })
         } else {
             let projector = ui::hud::Projector {
                 view_proj,

@@ -6,6 +6,8 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2001-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, name tag distance colours)
+//     and Cinder Roxley (FS:CR, friend and Linden colours)
 //   newview/fsfloateraddtocontactset.cpp,
 //   newview/fsfloatercontactsetconfiguration.cpp,
 //   newview/fspanelcontactsets.cpp
@@ -105,21 +107,28 @@ pub fn contact_sender_color(line: &ChatLine, world: &World) -> Option<Color32> {
 /// Linden Lab staff ("First Linden" / "first.linden").
 pub fn is_linden(name: &str) -> bool {
     let n = name.trim();
-    n.ends_with(" Linden") || n.to_lowercase().ends_with(".linden")
+    // (".linden" in any case without a lowercase copy: no other character
+    // lowers to one of its letters, so its last 7 bytes are those)
+    n.ends_with(" Linden") || n.len() >= 7 && n.get(n.len() - 7..).is_some_and(|tail| tail.eq_ignore_ascii_case(".linden"))
 }
 
 /// Linden by the legacy name of the cached avatar name when known (a
 /// display name can say anything), else by the name given.
 fn is_linden_avatar(world: &World, id: &Uuid, name: &str) -> bool {
+    is_linden_avatar_by(world, id, || name)
+}
+
+/// `is_linden_avatar` with a name made only when the cache lacks one.
+fn is_linden_avatar_by<S: AsRef<str>>(world: &World, id: &Uuid, name: impl FnOnce() -> S) -> bool {
     let names = &world.social.avatar_names;
     match names.get(id) {
         Some(n) => is_linden(&n.user_name_for_display(&names.options)),
-        None => is_linden(name),
+        None => is_linden(name().as_ref()),
     }
 }
 
 fn is_friend(world: &World, id: &Uuid) -> bool {
-    world.social.friends.iter().any(|f| f.id == *id)
+    world.social.friends.has(id)
 }
 
 /// Who a resident is to us, as far as a colour may tell it.
@@ -171,13 +180,32 @@ pub fn keyword_color(line: &ChatLine) -> Option<Color32> {
     crate::keywords::color(&line.from, &line.text, line.kind != ChatKind::Im).map(text)
 }
 
+/// The colour a line takes over its sender's usual one: the keyword
+/// colour, else its contact set's. LLViewerChat::getChatColor
+/// (indra/newview/llviewerchat.cpp) colours a resident's line by contact set
+/// (LGGContactSets::colorize, hasFriendColorThatShouldShow) and applies the
+/// keyword colour last, so a keyword shows on a contact set's line too
+/// (#3879).
+pub fn keyword_or_contact_color(line: &ChatLine, world: &World) -> Option<Color32> {
+    keyword_color(line).or_else(|| contact_chat_color(line, world))
+}
+
+/// `keyword_or_contact_color` for a line drawn with a history tone or not
+/// (the conversation thread, its nearby cards and the bubbles): a history
+/// line (`toned`) shows no keyword, and its contact set's colour still wins
+/// over the tone; a live line takes the keyword first, then the set's.
+pub fn keyword_or_contact_color_toned(line: &ChatLine, world: &World, toned: bool) -> Option<Color32> {
+    (!toned)
+        .then(|| keyword_color(line))
+        .flatten()
+        .or_else(|| contact_chat_color(line, world))
+}
+
 /// Text color of a chat line (LLViewerChat::getChatColor): the keyword
-/// colour for a line that holds a keyword, else the sender's.
+/// colour for a line that holds a keyword, else its contact set's, else the
+/// sender's.
 pub fn chat_color(line: &ChatLine, world: &World) -> Color32 {
-    if let Some(color) = contact_chat_color(line, world) {
-        return color;
-    }
-    if let Some(color) = keyword_color(line) {
+    if let Some(color) = keyword_or_contact_color(line, world) {
         return color;
     }
     let k = get();
@@ -193,19 +221,56 @@ pub fn chat_color(line: &ChatLine, world: &World) -> Color32 {
         },
         ChatKind::Local(_) | ChatKind::Im => {
             let linden = is_linden_avatar(world, &line.source, &line.from);
-            let r = relation_of(world, &line.source, line.speaker, linden, line.kind == ChatKind::Im);
-            if r.linden {
-                k.chat_linden
-            } else if r.friend {
-                k.chat_friends
-            } else if r.blocked {
-                k.chat_muted
-            } else {
-                k.chat_others
-            }
+            resident_message(
+                &k,
+                &relation_of(world, &line.source, line.speaker, linden, line.kind == ChatKind::Im),
+            )
         }
     };
     text(v)
+}
+
+/// A resident's message colour by who they are to us (Preferences ›
+/// Messages), in LGGContactSets::colorize's order for ContactSetType::CHAT
+/// (lggcontactsets.cpp): a friend first, then an ignored resident, then a
+/// Linden, else Others. A Linden on our friends list is a friend there.
+fn resident_message(k: &ColorSettings, r: &Relation) -> Rgba {
+    if r.friend {
+        k.chat_friends
+    } else if r.blocked {
+        k.chat_muted
+    } else if r.linden {
+        k.chat_linden
+    } else {
+        k.chat_others
+    }
+}
+
+/// The text of our own lines and bubble: Preferences › Messages › My
+/// messages (`ColorSettings::chat_mine`, Firestorm's UserChatColor), readable
+/// on the window's background.
+pub fn own_chat_color() -> Color32 {
+    text(get().chat_mine)
+}
+
+/// The text of the bubble above the head of the resident `id`, before its
+/// contact set's colour: ours in My messages, another's in their message
+/// colour by relation, as their lines in the chat (`chat_color`). `name`
+/// is what the nearby chat calls them, for a Linden whose name the cache
+/// does not hold yet (as `chat_color` takes the line's).
+/// LLVOAvatar::idleUpdateNameTagText (indra/newview/llvoavatar.cpp) takes
+/// UserChatColor or AgentChatColor, then LGGContactSets::colorize
+/// (lggcontactsets.cpp) the friends', the ignored residents' and the
+/// Lindens' colours for ContactSetType::CHAT, none of them while RLVa hides
+/// the name (`relation`).
+pub fn bubble_text_color(world: &World, id: &Uuid, name: &str) -> Color32 {
+    if *id == world.agent_id {
+        return own_chat_color();
+    }
+    text(resident_message(
+        &get(),
+        &relation(world, id, is_linden_avatar(world, id, name), false),
+    ))
 }
 
 /// How opaque a nearby line is drawn: Preferences › Chat's factor for a
@@ -322,6 +387,12 @@ pub fn tag_color(world: &World, id: &Uuid, name: &str, custom_display_name: bool
 /// name RLVa hides, whoever it is and whatever mark it has (LLNetMap::draw,
 /// llnetmap.cpp: `canShowName(…) ? color : map_avatar_color`).
 pub fn map_color(world: &World, id: &Uuid, name: &str) -> Color32 {
+    map_color_by(world, id, || name)
+}
+
+/// `map_color` with a name made only when the cache lacks one: the
+/// mini-maps' dots, of which there are many each frame.
+pub fn map_color_by<S: AsRef<str>>(world: &World, id: &Uuid, name: impl FnOnce() -> S) -> Color32 {
     if let Some(color) = mark_color(world, id) {
         return color;
     }
@@ -329,7 +400,7 @@ pub fn map_color(world: &World, id: &Uuid, name: &str) -> Color32 {
         return set_color(color);
     }
     let k = get();
-    let r = relation(world, id, is_linden_avatar(world, id, name), false);
+    let r = relation(world, id, is_linden_avatar_by(world, id, name), false);
     let v = if r.own {
         k.map_me
     } else if r.linden {
@@ -345,7 +416,7 @@ pub fn map_color(world: &World, id: &Uuid, name: &str) -> Color32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::world::Origin;
 
@@ -387,7 +458,7 @@ mod tests {
     use crate::world::contact_sets::Visuals;
 
     const ME: Uuid = Uuid::from_u128(1);
-    const FRIEND: Uuid = Uuid::from_u128(7);
+    pub(crate) const FRIEND: Uuid = Uuid::from_u128(7);
 
     fn rlva(world: &mut World, command: &str) {
         assert!(world.rlva.receive(&aurora_net::ChatMessage {
@@ -403,7 +474,7 @@ mod tests {
     }
 
     /// A friend in a contact set that colours everything.
-    fn world() -> World {
+    pub(crate) fn world() -> World {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         world.agent_id = ME;
         world.social.friends.push(crate::world::social::Friend {
@@ -430,7 +501,7 @@ mod tests {
         world
     }
 
-    fn rlva_line(kind: ChatKind) -> ChatLine {
+    pub(crate) fn rlva_line(kind: ChatKind) -> ChatLine {
         ChatLine {
             time: std::time::SystemTime::now(),
             from: "Teagan Linden".into(),
@@ -522,6 +593,61 @@ mod tests {
         }
     }
 
+    /// LLViewerChat::getChatColor applies the keyword colour after the
+    /// contact set's (#3879): a keyword line of a contact set's member takes
+    /// the keyword colour, in nearby chat and in an IM; the member's other
+    /// lines keep the set's colour.
+    #[test]
+    fn a_keyword_colour_wins_over_a_contact_set_colour() {
+        let world = world();
+        let keyword = keyword_fixture();
+        let set = contact_chat_color(&rlva_line(ChatKind::Local(ChatType::Normal)), &world).expect("the set colours chat");
+        for kind in [ChatKind::Local(ChatType::Normal), ChatKind::Local(ChatType::Shout), ChatKind::Im] {
+            let mut line = rlva_line(kind);
+            assert_eq!(chat_color(&line, &world), set, "{kind:?}: no keyword, the set's colour");
+            line.text = "meet at the Zephyr3879 stage".into();
+            assert_eq!(keyword_or_contact_color(&line, &world), Some(text(keyword)), "{kind:?}");
+            assert_eq!(chat_color(&line, &world), text(keyword), "{kind:?}: the keyword colour wins");
+        }
+        // our own line never holds a keyword (chatContainsKeyword) and keeps the set's colour
+        let mut own = rlva_line(ChatKind::Own(ChatType::Normal));
+        own.text = "zephyr3879".into();
+        assert_eq!(keyword_or_contact_color(&own, &world), contact_chat_color(&own, &world));
+    }
+
+    /// The keyword matcher of the colour tests, and its colour. The matcher
+    /// is global: every test that needs it sets these same settings, with a
+    /// word no other test says, so tests running at once agree.
+    pub(crate) fn keyword_fixture() -> [u8; 4] {
+        let keyword = [255, 128, 0, 255];
+        crate::keywords::set(&crate::keywords::KeywordSettings {
+            on: true,
+            in_chat: true,
+            in_im: true,
+            words: "zephyr3879".into(),
+            change_color: true,
+            color: keyword,
+            ..Default::default()
+        });
+        keyword
+    }
+
+    /// The thread and the bubbles (`keyword_or_contact_color_toned`): a live
+    /// keyword line of a set's member takes the keyword colour, the same
+    /// line without the keyword the set's, and a history line the set's,
+    /// never the keyword's.
+    #[test]
+    fn a_toned_line_keeps_its_set_colour_and_a_live_one_takes_the_keyword() {
+        let world = world();
+        let keyword = text(keyword_fixture());
+        let mut line = rlva_line(ChatKind::Local(ChatType::Normal));
+        let set = contact_chat_color(&line, &world).expect("the set colours chat");
+        assert_eq!(keyword_or_contact_color_toned(&line, &world, false), Some(set));
+        line.text = "meet at the Zephyr3879 stage".into();
+        assert_eq!(keyword_or_contact_color_toned(&line, &world, false), Some(keyword));
+        assert_eq!(keyword_or_contact_color_toned(&line, &world, true), Some(set));
+    }
+
     /// LLVOAvatar::getNameTagColor ends with the mark whatever RLVa hides,
     /// and LLNetMap::draw gives a hidden resident the others' dot.
     #[test]
@@ -547,5 +673,72 @@ mod tests {
         world.avatar_marks.clear(&[FRIEND]);
         assert_eq!(tag_color(&world, &FRIEND, "Teagan Linden", false), unmarked);
         assert!(!relation_tag(&world, &FRIEND, "Teagan Linden"));
+    }
+
+    /// The bubbles above heads take each resident's message colour by
+    /// relation, as Firestorm's (LGGContactSets::colorize for
+    /// ContactSetType::CHAT): they showed ours in the accent and everyone
+    /// else's in the interface's text, whatever Preferences › Messages said.
+    #[test]
+    fn bubbles_take_the_message_colour_of_each_relation() {
+        let mut world = world();
+        let stranger = Uuid::from_u128(99);
+        let ignored = Uuid::from_u128(98);
+        world
+            .mutes
+            .add(
+                crate::world::mutes::Mute {
+                    id: ignored,
+                    name: "Pest Example".into(),
+                    kind: crate::world::mutes::MuteType::Agent,
+                    flags: 0,
+                },
+                0,
+            )
+            .expect("a resident can be ignored");
+        let k = get();
+        assert_eq!(bubble_text_color(&world, &ME, "Me"), text(k.chat_mine));
+        assert_eq!(bubble_text_color(&world, &FRIEND, "Nova Example"), text(k.chat_friends));
+        assert_eq!(bubble_text_color(&world, &ignored, "Pest Example"), text(k.chat_muted));
+        assert_eq!(bubble_text_color(&world, &stranger, "Jane Doe"), text(k.chat_others));
+        // a Linden by the name the chat has, before the name cache answers;
+        // a Linden friend is a friend first, as in Firestorm
+        assert_eq!(bubble_text_color(&world, &stranger, "Teagan Linden"), text(k.chat_linden));
+        assert_eq!(bubble_text_color(&world, &FRIEND, "Teagan Linden"), text(k.chat_friends));
+        // a name RLVa hides is nobody in particular, ours excepted
+        rlva(&mut world, "@shownames=n");
+        assert_eq!(bubble_text_color(&world, &FRIEND, "Teagan Linden"), text(k.chat_others));
+        assert_eq!(bubble_text_color(&world, &ME, "Me"), text(k.chat_mine));
+    }
+
+    /// The Linden test without a lowercase copy says what the copy said.
+    #[test]
+    fn a_linden_is_told_as_with_a_lowercase_copy() {
+        let before = |name: &str| {
+            let n = name.trim();
+            n.ends_with(" Linden") || n.to_lowercase().ends_with(".linden")
+        };
+        for name in [
+            "Teagan Linden",
+            "teagan.linden",
+            "Teagan.LINDEN ",
+            "x.LinDen",
+            ".linden",
+            "linden",
+            "Linden",
+            " Linden",
+            "Teagan linden",
+            "Teagan Lindens",
+            "\u{e9}.linden",
+            "\u{e9}linden",
+            "\u{130}.linden",
+            ".lindEN\u{130}",
+            "\u{212a}.linden",
+            "\u{e9}\u{e9}\u{e9}\u{e9}",
+            "",
+            "   ",
+        ] {
+            assert_eq!(is_linden(name), before(name), "{name:?}");
+        }
     }
 }

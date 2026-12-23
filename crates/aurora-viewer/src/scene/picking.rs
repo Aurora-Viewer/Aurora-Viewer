@@ -94,6 +94,11 @@ pub(super) enum FacePick {
     /// transparent pick, except a plain hidden media panel, which lets a
     /// button behind it take the click.
     HudClick,
+    /// Inventory dropped on a HUD (LLToolDragAndDrop::dragOrDrop3D's pick,
+    /// without `pick_transparent`): the texels shown, and the faces at alpha
+    /// 0 of a prim with the special cursor, an invisible button for example
+    /// (LLVOVolume::lineSegmentIntersect). `hud_drop_pick` only.
+    HudDrop,
     /// Left button: only world Blend faces test exact texels at the legacy alpha threshold.
     Left,
     LeftBlend,
@@ -604,6 +609,26 @@ impl Scene {
         })
     }
 
+    /// Aurora Weather's tumbleweeds: something solid within `far` m of
+    /// `from` along `dir` (unit): a wall, a fence, a tree (not an avatar,
+    /// a rigged mesh, nor what is physical or moving).
+    pub fn obstacle_ahead(&self, world: &World, from: Vec3, dir: Vec3, far: f32) -> bool {
+        let ray = (from, dir);
+        let mut candidates = Vec::new();
+        self.pick.ray_candidates(ray, &mut candidates);
+        let now = Instant::now();
+        candidates.iter().any(|&idx| {
+            let (Some(g), Some(o)) = (self.gpu.get(idx), world.objects.get(idx)) else {
+                return false;
+            };
+            if g.hud || g.rigged || g.physical || g.is_avatar || o.pcode != aurora_prim::params::LL_PCODE_VOLUME || !ray_may_hit(g, ray) {
+                return false;
+            }
+            self.face_hit(world, idx, ray, now, false)
+                .is_some_and(|hit| hit.t.is_finite() && hit.t >= 0.0 && hit.t <= far)
+        })
+    }
+
     /// Aurora Weather: the height of the ground within `far` m straight below
     /// `from`: the terrain, or an object's face that does not move (not an
     /// avatar, a rigged mesh, nor what is physical or moving).
@@ -1024,7 +1049,7 @@ impl Scene {
         self.face_hit_in(world, idx, ray, now, include_hidden, mode, None)
     }
 
-    fn geometry_hit(&self, world: &World, idx: usize, ray: (Vec3, Vec3), now: Instant) -> Option<pick::FaceHit> {
+    pub(super) fn geometry_hit(&self, world: &World, idx: usize, ray: (Vec3, Vec3), now: Instant) -> Option<pick::FaceHit> {
         self.face_hit_mode(world, idx, ray, now, true, FacePick::Geometry)
     }
 
@@ -1118,7 +1143,11 @@ impl Scene {
             // press keeps a face at 1/255, like the media hit test.
             let hidden = o.te.as_ref().is_some_and(|te| {
                 let alpha = te.face(face).color[3];
-                if hud_click { alpha <= 0.0 } else { alpha < 0.004 }
+                if hud_click || mode == FacePick::HudDrop {
+                    alpha <= 0.0
+                } else {
+                    alpha < 0.004
+                }
             });
             if only_hidden && !hidden && !Self::face_undrawn(g, face) {
                 return None;
@@ -1131,17 +1160,28 @@ impl Scene {
             // unless its own prim shows the special cursor (specialHoverCursor).
             let hud_clicker =
                 hud_click && (crate::interaction::special_hover_cursor(o) || !o.te.as_ref().is_some_and(|te| te.face(face).has_media()));
-            if !include_hidden && super::plants::plant_face(o).is_none() && hidden && !(g.hud && mode == FacePick::Surface) && !hud_clicker
+            let hud_button = mode == FacePick::HudDrop && crate::interaction::special_hover_cursor(o);
+            if !include_hidden
+                && super::plants::plant_face(o).is_none()
+                && hidden
+                && !(g.hud && mode == FacePick::Surface)
+                && !hud_clicker
+                && !hud_button
             {
                 return None;
             }
             let f = f.as_ref()?;
-            counts.triangles.fetch_add(f.indices.len() as u64 / 3, Relaxed);
+            // (the Geometry traces count their own tests below: through
+            // a hierarchy they test no triangles one by one)
+            if mode != FacePick::Geometry {
+                counts.triangles.fetch_add(f.indices.len() as u64 / 3, Relaxed);
+            }
             Some(FaceTris {
                 face,
                 positions: &f.positions,
                 uvs: &f.uvs,
                 indices: &f.indices,
+                accel: Some(&f.accel),
             })
         });
         if matches!(mode, FacePick::Left | FacePick::LeftBlend | FacePick::Edit) && !g.hud && g.owner_avatar.is_none() {
@@ -1186,8 +1226,18 @@ impl Scene {
                         .faces
                         .get(hit.face)
                         .and_then(Option::as_ref)
-                        .and_then(|a| g.faces.iter().find(|f| f.cmd.first_index == a.index_offset))?;
-                    if g.hud && (draw.pass == Pass::Hidden || draw.te_alpha < 0.004) {
+                        .and_then(|a| g.faces.iter().find(|f| f.cmd.first_index == a.index_offset));
+                    if mode == FacePick::HudDrop && draw.is_none_or(|draw| draw.pass == Pass::Hidden) {
+                        // Not drawn: an invisible button, or the transparent
+                        // texture, whose texels a drop passes.
+                        let texture = draw.map_or_else(|| o.visual_texture_face(hit.face).texture, |draw| draw.tex_id);
+                        let mask = self.textures.pick_masks.get(&texture);
+                        return (texture != aurora_prim::te::TRANSPARENT_TEXTURE
+                            && mask.is_none_or(|mask| mask.hits(self.inventory_uv(world, o, &hit, model, ray, now))))
+                        .then_some(hit);
+                    }
+                    let draw = draw?;
+                    if g.hud && mode != FacePick::HudDrop && (draw.pass == Pass::Hidden || draw.te_alpha < 0.004) {
                         return matches!(mode, FacePick::Surface | FacePick::HudClick).then_some(hit);
                     }
                     let ignore_alpha = draw.pbr_alpha == Some(0)
@@ -1210,7 +1260,67 @@ impl Scene {
         // LLVolume::lineSegmentIntersect rejects back-facing triangles.
         // Collisions still use both sides; interactions follow what is drawn.
         if mode == FacePick::Geometry {
-            return pick::ray_faces(faces, model, ray.0, ray.1);
+            // The support traces (foot placement) test the same meshes
+            // every frame: through the faces' hierarchies when built,
+            // asking for them as the hover search does (pick_accel.rs);
+            // until then every triangle, as `pick::ray_faces` did.
+            let inv = model.inverse();
+            let origin = inv.transform_point3(ray.0);
+            let dir = inv.transform_vector3(ray.1);
+            let mut best: Option<pick::FaceHit> = None;
+            for f in faces {
+                let bound = best.as_ref().map_or(f32::INFINITY, |b| b.t);
+                let accel = if f.indices.len() >= pick_accel::MIN_TRIANGLES * 3 {
+                    f.accel.and_then(|a| a.for_ray(&self.jobs, &geom, f.face))
+                } else {
+                    None
+                };
+                let found = if let Some(accel) = accel {
+                    counts.hierarchies.fetch_add(1, Relaxed);
+                    accel.nearest_hit(f.positions, f.indices, origin, dir, true, bound)
+                } else {
+                    counts.triangles.fetch_add(f.indices.len() as u64 / 3, Relaxed);
+                    let mut bound = bound;
+                    let mut found = None;
+                    for tri in f.indices.as_chunks::<3>().0 {
+                        let p = |i: u16| f.positions.get(i as usize).map(|p| Vec3::from_array(*p));
+                        let (Some(p0), Some(p1), Some(p2)) = (p(tri[0]), p(tri[1]), p(tri[2])) else {
+                            continue;
+                        };
+                        if let Some(hit) = pick::ray_triangle(origin, dir, p0, p1, p2, true)
+                            && hit.t > 0.0
+                            && hit.t < bound
+                        {
+                            bound = hit.t;
+                            found = Some((hit, *tri));
+                        }
+                    }
+                    found
+                };
+                if let Some((hit, tri)) = found {
+                    let uv_of = |i: u16| f.uvs.get(i as usize).map(|a| Vec2::from_array(*a)).unwrap_or(Vec2::ZERO);
+                    let uv = uv_of(tri[0]) * (1.0 - hit.u - hit.v) + uv_of(tri[1]) * hit.u + uv_of(tri[2]) * hit.v;
+                    let normal = inv.transpose().transform_vector3(hit.e1.cross(hit.e2)).normalize_or_zero();
+                    let duv1 = uv_of(tri[1]) - uv_of(tri[0]);
+                    let duv2 = uv_of(tri[2]) - uv_of(tri[0]);
+                    let uv_det = duv1.x * duv2.y - duv1.y * duv2.x;
+                    let binormal = if uv_det.abs() > 1e-8 {
+                        model
+                            .transform_vector3((hit.e2 * duv1.x - hit.e1 * duv2.x) / uv_det)
+                            .normalize_or_zero()
+                    } else {
+                        Vec3::ZERO
+                    };
+                    best = Some(pick::FaceHit {
+                        face: f.face,
+                        t: hit.t,
+                        uv,
+                        normal,
+                        binormal,
+                    });
+                }
+            }
+            return best;
         }
         pick::ray_faces_with_sidedness(faces, model, ray.0, ray.1, |face| self.face_double_sided(world, o, face))
     }
@@ -1453,14 +1563,7 @@ impl Scene {
                 })
             };
             let accel = if large && f.indices.len() >= pick_accel::MIN_TRIANGLES * 3 {
-                f.accel.get_or_ask(|| {
-                    let geom = geom.clone();
-                    self.jobs.run(move || {
-                        if let Some(Some(f)) = geom.pick_faces.get(face) {
-                            f.accel.build(&f.positions, &f.indices);
-                        }
-                    });
-                })
+                f.accel.for_ray(&self.jobs, &geom, face)
             } else {
                 None
             };
@@ -1982,7 +2085,7 @@ impl Scene {
             let object = &self.gpu[idx];
             // A deforming or anchored volume can move beyond its static
             // bounds. A bent planet is outside the straight-ray test too.
-            self.planet_radius.is_some() || object.anchor.is_some() || self.flexibles.contains_key(&idx) || ray_may_hit(object, ray)
+            self.planet_radius.is_some() || self.anchors.of(idx).is_some() || self.flexibles.contains_key(&idx) || ray_may_hit(object, ray)
         })
     }
 
@@ -2497,6 +2600,7 @@ pub(crate) mod tests {
             let key = GeomKey::Mesh {
                 id: Uuid::from_u128(2269),
                 lod: 0,
+                alt: 0,
             };
             scene.geoms.insert(
                 key,
@@ -3440,6 +3544,7 @@ pub(crate) mod tests {
             bump_height_source: Uuid::nil(),
             te_alpha: 1.0,
             pbr_alpha: None,
+            waiting_pbr: false,
             legacy_alpha: None,
             legacy_glare: false,
             two_sided: false,
@@ -3571,7 +3676,7 @@ pub(crate) mod tests {
         });
         object.render.local_volume = Some(Box::new(volume));
         object.render.local_scale = Some(Vec3::splat(2.0));
-        assert_eq!(Scene::object_geom_key(object, 3), Some(GeomKey::Mesh { id: asset, lod: 3 }));
+        assert_eq!(Scene::object_geom_key(object, 3), Some(GeomKey::Mesh { id: asset, lod: 3, alt: 0 }));
         assert_eq!(object.volume, original);
         assert_eq!(object.scale, original_scale);
         assert_eq!(object.visual_scale(), Vec3::splat(2.0));
@@ -3865,6 +3970,102 @@ pub(crate) mod tests {
         assert_eq!(scene.hud_pick(&world, cursor, true).unwrap().0, front);
     }
 
+    /// LLToolDragAndDrop::dragOrDrop3D's pick on our HUDs: what is seen, and
+    /// the invisible faces of a prim with the special hover cursor.
+    #[test]
+    fn inventory_drops_pick_the_hud_seen_under_the_pointer() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let parent = world.objects.get(own).unwrap().key.local_id;
+        for (idx, x) in [(front, 1.0), (back, 3.0)] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.parent_id = parent;
+            o.state = 31u8.rotate_left(4);
+            o.position = Vec3::new(x, 0.0, 0.0);
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = 0;
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = o.position;
+            g.radius = 1.0;
+        }
+        scene.index_objects();
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        let cursor = (640.0, 360.0);
+        let target = |world: &World, scene: &Scene| scene.hud_drop_pick(world, cursor).map(|(idx, _)| idx);
+        let (idx, point) = scene.hud_drop_pick(&world, cursor).unwrap();
+        assert_eq!(idx, front);
+        assert!((point - Vec3::new(0.5, 0.0, 0.0)).length() < 1e-5);
+        // The click action does not let the drop go behind.
+        for action in [crate::interaction::code::IGNORE, crate::interaction::code::DISABLED] {
+            world.objects.get_mut(front).unwrap().click_action = action;
+            assert_eq!(target(&world, &scene), Some(front), "click action {action}");
+        }
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::NONE;
+
+        // Holes of the texture let the drop through, an opaque material has none.
+        let texture = Uuid::from_u128(8888);
+        let texels = |scene: &mut Scene, alpha: u8| {
+            let mask = super::super::textures::PickMask::from_rgba(1, 1, &[255, 255, 255, alpha]).unwrap();
+            scene.textures.pick_masks.insert(texture, mask);
+        };
+        scene.gpu[front].faces[0].tex_id = texture;
+        scene.gpu[front].faces[0].pass = Pass::Blend;
+        texels(&mut scene, 0);
+        assert_eq!(target(&world, &scene), Some(back));
+        scene.gpu[front].faces[0].pbr_alpha = Some(0);
+        assert_eq!(target(&world, &scene), Some(front));
+        scene.gpu[front].faces[0].pbr_alpha = None;
+        texels(&mut scene, 255);
+        assert_eq!(target(&world, &scene), Some(front));
+
+        // A face at alpha 0, kept in the draw records or not.
+        let set_alpha = |world: &mut World, scene: &mut Scene, alpha: f32| {
+            Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].color[3] = alpha;
+            let draw = &mut scene.gpu[front].faces[0];
+            draw.te_alpha = alpha;
+            draw.pass = if alpha < 0.004 { Pass::Hidden } else { Pass::Blend };
+        };
+        set_alpha(&mut world, &mut scene, 1.0 / 255.0);
+        assert_eq!(target(&world, &scene), Some(front), "1/255 is not alpha 0");
+        set_alpha(&mut world, &mut scene, 0.0);
+        let drawn = scene.gpu[front].faces.clone();
+        Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].texture = texture;
+        for faces in [drawn, Vec::new()] {
+            scene.gpu[front].faces = faces;
+            for (action, flags, expected) in [
+                (crate::interaction::code::NONE, 0, back),
+                (crate::interaction::code::SIT, 0, front),
+                (crate::interaction::code::NONE, crate::ui::context::flags::HANDLE_TOUCH, front),
+            ] {
+                let o = world.objects.get_mut(front).unwrap();
+                o.click_action = action;
+                o.update_flags = flags;
+                assert_eq!(target(&world, &scene), Some(expected), "invisible, {action}/{flags:#x}");
+            }
+            // The button's transparent texture is a hole too.
+            texels(&mut scene, 0);
+            assert_eq!(target(&world, &scene), Some(back));
+            texels(&mut scene, 255);
+        }
+        let te = Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap());
+        te.faces[0].texture = aurora_prim::te::TRANSPARENT_TEXTURE;
+        assert_eq!(target(&world, &scene), Some(back), "the transparent texture");
+        // Highlight transparent: every face counts.
+        scene.debug_alpha = Some(false);
+        assert_eq!(target(&world, &scene), Some(front));
+        scene.debug_alpha = None;
+
+        // Another resident's HUD, and ours while they are hidden.
+        scene.gpu[back].owner_avatar = None;
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        assert_eq!(target(&world, &scene), None);
+        scene.gpu[back].owner_avatar = Some(own);
+        scene.build_huds(&world, [1280, 720], false, |_| None);
+        assert_eq!(target(&world, &scene), None);
+    }
+
     /// Ordinary HUD hover (no media focus) and HUD presses pick the same
     /// target. An invisible button takes both, even when only its root has
     /// the touch script, as LLToolPie::handleMouseDown's transparent pick
@@ -3944,6 +4145,48 @@ pub(crate) mod tests {
             o.update_flags = flags;
             assert_eq!(targets(&world, &mut scene), Some(front), "special cursor {click_action}/{flags:#x}");
         }
+    }
+
+    #[test]
+    fn the_menu_pick_reaches_ignore_huds_only_in_build() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let parent = world.objects.get(own).unwrap().key.local_id;
+        for (idx, x) in [(front, 1.0), (back, 3.0)] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.parent_id = parent;
+            o.state = 31u8.rotate_left(4);
+            o.position = Vec3::new(x, 0.0, 0.0);
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = 0;
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = o.position;
+            g.radius = 1.0;
+        }
+        scene.index_objects();
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        let cursor = (640.0, 360.0);
+        let menu = |world: &World, scene: &Scene, build_open: bool| scene.hud_menu_pick(world, cursor, build_open).map(|(idx, _, _)| idx);
+        // Both plain prims: the menu takes the front one either way.
+        assert_eq!(menu(&world, &scene, false), Some(front));
+        assert_eq!(menu(&world, &scene, true), Some(front));
+        // The front prim ignores clicks (#6417): with Build closed the menu
+        // falls through to the prim behind it, with Build open the front
+        // prim keeps the menu, and the Edit tool's pick is unchanged.
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::IGNORE;
+        assert_eq!(menu(&world, &scene, false), Some(back));
+        assert_eq!(menu(&world, &scene, true), Some(front));
+        assert_eq!(scene.hud_edit_pick(&world, cursor).unwrap().0, front);
+        // Both ignore: closed reaches the world behind (no HUD hit), open
+        // still takes the front prim for editing.
+        world.objects.get_mut(back).unwrap().click_action = crate::interaction::code::IGNORE;
+        assert_eq!(menu(&world, &scene, false), None);
+        assert_eq!(menu(&world, &scene, true), Some(front));
+        // A plain front prim takes the menu again with Build closed.
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::NONE;
+        assert_eq!(menu(&world, &scene, false), Some(front));
     }
 
     #[test]
@@ -4729,7 +4972,11 @@ pub(crate) mod tests {
             original.indices.repeat(pick_accel::MIN_TRIANGLES),
         );
         face.accel.build(&face.positions, &face.indices);
-        let mesh = GeomKey::Mesh { id: texture, lod: 0 };
+        let mesh = GeomKey::Mesh {
+            id: texture,
+            lod: 0,
+            alt: 0,
+        };
         scene.geoms.insert(
             mesh,
             GeomEntry {
@@ -4974,6 +5221,7 @@ pub(crate) mod tests {
         let mesh = GeomKey::Mesh {
             id: Uuid::from_u128(8895),
             lod: 0,
+            alt: 0,
         };
         let geometry = GpuGeom {
             faces: source.faces.clone(),
@@ -5392,7 +5640,11 @@ pub(crate) mod tests {
         for key in [
             GeomKey::Prim { hash: 2, lod: 0 },
             GeomKey::Sculpt { hash: 2, lod: 0 },
-            GeomKey::Mesh { id: Uuid::nil(), lod: 0 },
+            GeomKey::Mesh {
+                id: Uuid::nil(),
+                lod: 0,
+                alt: 0,
+            },
         ] {
             scene.geoms.insert(
                 key,

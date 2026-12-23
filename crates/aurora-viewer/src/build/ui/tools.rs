@@ -8,9 +8,14 @@
 //   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, grass and tree selection
+//     from Cinder Roxley, Alchemy viewer, after McCabe Maxsted, InWorldz
+//     viewer)
 //   newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
+//     Firestorm port)
 //   newview/skins/default/xui/en/floater_tools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -344,7 +349,8 @@ fn capture_button(ui: &mut egui::Ui, p: &Palette, s: &BuildSettings, rect: egui:
 /// (human requests, 2026-11-25) have no "Copy selection", and its own
 /// placement options for every shape it makes (`BuildSettings::
 /// create_centers`); "Copy prim rotation" and "Align to surface" are one
-/// or the other.
+/// or the other. Then whether it opens and closes with the main window
+/// (human request, 2026-12-01).
 /// True when "Keep creating" was just turned on.
 fn create_options(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, legacy: bool) -> bool {
     let mut kept = false;
@@ -419,6 +425,15 @@ fn create_options(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, legacy:
             ) {
                 s.create_aligns = v;
                 s.create_rotates &= !v;
+            }
+            // the window and the main one (tool_windows.rs), whatever the shape
+            let opens = aurora_i18n::tr!("build-create-open-build-too");
+            if let Some(v) = check(ui, p, s.create_opens_main, false, opens, true) {
+                s.create_opens_main = v;
+            }
+            let closes = aurora_i18n::tr!("build-create-close-with-build");
+            if let Some(v) = check(ui, p, s.create_closes_with_main, false, closes, true) {
+                s.create_closes_with_main = v;
             }
         }
         // tree_grass_combo (FIRE-7802)

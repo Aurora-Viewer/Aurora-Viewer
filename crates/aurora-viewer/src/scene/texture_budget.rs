@@ -209,6 +209,78 @@ impl Relief {
     }
 }
 
+/// The ordinary bias follows the texture budget in the reference viewers.
+/// Aurora can also run out of room for a single array page, even below
+/// that budget. React to those failures without pausing a visible window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Recovery {
+    #[default]
+    Normal,
+    Guard,
+    Reclaim,
+}
+
+#[derive(Default)]
+pub struct Foreground {
+    pub stage: Recovery,
+    failures: u64,
+    since: Option<Instant>,
+}
+
+pub struct Demand {
+    pub pages: u64,
+    pub target: u64,
+    /// What the visible textures would cost without the temporary caps.
+    pub below: u64,
+    pub budget: u64,
+    pub usage: u64,
+    pub failures: u64,
+    pub uploads: usize,
+}
+
+impl Foreground {
+    /// Leave room for the first scenery layers while their requests are
+    /// outstanding. One large page at most. A reserve is headroom, never
+    /// a dummy allocation on an already crowded device.
+    pub fn reserve(target: u64, pending: bool) -> u64 {
+        if pending { (target / 8).min(32 * MB) } else { 0 }
+    }
+
+    /// Sampled with the ordinary budget. A refused page counts immediately,
+    /// including when the driver reports no budget. Mere queue length can
+    /// be a normal cache hit burst, so it only counts under pressure.
+    pub fn update(&mut self, now: Instant, enabled: bool, d: Demand) -> Recovery {
+        let failed = d.failures > self.failures;
+        self.failures = d.failures;
+        let near = d.budget > 0 && d.usage >= d.budget - d.budget / 10;
+        let over = d.budget > 0 && d.usage >= d.budget;
+        let wanted = if failed || (over && (d.pages >= d.target || d.uploads >= 64 || self.stage == Recovery::Reclaim)) {
+            Recovery::Reclaim
+        } else if near || d.pages >= d.target || (self.stage == Recovery::Guard && d.below > d.target) {
+            Recovery::Guard
+        } else {
+            Recovery::Normal
+        };
+        if !enabled {
+            self.stage = Recovery::Normal;
+            self.since = None;
+        } else if wanted >= self.stage {
+            self.stage = wanted;
+            self.since = None;
+        } else if now.saturating_duration_since(*self.since.get_or_insert(now)) >= LOWER_AFTER {
+            // Return one level at a time. The ordinary pressure controller
+            // still decides how much detail can return after that.
+            self.stage = if self.stage == Recovery::Reclaim {
+                Recovery::Guard
+            } else {
+                Recovery::Normal
+            };
+            self.since = None;
+        }
+        self.stage
+    }
+}
+
 /// Most the texture target rises in a second, in bytes. A drop counts at
 /// once, a rise takes this long: when another program frees the card the
 /// driver's budget jumps by gigabytes, and a target that follows lets
@@ -258,6 +330,35 @@ pub struct Reading {
 /// (TextureDiscardBackgroundedTime, TextureDiscardMinimizedTime).
 pub const BACKGROUNDED_AFTER: Duration = Duration::from_secs(60);
 pub const MINIMIZED_AFTER: Duration = Duration::from_secs(1);
+
+/// Why the highest step is held on purpose: the window stepped back and
+/// gives its textures' video memory back, the memory is not short (the
+/// resource monitor says so rather than warn, `ui/monitor/overview.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteppedBack {
+    /// Gaming mode (`Textures::set_stepped_back`).
+    GamingMode,
+    Minimized,
+    /// Not in front for a minute (`BACKGROUNDED_AFTER`).
+    Behind,
+}
+
+/// The step held for a window in the background ([`Pressure::held`]),
+/// and why; None when nothing holds it, or when the viewer is past the
+/// driver's budget now (`crowded`, the reading of this pass): the memory
+/// is short then, as the monitor's warning says.
+pub fn stepped_back(held: bool, crowded: bool, gaming_mode: bool, minimized: bool) -> Option<SteppedBack> {
+    if !held || crowded {
+        return None;
+    }
+    Some(if gaming_mode {
+        SteppedBack::GamingMode
+    } else if minimized {
+        SteppedBack::Minimized
+    } else {
+        SteppedBack::Behind
+    })
+}
 
 /// Whether the window has been in the background long enough to give its
 /// textures back, see the module.
@@ -310,6 +411,19 @@ impl Background {
     /// GPU each: both fell to 1 or 2 fps.
     pub fn paused(&self) -> bool {
         self.crowded
+    }
+
+    /// Whether every texture goes down to its last level, the avatars'
+    /// bakes too (those of a fixed size, HUDs and the interface excepted),
+    /// rather than only the objects' as at the highest step:
+    /// the window paused behind ([`Background::paused`]), or gaming mode
+    /// (`stepped_back`) once its textures went. Gaming mode draws nothing
+    /// either, and the bakes were what it kept in a crowd: about 1.6 GB of
+    /// textures with 58 avatars around, under 1 GB in a quiet region
+    /// (#4155). They load back from the disk cache once it ends. Not in the
+    /// Legacy Viewer, which has no gaming mode.
+    pub fn drops_all(&self, stepped_back: bool) -> bool {
+        self.crowded || (stepped_back && self.away)
     }
 }
 
@@ -400,6 +514,73 @@ mod tests {
     use super::*;
 
     const GB: u64 = 1 << 30;
+
+    #[test]
+    fn recovery_anticipates_pressure_and_waits_for_stable_readings() {
+        let t = Instant::now();
+        let mut f = Foreground::default();
+        let sample = |usage: u64, uploads| Demand {
+            pages: 210 * MB,
+            target: 256 * MB,
+            below: 220 * MB,
+            budget: 1600 * MB,
+            usage: usage * MB,
+            failures: 0,
+            uploads,
+        };
+        assert_eq!(f.update(t, true, sample(900, 2000)), Recovery::Normal);
+        assert_eq!(f.update(t, true, sample(1500, 3)), Recovery::Guard);
+        assert_eq!(f.update(t, true, sample(1630, 90)), Recovery::Reclaim);
+        assert_eq!(f.update(t, true, sample(1350, 0)), Recovery::Reclaim);
+        assert_eq!(f.update(t + LOWER_AFTER, true, sample(1350, 0)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER * 2, true, sample(1350, 0)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER * 3, true, sample(1350, 0)), Recovery::Normal);
+    }
+
+    #[test]
+    fn a_reserve_does_not_trigger_reclaim_or_refill_the_same_pages_in_a_loop() {
+        let t = Instant::now();
+        let mut f = Foreground::default();
+        let sample = |pages: u64, below: u64| Demand {
+            pages: pages * MB,
+            target: GB - Foreground::reserve(GB, true),
+            below: below * MB,
+            budget: 8 * GB,
+            usage: 2 * GB,
+            failures: 0,
+            uploads: 512,
+        };
+        assert_eq!(f.update(t, true, sample(1010, 0)), Recovery::Guard);
+        for i in 1..=4 {
+            assert_eq!(f.update(t + LOWER_AFTER * i, true, sample(600, 1010)), Recovery::Guard);
+        }
+        assert_eq!(f.update(t + LOWER_AFTER * 5, true, sample(600, 800)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER * 6, true, sample(600, 800)), Recovery::Normal);
+    }
+
+    #[test]
+    fn a_page_failure_without_driver_counters_counts_once_and_obeys_the_switch() {
+        let t = Instant::now();
+        let mut f = Foreground::default();
+        let reading = |failures| Demand {
+            pages: MB,
+            target: GB,
+            below: MB,
+            budget: 0,
+            usage: 0,
+            failures,
+            uploads: 500,
+        };
+        assert_eq!(f.update(t, false, reading(1)), Recovery::Normal);
+        assert_eq!(f.update(t, true, reading(1)), Recovery::Normal);
+        assert_eq!(f.update(t, true, reading(2)), Recovery::Reclaim);
+        assert_eq!(f.update(t, true, reading(2)), Recovery::Reclaim);
+        assert_eq!(f.update(t + LOWER_AFTER, true, reading(2)), Recovery::Guard);
+        assert_eq!(f.update(t + LOWER_AFTER, false, reading(3)), Recovery::Normal);
+        assert_eq!(Foreground::reserve(GB, false), 0);
+        assert_eq!(Foreground::reserve(GB, true), 32 * MB);
+        assert_eq!(Foreground::reserve(64 * MB, true), 8 * MB);
+    }
 
     /// The driver's budget and the live resources of the process, which the
     /// driver counts as they are.
@@ -687,6 +868,19 @@ mod tests {
     }
 
     #[test]
+    fn the_step_held_for_a_window_stepped_back_says_why_unless_the_memory_is_short() {
+        assert_eq!(stepped_back(false, false, true, false), None, "nothing held");
+        assert_eq!(stepped_back(true, false, true, true), Some(SteppedBack::GamingMode));
+        assert_eq!(stepped_back(true, false, false, true), Some(SteppedBack::Minimized));
+        assert_eq!(stepped_back(true, false, false, false), Some(SteppedBack::Behind));
+        assert_eq!(
+            stepped_back(true, true, true, false),
+            None,
+            "past the driver's budget: a real shortage"
+        );
+    }
+
+    #[test]
     fn a_window_behind_for_a_minute_or_minimised_for_a_second_gives_its_textures_back() {
         let t0 = Instant::now();
         let s = Duration::from_secs;
@@ -715,6 +909,34 @@ mod tests {
         assert!(g.update(t0 + MINIMIZED_AFTER, true, true, false));
         assert!(g.update(t0 + s(30), true, true, false), "they stay gone while it lasts");
         assert!(!g.update(t0 + s(31), true, false, false), "it ended: textures load again");
+    }
+
+    /// Gaming mode lets every texture go, the bakes too, as the pause
+    /// behind does (#4155); a window only minimised or behind keeps its
+    /// bakes, as in the Legacy Viewer, and its 3D drawing.
+    #[test]
+    fn gaming_mode_drops_every_texture_without_pausing_the_drawing() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        // gaming mode: its second, then everything goes until it ends
+        let mut g = Background::default();
+        g.update(t0, true, true, false);
+        assert!(!g.drops_all(true), "not before its textures go");
+        g.update(t0 + MINIMIZED_AFTER, true, true, false);
+        assert!(g.drops_all(true));
+        assert!(!g.paused(), "gaming mode pauses the drawing itself, under budget");
+        g.update(t0 + s(30), true, false, false);
+        assert!(!g.drops_all(true), "it ended");
+        // minimised alone: the objects' textures go, the bakes stay
+        let mut m = Background::default();
+        m.update(t0, false, true, false);
+        assert!(m.update(t0 + MINIMIZED_AFTER, false, true, false));
+        assert!(!m.drops_all(false));
+        // past the driver's budget behind: everything goes, gaming mode or not
+        let mut c = Background::default();
+        c.update(t0, false, false, true);
+        assert!(c.paused());
+        assert!(c.drops_all(false) && c.drops_all(true));
     }
 
     #[test]

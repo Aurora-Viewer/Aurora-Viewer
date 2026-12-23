@@ -975,7 +975,7 @@ impl App {
                     && (if ctrl {
                         // A world drop follows willObjectAcceptInventory;
                         // the Contents panel's New script rule is narrower.
-                        super::inventory_drag::target_allowed(&self.world, idx, item, true).is_ok()
+                        contents_drop::contents_allowed(&self.world, idx, item).is_ok()
                     } else {
                         self.build.can_modify(&self.world, idx)
                     })
@@ -1042,7 +1042,7 @@ impl App {
                         reason = Some(aurora_i18n::tr!("texture-library-locked"));
                     }
                 }
-            } else if super::inventory_drag::target_allowed(&self.world, idx, item, true).is_err() {
+            } else if contents_drop::contents_allowed(&self.world, idx, item).is_err() {
                 reason = Some(aurora_i18n::tr!("texture-library-locked"));
             }
         }
@@ -1291,7 +1291,12 @@ impl App {
         }
         let retained = self.contents_retain(object_id, item);
         if contents || requires_contents(&self.world.inventory, item, self.world.agent_id) && !retained {
-            if super::inventory_drag::target_allowed(&self.world, idx, item, true).is_err() {
+            let target = if contents {
+                contents_drop::contents_allowed(&self.world, idx, item)
+            } else {
+                super::inventory_drag::target_allowed(&self.world, idx, item, true)
+            };
+            if target.is_err() {
                 return false;
             }
             let task = crate::build::task_inventory::from_inventory(object_id, item);

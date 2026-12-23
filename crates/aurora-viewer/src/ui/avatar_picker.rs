@@ -4,6 +4,7 @@
 //   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @shownames Near Me tab)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -44,7 +45,7 @@ fn open_tab(tab: usize, nearby_allowed: bool) -> usize {
 /// The "Near me" tab's rows: who is around within its range, nearest
 /// first, with the distance. LLFloaterAvatarPicker greys the tab under
 /// @shownames (`open_tab`) and has no @shownearby test: `people::around`.
-fn near_rows(world: &World) -> Vec<(Uuid, String, String)> {
+pub(crate) fn near_rows(world: &World) -> Vec<(Uuid, String, String)> {
     super::people::around(world)
         .into_iter()
         .filter(|n| n.3 <= NEAR_ME_RANGE)
@@ -209,7 +210,7 @@ impl AvatarPicker {
             egui::Frame::new().fill(p.field).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(list_h);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt((&self.id, self.tab))
                     .max_height(list_h)
                     .auto_shrink([false, false])
@@ -276,6 +277,7 @@ impl AvatarPicker {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if flat_button(ui, p, aurora_i18n::tr!("common-close")).clicked() {
                     self.open = false;
+                    widgets::closed_by_user(ui.ctx(), &self.id);
                 }
                 ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
                     if flat_button(ui, p, aurora_i18n::tr!("ui-avatar-picker-select")).clicked() {

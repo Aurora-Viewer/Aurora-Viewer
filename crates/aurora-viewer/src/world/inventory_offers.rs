@@ -8,6 +8,7 @@
 //   newview/llviewerfoldertype.h, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, inventory offer sound)
 //   newview/rlvinventory.cpp, newview/rlvinventory.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -38,6 +39,7 @@
 //! Legacy Viewer), keeping an offer, a resident's or an object's, opens the
 //! inventory on what it gave once it is there (`World::take_inventory_reveal`).
 
+use super::chat_log::service::message::LiveContext;
 use super::dialog_names;
 use super::inventory::actions;
 use super::names::NameScope;
@@ -316,7 +318,7 @@ impl World {
                 task_offer: Some(offer),
             },
         );
-        // (a hidden owner is plain text: `refresh_task_inventory_offers`)
+        // (a hidden owner is plain text: `refresh_inventory_offer_names`)
         if !own_object && named {
             self.notifications.link_name(id, owner, target);
         }
@@ -435,14 +437,79 @@ impl World {
         })
     }
 
-    /// LLPostponedOfferNotification resolves avatar/group names asynchronously.
-    pub(super) fn refresh_task_inventory_offers(&mut self) {
+    /// The giver of a resident's offer as the name settings show them, else
+    /// `fallback`, the legacy name the message carries, until it is known.
+    /// Firestorm and Alchemy label the giver with a `…/completename` agent
+    /// link (`NAME_LABEL`), the Second Life viewer with an `…/about` one
+    /// (`NAME_SLURL`): both labels are the complete name from the name
+    /// cache (inventory_offer_handler, indra/newview/llimprocessing.cpp).
+    pub(super) fn resident_giver_name(&self, from: Uuid, fallback: &str) -> String {
+        self.person_name_in(NameScope::Roster, &from).unwrap_or_else(|| fallback.to_owned())
+    }
+
+    /// Avatar and group names arrive after the offers that name them
+    /// (LLPostponedOfferNotification, and the agent links of UserGiveItem
+    /// that relabel themselves): the entries of the givers in `who` are
+    /// written again with them.
+    pub(super) fn refresh_inventory_offer_names(&mut self, who: &[Uuid]) {
+        self.refresh_resident_inventory_offers(Some(who));
+        self.refresh_task_inventory_offers(Some(who));
+    }
+
+    /// Every offer's entry written again: the name settings or the contact
+    /// set aliases changed, which relabel every giver.
+    pub fn refresh_all_inventory_offer_names(&mut self) {
+        self.refresh_resident_inventory_offers(None);
+        self.refresh_task_inventory_offers(None);
+    }
+
+    /// A resident's offer that names its giver follows their name, as the
+    /// card in the conversation does (`offer_card::giver`). The stand-in of
+    /// a giver RLVa hid when it arrived stays as written. `who`: only the
+    /// offers of these givers, every offer with `None`.
+    fn refresh_resident_inventory_offers(&mut self, who: Option<&[Uuid]>) {
+        let titles: Vec<_> = self
+            .notifications
+            .list
+            .iter()
+            .filter_map(|n| {
+                let Data::Inventory {
+                    from,
+                    task: false,
+                    task_offer: None,
+                    ..
+                } = &n.data
+                else {
+                    return None;
+                };
+                if who.is_some_and(|who| !who.contains(from)) || !self.notifications.names_resident(n.id) {
+                    return None;
+                }
+                // the item as the offer gave it, kept with its card
+                let offer = self.inventory_offers.list.iter().find(|v| v.notification == n.id)?;
+                let name = self.person_name_in(NameScope::Roster, from)?;
+                let title = aurora_i18n::tr!("world-mod-gives-you", from = name.clone(), what = item_label(&offer.item));
+                let link = NameLink {
+                    name,
+                    target: NameTarget::Avatar(*from),
+                };
+                Some((n.id, title, link))
+            })
+            .collect();
+        for (id, title, link) in titles {
+            self.notifications.relabel(id, Some(title), None, vec![link]);
+        }
+    }
+
+    /// LLPostponedOfferNotification resolves avatar/group names
+    /// asynchronously. `who`: only the offers of these owners, every offer
+    /// with `None`.
+    fn refresh_task_inventory_offers(&mut self, who: Option<&[Uuid]>) {
         let bodies: Vec<_> = self
             .notifications
             .list
             .iter()
-            .enumerate()
-            .filter_map(|(index, n)| {
+            .filter_map(|n| {
                 let Data::Inventory {
                     from,
                     task_offer: Some(offer),
@@ -451,6 +518,9 @@ impl World {
                 else {
                     return None;
                 };
+                if who.is_some_and(|who| !who.contains(from)) {
+                    return None;
+                }
                 // As the offer named them when it arrived. The owner it
                 // hid then stays their stand-in, in plain text, whatever
                 // `@shownames` does since: inventory_offer_handler writes
@@ -469,15 +539,14 @@ impl World {
                     NameTarget::Avatar(*from)
                 };
                 Some((
-                    index,
+                    n.id,
                     offer.body(&owner),
                     (!offer.own_object && !hidden).then_some(NameLink { name: owner, target }),
                 ))
             })
             .collect();
-        for (index, body, link) in bodies {
-            self.notifications.list[index].body = body;
-            self.notifications.list[index].name_links = link.into_iter().collect();
+        for (id, body, link) in bodies {
+            self.notifications.relabel(id, None, Some(body), link.into_iter().collect());
         }
     }
 
@@ -523,6 +592,9 @@ impl World {
         };
         let title = aurora_i18n::tr!("world-mod-gives-you", from = giver, what = item_label(&im.message));
         self.add_card(im, ChatKind::InventoryOffer(offer), title);
+        // the service keeps the offer, its item's name as the body: its
+        // copy pairs with the card (#4891)
+        self.direct_offer_received(im, ChatKind::InventoryOffer(offer));
         let line = self.notice_line(aurora_i18n::tr!(
             "world-inventory-offers-received",
             name = logged,
@@ -543,7 +615,10 @@ impl World {
     /// with their profile shown, is only told in the nearby chat, with
     /// their stand-in and without the item ("inventory_item_offered_rlv"):
     /// their conversation and their transcript would name them.
-    pub fn inventory_offer_sent(&mut self, to: Uuid, name: &str, folder: bool, in_session: bool) {
+    ///
+    /// `context`: the Chat Service boundary taken before the offer left
+    /// ([`World::inventory_offer_context`]), for its capture.
+    pub fn inventory_offer_sent(&mut self, to: Uuid, name: &str, folder: bool, in_session: bool, context: Option<LiveContext>) {
         if !in_session
             && self.rlva.enabled()
             && !self.rlva_can_name(to)
@@ -560,7 +635,20 @@ impl World {
         } else {
             aurora_i18n::tr!("world-inventory-offers-item-sent", item = item)
         };
+        // the service keeps the offer, its name as the body
+        // (`Inventory::begin_offer`): its copy pairs with this notice
+        // (#4891)
         self.note_with(to, text);
+        self.direct_offer_sent(to, context, name);
+    }
+
+    /// The Chat Service boundary of an inventory offer to `to`, taken
+    /// before it is sent (History::outgoingContext, as for an IM): a
+    /// history refresh before the server confirms the offer cannot then
+    /// move it past the offer's own row (#4891). `None` outside a direct
+    /// conversation under the service.
+    pub fn inventory_offer_context(&self, to: Uuid) -> Option<LiveContext> {
+        self.direct_outgoing_context(to)
     }
 
     /// A kept offer (its Accept, never its closing: "we simply won't
@@ -769,6 +857,170 @@ mod tests {
         w.coarse.entry(1).or_default().push((JANE, glam::Vec3::ONE));
     }
 
+    /// Jane's names from the name cache: display name "Jane Sparkle",
+    /// username "janedoe" (legacy name "janedoe Resident").
+    fn jane_display_name(w: &mut World) {
+        w.apply(aurora_net::NetEvent::DisplayNames {
+            names: vec![aurora_net::AvatarNameData {
+                id: JANE,
+                username: "janedoe".into(),
+                display_name: "Jane Sparkle".into(),
+                legacy_first: "janedoe".into(),
+                legacy_last: "Resident".into(),
+                ..Default::default()
+            }],
+            bad_ids: Vec::new(),
+            max_age: None,
+        });
+    }
+
+    /// UserGiveItem names its giver with an agent link
+    /// (inventory_offer_handler, indra/newview/llimprocessing.cpp): the
+    /// entry shows the name the name settings give (#4752), not the legacy
+    /// name the message carries, and follows it once it arrives.
+    #[test]
+    fn a_residents_offer_names_the_giver_by_the_name_settings() {
+        for cached in [false, true] {
+            let root = temp();
+            let mut w = world(&root);
+            w.social.names.remove(&JANE);
+            if cached {
+                jane_display_name(&mut w);
+            }
+            let mut gift = offer(im::INVENTORY_OFFERED, "Welcome note");
+            gift.from_name = "janedoe Resident".into();
+            w.on_im(gift);
+            let n = &w.notifications.list[0];
+            assert_eq!(n.title.contains("Jane Sparkle"), cached, "cached {cached}: {}", n.title);
+            if !cached {
+                // the message's name until the cache has one
+                assert!(n.title.contains("janedoe Resident"), "{}", n.title);
+                jane_display_name(&mut w);
+            }
+            let n = &w.notifications.list[0];
+            let complete = w.person_name_in(NameScope::Roster, &JANE).expect("Jane's name");
+            assert!(complete.contains("Jane Sparkle"), "{complete}");
+            assert_eq!(
+                n.title,
+                aurora_i18n::tr!("world-mod-gives-you", from = complete.clone(), what = item_label("Welcome note")),
+                "cached {cached}"
+            );
+            assert!(!n.title.contains("Resident"), "cached {cached}: {}", n.title);
+            assert_eq!(
+                n.name_links,
+                vec![NameLink {
+                    name: complete,
+                    target: NameTarget::Avatar(JANE)
+                }],
+                "cached {cached}"
+            );
+            clean(&w, &root);
+        }
+    }
+
+    /// The stand-in of a giver RLVa hid when the offer came stays when
+    /// their name arrives: inventory_offer_handler writes the `rlvanonym`
+    /// link once.
+    #[test]
+    fn a_hidden_giver_stays_hidden_when_their_name_arrives() {
+        let root = temp();
+        let mut w = hiding_names(&root);
+        around(&mut w);
+        w.on_im(offer(im::INVENTORY_OFFERED, "Welcome note"));
+        let before = w.notifications.list[0].title.clone();
+        jane_display_name(&mut w);
+        let n = &w.notifications.list[0];
+        assert_eq!(n.title, before);
+        assert!(!n.title.contains("Jane"), "{}", n.title);
+        assert!(n.name_links.is_empty());
+        clean(&w, &root);
+    }
+
+    /// #4752 in the bell's history: an offer seen by `take_departures`
+    /// before its giver's name arrived (a resident's offer with the
+    /// message's legacy name), relabelled when the display name arrives,
+    /// then answered, leaves for the history with the name its toast showed
+    /// last, its title or body and its link in agreement. A resident's offer
+    /// and an object's.
+    #[test]
+    fn the_history_keeps_the_giver_name_the_offer_showed_last() {
+        for dialog in [im::INVENTORY_OFFERED, im::TASK_INVENTORY_OFFERED] {
+            let root = temp();
+            let mut w = world(&root);
+            w.social.names.remove(&JANE);
+            let mut gift = offer(dialog, "Welcome note");
+            // (an object's offer carries the object's name there)
+            if dialog == im::INVENTORY_OFFERED {
+                gift.from_name = "janedoe Resident".into();
+            }
+            w.on_im(gift);
+            // the history's snapshot, taken before the name arrived
+            let first = &w.notifications.list[0];
+            assert!(!format!("{}{}", first.title, first.body).contains("Jane Sparkle"), "{dialog}");
+            assert!(w.notifications.take_departures().is_empty());
+            jane_display_name(&mut w);
+            let n = &w.notifications.list[0];
+            let (id, title, body, links) = (n.id, n.title.clone(), n.body.clone(), n.name_links.clone());
+            assert!(format!("{title}{body}").contains("Jane Sparkle"), "{dialog}: {title} / {body}");
+            assert!(links.iter().any(|l| l.name.contains("Jane Sparkle")), "{dialog}: {links:?}");
+            w.respond_notification(id, Response::Accept);
+            let gone = w.notifications.take_departures();
+            assert_eq!(gone.len(), 1, "{dialog}");
+            let entry = &gone[0];
+            assert_eq!(entry.title, title, "{dialog}");
+            assert_eq!(entry.body, body, "{dialog}");
+            assert_eq!(entry.name_links, links, "{dialog}");
+            assert!(format!("{}{}", entry.title, entry.body).contains("Jane Sparkle"), "{dialog}");
+            clean(&w, &root);
+        }
+    }
+
+    /// A name packet relabels the offers of the givers it names only; a
+    /// change of the name settings relabels every offer at once.
+    #[test]
+    fn a_name_packet_relabels_only_the_offers_of_the_givers_it_names() {
+        let root = temp();
+        let mut w = world(&root);
+        w.social.names.remove(&JANE);
+        let mut gift = offer(im::INVENTORY_OFFERED, "Welcome note");
+        gift.from_name = "janedoe Resident".into();
+        w.on_im(gift);
+        // Jane's name in the cache, with no refresh yet
+        w.social.avatar_names.on_display_names(
+            &[aurora_net::AvatarNameData {
+                id: JANE,
+                username: "janedoe".into(),
+                display_name: "Jane Sparkle".into(),
+                legacy_first: "janedoe".into(),
+                legacy_last: "Resident".into(),
+                ..Default::default()
+            }],
+            &[],
+            None,
+        );
+        w.refresh_inventory_offer_names(&[Uuid::from_u128(99)]);
+        assert!(
+            w.notifications.list[0].title.contains("janedoe Resident"),
+            "{}",
+            w.notifications.list[0].title
+        );
+        w.refresh_inventory_offer_names(&[JANE]);
+        let title = w.notifications.list[0].title.clone();
+        assert!(title.contains("Jane Sparkle"), "{title}");
+        // the name settings changed: the giver by their username alone
+        w.social.avatar_names.options.use_display_names = false;
+        w.refresh_all_inventory_offer_names();
+        let n = &w.notifications.list[0];
+        let complete = w.person_name_in(NameScope::Roster, &JANE).expect("Jane's name");
+        assert!(!complete.contains("Jane Sparkle"), "{complete}");
+        assert!(n.title.contains(&complete) && n.title != title, "{}", n.title);
+        assert_eq!(
+            n.name_links.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+            [complete.as_str()]
+        );
+        clean(&w, &root);
+    }
+
     /// inventory_offer_handler under `@shownames`: the giver is hidden only
     /// while they stand around and no conversation with them is open; the
     /// notice, its card and the entry of the offer agree, and the next
@@ -875,7 +1127,7 @@ mod tests {
                 let rest = text.replace(ITEM_NAME, "").replace(BOX_NAME, "");
                 assert!(!rest.contains("Jane"), "{case}: {text}");
                 assert!(n.name_links.is_empty(), "{case}");
-                w.refresh_task_inventory_offers();
+                w.refresh_all_inventory_offer_names();
                 w.refresh_rlva_privacy();
             }
             clean(&w, &root);
@@ -919,12 +1171,12 @@ mod tests {
                 assert_eq!(n.name_links.iter().any(|l| l.name.contains("Jane")), named, "{near}, frame {frame}");
                 assert_eq!(n.name_links.is_empty(), !named, "{near}, frame {frame}");
                 // a name that arrives rebuilds the text the same way
-                w.refresh_task_inventory_offers();
+                w.refresh_all_inventory_offer_names();
                 w.refresh_rlva_privacy();
             }
             // and the restriction lifted leaves the notice as it came
             w.rlva_console_input("@shownames=y");
-            w.refresh_task_inventory_offers();
+            w.refresh_all_inventory_offer_names();
             w.refresh_rlva_privacy();
             let n = &w.notifications.list[0];
             assert_eq!(n.body.contains("Jane"), named, "{near}, lifted: {}", n.body);
@@ -1658,8 +1910,8 @@ mod tests {
         hello.binary_bucket.clear();
         w.on_im(hello);
         w.social.ims[0].unread = 0;
-        w.inventory_offer_sent(JANE, "Welcome note", false, false);
-        w.inventory_offer_sent(JANE, "Outfits", true, false);
+        w.inventory_offer_sent(JANE, "Welcome note", false, false, None);
+        w.inventory_offer_sent(JANE, "Outfits", true, false, None);
         let s = &w.social.ims[0];
         assert_eq!(s.unread, 0);
         let notes: Vec<_> = s
@@ -1690,17 +1942,17 @@ mod tests {
         around(&mut w);
         w.social.session_mut(JANE);
         let stand_in = w.rlva_anonymous(JANE).display_name.clone();
-        w.inventory_offer_sent(JANE, "Welcome note", false, false);
+        w.inventory_offer_sent(JANE, "Welcome note", false, false, None);
         let said: Vec<String> = w.chat.iter().map(|l| l.text.clone()).collect();
         assert_eq!(said, [aurora_i18n::tr!("world-inventory-offers-sent-anonymous", name = stand_in)]);
         assert!(!said[0].contains("Welcome note"), "the item is not told either");
         assert!(w.social.ims[0].lines.is_empty(), "nothing in their conversation");
         // dropped on their conversation, then with their profile shown: as
         // without the restriction
-        w.inventory_offer_sent(JANE, "Welcome note", false, true);
+        w.inventory_offer_sent(JANE, "Welcome note", false, true, None);
         assert_eq!(w.social.ims[0].lines.len(), 1);
         w.rlva.open_profiles.insert(JANE);
-        w.inventory_offer_sent(JANE, "Outfits", true, false);
+        w.inventory_offer_sent(JANE, "Outfits", true, false, None);
         assert_eq!(w.social.ims[0].lines.len(), 2);
         assert_eq!(w.chat.len(), 1);
         clean(&w, &root);
@@ -1708,7 +1960,7 @@ mod tests {
         let root = temp();
         let mut w = hiding_names(&root);
         w.social.session_mut(JANE);
-        w.inventory_offer_sent(JANE, "Welcome note", false, false);
+        w.inventory_offer_sent(JANE, "Welcome note", false, false, None);
         assert!(w.chat.is_empty());
         assert_eq!(w.social.ims[0].lines.len(), 1);
         clean(&w, &root);
@@ -1718,7 +1970,7 @@ mod tests {
     fn our_offer_without_a_conversation_goes_to_the_transcript_only() {
         let root = temp();
         let mut w = world(&root);
-        w.inventory_offer_sent(JANE, "Welcome note", false, false);
+        w.inventory_offer_sent(JANE, "Welcome note", false, false, None);
         assert!(w.social.ims.is_empty());
         assert!(w.chat.is_empty());
         let log = transcript(&mut w);

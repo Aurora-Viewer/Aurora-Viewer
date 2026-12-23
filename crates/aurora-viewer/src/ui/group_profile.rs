@@ -36,11 +36,11 @@
 //!   Home (charter, latest notices, members online, "Me in this group")
 //!   and Members (the list, read only for now);
 //! - classic: the general information of LLPanelGroupGeneral drawn by the
-//!   group pane of "Search" (`search/details.rs`), then collapsing
-//!   sections, as the Legacy Viewer's accordions: the members (managed with
-//!   a management ability), Administration (roles, identity, abilities,
-//!   bans, invitations, with an administration ability), notices, land and
-//!   experiences.
+//!   group pane of "Search" (`search/details.rs`), for a member its "My
+//!   Group Settings" (`home::me`), then collapsing sections, as the Legacy
+//!   Viewer's accordions: the members (managed with a management ability),
+//!   Administration (roles, identity, abilities, bans, invitations, with an
+//!   administration ability), notices, land and experiences.
 //!
 //! "Create a group" (`group_profile/create.rs`) is a version of the same
 //! window: the header and the identity cards, or Firestorm's creation panel.
@@ -370,6 +370,15 @@ impl GroupProfileUi {
         }
     }
 
+    /// Open the Administration tab on Banned residents (the demo's
+    /// captures).
+    pub fn show_bans(&mut self) {
+        if let Some(w) = self.current() {
+            w.show_tab(Tab::Admin);
+            w.admin.section = administration::Section::Bans;
+        }
+    }
+
     /// Open the Experiences tab (the demo's captures).
     pub fn show_experiences(&mut self) {
         if let Some(w) = self.current() {
@@ -394,6 +403,16 @@ impl GroupProfileUi {
             if compose {
                 w.notices.compose = Some(Default::default());
             }
+        }
+    }
+
+    /// Choose a notice of the Notices tab, as a click on its row does (the
+    /// demo's captures); the caller asks for it (`GroupAction::OpenNotice`).
+    pub fn choose_notice(&mut self, id: Uuid) {
+        if let Some(w) = self.current() {
+            w.show_tab(Tab::Notices);
+            w.notices.selected = Some(id);
+            w.notices.compose = None;
         }
     }
 
@@ -677,12 +696,18 @@ impl GroupWindow {
                 revealed = true;
             }
         };
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("group_profile_classic")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 super::search::group_details(ui, c, v.id, &v.name, true, &mut pane_actions);
                 ui.add_space(6.0);
+                // LLPanelGroupGeneral's "My Group Settings", for a member:
+                // show in my profile, notices, group chat and the title worn
+                if v.member.is_some() {
+                    home::me(ui, c, v, actions, true);
+                    ui.add_space(6.0);
+                }
                 // the managed members and Administration fit the window under
                 // their header, so that their buttons show with them
                 let fit = (ui.clip_rect().height() - 44.0).max(380.0);
@@ -798,7 +823,7 @@ impl GroupProfileUi {
             ui.set_width(360.0);
             ui.label(egui::RichText::new(title).size(15.0).strong().color(p.ink));
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(&text).size(12.5).color(p.muted));
+            crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.muted));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let size = Vec2::new(0.0, 26.0);

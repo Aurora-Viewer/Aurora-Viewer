@@ -1,0 +1,752 @@
+//! The saved interfaces of this PC: one list for all its accounts, in
+//! `interfaces.json` beside settings.json (human request, 2026-12-03). The
+//! list no longer comes from the notecards of `#Aurora/Aurora Interfaces`:
+//! a notecard is only read by "Import from notecard" and by the one-time
+//! reading of an account's folder (`notecards::migration`), and written by
+//! "Export to notecard".
+//!
+//! An entry holds the interface as a notecard does (`profile::write`), so an
+//! export then an import gives the same interface back. Several viewers may
+//! be open on several accounts: a change is applied to the file as it is on
+//! the disk at that time, never written from this viewer's copy of the list,
+//! and the list is read again once the file changed.
+use super::profile;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
+};
+use uuid::Uuid;
+
+/// The file of the saved interfaces, in the settings folder.
+pub(crate) const FILE: &str = "interfaces.json";
+const VERSION: u8 = 1;
+/// The longest name, an inventory item's: an interface exports under its own.
+pub(crate) const NAME_CHARS: usize = 63;
+/// How often the file is looked at for another viewer's change.
+const REFRESH: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Entry {
+    pub id: Uuid,
+    pub name: String,
+    /// One more at each save over this interface: an account that selected
+    /// it sees at its next login that another one changed it
+    /// (`Selection::revision`).
+    #[serde(default)]
+    pub revision: u32,
+    /// The interface, as a notecard holds it (`profile::write`).
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Document {
+    version: u8,
+    interfaces: Vec<Entry>,
+    /// The accounts whose `#Aurora/Aurora Interfaces` notecards were read
+    /// into the list (`notecards::migration`).
+    migrated: BTreeSet<Uuid>,
+}
+
+impl Document {
+    fn sort(&mut self) {
+        self.interfaces.sort_by_cached_key(|entry| (entry.name.to_lowercase(), entry.id));
+    }
+}
+
+/// A change of the list, applied to this viewer's copy then to the file.
+#[derive(Clone)]
+enum Change {
+    Put(Entry),
+    Remove(Uuid),
+    Migrated(Uuid),
+}
+
+fn apply(document: &mut Document, change: &Change) {
+    match change {
+        Change::Put(entry) => {
+            if let Some(existing) = document.interfaces.iter_mut().find(|existing| existing.id == entry.id) {
+                // two viewers saving over the same interface both count
+                let revision = existing.revision.max(entry.revision.saturating_sub(1)).saturating_add(1);
+                *existing = Entry { revision, ..entry.clone() };
+            } else {
+                document.interfaces.push(entry.clone());
+            }
+            document.sort();
+        }
+        Change::Remove(id) => document.interfaces.retain(|entry| entry.id != *id),
+        Change::Migrated(account) => {
+            document.migrated.insert(*account);
+        }
+    }
+    document.version = VERSION;
+}
+
+/// The list in the file; `Ok(None)` when there is none yet.
+fn read(path: &Path) -> Result<Option<Document>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<Document>(&bytes)
+            .map(|mut document| {
+                document.interfaces.retain(|entry| valid_name(&entry.name));
+                document.sort();
+                Some(document)
+            })
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn write(path: &Path, document: &Document) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let bytes = serde_json::to_vec_pretty(document).map_err(|e| format!("cannot encode the interfaces: {e}"))?;
+    crate::atomic_file::write(path, &bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// The file's date and size: what tells that another viewer wrote it.
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= NAME_CHARS && !name.chars().any(char::is_control)
+}
+
+/// `name` as an interface may be called: no control character, trimmed, an
+/// inventory name's length; `None` when nothing is left.
+pub(crate) fn clean_name(name: &str) -> Option<String> {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name: String = name.trim().chars().take(NAME_CHARS).collect();
+    let name = name.trim_end().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+fn unavailable() -> String {
+    aurora_i18n::tr!("toolbar-preset-save-unavailable").into()
+}
+
+/// What `Library::add` did with an interface read from a notecard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Added {
+    /// Added to the list, under this id and this name.
+    New(Uuid, String),
+    /// The list already holds this interface under this name.
+    Existing(Uuid),
+}
+
+pub(crate) struct Library {
+    /// None keeps the list in memory only (tests, demo scenarios).
+    path: Option<PathBuf>,
+    document: Document,
+    stamp: Option<(SystemTime, u64)>,
+    checked: Option<Instant>,
+    /// The changes handed to the save thread and not written yet: the file
+    /// is not read back before them, which would take them out of the list
+    /// for a moment.
+    pending: Arc<AtomicUsize>,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self::memory()
+    }
+}
+
+impl Library {
+    pub(crate) fn memory() -> Self {
+        Self {
+            path: None,
+            document: Document::default(),
+            stamp: None,
+            checked: None,
+            pending: Default::default(),
+        }
+    }
+
+    /// The list kept in the file at `path`.
+    pub(crate) fn open(path: PathBuf) -> Self {
+        let mut library = Self {
+            path: Some(path),
+            ..Self::memory()
+        };
+        library.reload();
+        library
+    }
+
+    fn reload(&mut self) -> bool {
+        let Some(path) = &self.path else { return false };
+        crate::saves::wait_for(path, crate::saves::BEFORE_READ);
+        self.stamp = stamp(path);
+        self.checked = Some(Instant::now());
+        let document = match read(path) {
+            Ok(document) => document.unwrap_or_default(),
+            Err(e) => {
+                // kept as it is on the disk until a change is saved
+                // (`commit` sets it aside first)
+                log::warn!("saved interfaces: {} cannot be read ({e})", path.display());
+                return false;
+            }
+        };
+        let changed = document != self.document;
+        self.document = document;
+        changed
+    }
+
+    /// Reads the list as it is on the disk now: at a login, before the
+    /// account's selected interface is compared with it. True when the list
+    /// changed.
+    pub(crate) fn reread(&mut self) -> bool {
+        self.path.is_some() && self.pending.load(Ordering::Acquire) == 0 && self.reload()
+    }
+
+    /// Reads the list again when another viewer changed the file. True when
+    /// the list changed.
+    pub(crate) fn refresh(&mut self) -> bool {
+        let Some(path) = &self.path else { return false };
+        if self.checked.is_some_and(|at| at.elapsed() < REFRESH) || self.pending.load(Ordering::Acquire) > 0 {
+            return false;
+        }
+        self.checked = Some(Instant::now());
+        if stamp(path) == self.stamp {
+            return false;
+        }
+        self.reload()
+    }
+
+    fn commit(&mut self, change: Change) {
+        apply(&mut self.document, &change);
+        let Some(path) = self.path.clone() else { return };
+        let pending = Arc::clone(&self.pending);
+        pending.fetch_add(1, Ordering::AcqRel);
+        // the stamp is no longer the file's: the list is read back once the
+        // change is written, with whatever another viewer added meanwhile
+        self.stamp = None;
+        crate::saves::change(path.clone(), move || {
+            let mut document = match read(&path) {
+                Ok(document) => document.unwrap_or_default(),
+                Err(e) => {
+                    // a file this build cannot read is the user's: set aside,
+                    // never written over
+                    let aside = path.with_extension("unreadable.json");
+                    log::warn!(
+                        "saved interfaces: {} cannot be read ({e}), kept as {}",
+                        path.display(),
+                        aside.display()
+                    );
+                    if let Err(e) = std::fs::rename(&path, &aside) {
+                        log::warn!("saved interfaces: {e}");
+                    }
+                    Document::default()
+                }
+            };
+            apply(&mut document, &change);
+            if let Err(e) = write(&path, &document) {
+                log::warn!("saved interfaces: {e}");
+            }
+            pending.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+
+    /// The saved interfaces, by name.
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.document.interfaces
+    }
+
+    pub(crate) fn get(&self, id: Uuid) -> Option<&Entry> {
+        self.document.interfaces.iter().find(|entry| entry.id == id)
+    }
+
+    /// The interface `id`, read and checked as a notecard's is.
+    pub(crate) fn profile(&self, id: Uuid) -> Result<(profile::Profile, &Entry), String> {
+        let entry = self.get(id).ok_or_else(|| aurora_i18n::tr!("toolbar-saved-missing").to_owned())?;
+        Ok((profile::read(&entry.text)?, entry))
+    }
+
+    /// The interface a save under `name` replaces: the one chosen in the
+    /// Save dialog while it keeps its name, or the only one of that name.
+    /// `Ok(None)` saves a new one.
+    pub(crate) fn target(&self, name: &str, selected: Option<Uuid>) -> Result<Option<&Entry>, String> {
+        let name = name.trim();
+        if !valid_name(name) {
+            return Err(unavailable());
+        }
+        let entries = &self.document.interfaces;
+        if let Some(entry) = selected.and_then(|id| entries.iter().find(|entry| entry.id == id && entry.name == name)) {
+            return Ok(Some(entry));
+        }
+        let mut matches = entries.iter().filter(|entry| entry.name == name);
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err(unavailable());
+        }
+        Ok(first)
+    }
+
+    /// Saves `text` under `name`, over the interface `target` or as a new
+    /// one: its id and its revision.
+    pub(crate) fn put(&mut self, target: Option<Uuid>, name: &str, text: String) -> (Uuid, u32) {
+        let id = target.unwrap_or_else(Uuid::new_v4);
+        let revision = self.get(id).map_or(0, |entry| entry.revision.saturating_add(1));
+        self.commit(Change::Put(Entry {
+            id,
+            name: name.into(),
+            revision,
+            text,
+        }));
+        (id, self.get(id).map_or(revision, |entry| entry.revision))
+    }
+
+    /// Adds the interface of a notecard named `name`, under `id` when that
+    /// id is free. The same interface under the same name is not added
+    /// twice; a name taken by another interface gets a number, "Name (2)".
+    pub(crate) fn add(&mut self, id: Uuid, name: &str, text: &str) -> Result<Added, String> {
+        let added = profile::read(text)?;
+        let name = clean_name(name).unwrap_or_else(|| aurora_i18n::tr!("toolbar-notecard-name").to_owned());
+        let same = |entry: &Entry| entry.text == text || profile::read(&entry.text).is_ok_and(|held| held == added);
+        // its own notecard read a second time, or the same one in another
+        // account's folder
+        if let Some(entry) = self.get(id).filter(|entry| same(entry)) {
+            return Ok(Added::Existing(entry.id));
+        }
+        let base = numbered(&name).map_or(name.as_str(), |(base, _)| base).to_owned();
+        if let Some(entry) = self
+            .document
+            .interfaces
+            .iter()
+            .find(|entry| (entry.name == name || numbered(&entry.name).is_some_and(|(held, _)| held == base)) && same(entry))
+        {
+            return Ok(Added::Existing(entry.id));
+        }
+        let taken = |name: &str| self.document.interfaces.iter().any(|entry| entry.name == name);
+        let mut free = name.clone();
+        let mut number = 2;
+        while taken(&free) {
+            let suffix = format!(" ({number})");
+            let room = NAME_CHARS.saturating_sub(suffix.chars().count());
+            free = format!("{}{suffix}", name.chars().take(room).collect::<String>().trim_end());
+            number += 1;
+        }
+        let id = if self.get(id).is_some() { Uuid::new_v4() } else { id };
+        self.commit(Change::Put(Entry {
+            id,
+            name: free.clone(),
+            revision: 0,
+            text: text.into(),
+        }));
+        Ok(Added::New(id, free))
+    }
+
+    /// Takes the interface `id` out of the list. No inventory notecard is
+    /// touched.
+    pub(crate) fn remove(&mut self, id: Uuid) -> bool {
+        let held = self.get(id).is_some();
+        if held {
+            self.commit(Change::Remove(id));
+        }
+        held
+    }
+
+    /// The notecards of `account` were read into the list.
+    pub(crate) fn migrated(&self, account: Uuid) -> bool {
+        self.document.migrated.contains(&account)
+    }
+
+    pub(crate) fn set_migrated(&mut self, account: Uuid) {
+        if !self.migrated(account) {
+            self.commit(Change::Migrated(account));
+        }
+    }
+}
+
+/// "Name (2)": the name and the number `Library::add` gave it.
+fn numbered(name: &str) -> Option<(&str, u32)> {
+    let (base, number) = name.strip_suffix(')')?.rsplit_once(" (")?;
+    let number = number.parse().ok().filter(|number| *number >= 2)?;
+    Some((base, number))
+}
+
+/// What the list changed for the account's selected interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reconciled {
+    Unchanged,
+    /// The interface left the list: the bars stay, as a custom interface.
+    Detached,
+    /// Another account saved over it: its new version is in place.
+    Updated,
+}
+
+/// Brings the selected interface of `settings` in step with the list.
+///
+/// - Its saved interface left the list (another account deleted it): the
+///   bars stay as they are and become a custom interface. Not while the
+///   notecards of the account that held it are still to be read
+///   (`notecards::migration`): it is only not in the list yet.
+/// - With `update`, at a login: another account saved over it since this
+///   one last used it. The new version replaces the bars, unless this
+///   account has changes of its own that it never saved, which it keeps
+///   (human's decision, 2026-12-03).
+pub(crate) fn reconcile(
+    settings: &mut crate::settings::Settings,
+    library: &Library,
+    layout: &crate::ui::skin::Layout,
+    update: bool,
+) -> Reconciled {
+    let Some(selection) = settings.toolbar_selection.as_mut() else {
+        return Reconciled::Unchanged;
+    };
+    let super::selection::Source::Personal { item, name, owner } = &mut selection.source else {
+        return Reconciled::Unchanged;
+    };
+    let Some(entry) = library.get(*item) else {
+        if owner.is_nil() || library.migrated(*owner) {
+            selection.source = super::selection::Source::Custom;
+            return Reconciled::Detached;
+        }
+        return Reconciled::Unchanged;
+    };
+    name.clone_from(&entry.name);
+    // in the list: it no longer waits for an account's notecards
+    *owner = Uuid::nil();
+    if !update || entry.revision == selection.revision {
+        return Reconciled::Unchanged;
+    }
+    let Some(toolbar) = settings.toolbar.as_ref() else {
+        return Reconciled::Unchanged;
+    };
+    if profile::snapshot(toolbar, layout, !settings.classic_bars) != selection.baseline {
+        return Reconciled::Unchanged;
+    }
+    let Ok(profile) = profile::read(&entry.text) else {
+        return Reconciled::Unchanged;
+    };
+    let revision = entry.revision;
+    profile::apply(profile, settings);
+    let baseline = settings
+        .toolbar
+        .as_ref()
+        .map(|toolbar| profile::snapshot(toolbar, layout, !settings.classic_bars));
+    if let (Some(selection), Some(baseline)) = (settings.toolbar_selection.as_mut(), baseline) {
+        selection.baseline = baseline;
+        selection.revision = revision;
+    }
+    Reconciled::Updated
+}
+
+/// The notecards whose interface the list holds under another id
+/// (`notecards::migration`: the same interface in two accounts' folders):
+/// what named the notecard names that interface, in the selected interface,
+/// the eyes, the shortcuts and the buttons' looks. True when something did.
+pub(crate) fn follow(settings: &mut crate::settings::Settings, renamed: &std::collections::HashMap<Uuid, Uuid>) -> bool {
+    let mut changed = false;
+    if let Some(selection) = settings.toolbar_selection.as_mut()
+        && let super::selection::Source::Personal { item, owner, .. } = &mut selection.source
+        && let Some(id) = renamed.get(item)
+    {
+        *item = *id;
+        *owner = Uuid::nil();
+        changed = true;
+    }
+    let Some(toolbar) = settings.toolbar.as_mut() else {
+        return changed;
+    };
+    for (from, to) in renamed {
+        let (from, to) = (from.to_string(), to.to_string());
+        if toolbar.hidden_interfaces.remove(&from) {
+            toolbar.hidden_interfaces.insert(to.clone());
+            changed = true;
+        }
+        let prefix = super::drawers::INTERFACE_PREFIX;
+        let (from, to) = (format!("{prefix}{from}"), format!("{prefix}{to}"));
+        // what the interface kept already has stays
+        if let Some(binding) = toolbar.shortcuts.remove(&from) {
+            toolbar.shortcuts.entry(to.clone()).or_insert(binding);
+            changed = true;
+        }
+        if let Some(look) = toolbar.appearance.remove(&from) {
+            toolbar.appearance.entry(to).or_insert(look);
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{
+        skin::Layout,
+        toolbar::{presets::Preset, selection},
+    };
+
+    fn text(preset: Preset) -> String {
+        let layout = Layout::default();
+        profile::write(&preset.layout(&layout), &layout, true).expect("interface")
+    }
+
+    fn scratch() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aurora-interfaces-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("scratch folder");
+        dir.join(FILE)
+    }
+
+    fn flush() {
+        assert!(crate::saves::wait(Duration::from_secs(10)));
+    }
+
+    /// A viewer that looks at the file now, whatever it read before.
+    fn look(library: &mut Library) -> bool {
+        library.checked = None;
+        library.refresh()
+    }
+
+    #[test]
+    fn saved_interfaces_survive_a_restart_and_are_one_list_for_two_viewers() {
+        let path = scratch();
+        let mut first = Library::open(path.clone());
+        let mut second = Library::open(path.clone());
+        assert!(first.entries().is_empty() && second.entries().is_empty());
+        let (studio, _) = first.put(None, "Studio", text(Preset::Photographer));
+        flush();
+        // the other viewer, open on another account, sees it without a restart
+        assert!(look(&mut second));
+        assert_eq!(second.get(studio).expect("shared").name, "Studio");
+        // and its own save keeps the first one's: the file is changed, never
+        // replaced by a viewer's copy of the list
+        let mut stale = Library::open(path.clone());
+        let (portrait, _) = second.put(None, "Portrait", text(Preset::OldSchool));
+        let (other, _) = stale.put(None, "Other", text(Preset::Light));
+        flush();
+        let restarted = Library::open(path.clone());
+        let names: Vec<_> = restarted.entries().iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["Other", "Portrait", "Studio"]);
+        assert!(look(&mut first));
+        assert!(first.get(portrait).is_some() && first.get(other).is_some());
+        // each one may change or delete what another saved
+        let (same, revision) = second.put(Some(studio), "Studio", text(Preset::Legacy));
+        assert_eq!((same, revision), (studio, 1));
+        assert!(first.remove(portrait));
+        flush();
+        let restarted = Library::open(path.clone());
+        assert!(restarted.get(portrait).is_none());
+        let (profile, entry) = restarted.profile(studio).expect("the saved interface reads");
+        assert_eq!((entry.revision, profile.base), (1, profile::Base::Aurora));
+        assert_eq!(entry.text, text(Preset::Legacy));
+        let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
+    }
+
+    #[test]
+    fn an_unreadable_file_is_set_aside_not_written_over() {
+        let path = scratch();
+        std::fs::write(&path, b"{ not json").expect("damaged file");
+        let mut library = Library::open(path.clone());
+        assert!(library.entries().is_empty());
+        library.put(None, "Studio", text(Preset::Photographer));
+        flush();
+        assert_eq!(std::fs::read(path.with_extension("unreadable.json")).expect("kept"), b"{ not json");
+        assert_eq!(Library::open(path.clone()).entries().len(), 1);
+        let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
+    }
+
+    #[test]
+    fn a_notecard_adds_its_interface_once_and_a_taken_name_gets_a_number() {
+        let mut library = Library::memory();
+        let (card, studio) = (Uuid::from_u128(7), text(Preset::Photographer));
+        assert_eq!(library.add(card, "Studio", &studio), Ok(Added::New(card, "Studio".into())));
+        // its notecard read again, the same one from another account's
+        // folder, or with another indentation: no duplicate
+        assert_eq!(library.add(card, "Studio", &studio), Ok(Added::Existing(card)));
+        assert_eq!(library.add(Uuid::from_u128(8), "Studio", &studio), Ok(Added::Existing(card)));
+        let compact = serde_json::from_str::<serde_json::Value>(&studio).expect("json").to_string();
+        assert_eq!(library.add(Uuid::from_u128(9), " Studio ", &compact), Ok(Added::Existing(card)));
+        assert_eq!(library.entries().len(), 1);
+        // another interface under the same name: both are kept
+        let other = text(Preset::OldSchool);
+        let Ok(Added::New(second, name)) = library.add(Uuid::from_u128(10), "Studio", &other) else {
+            panic!("a different interface is added")
+        };
+        assert_eq!((second, name.as_str()), (Uuid::from_u128(10), "Studio (2)"));
+        assert_eq!(library.add(Uuid::from_u128(11), "Studio", &other), Ok(Added::Existing(second)));
+        let Ok(Added::New(_, name)) = library.add(Uuid::from_u128(12), "Studio", &text(Preset::Legacy)) else {
+            panic!("a third one")
+        };
+        assert_eq!(name, "Studio (3)");
+        // an id already taken by another interface is not reused
+        let Ok(Added::New(id, _)) = library.add(card, "Light", &text(Preset::Light)) else {
+            panic!("another interface")
+        };
+        assert_ne!(id, card);
+        // what is not an interface is refused, and nothing is added
+        let count = library.entries().len();
+        assert!(library.add(Uuid::new_v4(), "Notes", "Shopping list").is_err());
+        assert!(
+            library
+                .add(Uuid::new_v4(), "Old", &studio.replace("\"version\": 2", "\"version\": 1"))
+                .is_err()
+        );
+        assert_eq!(library.entries().len(), count);
+        // a long name keeps room for its number, and a name of control
+        // characters takes the default one
+        let long = "x".repeat(80);
+        let Ok(Added::New(_, first)) = library.add(Uuid::new_v4(), &long, &studio) else {
+            panic!("long name")
+        };
+        let Ok(Added::New(_, second)) = library.add(Uuid::new_v4(), &long, &other) else {
+            panic!("long name twice")
+        };
+        assert_eq!(first.chars().count(), NAME_CHARS);
+        assert!(second.chars().count() <= NAME_CHARS && second.ends_with(" (2)"));
+        let Ok(Added::New(_, unnamed)) = library.add(Uuid::new_v4(), "\u{7}\n", &text(Preset::Legacy)) else {
+            panic!("unnamed")
+        };
+        assert!(unnamed.starts_with(aurora_i18n::tr!("toolbar-notecard-name")));
+    }
+
+    #[test]
+    fn a_save_replaces_the_chosen_interface_or_the_only_one_of_its_name() {
+        let mut library = Library::memory();
+        let (studio, _) = library.put(None, "Studio", text(Preset::Photographer));
+        assert!(library.target("Portrait", None).expect("a new name").is_none());
+        assert_eq!(library.target(" Studio ", None).expect("its name").expect("target").id, studio);
+        // a name changed in the dialog after a row was chosen saves a new one
+        assert!(library.target("Studio 2", Some(studio)).expect("renamed").is_none());
+        for name in ["", "   ", &"x".repeat(64), "a\nb"] {
+            assert!(library.target(name, None).is_err(), "{name:?}");
+        }
+        let (again, revision) = library.put(Some(studio), "Studio", text(Preset::Legacy));
+        assert_eq!((again, revision, library.entries().len()), (studio, 1, 1));
+    }
+
+    fn selected(settings: &mut crate::settings::Settings, library: &Library, id: Uuid, owner: Uuid) {
+        let layout = Layout::default();
+        let (profile, entry) = library.profile(id).expect("saved interface");
+        let (name, revision) = (entry.name.clone(), entry.revision);
+        profile::apply(profile, settings);
+        settings.toolbar_selection = Some(selection::Selection {
+            source: selection::Source::Personal { item: id, name, owner },
+            baseline: profile::snapshot(settings.toolbar.as_ref().expect("bars"), &layout, !settings.classic_bars),
+            revision,
+        });
+    }
+
+    #[test]
+    fn an_interface_another_account_changed_comes_at_the_next_login_unless_this_one_has_edits() {
+        let layout = Layout::default();
+        let mut library = Library::memory();
+        let (studio, _) = library.put(None, "Studio", text(Preset::Photographer));
+        let mut settings = crate::settings::Settings::default();
+        selected(&mut settings, &library, studio, Uuid::nil());
+        let before = settings.toolbar.clone();
+        assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Unchanged);
+        // another account saves over it
+        library.put(Some(studio), "Studio", text(Preset::OldSchool));
+        // not while this one is in the world: at its next login
+        assert_eq!(reconcile(&mut settings, &library, &layout, false), Reconciled::Unchanged);
+        assert_eq!(settings.toolbar, before);
+        let mut edited = settings.clone();
+        assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Updated);
+        assert_ne!(settings.toolbar, before);
+        let selection = settings.toolbar_selection.clone().expect("still selected");
+        assert_eq!(selection.source.personal(), Some(studio));
+        assert_eq!(selection.revision, 1);
+        let mut view = selection::View::default();
+        view.refresh(settings.toolbar.as_ref().expect("bars"), &layout, true);
+        assert!(!view.dirty(Some(&selection)), "the new version is its clean state");
+        assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Unchanged);
+        // unsaved changes of its own are kept, and still shown as unsaved
+        let toolbar = edited.toolbar.as_mut().expect("bars");
+        toolbar.address_visible = Some(!toolbar.address_visible.unwrap_or(true));
+        let kept = edited.toolbar.clone();
+        assert_eq!(reconcile(&mut edited, &library, &layout, true), Reconciled::Unchanged);
+        assert_eq!(edited.toolbar, kept);
+        assert_eq!(edited.toolbar_selection.as_ref().map(|selection| selection.revision), Some(0));
+    }
+
+    #[test]
+    fn an_interface_another_account_deleted_leaves_the_bars_as_a_custom_interface() {
+        let layout = Layout::default();
+        let mut library = Library::memory();
+        let (studio, _) = library.put(None, "Studio", text(Preset::Photographer));
+        let mut settings = crate::settings::Settings::default();
+        selected(&mut settings, &library, studio, Uuid::nil());
+        let bars = settings.toolbar.clone();
+        library.remove(studio);
+        assert_eq!(reconcile(&mut settings, &library, &layout, false), Reconciled::Detached);
+        assert_eq!(settings.toolbar, bars);
+        assert_eq!(
+            settings.toolbar_selection.as_ref().map(|selection| &selection.source),
+            Some(&selection::Source::Custom)
+        );
+        // an interface selected before the update, whose notecard is in the
+        // folder of an account that has not logged in since: not in the
+        // list yet, and still selected
+        let owner = Uuid::from_u128(42);
+        let mut library = Library::memory();
+        let (studio, _) = library.put(None, "Studio", text(Preset::Photographer));
+        let mut settings = crate::settings::Settings::default();
+        selected(&mut settings, &library, studio, owner);
+        library.remove(studio);
+        assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Unchanged);
+        assert_eq!(settings.toolbar_selection.as_ref().and_then(|s| s.source.personal()), Some(studio));
+        library.set_migrated(owner);
+        assert_eq!(reconcile(&mut settings, &library, &layout, true), Reconciled::Detached);
+    }
+
+    #[test]
+    fn what_named_a_notecard_follows_it_to_the_interface_the_list_kept() {
+        let mut library = Library::memory();
+        let (kept, _) = library.put(None, "Studio", text(Preset::Photographer));
+        let (card, other) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        let mut settings = crate::settings::Settings::default();
+        selected(&mut settings, &library, kept, Uuid::nil());
+        let Some(selection) = settings.toolbar_selection.as_mut() else {
+            panic!("selected")
+        };
+        selection.source = selection::Source::Personal {
+            item: card,
+            name: "Studio".into(),
+            owner: Uuid::from_u128(42),
+        };
+        let prefix = crate::ui::toolbar::drawers::INTERFACE_PREFIX;
+        let binding = crate::keybinds::Binding {
+            input: crate::keybinds::Input::Key("F9".into()),
+            ctrl: true,
+            shift: false,
+            alt: false,
+        };
+        let toolbar = settings.toolbar.as_mut().expect("bars");
+        toolbar.hidden_interfaces.insert(card.to_string());
+        toolbar.hidden_interfaces.insert(other.to_string());
+        toolbar.shortcuts.insert(format!("{prefix}{card}"), binding.clone());
+        toolbar.appearance.insert(format!("{prefix}{card}"), Default::default());
+        let renamed = std::collections::HashMap::from([(card, kept)]);
+        assert!(follow(&mut settings, &renamed));
+        assert_eq!(
+            settings.toolbar_selection.as_ref().map(|selection| &selection.source),
+            Some(&selection::Source::Personal {
+                item: kept,
+                name: "Studio".into(),
+                owner: Uuid::nil(),
+            })
+        );
+        let toolbar = settings.toolbar.as_ref().expect("bars");
+        let eyes: Vec<_> = toolbar.hidden_interfaces.iter().cloned().collect();
+        let mut expected = vec![kept.to_string(), other.to_string()];
+        expected.sort();
+        assert_eq!(eyes, expected);
+        assert_eq!(toolbar.shortcuts.get(&format!("{prefix}{kept}")), Some(&binding));
+        assert!(toolbar.appearance.contains_key(&format!("{prefix}{kept}")));
+        assert!(!toolbar.shortcuts.contains_key(&format!("{prefix}{card}")));
+        // nothing named: nothing changes
+        assert!(!follow(&mut settings, &renamed));
+        assert!(!follow(&mut settings, &Default::default()));
+    }
+}

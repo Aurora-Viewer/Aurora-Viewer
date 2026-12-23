@@ -3,6 +3,7 @@
 //   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
 //     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, group pinning)
 //   newview/llagent.cpp, newview/llagent.h, llcommon/llassettype.cpp,
 //   llcommon/llassettype.h, newview/llgiveinventory.cpp,
 //   newview/llgiveinventory.h, newview/llgroupmgr.cpp, newview/llgroupmgr.h,
@@ -349,7 +350,7 @@ pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     r.set_clip_rect(right.intersect(ui.clip_rect()));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_notice_view")
         .auto_shrink([false, false])
         .show(&mut r, |ui| {
@@ -404,10 +405,27 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions:
         ui.label(egui::RichText::new(aurora_i18n::tr!("common-loading-2")).size(12.5).color(p.muted));
         return;
     };
-    // updateSelected: the first notice is read when nothing is chosen
+    // updateSelected's selectByID failing: a choice that cannot come back
+    // (the row of one sent from here, gone with Refresh, which brings the
+    // grid's copy under its own id) gives way to the first notice. The list
+    // arrives a packet at a time: a notice not listed yet but shown, or a
+    // sent one still kept, stays chosen. The price of that: a shown notice
+    // the whole list then leaves out (older than the 14 days it covers)
+    // stays chosen, where updateSelected would fall back to the first.
+    let gone = |id: Uuid| {
+        !list.iter().any(|n| n.id == id)
+            && v.data
+                .is_none_or(|d| d.notice.as_ref().is_none_or(|n| n.id != id) && d.sent_notice(id).is_none())
+    };
+    if st.notices.selected.is_some_and(gone) {
+        st.notices.selected = None;
+    }
+    // updateSelected: the first notice is read when nothing is chosen, not
+    // one just sent from here (onClickSendMessage leaves it unselected; the
+    // grid would never answer for it, #4325)
     if st.notices.selected.is_none()
         && st.notices.compose.is_none()
-        && let Some(first) = list.first()
+        && let Some(first) = list.iter().find(|n| v.data.is_none_or(|d| d.sent_notice(n.id).is_none()))
     {
         st.notices.selected = Some(first.id);
         actions.push(GroupAction::OpenNotice {
@@ -422,7 +440,7 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions:
         .collect();
     let now = now();
     let foot = 24.0;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_notices")
         .max_height((ui.available_height() - foot).max(60.0))
         .auto_shrink([false, true])
@@ -453,10 +471,14 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions:
     );
 }
 
-/// The notice chosen, as it came: sender, date, message, attachment.
+/// The notice chosen, as it came: sender, date, message, attachment. One
+/// sent from here, as it was sent.
 fn reading(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) {
     let p = c.p;
-    let shown = v.data.and_then(|d| d.notice.as_ref()).filter(|n| Some(n.id) == st.notices.selected);
+    let shown = v.data.and_then(|d| {
+        let selected = st.notices.selected?;
+        d.notice.as_ref().filter(|n| n.id == selected).or_else(|| d.sent_notice(selected))
+    });
     let Some(n) = shown else {
         let text = if st.notices.selected.is_some() {
             aurora_i18n::tr!("common-loading-2")
@@ -552,6 +574,10 @@ fn reading(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actio
                                     });
                                 },
                             );
+                            // one sent from here offers nothing to save
+                            if !n.offered() {
+                                return;
+                            }
                             let height = 26.0_f32.max(ui.text_style_height(&egui::TextStyle::Body) + 8.0);
                             if widgets::action_button_if(ui, p, icon, button_label, ActionKind::Flat, Vec2::new(0.0, height), !n.saved)
                                 .on_hover_text(label)
@@ -643,12 +669,14 @@ fn compose(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actio
                     .char_limit(63)
                     .desired_width(f32::INFINITY)
             });
-            let mut message = egui::TextEdit::multiline(&mut draft.message)
-                .hint_text(aurora_i18n::tr!("ui-group-notices-message"))
-                .char_limit(511)
-                .desired_rows(4)
-                .desired_width(f32::INFINITY)
-                .show(ui);
+            let mut message = crate::ui::widgets::text_edit_output(
+                ui,
+                egui::TextEdit::multiline(&mut draft.message)
+                    .hint_text(aurora_i18n::tr!("ui-group-notices-message"))
+                    .char_limit(511)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
             // spell checked, as panel_group_notices.xml
             crate::ui::spelling::field(ui, p, &mut message, &mut draft.message, false);
             // the attachment: dropped from the inventory
@@ -818,7 +846,7 @@ fn copy_menu(
         }
         let needle = filter.trim().to_lowercase();
         let full = ticked.len() >= MAX_COPY;
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             let mut heading = None;
             for t in &targets {
                 if !needle.is_empty() && !t.name.to_lowercase().contains(&needle) {
@@ -938,12 +966,15 @@ mod attachment_drag_tests {
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let landmark = Uuid::from_u128(0x2556);
         let link = Uuid::from_u128(0x2557);
+        world.agent_id = Uuid::from_u128(0x2555);
+        world.inventory.owner = world.agent_id;
         world.inventory.add_items(vec![
             InvItem {
                 id: landmark,
                 name: "Landmark attachment".into(),
                 asset_type: 3,
                 inv_type: 3,
+                owner: world.agent_id,
                 owner_mask: COPY | if transfer { TRANSFER } else { 0 },
                 ..Default::default()
             },
@@ -953,6 +984,7 @@ mod attachment_drag_tests {
                 asset_id: landmark,
                 asset_type: 24,
                 inv_type: 3,
+                owner: world.agent_id,
                 ..Default::default()
             },
         ]);

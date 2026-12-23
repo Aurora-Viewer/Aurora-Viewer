@@ -186,6 +186,7 @@ impl InventoryUi {
         self.pending_refresh.clear();
         self.created_selection = None;
         self.created_in_all = false;
+        self.created_rename = false;
         self.consume_clipboard = false;
     }
 

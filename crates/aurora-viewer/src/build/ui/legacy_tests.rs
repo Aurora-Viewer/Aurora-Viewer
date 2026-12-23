@@ -791,6 +791,18 @@ fn the_aurora_create_window_has_its_own_center_and_rotate_and_the_legacy_one_cop
         "Copy selection's own options are left alone"
     );
 
+    // whether it opens and closes with the main window: each alone, on
+    let links = |inspector: &Inspector| (inspector.settings.create_opens_main, inspector.settings.create_closes_with_main);
+    assert_eq!(links(&inspector), (true, true));
+    for (label, after) in [
+        (aurora_i18n::tr!("build-create-open-build-too"), (false, true)),
+        (aurora_i18n::tr!("build-create-close-with-build"), (false, false)),
+        (aurora_i18n::tr!("build-create-open-build-too"), (true, false)),
+    ] {
+        click(&mut inspector, find(&texts, label).unwrap_or_else(|| panic!("{label}")));
+        assert_eq!(links(&inspector), after, "{label}");
+    }
+
     let mut inspector = legacy();
     inspector.settings.copy_centers = false;
     let rect = inspector

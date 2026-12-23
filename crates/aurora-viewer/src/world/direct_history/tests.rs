@@ -203,14 +203,175 @@ fn an_offline_message_is_captured_at_its_send_time_with_its_own_text() {
     let c = &w.chat_service.views[&JANE].captures[0];
     assert_eq!(c.context.original_text.as_deref(), Some("while you were away"));
     assert_eq!(c.context.time_source, Some(TimeSource::Sent));
-    assert_eq!(c.timestamp, BASE as u32);
+    assert_eq!(c.timing.timestamp, BASE as u32);
     // online: the receipt time, the text as shown
     w.on_im(im("now", false, 0));
     let c = w.chat_service.views[&JANE].captures.last().unwrap();
     assert_eq!(c.context.time_source, Some(TimeSource::Receipt));
     assert_eq!(c.context.original_text.as_deref(), Some("now"));
-    assert!(c.timestamp > 0);
+    assert!(c.timing.timestamp > 0);
     clean(&w, &root);
+}
+
+/// A slow login supplies -8 s; the live capture and transcript are made
+/// once, before an accepted HTTP Date. The original capture must be
+/// corrected in place and an already displayed history recomposed, even
+/// without a new archive or preview. One receipt may consume only one
+/// service occurrence of the same words (#6215).
+#[test]
+fn a_provisional_receipt_reconciles_the_same_live_line_after_clock_refinement() {
+    use crate::ui::bars::clock::{GridClock, GridReading};
+
+    let root = temp();
+    let mut w = world(&root);
+    w.chat_service_settle();
+    assert!(w.chat_service.manager.service_presentation_allowed());
+    let mut clock = GridClock::new();
+    let t0 = Instant::now();
+    clock.begin_login(t0);
+    let correction = clock.login(t0, -8);
+    let computer = UNIX_EPOCH + Duration::from_secs(BASE);
+    let (captured, provisional_receipt) = clock.capture_receipt(computer, t0, correction);
+    let now = unix_secs(captured);
+    let text = "hello again";
+    let mut timestamp = 0;
+    let context = capture_live_message(text, &mut timestamp, &incoming_context(None, true), now);
+    w.social.session_mut(JANE).lines.push_back(ChatLine {
+        time: computer,
+        from: "Jane Doe".into(),
+        text: text.into(),
+        kind: ChatKind::Im,
+        source: JANE,
+        origin: Origin::Live,
+        blocked: false,
+        beyond_range: false,
+        speaker: Default::default(),
+        private_history: false,
+    });
+    w.social.ims[0].unread = 1;
+    w.direct_capture(
+        JANE,
+        computer,
+        text,
+        context,
+        CaptureTiming {
+            timestamp,
+            logged_at: now,
+            provisional_receipt,
+        },
+    );
+    assert!(w.chat_service.provisional_receipts.contains(&JANE));
+    let plaintext = HistoryMessage {
+        from: "Jane Doe".into(),
+        message: text.into(),
+        legacy_wall_time: Some(f64::from(now / 60 * 60) - 7.0 * 3600.0),
+        is_history: true,
+        ..HistoryMessage::default()
+    };
+    let stored = stitch::service_message(&row(0, text));
+    w.chat_service
+        .views
+        .get_mut(&JANE)
+        .unwrap()
+        .history
+        .set_loaded(vec![plaintext.clone(), stored.clone()]);
+    w.direct_place(JANE);
+    assert_eq!(texts(&w).len(), 2, "the service copy is outside the original receipt window");
+    assert_eq!(w.direct_live_rows(JANE)[0].timestamp, Some(BASE as i32 - 8));
+
+    let wall_ms = BASE as i64 * 1000;
+    let quick = GridReading {
+        sent_ms: wall_ms + 12_000,
+        received_ms: wall_ms + 12_300,
+        round_trip_ms: 300,
+        date_ms: wall_ms + 12_000,
+        source: aurora_net::caps::GridReply::ChatService,
+    };
+    let (refined, _) = clock.reply(t0 + Duration::from_millis(12_300), quick).unwrap();
+    assert_eq!(refined, 0);
+    w.refine_direct_receipts(clock.first_refinement().unwrap());
+    let live = w.direct_live_rows(JANE);
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].timestamp, Some(BASE as i32));
+    assert_eq!(
+        live[0].log_timestamp,
+        Some(BASE as i32 - 8),
+        "the plaintext was written in the previous minute"
+    );
+    assert_eq!(texts(&w), [(text.to_owned(), Origin::Live)]);
+    let repeat = stitch::service_message(&row(1, text));
+    w.chat_service
+        .views
+        .get_mut(&JANE)
+        .unwrap()
+        .history
+        .set_loaded(vec![plaintext, stored, repeat]);
+    w.direct_place(JANE);
+    let lines = texts(&w);
+    assert_eq!(lines.len(), 2, "one distinct repeated service occurrence must survive: {lines:?}");
+    assert_eq!(lines.iter().filter(|(_, origin)| *origin == Origin::Live).count(), 1);
+    assert_eq!(lines.iter().filter(|(_, origin)| *origin == Origin::Log).count(), 1);
+    assert_eq!(w.social.ims[0].unread, 1);
+    assert_eq!(
+        w.social.ims[0].lines.iter().find(|line| line.origin == Origin::Live).unwrap().time,
+        computer
+    );
+    assert!(w.chat_service.provisional_receipts.is_empty());
+    assert!(w.chat_service.views[&JANE].captures[0].timing.provisional_receipt.is_none());
+    clean(&w, &root);
+}
+
+#[test]
+fn a_receipt_refinement_does_not_cross_a_clock_step_or_change_a_stable_capture() {
+    use crate::ui::bars::clock::{GridClock, GridReading};
+
+    let mut clock = GridClock::new();
+    let t0 = Instant::now();
+    let computer = UNIX_EPOCH + Duration::from_secs(BASE);
+    clock.begin_login(t0);
+    let correction = clock.login(t0, -8);
+    let (captured, provisional_receipt) = clock.capture_receipt(computer, t0, correction);
+    let now = unix_secs(captured);
+    let mut timing = CaptureTiming {
+        timestamp: now,
+        logged_at: now,
+        provisional_receipt,
+    };
+    let wall_ms = BASE as i64 * 1000;
+    let quick_after_step = GridReading {
+        sent_ms: wall_ms + 32_000,
+        received_ms: wall_ms + 32_300,
+        round_trip_ms: 300,
+        date_ms: wall_ms + 12_000,
+        source: aurora_net::caps::GridReply::ChatService,
+    };
+    let (refined, _) = clock.reply(t0 + Duration::from_millis(12_300), quick_after_step).unwrap();
+    assert_eq!(refined, -20);
+    let first = clock.first_refinement().unwrap();
+    assert!(!timing.refine_receipt(first), "the computer's clock stepped by 20 seconds");
+    assert_eq!(timing.timestamp, now);
+    assert_eq!(timing.logged_at, now);
+    assert!(timing.provisional_receipt.is_none());
+
+    let (stable, pending) = clock.capture_receipt(computer + Duration::from_secs(33), t0 + Duration::from_secs(13), refined);
+    assert!(pending.is_none(), "the first refinement already arrived");
+    let stable = unix_secs(stable);
+    let mut stable_timing = CaptureTiming {
+        timestamp: stable,
+        logged_at: stable,
+        provisional_receipt: pending,
+    };
+    let mut offline = CaptureTiming {
+        timestamp: BASE as u32 - 3600,
+        logged_at: now,
+        provisional_receipt: None,
+    };
+    assert!(!stable_timing.refine_receipt(first));
+    assert!(!offline.refine_receipt(first));
+    assert_eq!(stable_timing.timestamp, stable);
+    assert_eq!(offline.timestamp, BASE as u32 - 3600);
+    clock.begin_login(t0 + Duration::from_secs(60));
+    assert!(clock.first_refinement().is_none(), "no refinement from an earlier login");
 }
 
 /// An automatic response's live line: `text` after its translated
@@ -826,5 +987,397 @@ fn shared_folder_blocks_service_history_delete() {
     assert!(!w.request_history_delete());
     assert!(legacy_file.exists());
     assert!(service_dir(&root).join(archive_name(JANE)).exists());
+    clean(&w, &root);
+}
+
+// ---- offers (#4891) -----------------------------------------------------
+
+use crate::world::notifications::im as d;
+use crate::world::teleport_invites::agent_link;
+
+/// Where Jane's viewer stands as it offers her teleport (send_lures).
+const SLURL: &str = "http://maps.secondlife.com/secondlife/Ahern/128/64/22";
+/// Where we stand as we offer ours.
+const POS: glam::Vec3 = glam::Vec3::new(128.0, 64.0, 22.0);
+
+/// Jane's offer, IM dialog `dialog`, with its raw body; an inventory offer
+/// carries a notecard's type and id.
+fn offer_im(dialog: u8, text: &str) -> InstantMessage {
+    let mut bucket = Vec::new();
+    if dialog == d::INVENTORY_OFFERED {
+        bucket.push(7);
+        bucket.extend_from_slice(Uuid::from_u128(0x17E3).as_bytes());
+    }
+    InstantMessage {
+        dialog,
+        session_id: Uuid::from_u128(0x7E57),
+        binary_bucket: bucket,
+        ..im(text, false, 0)
+    }
+}
+
+/// A row of ours of IM dialog `dialog`, recorded at `secs`.
+fn own_offer_row(secs: u64, text: &str, dialog: u8) -> HistoryRow {
+    HistoryRow {
+        dialog: dialog.into(),
+        ..own_row_at(secs, text, 1)
+    }
+}
+
+/// The history read, then placed.
+fn settle(w: &mut World) {
+    w.chat_service_settle();
+    w.poll_transcripts();
+    w.chat_service_settle();
+}
+
+/// Jane's conversation opened by hand (no line yet).
+fn open_jane(w: &mut World) {
+    w.social.names.insert(JANE, "Jane Doe".into());
+    w.social.session_mut(JANE);
+    w.poll_transcripts();
+}
+
+fn lines(w: &World) -> Vec<(String, Origin, ChatKind)> {
+    w.social.ims[0].lines.iter().map(|l| (l.text.clone(), l.origin, l.kind)).collect()
+}
+
+/// The World started again on the same folder, Jane's conversation opened:
+/// its lines, all read from disk.
+fn restarted(root: &Path) -> Vec<(String, Origin, ChatKind)> {
+    let mut w = world(root);
+    open_jane(&mut w);
+    settle(&mut w);
+    let out = lines(&w);
+    clean(&w, root);
+    out
+}
+
+/// A first session's World put away, its files written.
+fn put_away(w: World) {
+    assert!(w.chat_log.flush(Duration::from_secs(10)));
+}
+
+/// The old row, then one notice of the history worded `text`.
+fn assert_history_notice(lines: &[(String, Origin, ChatKind)], text: &str) {
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0].0, "from the service");
+    assert_eq!(lines[1], (text.to_owned(), Origin::Log, ChatKind::System), "worded as an offer");
+}
+
+#[test]
+fn a_received_teleport_offer_and_its_service_row_show_once() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    let body = format!("Live music now\r\n{SLURL}");
+    archive(&root, &[row(1, "from the service"), row_at(now + 3, &body, d::LURE_USER)]);
+    let mut w = world(&root);
+    w.on_im(offer_im(d::LURE_USER, &body));
+    // the card is written again once its region is known
+    // (refresh_teleport_places): its capture still finds it
+    w.social.ims[0]
+        .lines
+        .back_mut()
+        .expect("the card")
+        .text
+        .push_str("\nLocation: Ahern (128, 64, 22)");
+    settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert_eq!(live[0].1, Origin::Log);
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::Invite(_))), "{live:?}");
+    // its capture: the raw body on the receipt clock
+    let c = w.chat_service.views[&JANE].captures.last().expect("captured");
+    assert_eq!(c.context.original_text.as_deref(), Some(body.as_str()));
+    assert_eq!(c.context.time_source, Some(TimeSource::Receipt));
+    put_away(w);
+    let offer = aurora_i18n::tr!(
+        "world-teleport-invites-offer-received",
+        name = agent_link(JANE),
+        message = "Live music now"
+    );
+    let place = aurora_i18n::tr!("world-teleport-invites-place", place = SLURL);
+    assert_history_notice(&restarted(&root), &format!("{offer}\n{place}"));
+}
+
+#[test]
+fn a_received_teleport_request_and_its_service_row_show_once() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(
+        &root,
+        &[row(1, "from the service"), row_at(now + 3, "let me in", d::TELEPORT_REQUEST)],
+    );
+    let mut w = world(&root);
+    w.on_im(offer_im(d::TELEPORT_REQUEST, "let me in"));
+    settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::Invite(_))), "{live:?}");
+    put_away(w);
+    let request = aurora_i18n::tr!(
+        "world-teleport-invites-request-received",
+        name = agent_link(JANE),
+        message = "let me in"
+    );
+    assert_history_notice(&restarted(&root), request.trim_end());
+}
+
+#[test]
+fn a_received_inventory_offer_and_its_service_row_show_once() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(
+        &root,
+        &[
+            row(1, "from the service"),
+            // Jane types the item's name, then offers it: the IM and the
+            // offer, same sender and body seconds apart, each take one row
+            row_at(now + 1, "Club Notecard", 0),
+            row_at(now + 3, "Club Notecard", d::INVENTORY_OFFERED),
+        ],
+    );
+    let mut w = world(&root);
+    w.on_im(im("Club Notecard", false, 0));
+    w.on_im(offer_im(d::INVENTORY_OFFERED, "Club Notecard"));
+    settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 3, "nothing twice, nothing lost: {live:?}");
+    assert_eq!(live[0].0, "from the service");
+    assert_eq!(live[1], ("Club Notecard".to_owned(), Origin::Live, ChatKind::Im));
+    assert!(matches!(live[2], (_, Origin::Live, ChatKind::InventoryOffer(_))), "{live:?}");
+    put_away(w);
+    let given = aurora_i18n::tr!(
+        "world-mod-gives-you",
+        from = agent_link(JANE),
+        what = crate::world::inventory_offers::item_label("Club Notecard")
+    );
+    // the IM's row stays an ordinary line, the offer's reads as an offer
+    let again = restarted(&root);
+    assert_eq!(again.len(), 3, "{again:?}");
+    assert_eq!(again[1], ("Club Notecard".to_owned(), Origin::Log, ChatKind::Im));
+    assert_eq!(again[2], (given, Origin::Log, ChatKind::System));
+}
+
+/// A friendship offer shows only in the notification centre (logging it
+/// to the conversation is #4891's part C): its row is the conversation's
+/// only trace of it, worded as an offer, live and after a restart.
+#[test]
+fn a_received_friendship_offer_reads_as_one_in_the_conversation() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(
+        &root,
+        &[row(1, "from the service"), row_at(now + 3, "be my friend", d::FRIENDSHIP_OFFERED)],
+    );
+    let mut w = world(&root);
+    w.on_im(offer_im(d::FRIENDSHIP_OFFERED, "be my friend"));
+    open_jane(&mut w);
+    settle(&mut w);
+    let friendship = aurora_i18n::tr!("world-mod-offers-you-friendship", from = agent_link(JANE));
+    let worded = format!("{friendship}\nbe my friend");
+    assert_history_notice(&lines(&w), &worded);
+    put_away(w);
+    assert_history_notice(&restarted(&root), &worded);
+}
+
+#[test]
+fn our_teleport_offer_and_its_service_row_show_once() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    // send_lures: the invitation, then where we stand (no region here)
+    let body = format!("come\r\n{}", crate::slurl::make("", POS));
+    archive(&root, &[row(1, "from the service"), own_offer_row(now + 2, &body, d::LURE_USER)]);
+    let mut w = world(&root);
+    w.agent.position = POS;
+    open_jane(&mut w);
+    let aurora_net::NetCommand::OfferTeleport { message, .. } = w.offer_teleport(vec![JANE], "come") else {
+        panic!("not a teleport offer");
+    };
+    assert_eq!(message, body);
+    settle(&mut w);
+    let sent = aurora_i18n::tr!("common-teleport-offer-sent", name = agent_link(JANE));
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert_eq!(live[1], (sent.clone(), Origin::Live, ChatKind::System));
+    let c = w.chat_service.views[&JANE].captures.last().expect("captured");
+    assert_eq!(c.context.original_text.as_deref(), Some(body.as_str()));
+    assert_eq!(c.context.time_source, Some(TimeSource::Local));
+    put_away(w);
+    let again = restarted(&root);
+    assert_eq!(again.len(), 2, "{again:?}");
+    let (text, origin, kind) = &again[1];
+    assert!(text.starts_with(&format!("{sent}\ncome\n")), "worded as our offer: {text:?}");
+    assert_eq!((*origin, *kind), (Origin::Log, ChatKind::System));
+}
+
+#[test]
+fn our_inventory_offer_and_its_service_row_show_once_when_the_history_refreshes_before_its_ack() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(
+        &root,
+        &[
+            row(1, "from the service"),
+            own_offer_row(now + 2, "Club Notecard", d::INVENTORY_OFFERED),
+        ],
+    );
+    let mut w = world(&root);
+    // the boundary is taken as the offer leaves (`begin_offer`), before the
+    // service has its row; the conversation opens and the history
+    // refreshes, with that row, before the server confirms the offer
+    let context = w.inventory_offer_context(JANE);
+    assert!(context.is_some());
+    open_jane(&mut w);
+    settle(&mut w);
+    w.inventory_offer_sent(JANE, "Club Notecard", false, true, context);
+    // the next refresh (the activity's quiet delay) places it
+    w.direct_load(JANE);
+    settle(&mut w);
+    let item = crate::world::inventory_offers::item_label("Club Notecard");
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    let noted = aurora_i18n::tr!("world-inventory-offers-item-sent", item = item.clone());
+    assert_eq!(live[1], (noted, Origin::Live, ChatKind::System));
+    put_away(w);
+    let offered = aurora_i18n::tr!("chat-service-inventory-offer-sent", name = agent_link(JANE), item = item);
+    assert_history_notice(&restarted(&root), &offered);
+}
+
+#[test]
+fn an_automatic_response_reopened_keeps_its_prefix() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(&root, &[row(1, "from the service"), row_at(now + 3, "Busy", AUTO_RESPONSE)]);
+    let again = restarted(&root);
+    assert_eq!(again.len(), 2, "{again:?}");
+    let prefixed = aurora_i18n::tr!("world-status-auto-response", value0 = "Busy");
+    // the resident's line, as it showed live
+    assert_eq!(again[1], (prefixed, Origin::Log, ChatKind::Im));
+}
+
+#[test]
+fn the_history_window_reads_offers_as_offers() {
+    let rows: Vec<HistoryMessage> = [
+        row_at(BASE, "Club Notecard", 0),
+        row_at(BASE + 1, "Club Notecard", d::INVENTORY_OFFERED),
+        row_at(BASE + 2, "Busy", AUTO_RESPONSE),
+    ]
+    .iter()
+    .map(stitch::service_message)
+    .collect();
+    let entries = World::service_entries(&rows, ME, JANE);
+    let shown: Vec<(&str, &str)> = entries.iter().map(|e| (e.from.as_str(), e.text.as_str())).collect();
+    let given = aurora_i18n::tr!(
+        "world-mod-gives-you",
+        from = agent_link(JANE),
+        what = crate::world::inventory_offers::item_label("Club Notecard")
+    );
+    let prefixed = aurora_i18n::tr!("world-status-auto-response", value0 = "Busy");
+    assert_eq!(
+        shown,
+        [
+            ("Jane Doe", "Club Notecard"),
+            (format::SYSTEM_FROM, given.as_str()),
+            ("Jane Doe", prefixed.as_str())
+        ]
+    );
+}
+
+/// An offer's own row is matched with the service by its raw body only:
+/// a line Jane typed with the item's name, logged in the same minute and
+/// read back from the transcript, stays (#4891).
+#[test]
+fn an_offer_never_takes_a_typed_line_of_the_same_words() {
+    let root = temp();
+    let mut w = world(&root);
+    w.on_im(im("Club Notecard", false, 0));
+    put_away(w);
+    // reopened before any service row: the transcript is the history
+    let mut w = world(&root);
+    w.on_im(offer_im(d::INVENTORY_OFFERED, "Club Notecard"));
+    settle(&mut w);
+    let live = lines(&w);
+    // (the offer's own logged notice comes back too: no archive yet, the
+    // transcript is read whole)
+    assert_eq!(live[0], ("Club Notecard".to_owned(), Origin::Log, ChatKind::Im), "{live:?}");
+    assert!(
+        matches!(live.last(), Some((_, Origin::Live, ChatKind::InventoryOffer(_)))),
+        "{live:?}"
+    );
+    clean(&w, &root);
+}
+
+/// StartLure's Message keeps 254 bytes: an invitation of multibyte
+/// characters with our SLURL is cut, at a character boundary, before it
+/// leaves, and the capture holds what left (#4891).
+#[test]
+fn a_long_teleport_offer_is_cut_as_it_leaves_and_captured_so() {
+    let root = temp();
+    let mut w = world(&root);
+    w.agent.position = POS;
+    open_jane(&mut w);
+    let invitation = "あ".repeat(100);
+    let aurora_net::NetCommand::OfferTeleport { message, .. } = w.offer_teleport(vec![JANE], &invitation) else {
+        panic!("not a teleport offer");
+    };
+    assert!(message.len() <= 254, "{} bytes", message.len());
+    assert!(message.len() > 250, "cut at the last whole character: {} bytes", message.len());
+    assert!(invitation.starts_with(&message));
+    let c = w.chat_service.views[&JANE].captures.last().expect("captured");
+    assert_eq!(c.context.original_text.as_deref(), Some(message.as_str()));
+    clean(&w, &root);
+}
+
+/// An Omnifilter rule replaces an offer's text for the eyes; the service
+/// keeps the original, which the capture holds (#4891).
+#[test]
+fn a_filtered_offer_still_pairs_with_its_service_row() {
+    use crate::omnifilter::{DEFAULT_SET, Engine, Rule, RuleSet, Source};
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(
+        &root,
+        &[row(1, "from the service"), row_at(now + 3, "Club Notecard", d::INVENTORY_OFFERED)],
+    );
+    let mut w = world(&root);
+    let mut rule = Rule::new("rule");
+    rule.enabled = true;
+    rule.content = "Club".into();
+    rule.chat_replace = "gift".into();
+    rule.set_source(Source::InventoryOffer, true);
+    w.omnifilter = Engine::with_sets(vec![RuleSet {
+        name: DEFAULT_SET.into(),
+        rules: vec![rule],
+    }]);
+    w.omnifilter.enabled = true;
+    w.on_im(offer_im(d::INVENTORY_OFFERED, "Club Notecard"));
+    settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::InventoryOffer(_))), "{live:?}");
+    let c = w.chat_service.views[&JANE].captures.last().expect("captured");
+    assert_eq!(c.context.original_text.as_deref(), Some("Club Notecard"));
+    clean(&w, &root);
+}
+
+/// A first conversation: the offer's row is the only history, shown grey
+/// until the offer is confirmed, then taken away (#4891).
+#[test]
+fn our_first_inventory_offer_s_row_goes_once_its_offer_is_confirmed() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(&root, &[own_offer_row(now + 2, "Club Notecard", d::INVENTORY_OFFERED)]);
+    let mut w = world(&root);
+    let context = w.inventory_offer_context(JANE);
+    open_jane(&mut w);
+    settle(&mut w);
+    assert_eq!(lines(&w).len(), 1, "the row, before the confirmation");
+    w.inventory_offer_sent(JANE, "Club Notecard", false, true, context);
+    w.direct_load(JANE);
+    settle(&mut w);
+    let item = crate::world::inventory_offers::item_label("Club Notecard");
+    let noted = aurora_i18n::tr!("world-inventory-offers-item-sent", item = item);
+    assert_eq!(lines(&w), [(noted, Origin::Live, ChatKind::System)]);
     clean(&w, &root);
 }

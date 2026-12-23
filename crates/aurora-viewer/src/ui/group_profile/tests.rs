@@ -3,6 +3,7 @@
 //   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
 //     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, group pinning)
 //   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -263,6 +264,41 @@ fn the_classic_window_keeps_the_general_pane_and_adds_the_members() {
     assert!(!has(&texts, "ui-group-profile-me"), "the cards are the Aurora look's");
 }
 
+/// LLPanelGroupGeneral's "My Group Settings" in the classic window: a
+/// member's four settings in Firestorm's order, none for a guest; the title
+/// worn is no longer repeated read only above them.
+#[test]
+fn the_classic_window_has_firestorm_s_group_settings_for_a_member() {
+    let mut world = world(true, MEMBER);
+    world.search.groups.get_mut(&DEMO_GROUP1).unwrap().member_title = "Group builder".into();
+    let mut st = opened(&mut world);
+    let (texts, _) = texts(&mut st, &world, true);
+    let at = |key: &'static str| {
+        let want = aurora_i18n::text(key);
+        texts
+            .iter()
+            .position(|t| *t == want || *t == want.to_uppercase())
+            .unwrap_or_else(|| panic!("{key} in {texts:?}"))
+    };
+    let order = [
+        "ui-group-profile-my-settings",
+        "ui-group-profile-show-in-profile",
+        "people-groups-receive-notices",
+        "ui-group-profile-receive-chat",
+        "ui-group-profile-title-shown",
+    ]
+    .map(at);
+    assert!(order.is_sorted(), "{order:?} in {texts:?}");
+    assert!(!has(&texts, "ui-group-profile-active"), "Firestorm's General has no active switch");
+    assert!(!has(&texts, "search-group-my-title"));
+
+    let mut guest = self::world(false, 0);
+    let mut st = opened(&mut guest);
+    let (texts, _) = self::texts(&mut st, &guest, true);
+    assert!(!has(&texts, "ui-group-profile-my-settings"));
+    assert!(!has(&texts, "ui-group-profile-show-in-profile"));
+}
+
 #[test]
 fn classic_general_flows_past_its_old_height_without_clipping_fields() {
     let mut world = world(true, MEMBER);
@@ -328,11 +364,14 @@ fn classic_general_flows_past_its_old_height_without_clipping_fields() {
                     .unwrap_or_else(|| panic!("missing {label} at {width}/{scale}"))
             };
             assert!(!rect(aurora_i18n::tr!("search-group-founder")).intersects(rect("Orion Resident")));
-            assert!(!rect(aurora_i18n::tr!("search-group-my-title")).intersects(rect("Group builder")));
             let fee = rect(aurora_i18n::tr!("search-group-fee"));
             let refresh = rect(aurora_i18n::tr!("search-refresh"));
+            // "My Group Settings" between General's buttons and the sections
+            let listed = rect(aurora_i18n::tr!("ui-group-profile-show-in-profile"));
+            let title = rect(aurora_i18n::tr!("ui-group-profile-title-shown"));
             let members = rect(aurora_i18n::tr!("ui-group-profile-members-and-roles"));
-            assert!(fee.bottom() < refresh.top() && refresh.bottom() < members.top());
+            assert!(fee.bottom() < refresh.top() && refresh.bottom() < listed.top());
+            assert!(listed.bottom() < title.top() && title.bottom() < members.top());
         }
     }
 }
@@ -708,6 +747,90 @@ fn a_notice_opens_with_its_attachment_and_is_saved_once() {
     assert!(world.group_data.take_commands().is_empty(), "saved once");
 }
 
+/// A notice just sent is not opened by itself (onClickSendMessage leaves it
+/// unselected) and, chosen, shows what was sent instead of waiting for a
+/// grid that does not know it (#4325).
+#[test]
+fn a_notice_just_sent_is_not_asked_for_and_reads_as_sent() {
+    let mut world = world(true, MEMBER | powers::NOTICES_SEND);
+    let mut st = opened(&mut world);
+    pump(&mut world);
+    let real = world
+        .group_data
+        .get(&DEMO_GROUP1)
+        .and_then(|d| d.notices.as_ref())
+        .and_then(|l| l.first().map(|n| n.id))
+        .expect("notices");
+    world.group_data.add_sent_notice(
+        DEMO_GROUP1,
+        crate::world::group_data::SentNotice {
+            subject: "Party".into(),
+            message: "Tonight at the plaza".into(),
+            from: "Ann Resident".into(),
+            attachment: None,
+        },
+    );
+    let sent = world
+        .group_data
+        .get(&DEMO_GROUP1)
+        .and_then(|d| d.notices.as_ref())
+        .and_then(|l| l.first().map(|n| n.id))
+        .expect("listed first");
+    assert_ne!(sent, real);
+    window_of(&mut st, DEMO_GROUP1).show_tab(Tab::Notices);
+    let (_, actions) = texts(&mut st, &world, false);
+    let asked: Vec<Uuid> = actions
+        .iter()
+        .filter_map(|a| match a {
+            GroupAction::OpenNotice { notice, .. } => Some(*notice),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![real], "the grid's newest notice is read first");
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).notices.selected, Some(real));
+    window_of(&mut st, DEMO_GROUP1).notices.selected = Some(sent);
+    let (texts, _) = texts(&mut st, &world, false);
+    assert!(texts.iter().any(|t| t == "Tonight at the plaza"), "{texts:?}");
+    assert!(!has(&texts, "common-loading-2"), "{texts:?}");
+    // Refresh: the grid's list, the row gone, its newest notice read
+    world.group_data.request_notices(DEMO_GROUP1);
+    pump(&mut world);
+    let (_, actions) = self::texts(&mut st, &world, false);
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).notices.selected, Some(real));
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, GroupAction::OpenNotice { notice, .. } if *notice == real))
+    );
+}
+
+/// A notice being read stays chosen while the list comes back a packet at
+/// a time (a Refresh): updateSelected re-selects it once the list is in.
+#[test]
+fn a_chosen_notice_survives_a_list_arriving_in_packets() {
+    let mut world = world(true, MEMBER);
+    let mut st = opened(&mut world);
+    pump(&mut world);
+    let list = world.group_data.get(&DEMO_GROUP1).and_then(|d| d.notices.clone()).expect("notices");
+    let (newest, older) = (list[0].clone(), list[2].id);
+    world.group_data.open_notice(DEMO_GROUP1, older);
+    pump(&mut world);
+    window_of(&mut st, DEMO_GROUP1).show_tab(Tab::Notices);
+    window_of(&mut st, DEMO_GROUP1).notices.selected = Some(older);
+    world.group_data.request_notices(DEMO_GROUP1);
+    let _ = world.group_data.take_commands();
+    world.apply(NetEvent::GroupNotices {
+        group: DEMO_GROUP1,
+        notices: vec![newest],
+    });
+    let (_, actions) = texts(&mut st, &world, false);
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).notices.selected, Some(older));
+    assert!(
+        !actions.iter().any(|a| matches!(a, GroupAction::OpenNotice { .. })),
+        "nothing else is read"
+    );
+}
+
 #[test]
 fn ejects_bans_and_role_ticks_follow_firestorm() {
     use super::admin_members::{self, Me};
@@ -839,6 +962,125 @@ fn bans_by_name_skip_ourselves_the_banned_and_the_full_list() {
         }
     )));
     assert!(cmds.iter().any(|c| matches!(c, aurora_net::NetCommand::EjectGroupMembers { .. })));
+}
+
+#[test]
+fn the_ban_list_sorts_by_name_or_date_and_filters_on_the_name() {
+    use administration::{BanSort, ban_rows};
+    let id = Uuid::from_u128;
+    let list = vec![
+        (id(1), 1_790_000_000.0),
+        (id(2), 1_770_000_000.0),
+        (id(3), 1_780_000_000.0),
+        (id(4), 0.0),
+    ];
+    let names = |i: &Uuid| {
+        match i.as_u128() {
+            1 => "wren Moonwalker",
+            2 => "Resident 10",
+            3 => "aria Nordwind",
+            _ => "Resident 9",
+        }
+        .to_owned()
+    };
+    // the names the filter reads, as the name cache gives them
+    let complete = |i: &Uuid| {
+        administration::ban_search_text(&crate::world::names::AvatarName {
+            username: if i.as_u128() == 1 { "wren.vale".into() } else { "x".into() },
+            display_name: names(i),
+            ..Default::default()
+        })
+    };
+    let order = |filter: &str, sort, reversed| -> Vec<u128> {
+        ban_rows(&list, &names, &complete, filter, sort, reversed)
+            .iter()
+            .map(|(i, ..)| i.as_u128())
+            .collect()
+    };
+    // by name, whatever the case, numbers as numbers; the server's order
+    // is never kept
+    assert_eq!(order("", BanSort::Name, false), vec![3, 4, 2, 1]);
+    assert_eq!(order("", BanSort::Name, true), vec![1, 2, 4, 3]);
+    // the latest ban first, an unknown date last
+    assert_eq!(order("", BanSort::Date, false), vec![1, 3, 2, 4]);
+    assert_eq!(order("", BanSort::Date, true), vec![4, 2, 3, 1]);
+    // the filter is on the name, case and outer spaces ignored
+    assert_eq!(order("  RESIDENT ", BanSort::Name, false), vec![4, 2]);
+    assert_eq!(order("nordwind", BanSort::Date, false), vec![3]);
+    assert!(order("zz", BanSort::Name, false).is_empty());
+    // an account name finds its resident, whose display name differs
+    assert_eq!(order("wren.vale", BanSort::Name, false), vec![1]);
+}
+
+#[test]
+fn the_ban_filter_reads_the_names_whatever_the_name_options() {
+    use crate::world::names::{AvatarName, NameOptions};
+    let name = AvatarName {
+        username: "different.account".into(),
+        display_name: "Wren".into(),
+        legacy_first: "Different".into(),
+        legacy_last: "Account".into(),
+        ..Default::default()
+    };
+    let text = administration::ban_search_text(&name).to_lowercase();
+    // the default options write the account as its legacy name in the
+    // complete name, and no display name at all once display names are off
+    let legacy = NameOptions::default();
+    assert!(!name.complete(&legacy).contains("different.account"));
+    let no_display = NameOptions {
+        use_display_names: false,
+        ..legacy
+    };
+    assert!(!name.complete(&no_display).contains("Wren"));
+    // the filter finds all three
+    for want in ["different.account", "wren", "different account"] {
+        assert!(text.contains(want), "{want} in {text:?}");
+    }
+    // never across two names
+    assert!(!text.contains("wren different"));
+}
+
+#[test]
+fn the_ban_list_shows_its_headings_its_order_and_the_filtered_rows() {
+    let mut world = world(true, u64::MAX);
+    let ids = [Uuid::from_u128(71), Uuid::from_u128(72), Uuid::from_u128(73)];
+    for (id, name) in ids.iter().zip(["Wren Moonwalker", "Aria Nordwind", "Juno Starlight"]) {
+        world.social.names.insert(*id, name.into());
+    }
+    world.apply(NetEvent::GroupBanList {
+        group: DEMO_GROUP1,
+        bans: vec![(ids[0], 1_790_000_000.0), (ids[1], 1_770_000_000.0), (ids[2], 1_780_000_000.0)],
+    });
+    let mut st = opened(&mut world);
+    st.show_bans();
+    let (shown, _) = texts(&mut st, &world, false);
+    for key in ["ui-group-admin-bans-col-resident", "ui-group-admin-bans-col-date"] {
+        assert!(has(&shown, key), "{key} in {shown:?}");
+    }
+    let rows = |shown: &[String]| -> Vec<String> {
+        shown
+            .iter()
+            .filter(|t| ["Wren Moonwalker", "Aria Nordwind", "Juno Starlight"].contains(&t.as_str()))
+            .cloned()
+            .collect()
+    };
+    // by name when it opens, as in Firestorm
+    assert_eq!(rows(&shown), ["Aria Nordwind", "Juno Starlight", "Wren Moonwalker"]);
+    // by date banned, the latest first
+    win(&mut st).admin.bans_sort = administration::BanSort::Date;
+    let (shown, _) = texts(&mut st, &world, false);
+    assert_eq!(rows(&shown), ["Wren Moonwalker", "Juno Starlight", "Aria Nordwind"]);
+    // a filter keeps its rows, and drops the ticks it hides so that Unban
+    // acts only on what is shown
+    win(&mut st).admin.bans_checked = ids.to_vec();
+    win(&mut st).admin.bans_filter = "star".into();
+    let (shown, _) = texts(&mut st, &world, false);
+    assert_eq!(rows(&shown), ["Juno Starlight"]);
+    assert_eq!(win(&mut st).admin.bans_checked, vec![ids[2]]);
+    win(&mut st).admin.bans_filter = "nobody".into();
+    let (shown, _) = texts(&mut st, &world, false);
+    assert!(rows(&shown).is_empty(), "{shown:?}");
+    assert!(has(&shown, "ui-group-admin-bans-none-found"), "{shown:?}");
 }
 
 /// What the "Land and L$" tab asked, answered by the demo group server.
@@ -1347,6 +1589,7 @@ fn a_copy_carries_the_attachment_only_with_copy_and_transfer() {
     use crate::world::inventory::actions::{COPY, MODIFY, TRANSFER};
     use aurora_net::inventory::InvItem;
     let mut world = world(true, MEMBER | powers::NOTICES_SEND);
+    world.inventory.owner = DEMO_AGENT;
     let cases = [
         (COPY | MODIFY | TRANSFER, true),
         (COPY | TRANSFER, true),
