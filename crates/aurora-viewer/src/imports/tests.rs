@@ -47,12 +47,15 @@ fn failed_free_material_does_not_cancel_the_rest_of_the_batch() {
         entries: vec![first, second],
         current: Some((request, step(first_id))),
         queue: VecDeque::from([step(second_id)]),
+        batch: 2,
         ..Default::default()
     };
+    assert_eq!(imports.upload_progress(), (0, 2));
 
     imports.uploaded(request, Err(Error::Unknown));
     assert!(matches!(imports.entries[0].status, Status::Error(_)));
     assert!(matches!(imports.entries[1].status, Status::Preparing));
+    assert_eq!(imports.upload_progress(), (1, 2), "a refused row is behind too");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert_eq!(imports.current.as_ref().and_then(|(_, step)| step.entry), Some(second_id));
     assert!(matches!(imports.entries[1].status, Status::Preparing));

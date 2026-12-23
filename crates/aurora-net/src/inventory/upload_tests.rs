@@ -272,30 +272,105 @@ async fn a_failed_binary_post_asks_a_new_uploader() {
     assert!(requests[3].0.starts_with("POST /second "));
     assert_eq!(requests[3].1, [1, 2, 3, 4]);
 }
+/// The retries of [`RetryPolicy::FIRESTORM`], without its waits.
+const FAST: RetryPolicy = RetryPolicy {
+    retries: 5,
+    backoff_min: Duration::from_millis(1),
+    backoff_max: Duration::from_millis(5),
+};
+
+/// The first stage sends no data: the Second Life viewer asks it again when
+/// the service fails for a moment (HttpPolicy::stageAfterCompletion), where a
+/// single failure left a file of a long import behind.
+#[tokio::test]
+async fn an_uploader_is_asked_again_when_the_service_fails_for_a_moment() {
+    let asset = Uuid::from_u128(3);
+    let (base, task) = server(|base| {
+        vec![
+            (503, Llsd::Undef),
+            (500, Llsd::Undef),
+            (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/binary")}),
+            (
+                200,
+                llsd_map! { "state"=>"complete","new_inventory_item"=>Uuid::from_u128(2),"new_asset"=>asset },
+            ),
+            (200, item(20, 19, asset)),
+        ]
+    })
+    .await;
+    let fetch = format!("{base}/fetch");
+    let receipt = upload_with(&crate::test_http_client(), &base, &fetch, Uuid::from_u128(4), request(), FAST)
+        .await
+        .expect("the third try has its uploader");
+    assert_eq!(receipt.item.asset_id, asset);
+    let requests = task.await.expect("server");
+    let data_sent = requests.iter().filter(|(head, _)| head.starts_with("POST /binary ")).count();
+    assert_eq!((requests.len(), data_sent), (5, 1), "the data goes once");
+
+    // a refusal is final, and a service that stays down is given up on
+    for (status, tries) in [(403, 1), (503, 6)] {
+        let (base, task) = server(|_| vec![(status, Llsd::Undef); tries]).await;
+        let error = upload_with(&crate::test_http_client(), &base, &base, Uuid::nil(), request(), FAST)
+            .await
+            .expect_err("no uploader");
+        assert_eq!(error, Error::Rejected);
+        assert_eq!(task.await.expect("server").len(), tries);
+    }
+}
+
+/// A connection cut before any answer is the service's failure too: asked
+/// again, and never told as an outcome in doubt.
+#[tokio::test]
+async fn an_uploader_is_asked_again_after_a_cut_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let task = tokio::spawn(async move {
+        let mut cut = 0;
+        while cut < 6 {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("request deadline")
+                .expect("request");
+            // (read, then closed with no answer)
+            let mut chunk = [0u8; 4096];
+            let _ = socket.read(&mut chunk).await;
+            cut += 1;
+        }
+        cut
+    });
+    let error = upload_with(&crate::test_http_client(), &base, &base, Uuid::nil(), request(), FAST)
+        .await
+        .expect_err("no answer");
+    assert_eq!(error, Error::Unavailable);
+    assert_eq!(task.await.expect("server"), 6, "the first try and 5 retries");
+}
 /// A round's data may have reached the server and been paid for. Whatever
 /// a later round's first POST answers (the service down, a refusal, a
 /// changed price), the outcome stays unknown: never "not uploaded".
 #[tokio::test]
 async fn a_later_round_s_first_stage_error_stays_unknown() {
     let later_rounds = [
-        (503, llsd_map! {"error"=>"private server details"}),
-        (200, llsd_map! {"state"=>"error","message"=>"refused"}),
-        (200, llsd_map! {"state"=>"upload","uploader"=>"/second","upload_price"=>40}),
+        // (the first try and its 5 retries)
+        vec![(503, llsd_map! {"error"=>"private server details"}); 6],
+        vec![(200, llsd_map! {"state"=>"error","message"=>"refused"})],
+        vec![(200, llsd_map! {"state"=>"upload","uploader"=>"/second","upload_price"=>40})],
     ];
     for second in later_rounds {
+        let asked = 2 + second.len();
         let (base, task) = server(|base| {
-            vec![
+            let mut replies = vec![
                 (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/first")}),
                 (500, llsd_map! {"error"=>"private server details"}),
-                second,
-            ]
+            ];
+            replies.extend(second);
+            replies
         })
         .await;
-        let error = upload(&crate::test_http_client(), &base, &base, Uuid::nil(), request())
+        let error = upload_with(&crate::test_http_client(), &base, &base, Uuid::nil(), request(), FAST)
             .await
             .expect_err("unknown");
         assert_eq!(error, Error::Unknown);
-        assert_eq!(task.await.expect("server").len(), 3);
+        assert_eq!(task.await.expect("server").len(), asked);
     }
 }
 /// LLSnapshotLivePreview::saveTexture: a texture asset of inventory type

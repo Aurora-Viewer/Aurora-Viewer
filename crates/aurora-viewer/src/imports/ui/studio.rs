@@ -2765,17 +2765,7 @@ fn footer_bar(
         }
         if busy {
             ui.spinner();
-            let done = imports
-                .entries
-                .iter()
-                .filter(|e| imports.choice.accepts(e) && matches!(e.status, Status::Done(_)))
-                .count();
-            let all = done
-                + imports
-                    .entries
-                    .iter()
-                    .filter(|e| imports.choice.accepts(e) && e.selected && !matches!(e.status, Status::Done(_)))
-                    .count();
+            let (done, all) = imports.upload_progress();
             let current = imports
                 .entries
                 .iter()

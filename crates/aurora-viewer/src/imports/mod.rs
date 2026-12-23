@@ -1059,6 +1059,9 @@ pub struct Imports {
     pub load_preferences: Preferences,
     cost_overrides: HashMap<(Kind, bool), i32>,
     pub spent: i32,
+    /// The rows the last Upload took, less those cancelled since
+    /// (`upload_progress`).
+    batch: usize,
     pub discarded_quotes: Vec<Uuid>,
     pub local_targets: HashMap<Uuid, local::Target>,
     pub local_appearance_targets: HashMap<(Uuid, Option<u8>), crate::world::objects::LocalAppearance>,
@@ -1155,6 +1158,7 @@ impl Default for Imports {
             load_preferences: Default::default(),
             cost_overrides: HashMap::new(),
             spent: 0,
+            batch: 0,
             discarded_quotes: Vec::new(),
             local_targets: HashMap::new(),
             local_appearance_targets: HashMap::new(),
@@ -1343,6 +1347,21 @@ impl Imports {
     }
     pub fn busy(&self) -> bool {
         self.pending_confirmed.is_some() || self.current.is_some() || !self.queue.is_empty() || self.folders.busy()
+    }
+    /// How far the upload is: the rows gone through, sent or refused, and
+    /// the rows it took. A row leaves the queue as soon as it is in
+    /// (`poll`), so those still to go are counted, never those sent.
+    pub fn upload_progress(&self) -> (usize, usize) {
+        if self.current.is_none() && self.queue.is_empty() {
+            // its folders are made first: nothing has left yet
+            let waiting = |e: &&Entry| self.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready);
+            return (0, self.entries.iter().filter(waiting).count());
+        }
+        // (a local preview read again meanwhile is no row of the upload)
+        let left = |e: &&Entry| !e.reloading && matches!(e.status, Status::Preparing | Status::Uploading);
+        let left = self.entries.iter().filter(left).count();
+        let all = self.batch.max(left);
+        (all - left, all)
     }
     pub fn open(&mut self, choice: Choice) {
         self.open = true;
@@ -1656,8 +1675,10 @@ impl Imports {
                 });
             }
         }
+        self.batch = 0;
         for entry in &mut self.entries {
             if self.choice.accepts(entry) && entry.selected && matches!(entry.status, Status::Ready) {
+                self.batch += 1;
                 entry.status = Status::Preparing;
                 entry.unreadable = None;
                 if entry.sound.completed_options != entry.sound.options {
@@ -1681,6 +1702,7 @@ impl Imports {
         self.current.take_if(|(request, _)| Some(*request) == encoding);
         for entry in &mut self.entries {
             if matches!(entry.status, Status::Preparing) {
+                self.batch = self.batch.saturating_sub(1);
                 entry.status = entry.unreadable.take().map_or(Status::Cancelled, Status::Error);
             }
         }
