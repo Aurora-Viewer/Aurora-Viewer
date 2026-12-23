@@ -668,10 +668,9 @@ fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
     }
 }
 
-/// Delete in the form of a classified asks about that one, another card
-/// selected meanwhile or not.
-#[test]
-fn delete_in_a_classified_form_asks_about_the_one_it_edits() {
+/// Our classifieds "Beach house" (1), its form open on a changed text, and
+/// "Workshop" (2), whose card is selected.
+fn classified_form_beside_another() -> (PhotoFixture, Uuid, Uuid) {
     use aurora_net::ClassifiedInfo;
     let (edited, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
     let mut f = PhotoFixture::new(false, false);
@@ -693,16 +692,24 @@ fn delete_in_a_classified_form_asks_about_the_one_it_edits() {
         name: "Beach house".into(),
         ..Default::default()
     };
-    w.classified_edit = Some((draft.clone(), draft));
+    let changed = super::super::ClassifiedEdit {
+        desc: "Now with a pier".into(),
+        ..draft.clone()
+    };
+    w.classified_edit = Some((changed, draft));
     w.classified_sel = Some(other); // its head clicked while the form is open
-    // the form's Delete, above the other card's: scrolled to when it is lower
-    let delete = (0..40).find_map(|_| {
+    (f, edited, other)
+}
+
+/// Clicks what `find` sees, scrolled to when it is lower, and returns the
+/// actions of the click.
+fn scroll_and_click(f: &mut PhotoFixture, find: impl Fn(&egui::FullOutput) -> Option<Rect>) -> Vec<ProfileAction> {
+    let seen = (0..40).find_map(|_| {
         let mut out = f.frame_actions(Vec::new()).0;
         for _ in 0..7 {
             out = f.frame_actions(Vec::new()).0;
         }
-        let seen = text_at(&out, aurora_i18n::tr!("common-delete")).map(|r| r.center());
-        let seen = seen.filter(|c| c.y < 940.0);
+        let seen = find(&out).map(|r| r.center()).filter(|c| c.y < 940.0);
         if seen.is_none() {
             f.frame_actions(vec![
                 egui::Event::PointerMoved(pos2(800.0, 800.0)),
@@ -717,15 +724,73 @@ fn delete_in_a_classified_form_asks_about_the_one_it_edits() {
         }
         seen
     });
-    for events in click_at(delete.expect("the form's Delete")) {
-        f.frame_actions(events);
+    let mut actions = Vec::new();
+    for events in click_at(seen.expect("in the window")) {
+        actions.extend(f.frame_actions(events).1);
     }
+    actions
+}
+
+/// Delete in the question about the classified `name`.
+fn confirm_delete(f: &mut PhotoFixture, name: &str) -> Vec<ProfileAction> {
+    let question = aurora_i18n::tr!("ui-profile-aurora-delete-classified", name = name);
+    scroll_and_click(f, |out| {
+        let row = text_at(out, &question)?;
+        out.shapes.iter().find_map(|s| {
+            let one = egui::FullOutput {
+                shapes: vec![s.clone()],
+                ..Default::default()
+            };
+            text_at(&one, aurora_i18n::tr!("common-delete")).filter(|r| (r.center().y - row.center().y).abs() < 6.0)
+        })
+    })
+}
+
+/// Delete in the form of a classified asks about that one, and deletes it,
+/// another card selected meanwhile or not.
+#[test]
+fn delete_in_a_classified_form_asks_about_the_one_it_edits() {
+    let (mut f, edited, other) = classified_form_beside_another();
+    // the form's Delete, above the other card's
+    scroll_and_click(&mut f, |out| text_at(out, aurora_i18n::tr!("common-delete")));
     let w = &f.profiles.windows[0];
     assert_eq!(w.classified_sel, Some(other), "the other card stays selected");
     assert_eq!(
         w.confirm_classified,
         Some(edited),
         "the question is about the classified in the form"
+    );
+    let actions = confirm_delete(&mut f, "Beach house");
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, ProfileAction::Net(NetCommand::ClassifiedDelete(id)) if *id == edited)),
+        "the one of the form is deleted"
+    );
+    let w = &f.profiles.windows[0];
+    assert!(w.classified_edit.is_none(), "its form closes");
+    assert_eq!(w.classified_sel, Some(other), "the other card stays selected");
+}
+
+/// Deleting a classified keeps the text typed in the form of another one.
+#[test]
+fn deleting_a_classified_keeps_the_form_of_another() {
+    let (mut f, edited, other) = classified_form_beside_another();
+    f.profiles.windows[0].confirm_classified = Some(other);
+    let actions = confirm_delete(&mut f, "Workshop");
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, ProfileAction::Net(NetCommand::ClassifiedDelete(id)) if *id == other)),
+        "the one asked about is deleted"
+    );
+    let w = &f.profiles.windows[0];
+    assert!(w.classified_sel.is_none() && w.confirm_classified.is_none());
+    assert!(
+        w.classified_edit
+            .as_ref()
+            .is_some_and(|(e, _)| e.id == edited && e.desc == "Now with a pier"),
+        "the other form keeps its text"
     );
 }
 

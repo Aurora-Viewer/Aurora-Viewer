@@ -1056,8 +1056,9 @@ fn classified_card(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, id: Uuid, o
         match confirm_strip(ui, p, &aurora_i18n::tr!("ui-profile-aurora-delete-classified", name = name)) {
             Some(true) => {
                 env.actions.push(ProfileAction::Net(NetCommand::ClassifiedDelete(id)));
-                w.classified_sel = None;
-                w.classified_edit = None;
+                // the form of another classified, and its card, stay
+                w.classified_sel = w.classified_sel.filter(|sel| *sel != id);
+                w.classified_edit.take_if(|(e, _)| e.id == id);
                 w.confirm_classified = None;
             }
             Some(false) => w.confirm_classified = None,
