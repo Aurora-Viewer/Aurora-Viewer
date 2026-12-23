@@ -3,7 +3,7 @@
 
 //! The Shape Studio: the Aurora style of the shape editor
 //! (`Settings::classic_shape_editor` off), MCD Next's studio mode drawn with
-//! Aurora's widgets. A glass panel on the left (the header card, twelve
+//! Aurora's widgets. A glass panel on the left (the header card, nine
 //! categories with pictograms and change counters, a search over every
 //! slider, the slider rows), an action bar under the avatar (undo, redo,
 //! hold to compare, revert, save), a camera pill on the right (Auto, Face,
@@ -280,8 +280,6 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     if !open {
         close = true;
     }
-    let panel = panel_rect(ctx);
-
     // ------------------------------------------------------------ the action bar
     let free = free_area(ctx);
     if st.draft.is_some() {
@@ -379,7 +377,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     }
 
     // ------------------------------------------------------------ over the world
-    scene::paint(ctx, p, world, st, frame, panel, free, now);
+    scene::paint(ctx, p, world, st, frame, free, now);
 
     if close && !modal {
         request_close(ctx, world, st);

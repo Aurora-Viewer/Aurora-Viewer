@@ -114,6 +114,9 @@ pub struct State {
     /// The save asked for by a close is done and closed the window: the
     /// window's code, which did not close it itself, sees it once.
     pub closed_by_save: bool,
+    /// "← Appearance" asked to close: the Appearance window opens once the
+    /// editor has closed, after its Save or Discard when it asked.
+    pub then_appearance: bool,
     /// The wearable the save under way sent: what is saved once it is
     /// confirmed, whatever became of the draft meanwhile.
     submitted: Option<Wearable>,
@@ -173,6 +176,7 @@ impl Default for State {
             close_confirmation: false,
             close_after_save: false,
             closed_by_save: false,
+            then_appearance: false,
             submitted: None,
             models: HashMap::new(),
             editing: false,
@@ -222,6 +226,7 @@ pub fn worn_shape(world: &World) -> Option<Uuid> {
 
 impl State {
     pub fn open_item(&mut self, world: &mut World, item: Uuid) -> Option<NetCommand> {
+        self.then_appearance = false;
         if self.draft.as_ref().is_some_and(|d| d.pending.is_some() || d.dirty()) {
             self.open = true;
             return None;
@@ -397,6 +402,7 @@ impl State {
             Err(reason) => {
                 self.message = reason;
                 self.close_after_save = false;
+                self.then_appearance = false;
             }
         }
         None

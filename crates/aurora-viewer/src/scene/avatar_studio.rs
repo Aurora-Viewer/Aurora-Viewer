@@ -299,12 +299,20 @@ impl Stage {
             } else {
                 (Vec3::new(16384.0, 16384.0, 1.0), floor + Vec3::Z * WATER_OFFSET)
             };
+            // (PBR: params y metalness, z roughness. The sand pedestal is
+            // no metal and rough: half metal, it mirrored the blue sky and
+            // looked grey)
+            let params = if i == 0 && backdrop == crate::avatar_studio::Backdrop::Beach {
+                [0.0, 0.0, 0.9, 0.5]
+            } else {
+                [0.0, 0.65, 0.38, 0.5]
+            };
             renderer.records.set(
                 *record,
                 DrawRecord {
                     model: Mat4::from_scale_rotation_translation(scale, rotation, center).to_cols_array_2d(),
                     base_color,
-                    params: [0.0, 0.65, 0.38, 0.5],
+                    params,
                     flags: [if i == 0 { flags::PBR } else { 0 }, 0, 0, flags::STUDIO_STAGE],
                     ..Default::default()
                 },

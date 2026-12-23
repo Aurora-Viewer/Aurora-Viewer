@@ -91,7 +91,7 @@ pub const JOINTS: &[&str] = &[
 const VEIL: f32 = 0.24;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint(ctx: &egui::Context, p: &Palette, world: &World, st: &mut State, frame: &Frame, panel: Rect, free: Rect, now: f64) {
+pub(super) fn paint(ctx: &egui::Context, p: &Palette, world: &World, st: &mut State, frame: &Frame, free: Rect, now: f64) {
     let fade = st.studio.fade;
     if fade <= 0.001 {
         return;
@@ -255,7 +255,7 @@ pub(super) fn paint(ctx: &egui::Context, p: &Palette, world: &World, st: &mut St
     }
 
     // 5. the viewfinder: corners around the free area and the live label
-    let x0 = panel.right() + 26.0;
+    let x0 = free.left() + 12.0;
     let x1 = free.right() - 4.0;
     let (top, bottom) = (free.top() + 16.0, free.bottom() - 70.0);
     if x1 - x0 > 120.0 && bottom - top > 120.0 {

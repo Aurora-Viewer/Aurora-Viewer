@@ -616,6 +616,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
 /// save still running keeps it open, unsaved changes ask first. The same
 /// rule in both styles.
 pub(crate) fn request_close(ctx: &egui::Context, world: &mut World, st: &mut State) {
+    st.then_appearance = false;
     if st.draft.as_ref().is_some_and(|d| d.pending.is_some()) {
         st.open = true;
     } else if st.draft.as_ref().is_some_and(|d| d.dirty()) {
@@ -698,6 +699,7 @@ pub(super) fn dialogs(
         }
         if cancel {
             st.close_confirmation = false;
+            st.then_appearance = false;
         }
         if save {
             st.close_confirmation = false;

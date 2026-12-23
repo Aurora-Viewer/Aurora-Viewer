@@ -1146,9 +1146,9 @@ mod tests {
         assert!((s.turn_angle() + 90.0).abs() < 1e-4);
     }
 
-    /// MCD test `shape_catalogue_twelve_categories`.
+    /// MCD test `shape_catalogue_twelve_categories` (nine categories here).
     #[test]
-    fn shape_catalogue_twelve_categories() {
+    fn shape_catalogue_nine_categories() {
         let lib = lad();
         let cats = catalogue(&lib.shape_params);
         assert_eq!(cats.len(), 9);

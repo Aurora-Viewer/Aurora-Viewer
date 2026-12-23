@@ -82,8 +82,12 @@ impl App {
             }
             return Some(dof::lens(&s, d, view, debug));
         }
-        // the Shape Studio: the world blurred behind the avatar
-        if let Some(lens) = self.shape_studio_lens(view) {
+        // the Shape Studio: the world blurred behind the avatar (not a 360°
+        // picture, which has no depth of field: below)
+        if !self.pano_open()
+            && !self.capture_360.drawing_face()
+            && let Some(lens) = self.shape_studio_lens(view)
+        {
             return Some(lens);
         }
         // the Director's lens while its window is open with its depth of

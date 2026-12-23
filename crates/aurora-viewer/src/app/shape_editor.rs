@@ -167,9 +167,9 @@ impl App {
             ui::shape::Action::Appearance(action) => self.appearance_editor_action(action),
             ui::shape::Action::Outfit => {
                 ui::shape::request_close(&self.egui_ctx, &mut self.world, &mut self.shape_ui);
-                if !self.shape_ui.open {
-                    self.panels.appearance = true;
-                }
+                // (now, or once unsaved changes are saved or discarded:
+                // `shape_window`)
+                self.shape_ui.then_appearance = true;
             }
             // Aurora's Avatar Studio, the shape's edits kept in the editor
             ui::shape::Action::AvatarStudio => self.panels.avatar_studio = true,
@@ -540,6 +540,10 @@ impl App {
         self.shape_ui.request_hints(&self.world, &self.scene.jobs, ctx, &visible);
         for action in shape_actions {
             self.shape_action(action);
+        }
+        if self.shape_ui.then_appearance && !self.shape_ui.open {
+            self.shape_ui.then_appearance = false;
+            self.panels.appearance = true;
         }
         if studio {
             if was_open && !self.shape_ui.open {
