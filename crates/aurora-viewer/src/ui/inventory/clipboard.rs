@@ -2088,12 +2088,14 @@ mod tests {
 
     #[test]
     fn enter_on_the_selected_inventory_object_opens_it_like_a_double_click() {
-        use crate::world::appearance::Action as Wear;
         let mut h = Harness::new();
         h.select(id(8100), false);
         let actions = h.frame(vec![enter_key()]);
         assert!(
-            matches!(&actions[..], [InvAction::Appearance(Wear::WearItem { item, replace: true, point: 0 })] if *item == id(8100)),
+            matches!(
+                &actions[..],
+                [InvAction::WearSelection { items, replace: true, point: 0 }] if items == &vec![id(8100)]
+            ),
             "Enter puts the object on, got {} actions",
             actions.len()
         );
