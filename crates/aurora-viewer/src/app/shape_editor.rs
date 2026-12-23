@@ -756,20 +756,36 @@ impl App {
         Some(lens)
     }
 
+    /// The Studio has the world's pointer: open and its view on screen (not
+    /// Avatar Studio's, not the photo viewfinder's).
+    fn shape_studio_takes_pointer(&self) -> bool {
+        let st = &self.shape_ui.studio;
+        self.shape_ui.open && st.active && !st.suspended && !self.viewfinder_on()
+    }
+
+    /// A HUD under the pointer keeps it, as in Avatar Studio (`studio_mouse`):
+    /// one shown by the HUDs switch, or locked by RLVa. None while the Studio
+    /// hides them, they are then not listed for picking.
+    fn shape_studio_over_hud(&self) -> bool {
+        self.scene.hud_click_pick(&self.world, self.cursor_pos).is_some()
+            || (self.hud_drag_requested() && self.scene.hud_move_pick(&self.world, self.cursor_pos).is_some())
+    }
+
     /// A press in the 3D view while the Studio is open turns the camera
-    /// around the avatar (MCD `WorldInput`); it clicks nothing in the world.
+    /// around the avatar (MCD `WorldInput`); it clicks nothing in the world,
+    /// except a shown HUD, and with the Build tools open it is theirs.
     pub(super) fn shape_studio_mouse(&mut self, button: winit::event::MouseButton, pressed: bool, over_ui: bool) -> bool {
-        let s = &mut self.shape_ui.studio;
-        if !(self.shape_ui.open && s.active) || button != winit::event::MouseButton::Left {
+        if button != winit::event::MouseButton::Left {
             return false;
         }
+        // (the release is ours if the press was, whatever opened since)
         if !pressed {
-            return std::mem::take(&mut s.turning);
+            return std::mem::take(&mut self.shape_ui.studio.turning);
         }
-        if over_ui {
+        if over_ui || self.build.open || !self.shape_studio_takes_pointer() || self.shape_studio_over_hud() {
             return false;
         }
-        s.turning = true;
+        self.shape_ui.studio.turning = true;
         true
     }
 
@@ -785,10 +801,15 @@ impl App {
 
     /// The wheel over the 3D view zooms the Studio's framing.
     pub(super) fn shape_studio_scroll(&mut self, steps: f32) -> bool {
-        let s = &mut self.shape_ui.studio;
-        if !(self.shape_ui.open && s.active) || steps == 0.0 {
+        // (a HUD selected in Build zooms the HUD view, wherever the pointer is)
+        if steps == 0.0
+            || !self.shape_studio_takes_pointer()
+            || (self.build.open && self.build.hud_selected(&self.world))
+            || self.shape_studio_over_hud()
+        {
             return false;
         }
+        let s = &mut self.shape_ui.studio;
         s.zoom = (s.zoom * 0.9f32.powf(steps)).clamp(crate::shape_editor::studio::ZOOM_MIN, s.zoom_max);
         true
     }

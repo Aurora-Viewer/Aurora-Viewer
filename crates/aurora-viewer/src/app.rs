@@ -29373,6 +29373,7 @@ impl ApplicationHandler for App {
                 self.down.clear();
                 // (the release of a button held when the focus goes never comes)
                 self.alt_cursor.left_button(false);
+                self.shape_ui.studio.turning = false;
                 self.confine_window_drag_cursor(false);
                 self.alt = false;
                 self.alt_graph = false;
@@ -29829,8 +29830,9 @@ impl ApplicationHandler for App {
                     None => false,
                 };
                 // (the free camera has no zoom: the wheel would change the
-                // avatar's view behind it, or enter mouselook)
-                if !on_media && self.camera.free().is_none() {
+                // avatar's view behind it, or enter mouselook; the same
+                // behind the Shape Studio's view, over a HUD it let through)
+                if !on_media && self.camera.free().is_none() && !self.shape_studio_owns_camera() {
                     // SL wheel clicks: positive zooms out
                     self.camera_wheel(-steps);
                 }
