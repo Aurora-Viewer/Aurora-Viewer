@@ -101,9 +101,10 @@ pub const CEILING_HOLD: Duration = Duration::from_secs(60);
 pub const STEP_BACKS_MAX: u32 = 3;
 
 /// What the last finished frame was doing. Absent GPU times count as fast:
-/// the first frames, a photo being drawn, a frame with no new measure
-/// ([`Readback`]) and a device without timestamps follow the arrival queue
-/// alone; they neither start nor end a heavy run.
+/// the first frames and a device without timestamps follow the arrival queue
+/// alone. The times of a frame with no new measure, or of a photo being
+/// drawn, are the world's last ones ([`Readback`]): they still pace the
+/// growth, but neither start nor end a heavy run.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Load {
     /// Textures fetching, decoding or waiting to upload, plus geometry not
@@ -111,6 +112,8 @@ pub struct Load {
     pub waiting: u32,
     pub gpu_ms: Option<f32>,
     pub shadow_ms: Option<f32>,
+    /// The times are a new measure, not the last ones again.
+    pub fresh: bool,
 }
 
 impl Load {
@@ -119,7 +122,7 @@ impl Load {
     }
 
     fn measured(&self) -> bool {
-        self.gpu_ms.is_some() || self.shadow_ms.is_some()
+        self.fresh && (self.gpu_ms.is_some() || self.shadow_ms.is_some())
     }
 
     fn arrival_quiet(&self) -> bool {
@@ -142,19 +145,32 @@ impl Load {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Readback {
     last: Option<(Option<f32>, Option<f32>)>,
+    /// The last measure of the world's own frames.
+    world: (Option<f32>, Option<f32>),
 }
 
 impl Readback {
-    /// The GPU times of this frame for [`Load`]: none when they are the
-    /// last ones again, or while a photo is taken (its frames, drawn larger
-    /// and at the photo's quality, are not the world's load).
-    pub fn fresh(&mut self, gpu_ms: Option<f32>, shadow_ms: Option<f32>, photo: bool) -> (Option<f32>, Option<f32>) {
+    /// The [`Load`] of this frame. Its GPU times are not `fresh` when they
+    /// are the last ones again, or while a photo is taken (its frames, drawn
+    /// larger and at the photo's quality, are not the world's load): the
+    /// world's last times then stand, so that a slow scene is not taken for
+    /// a fast one between two measures.
+    pub fn load(&mut self, waiting: u32, gpu_ms: Option<f32>, shadow_ms: Option<f32>, photo: bool) -> Load {
         let measure = (gpu_ms, shadow_ms);
         let new = self.last != Some(measure);
         if gpu_ms.is_some() || shadow_ms.is_some() {
             self.last = Some(measure);
         }
-        if photo || !new { (None, None) } else { measure }
+        let fresh = new && !photo && (gpu_ms.is_some() || shadow_ms.is_some());
+        if fresh {
+            self.world = measure;
+        }
+        Load {
+            waiting,
+            gpu_ms: self.world.0,
+            shadow_ms: self.world.1,
+            fresh,
+        }
     }
 }
 
@@ -271,7 +287,7 @@ pub fn tick(s: Stepping, draw_distance: f32, enabled: bool, teleporting: bool, l
         return Tick::Wait;
     }
     let heavy = load.heavy();
-    if heavy && s.step > FIRST_STEP {
+    if heavy && load.fresh && s.step > FIRST_STEP {
         let since = s.heavy_since.unwrap_or(now);
         if now.saturating_duration_since(since) >= HEAVY_HOLD {
             if s.step_backs >= STEP_BACKS_MAX {
@@ -359,6 +375,7 @@ mod tests {
             waiting: 0,
             gpu_ms: None,
             shadow_ms: None,
+            fresh: false,
         }
     }
 
@@ -371,6 +388,7 @@ mod tests {
             waiting,
             gpu_ms: Some(gpu),
             shadow_ms: Some(shadow),
+            fresh: true,
         }
     }
 
@@ -644,14 +662,19 @@ mod tests {
     #[test]
     fn a_stale_or_photo_readback_does_not_count() {
         let mut r = Readback::default();
-        assert_eq!(r.fresh(Some(120.0), Some(4.0), false), (Some(120.0), Some(4.0)));
+        let stale = |gpu, shadow| Load {
+            fresh: false,
+            ..load(0, gpu, shadow)
+        };
+        assert_eq!(r.load(0, Some(120.0), Some(4.0), false), load(0, 120.0, 4.0));
         // the same measure given again: no new frame measured
-        assert_eq!(r.fresh(Some(120.0), Some(4.0), false), (None, None));
-        assert_eq!(r.fresh(Some(121.0), Some(4.0), false), (Some(121.0), Some(4.0)));
+        assert_eq!(r.load(0, Some(120.0), Some(4.0), false), stale(120.0, 4.0));
+        assert_eq!(r.load(0, Some(121.0), Some(4.0), false), load(0, 121.0, 4.0));
         // a photo's frames are not the world's load
-        assert_eq!(r.fresh(Some(300.0), Some(90.0), true), (None, None));
+        assert_eq!(r.load(0, Some(300.0), Some(90.0), true), stale(121.0, 4.0));
+        assert_eq!(r.load(0, Some(300.0), Some(90.0), false), stale(121.0, 4.0));
         // a device without timestamps
-        assert_eq!(Readback::default().fresh(None, None, false), (None, None));
+        assert_eq!(Readback::default().load(0, None, None, false), quiet());
         // a heavy readback seen again and again never steps back
         let t0 = Instant::now();
         let (s, dd) = start(None, 256.0, t0);
@@ -662,13 +685,8 @@ mod tests {
         let t1 = t0 + MIN_GAP * 2;
         let mut t = Duration::ZERO;
         while t <= Duration::from_secs(5) {
-            let (gpu_ms, shadow_ms) = r.fresh(Some(120.0), Some(60.0), false);
-            let stale = Load {
-                waiting: 0,
-                gpu_ms,
-                shadow_ms,
-            };
-            match at(s, dd, true, false, stale, t1 + t) {
+            let load = r.load(0, Some(120.0), Some(60.0), false);
+            match at(s, dd, true, false, load, t1 + t) {
                 Tick::Hold(next) => s = next,
                 Tick::Step(next, value) => (s, dd) = (next, value),
                 _ => {}
@@ -676,6 +694,39 @@ mod tests {
             t += FRAME;
         }
         assert_eq!(dd, 128.0, "one heavy frame, seen 50 times");
+    }
+
+    /// Between two measures a slow scene keeps its pace: the frames without
+    /// a new one are not fast ones.
+    #[test]
+    fn a_slow_scene_keeps_its_pace_between_two_measures() {
+        let t0 = Instant::now();
+        let (s, dd) = start(None, 256.0, t0);
+        let stale = |gpu: f32| {
+            move |t: Duration| Load {
+                fresh: t.is_zero(),
+                ..load(0, gpu, 4.0)
+            }
+        };
+        // slow: one step per interval; heavy at 32 m: the floor pace
+        for (gpu, pace) in [(50.0, INTERVAL), (200.0, INTERVAL * FLOOR_INTERVALS)] {
+            assert_eq!(run(s, dd, stale(gpu), t0, pace - Duration::from_millis(200)).1, 32.0);
+            assert_eq!(run(s, dd, stale(gpu), t0, pace).1, 64.0);
+        }
+    }
+
+    /// A distance set just before the photo is the user's, not the steps'.
+    #[test]
+    fn a_photo_keeps_a_distance_set_since_the_last_step() {
+        let mut s = Settings {
+            draw_distance: 256.0,
+            draw_distance_stepping: true,
+            ..Settings::default()
+        };
+        begin(&mut s, Instant::now()).expect("on");
+        s.draw_distance = 100.0;
+        let held = crate::snapshot::quality::boost(&mut s);
+        assert_eq!((held.user().draw_distance, s.draw_stepping), (100.0, None));
     }
 
     #[test]

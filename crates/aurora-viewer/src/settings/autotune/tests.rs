@@ -720,6 +720,7 @@ fn autotune_writes_again_once_the_steps_reach_the_users_distance() {
         waiting: 0,
         gpu_ms: Some(8.0),
         shadow_ms: Some(2.0),
+        fresh: true,
     };
     // the steps climb (Autotune paused meanwhile) and end at 256 m, as the
     // Legacy Viewer's do: nothing holds the draw distance after the arrival

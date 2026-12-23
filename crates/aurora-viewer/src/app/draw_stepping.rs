@@ -84,7 +84,7 @@ impl App {
 
     /// The arrival queue and the last finished frame. Absent GPU times stay
     /// absent: a device without timestamps does not pretend the frame was
-    /// slow. Only a new measure counts, and not a photo's
+    /// slow. Only a new measure makes a heavy run, and not a photo's
     /// (`draw_stepping::Readback`): only while a photo's own frame is drawn,
     /// not while one is saved or its file dialog is open, when the frames
     /// are the world's and must still be able to step back.
@@ -100,11 +100,7 @@ impl App {
             .last_render
             .gpu_elements
             .map(|elements| elements[aurora_render::GpuElement::ShadowsDepth as usize]);
-        let (gpu_ms, shadow_ms) = self.draw_stepping_readback.fresh(self.last_render.gpu_ms, shadow_ms, photo);
-        draw_stepping::Load {
-            waiting: waiting.min(u32::MAX as usize) as u32,
-            gpu_ms,
-            shadow_ms,
-        }
+        let waiting = waiting.min(u32::MAX as usize) as u32;
+        self.draw_stepping_readback.load(waiting, self.last_render.gpu_ms, shadow_ms, photo)
     }
 }
