@@ -193,6 +193,12 @@ impl Backup {
         }
     }
 
+    /// The text of the account `id`'s file `name` (`ACCOUNT_FILES`), over what
+    /// `read_files` found: one whose last write did not reach the disk.
+    pub fn put_account_file(&mut self, id: Uuid, name: &str, text: String) {
+        self.accounts.entry(id).or_default().insert(name.to_owned(), text);
+    }
+
     pub fn to_bytes(&self) -> serde_json::Result<Vec<u8>> {
         serde_json::to_vec_pretty(self)
     }

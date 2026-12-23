@@ -406,7 +406,7 @@ impl BlockNotes {
     fn load(&mut self, accounts: Option<&Path>, agent: Uuid) -> bool {
         let path = accounts.map(|dir| Self::file(dir, &agent));
         let restore = accounts.and_then(restore_of);
-        if [&path, &restore].into_iter().flatten().any(|p| crate::saves::waiting(p)) {
+        if under_way(restore.as_deref(), path.as_deref(), crate::saves::waiting) {
             // (its thread, had the system refused it one)
             crate::saves::start_refused();
             return false;
@@ -575,8 +575,10 @@ impl BlockNotes {
     /// account's file, read meanwhile, may have brought. Nothing is set once
     /// the notes are off, nor for an entry that was unblocked while the
     /// dialog was open: the next block of the same one would start with it.
-    pub fn change_note(&mut self, key: Key, reason: Option<Reason>, text: Option<&str>, now: i64) {
-        if !self.enabled || self.left(&key) {
+    /// `mutes` is the block list as it is now, which the notes may not have
+    /// followed yet (`tick`).
+    pub fn change_note(&mut self, key: Key, reason: Option<Reason>, text: Option<&str>, mutes: &MuteList, now: i64) {
+        if !self.enabled || self.left(&key, mutes) {
             return;
         }
         let (was, words) = self.get(&key).map(|n| (n.reason, n.text.clone())).unwrap_or_default();
@@ -588,17 +590,91 @@ impl BlockNotes {
     }
 
     /// `key` is no longer blocked, as far as is known: it has no note, and
-    /// it was unblocked here or is not on the list last followed. An entry
-    /// of a list not followed yet, or without a note yet (the list the
-    /// viewer falls back on dates none), is not taken for one that left.
-    fn left(&self, key: &Key) -> bool {
-        !self.notes.contains_key(key) && (self.gone.contains(key) || self.synced.is_some() && !self.listed.contains(key))
+    /// it is not on the block list, or was unblocked here while there is no
+    /// list yet. An entry on the list without a note yet (not followed yet,
+    /// or the list the viewer falls back on, which dates none) is not taken
+    /// for one that left.
+    fn left(&self, key: &Key, mutes: &MuteList) -> bool {
+        if self.notes.contains_key(key) {
+            false
+        } else if mutes.is_loaded() {
+            !mutes.entries().iter().any(|m| Key::of_mute(m) == *key)
+        } else {
+            self.gone.contains(key)
+        }
+    }
+
+    /// What a settings backup needs besides the files: see [`ForBackup`]. A
+    /// note saved since the last tick is written first, one made before the
+    /// account's file was read included (`finish`).
+    pub fn for_backup(&mut self, agent: Uuid, accounts: Option<&Path>) -> ForBackup {
+        self.finish(agent, accounts);
+        ForBackup {
+            owed: self.owed.clone(),
+            wrote: self.wrote.clone(),
+        }
     }
 
     fn changed(&mut self) {
         self.dirty = true;
         self.version += 1;
     }
+}
+
+/// The notes a settings backup would miss in the accounts' files: those of a
+/// write still under way, and those of a write that failed, which only the
+/// memory holds.
+pub struct ForBackup {
+    owed: Owed,
+    wrote: BTreeSet<Uuid>,
+}
+
+/// What [`ForBackup::settle`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Settled {
+    /// The text of the notes' file of each account that is owed a write, as
+    /// that write would leave it.
+    pub texts: BTreeMap<Uuid, String>,
+    /// Some notes are in neither these texts nor the files.
+    pub missing: bool,
+}
+
+impl ForBackup {
+    /// Wait for the writes under way, each `timeout` at most, before the
+    /// backup reads the files, and give what is still owed to them. Off the
+    /// frame thread.
+    pub fn settle(&self, accounts: &Path, timeout: std::time::Duration) -> Settled {
+        let mut settled = Settled::default();
+        // a write that waits for a restore is in its queue first (`after_restore`)
+        let restored = restore_of(accounts).is_none_or(|restore| crate::saves::wait_for(&restore, timeout));
+        for agent in &self.wrote {
+            let path = BlockNotes::file(accounts, agent);
+            settled.missing |= !(crate::saves::wait_for(&path, timeout) && restored);
+            let Some(owed) = lock(&self.owed).get(agent).cloned() else {
+                continue;
+            };
+            let file = if owed.gone.is_some() { read(&path) } else { Ok(BTreeMap::new()) };
+            match file {
+                Ok(file) => {
+                    settled.texts.insert(*agent, to_text(&owed.over(file)));
+                }
+                Err(e) => {
+                    log::warn!("block notes: left out of the settings backup, the file could not be read: {e}");
+                    settled.missing = true;
+                }
+            }
+        }
+        settled
+    }
+}
+
+/// A write of the notes' `file` is still to come: a settings backup being
+/// restored (`restore`) or a save of the file. The restore is asked first: a
+/// job that waited for it enters the file's queue before the restore leaves
+/// its own (`after_restore`), so it is seen in one or the other. The other
+/// way round it could go from the one not asked yet to the one just asked.
+fn under_way(restore: Option<&Path>, file: Option<&Path>, waiting: impl FnMut(&Path) -> bool) -> bool {
+    [restore, file].into_iter().flatten().any(waiting)
 }
 
 /// The name a settings backup is restored under in the saves' queues
@@ -1078,8 +1154,8 @@ mod tests {
             if read_first {
                 assert!(n.load(Some(&dir), me));
             }
-            n.change_note(ann.clone(), Some(Reason::Spam), None, 200);
-            n.change_note(bob.clone(), None, Some("newer"), 200);
+            n.change_note(ann.clone(), Some(Reason::Spam), None, &MuteList::default(), 200);
+            n.change_note(bob.clone(), None, Some("newer"), &MuteList::default(), 200);
             if !read_first {
                 assert!(n.load(Some(&dir), me));
             }
@@ -1090,7 +1166,7 @@ mod tests {
         // a text taken out by hand goes
         let mut n = on();
         assert!(n.load(Some(&dir), me));
-        n.change_note(ann.clone(), None, Some(""), 200);
+        n.change_note(ann.clone(), None, Some(""), &MuteList::default(), 200);
         assert_eq!(n.get(&ann).map(|x| (x.reason, x.text.as_str())), Some((Some(Reason::Scam), "")));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1313,8 +1389,8 @@ mod tests {
             let mut n = on();
             n.blocked(key(1), "Ann", false, 100, false);
             n.blocked(key(2), "Bob", false, 100, false);
-            n.change_note(key(1), None, Some("typed"), 100);
-            n.change_note(key(1), None, Some(""), 100);
+            n.change_note(key(1), None, Some("typed"), &MuteList::default(), 100);
+            n.change_note(key(1), None, Some(""), &MuteList::default(), 100);
             if read_in_session {
                 assert!(n.load(Some(&dir), me));
                 n.flush(Some(&dir));
@@ -1357,41 +1433,116 @@ mod tests {
         let me = Uuid::from_u128(99);
         let key = |n| Key::Id(Uuid::from_u128(n));
         let dir = cache_dir("late");
-        let save = |n: &mut BlockNotes, id| {
-            n.change_note(key(id), Some(Reason::Spam), Some("late"), 300);
+        let save = |n: &mut BlockNotes, id, mutes: &MuteList| {
+            n.change_note(key(id), Some(Reason::Spam), Some("late"), mutes, 300);
             n.get(&key(id)).is_some_and(Note::written)
         };
-        // the file not read, no list followed yet: only an unblock is known
+        // the file not read, no list yet: only an unblock is known
+        let none = MuteList::default();
         let mut n = on();
-        assert!(save(&mut n, 1));
+        assert!(save(&mut n, 1, &none));
         n.unblocked(key(1));
-        assert!(!save(&mut n, 1));
+        assert!(!save(&mut n, 1, &none));
         n.blocked(key(1), "Ann", false, 100, false);
-        assert!(save(&mut n, 1));
+        assert!(save(&mut n, 1, &none));
         // the server's list, then one without Bob
+        let mut mutes = MuteList::default();
+        mutes.reset(me);
+        mutes.on_server(aurora_net::MuteListSource::ServerEmpty, Some(&dir));
+        assert!(mutes.add(agent(1, "Ann"), 0).is_ok() && mutes.add(agent(2, "Bob"), 0).is_ok());
         let mut n = on();
-        assert!(n.load(Some(&dir), me));
-        n.synced = Some((1, true));
-        n.follow(&[agent(1, "Ann"), agent(2, "Bob")], true, 100);
-        n.synced = Some((2, true));
-        n.follow(&[agent(1, "Ann")], true, 200);
-        assert!(!save(&mut n, 2));
-        assert!(save(&mut n, 1));
-        // unblocked here, the list not followed since
+        n.tick(&mutes, me, Some(&dir), 100);
+        assert!(mutes.remove(&Uuid::from_u128(2), "Bob", 0).is_some());
+        n.tick(&mutes, me, Some(&dir), 200);
+        assert!(!save(&mut n, 2, &mutes));
+        assert!(save(&mut n, 1, &mutes));
+        // the list just changed, not followed yet: Ed came to it, Ann left it
+        assert!(mutes.add(agent(5, "Ed"), 0).is_ok());
+        assert!(n.get(&key(5)).is_none() && !n.listed.contains(&key(5)));
+        assert!(save(&mut n, 5, &mutes));
+        assert!(mutes.remove(&Uuid::from_u128(1), "Ann", 0).is_some());
         n.unblocked(key(1));
-        assert!(!save(&mut n, 1));
+        assert!(!save(&mut n, 1, &mutes));
         // the list the viewer falls back on dates no entry
-        n.synced = Some((3, false));
-        n.follow(&[agent(3, "Cy")], false, 200);
+        assert!(mutes.add(agent(3, "Cy"), 0).is_ok());
+        mutes.state = super::super::mutes::LoadState::Degraded;
+        n.synced = Some((mutes.version, false));
+        n.follow(&mutes.entries(), false, 200);
         assert!(n.get(&key(3)).is_none());
-        assert!(save(&mut n, 3));
+        assert!(save(&mut n, 3, &mutes));
         // off: neither saved nor asked
         n.blocked(key(4), "Di", false, 300, true);
         assert!(n.prompt.is_some());
         n.set_enabled(false, me, || None);
         assert!(n.prompt.is_none());
-        assert!(!save(&mut n, 4));
+        assert!(!save(&mut n, 4, &mutes));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A write that waited for a restore goes from its queue to the file's
+    /// between the two looks: it is still seen.
+    #[test]
+    fn a_write_handed_from_the_restore_to_the_file_is_seen() {
+        let (restore, file) = (Path::new("restore"), Path::new("file"));
+        let mut at = restore;
+        assert!(under_way(Some(restore), Some(file), |path| {
+            let seen = path == at;
+            at = file;
+            seen
+        }));
+        assert!(under_way(Some(restore), Some(file), |path| path == file));
+        assert!(!under_way(Some(restore), Some(file), |_| false));
+    }
+
+    /// A settings backup holds the notes just saved: the write under way is
+    /// waited for, and a write that failed is given from the memory.
+    #[test]
+    fn a_settings_backup_holds_the_notes_not_written_yet() {
+        let dir = cache_dir("backup").join("accounts");
+        let me = Uuid::from_u128(99);
+        let path = BlockNotes::file(&dir, &me);
+        let key = |n| Key::Id(Uuid::from_u128(n));
+        let long = std::time::Duration::from_secs(10);
+        let mut n = on();
+        assert!(n.load(Some(&dir), me));
+        // on its way to the disk when the backup is asked
+        n.set_note(key(1), None, "just typed", 100);
+        let (go, hold) = std::sync::mpsc::channel::<()>();
+        crate::saves::in_turn(path.clone(), move || {
+            let _ = hold.recv();
+        });
+        let backup = n.for_backup(me, Some(&dir));
+        assert!(!n.dirty && !path.exists());
+        assert!(
+            backup.settle(&dir, std::time::Duration::from_millis(20)).missing,
+            "said, not hidden"
+        );
+        go.send(()).expect("the save waits");
+        assert_eq!(backup.settle(&dir, long), Settled::default(), "the file has it all");
+        assert!(read(&path).expect("written").contains_key(&key(1)));
+        // refused by the disk: only the memory has it
+        std::fs::remove_file(&path).expect("removed");
+        std::fs::create_dir_all(path.join("in the way")).expect("folder");
+        n.set_note(key(1), None, "typed again", 100);
+        let settled = n.for_backup(me, Some(&dir)).settle(&dir, long);
+        assert!(!settled.missing);
+        assert_eq!(parse(&settled.texts[&me])[&key(1)].text, "typed again");
+        // early notes owed to a file that does not read: neither has them all
+        let mut early = on();
+        early.set_note(key(2), None, "early", 100);
+        let settled = early.for_backup(me, Some(&dir)).settle(&dir, long);
+        assert!(settled.missing && settled.texts.is_empty());
+        // joined to the file once it does
+        std::fs::remove_dir_all(&path).expect("out of the way");
+        std::fs::write(&path, to_text(&BTreeMap::from([(key(3), Note::dated(50, false))]))).expect("saved");
+        let backup = ForBackup {
+            owed: early.owed.clone(),
+            wrote: early.wrote.clone(),
+        };
+        let settled = backup.settle(&dir, long);
+        let text = parse(&settled.texts[&me]);
+        assert!(!settled.missing && text.contains_key(&key(2)) && text.contains_key(&key(3)));
+        let _ = std::fs::remove_dir_all(dir.parent().expect("the test's folder"));
     }
 
     /// Early notes whose write failed, then others: one write of both, the

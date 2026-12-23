@@ -3965,6 +3965,7 @@ ui-options-backup-restore-help = Read a backup file and put back the parts you c
 ui-options-backup-restore-button = Restore…
 ui-options-backup-file-type = Aurora settings backup
 ui-options-backup-saved = Settings backed up to { $path }.
+ui-options-backup-saved-without-notes = Settings backed up to { $path }, but some block notes are missing from the backup.
 ui-options-backup-save-failed = Could not write the backup.
 ui-options-backup-not-a-backup = This file is not a backup of Aurora’s settings.
 ui-options-backup-restore-title = Restore the settings?

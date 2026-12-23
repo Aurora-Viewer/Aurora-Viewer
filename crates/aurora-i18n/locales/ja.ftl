@@ -3894,6 +3894,7 @@ ui-options-backup-restore-help = バックアップファイルを読み込み�
 ui-options-backup-restore-button = 復元…
 ui-options-backup-file-type = Aurora設定バックアップ
 ui-options-backup-saved = 設定を{ $path }にバックアップしました。
+ui-options-backup-saved-without-notes = 設定を{ $path }にバックアップしましたが、一部のブロックのメモは含まれていません。
 ui-options-backup-save-failed = バックアップを書き込めませんでした。
 ui-options-backup-not-a-backup = このファイルはAuroraの設定バックアップではありません。
 ui-options-backup-restore-title = 設定を復元しますか？

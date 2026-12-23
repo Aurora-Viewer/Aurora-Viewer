@@ -3971,6 +3971,7 @@ ui-options-backup-restore-help = Lit un fichier de sauvegarde et remet aussitôt
 ui-options-backup-restore-button = Restaurer…
 ui-options-backup-file-type = Sauvegarde des réglages d'Aurora
 ui-options-backup-saved = Réglages sauvegardés dans { $path }.
+ui-options-backup-saved-without-notes = Réglages sauvegardés dans { $path }, mais il manque des notes de blocage dans la sauvegarde.
 ui-options-backup-save-failed = La sauvegarde n'a pas pu être écrite.
 ui-options-backup-not-a-backup = Ce fichier n'est pas une sauvegarde des réglages d'Aurora.
 ui-options-backup-restore-title = Restaurer les réglages ?

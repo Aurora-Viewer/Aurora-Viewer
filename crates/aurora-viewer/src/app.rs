@@ -23186,9 +23186,13 @@ impl App {
                     && let Some(outcome) = dialog.show(&ctx, &p)
                 {
                     if let ui::block_note::Outcome::Save(key, reason, text) = outcome {
-                        self.world
-                            .block_notes
-                            .change_note(key, reason, text.as_deref(), crate::world::block_notes::now());
+                        self.world.block_notes.change_note(
+                            key,
+                            reason,
+                            text.as_deref(),
+                            &self.world.mutes,
+                            crate::world::block_notes::now(),
+                        );
                     }
                     self.block_note = None;
                 }
