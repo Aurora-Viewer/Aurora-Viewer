@@ -2858,6 +2858,11 @@ impl TextureStreamer {
         self.ui_ready.remove(id);
         match self.entries.get_mut(id) {
             Some(e) => {
+                if e.other_grid {
+                    // (forgotten already, but as the change of grid does it: the files
+                    // of this store go too)
+                    self.forgotten.push((*id, self.cache_writes.forget(*id, self.cache_writer.clone())));
+                }
                 e.refresh = true;
                 Self::settle(&mut self.todo, &mut self.counts, *id, e);
             }
@@ -2875,7 +2880,11 @@ impl TextureStreamer {
     pub fn change_grid(&mut self, cache_dir: PathBuf, jobs: &Jobs) {
         let _ = std::fs::create_dir_all(cache_dir.join("tex"));
         // the files still to remove are those of the grid left
-        let forgotten = std::mem::take(&mut self.forgotten);
+        let mut forgotten = std::mem::take(&mut self.forgotten);
+        for (id, _) in self.entries.iter().filter(|(_, e)| e.refresh && !e.other_grid) {
+            // (a refresh asked for there, still waiting for its turn)
+            forgotten.push((*id, self.cache_writes.forget(*id, self.cache_writer.clone())));
+        }
         self.cache_writes.queue(jobs, &self.cache_dir, forgotten);
         // (the writes under way keep their own folder)
         self.cache_writes = CacheWrites::default();
@@ -4905,8 +4914,9 @@ impl TextureStreamer {
                 self.decodes = self.decodes.saturating_sub(1);
                 if let Some(e) = self.entries.get_mut(&id) {
                     e.decoding = false;
-                    if e.decode_attempt == DecodeAttempt::Superseded {
-                        // The failed result belongs to an older prefix.
+                    if e.decode_attempt == DecodeAttempt::Superseded || e.other_grid {
+                        // The failed result belongs to an older prefix, or to
+                        // the file of the grid left (nothing to remove here).
                         // Do not make the new source wait for its retry.
                         e.decode_attempt = DecodeAttempt::First;
                         Self::settle(&mut self.todo, &mut self.counts, id, e);
@@ -11411,6 +11421,52 @@ mod tests {
         b.update();
         let e = &b.s.entries[&id];
         assert!(!e.other_grid && e.sculpt.is_none() && e.data.is_empty());
+    }
+
+    #[test]
+    fn a_file_rejected_for_the_grid_left_is_not_rejected_for_this_one() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e5c);
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).expect("entry");
+        e.decoding = true;
+        e.failures = 0;
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        b.s.on_job(JobResult::TextureFailed {
+            id,
+            rejection: Some(record),
+        });
+        assert!(b.s.forgotten.is_empty() && !b.s.cache_writes.invalidating.contains_key(&id));
+        let e = &b.s.entries[&id];
+        assert!(!e.decoding && e.failures == 0 && e.retry_at.is_none());
+    }
+
+    /// "Refresh textures" around a change of grid still removes the files of
+    /// the grid it was asked on, and those only.
+    #[test]
+    fn a_refresh_asked_around_a_change_of_grid_keeps_its_store() {
+        for before in [true, false] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::from_u128(0x7e5d);
+            b.loaded(id);
+            // under way: neither the refresh nor the change can end yet
+            b.s.entries.get_mut(&id).expect("entry").decoding = true;
+            if before {
+                assert!(b.s.refresh(&id));
+            }
+            b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+            if !before {
+                assert!(b.s.refresh(&id));
+            }
+            assert_eq!(b.s.forgotten.len(), usize::from(!before));
+            assert_eq!(b.s.cache_writes.invalidating.contains_key(&id), !before);
+            let until = Instant::now() + Duration::from_secs(10);
+            while b.jobs.pending() > 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(b.files(id).iter().all(|f| f.exists() != before));
+        }
     }
 
     #[test]
