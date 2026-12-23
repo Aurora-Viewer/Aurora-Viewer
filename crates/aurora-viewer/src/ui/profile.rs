@@ -495,6 +495,20 @@ impl Window {
         }
     }
 
+    /// The same on every tab and before anything is drawn: the notice, the
+    /// close question's Save and the delete question act on the draft too.
+    /// The reference viewers rebuild the tab of every pick at each list, with
+    /// what was typed (LLPanelProfilePicks::processProperties); here only the
+    /// draft of a pick that left the list goes.
+    fn follow_pick_list(&mut self, picks: &[(Uuid, String)]) {
+        let left = |id: Uuid| !id.is_nil() && !picks.iter().any(|(listed, _)| *listed == id);
+        let draft = self.pick_edit.as_ref().map(|(e, _)| e);
+        if self.pick_sel.is_some_and(left) || draft.is_some_and(|e| left(e.id)) {
+            let items = pick_items(picks, draft.filter(|e| e.id.is_nil()));
+            self.keep_listed_pick(&items);
+        }
+    }
+
     /// A content edit of a pick whose parcel is not known yet is held, also
     /// once the confirmation timed out: `PickInfoUpdate` with a nil
     /// `ParcelID` makes the simulator take the agent's current parcel (#2016,
@@ -916,6 +930,9 @@ impl ProfileUi {
         for (i, w) in self.windows.iter_mut().enumerate() {
             if !world.rlva_shows_name(w.scope, w.id) {
                 continue;
+            }
+            if let Some(pr) = world.profiles.get(&w.id) {
+                w.follow_pick_list(&pr.picks);
             }
             // Done and the close confirmation also work from other tabs. Merge
             // the parcel into an existing draft before either style draws its buttons.

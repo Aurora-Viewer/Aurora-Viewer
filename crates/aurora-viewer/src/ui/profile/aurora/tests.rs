@@ -615,13 +615,14 @@ fn both_profile_styles_keep_the_draft_through_retry_and_only_save_on_another_cli
 /// The server's list comes back without the pick being edited, and the next
 /// one's details are not here yet: the draft, the delete question and the
 /// image picker of the first pick go with it, in both styles, instead of
-/// staying up over the second.
+/// staying up over the second. The same with another tab shown.
 #[test]
 fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
     use aurora_net::profile::PickInfo;
     let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let one = vec![(second, "Workshop".to_owned())];
     for classic in [false, true] {
-        for left in [vec![(second, "Workshop".to_owned())], Vec::new()] {
+        for (left, tab) in [(one.clone(), TAB_PICKS), (Vec::new(), TAB_PICKS), (one.clone(), TAB_NOTES)] {
             let mut f = PhotoFixture::new(classic, false);
             f.world.agent_id = f.id;
             let pick = PickInfo {
@@ -651,6 +652,7 @@ fn a_pick_that_leaves_the_list_takes_its_draft_question_and_picker_along() {
 
             let next = left.first().map(|(id, _)| *id);
             f.world.profiles.merge_picks(f.id, left);
+            f.profiles.windows[0].tab = tab;
             f.frame_actions(Vec::new());
             let w = &f.profiles.windows[0];
             assert_eq!(w.pick_sel, next, "classic {classic}");

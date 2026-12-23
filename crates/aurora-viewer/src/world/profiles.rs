@@ -36,6 +36,8 @@ struct PickLocation {
     position: glam::DVec3,
     requested: Option<Instant>,
     confirmed: bool,
+    /// Set by a save of ours, not by a reply that came without its parcel.
+    saved: bool,
 }
 
 const PICK_RETRY_AFTER: Duration = Duration::from_secs(3);
@@ -107,8 +109,27 @@ impl Profiles {
 
     /// Picks, notes or groups that came in their own message (grids without
     /// `AgentProfile`), kept with the profile whichever comes first.
-    pub fn merge_picks(&mut self, target: Uuid, picks: Vec<(Uuid, String)>) {
+    pub fn merge_picks(&mut self, target: Uuid, mut picks: Vec<(Uuid, String)>) {
+        self.keep_saved_picks(target, &mut picks);
         self.entry(target).picks = picks;
+    }
+
+    /// A list asked before our save reached the server lacks the pick just
+    /// saved: it stays listed until the server confirms it, with its notice
+    /// and Retry, and lists alone decide from then on.
+    fn keep_saved_picks(&self, owner: Uuid, picks: &mut Vec<(Uuid, String)>) {
+        let Some(known) = self.map.get(&owner) else {
+            return;
+        };
+        for (id, name) in &known.picks {
+            let waits = self
+                .pick_locations
+                .get(id)
+                .is_some_and(|p| p.owner == owner && p.saved && !p.confirmed);
+            if waits && !picks.iter().any(|(listed, _)| listed == id) {
+                picks.push((*id, name.clone()));
+            }
+        }
     }
 
     pub fn merge_notes(&mut self, target: Uuid, notes: String) {
@@ -139,8 +160,11 @@ impl Profiles {
         })
     }
 
-    pub fn insert(&mut self, p: AvatarProfile) {
+    pub fn insert(&mut self, mut p: AvatarProfile) {
         self.in_flight.remove(&p.id);
+        if !p.legacy {
+            self.keep_saved_picks(p.id, &mut p.picks);
+        }
         if !p.legacy {
             // AgentProfile carries the groups: no AvatarGroupsReply follows
             self.groups_reset.remove(&p.id);
@@ -173,6 +197,7 @@ impl Profiles {
                     position: pick.pos_global,
                     requested: None,
                     confirmed: false,
+                    saved: true,
                 },
             );
         }
@@ -247,6 +272,7 @@ impl Profiles {
                     position: pick.pos_global,
                     requested: Some(now),
                     confirmed: false,
+                    saved: false,
                 },
             );
         }
@@ -947,6 +973,56 @@ mod legacy_merge_tests {
         profiles.take_requests();
         profiles.merge_groups(id, vec![other.clone()]);
         assert_eq!(profiles.get(&id).expect("profile").groups, [other]);
+    }
+
+    /// A list that left the server before our save lacks the new pick: it is
+    /// kept until the server confirms it, then a list without it removes it.
+    #[test]
+    fn a_saved_pick_stays_listed_until_the_server_confirms_it() {
+        let (owner, saved, other) = (Uuid::from_u128(1), Uuid::from_u128(9), (Uuid::from_u128(10), "Shop".to_string()));
+        let pick = PickInfo {
+            id: saved,
+            creator: owner,
+            name: "Home".into(),
+            ..Default::default()
+        };
+        // both ways a list comes: its own message, and the full profile
+        for full in [false, true] {
+            let list = |profiles: &mut Profiles| {
+                if full {
+                    profiles.insert(AvatarProfile {
+                        id: owner,
+                        picks: vec![other.clone()],
+                        ..Default::default()
+                    });
+                } else {
+                    profiles.merge_picks(owner, vec![other.clone()]);
+                }
+            };
+            let mut profiles = Profiles::default();
+            list(&mut profiles);
+            profiles.pick_saved(owner, pick.clone());
+            list(&mut profiles);
+            assert_eq!(
+                profiles.get(&owner).expect("profile").picks,
+                [other.clone(), (saved, "Home".to_string())],
+                "full {full}"
+            );
+            let parcel = Uuid::from_u128(3);
+            profiles.pick_received(owner, PickInfo { parcel, ..pick.clone() }, Instant::now());
+            list(&mut profiles);
+            assert_eq!(
+                profiles.get(&owner).expect("profile").picks,
+                std::slice::from_ref(&other),
+                "full {full}"
+            );
+        }
+        // a pick only read without its parcel, not saved here, is not kept
+        let mut profiles = Profiles::default();
+        profiles.merge_picks(owner, vec![(saved, "Home".into())]);
+        profiles.pick_received(owner, pick, Instant::now());
+        profiles.merge_picks(owner, vec![other.clone()]);
+        assert_eq!(profiles.get(&owner).expect("profile").picks, [other]);
     }
 
     #[test]
