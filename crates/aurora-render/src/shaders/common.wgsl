@@ -673,7 +673,7 @@ const PALETTE_STRIDE: u32 = 277u;
 // The probes of the frame's list at most (probes::MAX_PROBES).
 const MAX_PROBES: u32 = 256u;
 // A set of probes: bit i of word i / 32 for probe i of the list
-// (probes::ProbeSets; the lights' sets hold 64 and are two words).
+// (probes::ProbeSets), as the lights' sets.
 struct ProbeMask {
     w: array<u32, 8>,
 };

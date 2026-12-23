@@ -872,7 +872,7 @@ pub struct Values {
     #[serde(default = "max_texture_resolution")]
     pub max_texture_resolution: u32,
     /// RenderLocalLightCount: 8 in Low, all the lights the renderer holds
-    /// above (the Legacy Viewer's 256 to 8192 are more than its 64; a backup
+    /// above (the Legacy Viewer's 256 to 8192 are its 256 or more; a backup
     /// or a saved preset written before it holds none: all, the default).
     #[serde(default = "all_lights")]
     pub local_light_count: u32,

@@ -2598,7 +2598,13 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 58;
+pub(crate) const SETTINGS_VERSION: u32 = 58;
+
+/// A light count saved before version 58: the renderer held 64 lights, so 64
+/// was "all of them", and takes the 256 it holds now.
+pub(crate) fn light_count_before_58(n: u32) -> u32 {
+    if n == 64 { crate::scene::lights::MAX_LIGHTS as u32 } else { n }
+}
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4195,13 +4201,11 @@ impl Settings {
             // now holds 256, and a count still at the former top takes it,
             // the saved profiles' too. Before the level upgrades below, which
             // compare the count with levels that now hold 256
-            let all = crate::scene::lights::MAX_LIGHTS as u32;
-            let former = |n: u32| if n == 64 { all } else { n };
             if let Some(n) = former_lights {
-                self.local_light_count = former(n);
+                self.local_light_count = light_count_before_58(n);
             }
             for saved in self.graphics_saved.values_mut() {
-                saved.quality.local_light_count = former(saved.quality.local_light_count);
+                saved.quality.local_light_count = light_count_before_58(saved.quality.local_light_count);
             }
         }
         if self.settings_version < 18 {
