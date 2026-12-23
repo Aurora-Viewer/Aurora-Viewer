@@ -1373,7 +1373,6 @@ inventory-tile-small = Małe
 inventory-tile-medium = Średnie
 inventory-tile-large = Duże
 inventory-folder-empty = Folder jest pusty.
-inventory-column-modified = Zmodyfikowano
 inventory-pill-link = Link
 inventory-pill-protected = Zablokowane
 inventory-take-off = Zdejmij
@@ -4853,7 +4852,6 @@ media-plugins-page-waiting = Pobieranie wtyczek multimedialnych: { $percent }%
 media-plugins-page-failed = Nie udało się jeszcze pobrać wtyczek multimedialnych (Ustawienia › Dźwięk i głos › Media)
 media-plugins-page-offer = Strony WWW i media wymagają obsługi WWW i mediów przeglądarki Aurora (ok. { $size } MB).
 media-plugins-consent-title = Pobrać obsługę WWW i mediów?
-media-plugins-consent = Strony WWW (profile, wyszukiwarka, przeglądarka internetowa) i media na obiektach wymagają obsługi WWW i mediów przeglądarki Aurora: ok. { $size } MB, pobierane raz z GitHub i przechowywane na tym komputerze.
 media-plugins-consent-later = Nie teraz
 media-plugins-consent-later-hint = Można ją pobrać później w Ustawienia › Dźwięk i głos › Media albo tam, gdzie miałaby się pojawić strona WWW lub media.
 common-inventory = Szafa
@@ -6763,12 +6761,6 @@ appearance-xml-export-failed = Nie udało się zapisać pliku wyglądu.
 appearance-xml-export-refused = Eksport wymaga prawa modyfikacji tego przedmiotu.
 appearance-xml-export-mine = Eksportuj mój wygląd do XML…
 appearance-xml-saved = Wygląd zapisano w { $file }.
-appearance-xml-left-out = { $count ->
-    [one] Pominięto 1 założony przedmiot: eksport wymaga prawa jego modyfikacji.
-    [few] Pominięto { $count } założone przedmioty: eksport wymaga prawa ich modyfikacji.
-    [many] Pominięto { $count } założonych przedmiotów: eksport wymaga prawa ich modyfikacji.
-   *[other] Pominięto { $count } założonego przedmiotu: eksport wymaga prawa jego modyfikacji.
-    }
 common-unmute = Wyłącz wyciszenie
 ui-options-restore-default-shortcuts = Przywróć domyślne skróty
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Przywracaj lokalne otoczenie (wybrane niebo, woda i cykl dnia) przy następnym logowaniu

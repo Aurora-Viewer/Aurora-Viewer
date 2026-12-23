@@ -100,6 +100,10 @@ pub mod avatar_align;
 /// region sends them.
 #[path = "demo_avatar_cache.rs"]
 pub mod avatar_cache;
+/// AURORA_DEMO_BLEND_ORDER_SWITCH: the order of transparent surfaces changed
+/// at given frames.
+#[path = "demo_blend_order_switch.rs"]
+pub mod blend_order_switch;
 /// Blended panes standing in the sun, for their shadows
 /// (AURORA_DEMO_BLEND_SHADOWS).
 #[path = "demo_blend_shadows.rs"]
@@ -279,6 +283,9 @@ pub mod market;
 /// A Mask of cutoff 255 over an alpha just under opaque (AURORA_DEMO_MASK_255).
 #[path = "demo_mask_255.rs"]
 pub mod mask_255;
+/// Our avatar wears a rigged mesh body with stockings (AURORA_DEMO_MESH_BODY).
+#[path = "demo_mesh_body.rs"]
+pub mod mesh_body;
 /// The plaza's mirror, and blended faces in front of it
 /// (AURORA_DEMO_MIRROR).
 #[path = "demo_mirror.rs"]
@@ -7975,12 +7982,14 @@ pub fn events() -> Vec<NetEvent> {
         let haze = fields.next().and_then(|s| s.parse::<f64>().ok());
         let ambient = fields.next().and_then(demo_ambient);
         let probe_ambiance = fields.next().and_then(|s| s.parse::<f64>().ok());
+        let sunlight = fields.next().and_then(demo_ambient);
         Some(demo_sky(
             Vec3::new(0.55, 0.35, 0.6).normalize(),
             gamma,
             haze,
             ambient,
             probe_ambiance,
+            sunlight,
         ))
     });
     if let Some(environment) = sky {
@@ -8237,8 +8246,8 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
     // `symbols` (#6686): a script's triangles, text as in Firestorm's
     // dialogs, with each variation selector (which change nothing there); the
     // message: symbols the text fonts have, the same with U+FE0F (still
-    // text), then emoji the text fonts have (text), those they lack (✅ ✨ ❌
-    // in Alchemy's list, ⏯ ❣ in no text face of Aurora) and those from
+    // text), then emoji the text fonts have (text), those they lack (⭐ ⏱ ✅
+    // in Firestorm's list, ❣ in no text face of Aurora) and those from
     // U+1F000 (pictures).
     if menu == "symbols" {
         let labels = [
@@ -8261,7 +8270,8 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
             object_name: aurora_i18n::tr!("demo-fountain").into(),
             owner_name: aurora_i18n::tr!("demo-violet-wolf").into(),
             owner_id: Uuid::nil(),
-            message: "▶ ◀ ✔ ♥ ☺ ↔\n▶\u{FE0F} ◀\u{FE0F} ✔\u{FE0F} ♥\u{FE0F} ☺\u{FE0F} ↔\u{FE0F}\n⌚ ⭐ ☕ ⚡ ✅ ✨ ❌ ⏯ ❣ 🔥 🌡".into(),
+            message: "▶ ◀ ✔ ♥ ☺ ↔\n▶\u{FE0F} ◀\u{FE0F} ✔\u{FE0F} ♥\u{FE0F} ☺\u{FE0F} ↔\u{FE0F}\n⌚ ☕ ⚡ ⬜\n⭐ ⏱ ⏩ ❓ ❗ ⚽ ⛔ ⬛\n✅ ✨ ❌ ⏯ ❣ 🔥 🌡"
+                .into(),
             channel: -4243,
             buttons: labels.iter().map(|l| (*l).to_owned()).collect(),
         });
@@ -11842,14 +11852,21 @@ fn demo_ambient(s: &str) -> Option<[f64; 3]> {
     }
 }
 
-fn demo_sky(sun: Vec3, gamma: f64, haze_distance: Option<f64>, ambient: Option<[f64; 3]>, probe_ambiance: Option<f64>) -> Llsd {
+fn demo_sky(
+    sun: Vec3,
+    gamma: f64,
+    haze_distance: Option<f64>,
+    ambient: Option<[f64; 3]>,
+    probe_ambiance: Option<f64>,
+    sunlight: Option<[f64; 3]>,
+) -> Llsd {
     use aurora_llsd::llsd_map;
     let q = Quat::from_rotation_arc(Vec3::X, sun);
     let arr = |v: &[f64]| Llsd::Array(v.iter().map(|x| Llsd::Real(*x)).collect());
     let mut sky = llsd_map! {
         "type" => "sky",
         "sun_rotation" => arr(&[q.x as f64, q.y as f64, q.z as f64, q.w as f64]),
-        "sunlight_color" => arr(&[2.2, 2.34, 2.7]),
+        "sunlight_color" => arr(&sunlight.unwrap_or([2.2, 2.34, 2.7])),
         "gamma" => gamma,
     };
     let mut haze = aurora_llsd::Map::new();

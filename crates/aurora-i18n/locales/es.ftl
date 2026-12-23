@@ -1349,7 +1349,6 @@ inventory-tile-small = Pequeño
 inventory-tile-medium = Mediano
 inventory-tile-large = Grande
 inventory-folder-empty = La carpeta está vacía.
-inventory-column-modified = Modificado
 inventory-pill-link = Enlace
 inventory-pill-protected = Bloqueado
 inventory-take-off = Quitarme
@@ -4790,7 +4789,6 @@ media-plugins-page-waiting = Descargando los complementos multimedia: { $percent
 media-plugins-page-failed = Todavía no se pudieron descargar los complementos multimedia (Preferencias › Sonido y voz › Multimedia)
 media-plugins-page-offer = Las páginas web y el multimedia necesitan el soporte web y multimedia de Aurora (unos { $size } MB).
 media-plugins-consent-title = ¿Descargar el soporte web y multimedia?
-media-plugins-consent = Las páginas web (perfiles, búsqueda, el navegador web) y el multimedia de los objetos necesitan el soporte web y multimedia de Aurora: unos { $size } MB, descargados una vez desde GitHub y guardados en este equipo.
 media-plugins-consent-later = Ahora no
 media-plugins-consent-later-hint = Puede descargarlo más tarde en Preferencias › Sonido y voz › Multimedia, o donde se mostraría una página web o un contenido multimedia.
 common-inventory = Inventario
@@ -6667,10 +6665,6 @@ appearance-xml-export-failed = No se pudo guardar el archivo de apariencia.
 appearance-xml-export-refused = Para exportar se necesitan permisos de modificación sobre este ítem.
 appearance-xml-export-mine = Exportar mi apariencia en XML…
 appearance-xml-saved = Apariencia guardada en { $file }.
-appearance-xml-left-out = { $count ->
-    [one] Se omitió { $count } ítem puesto: para exportarlo se necesitan permisos de modificación.
-   *[other] Se omitieron { $count } ítems puestos: para exportarlos se necesitan permisos de modificación.
-    }
 common-unmute = Desbloquear
 ui-options-restore-default-shortcuts = Restaurar los atajos predeterminados
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restaurar el entorno local (cielo, agua y ciclo del día seleccionados) en el próximo inicio de sesión
