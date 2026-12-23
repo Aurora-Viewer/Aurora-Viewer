@@ -83,6 +83,7 @@ struct PendingSave {
     compile: CompileTarget,
     experience: Option<Uuid>,
     running: bool,
+    recovery: bool,
     run_intent_revision: u64,
 }
 
@@ -111,6 +112,8 @@ pub struct Editor {
     run_intent_revision: u64,
     // Keep the requested state when the simulator stops a failed compile.
     resume_running: bool,
+    recovery_choice_explicit: bool,
+    running_correction: Option<bool>,
     status: String,
     errors: Vec<String>,
     compile_failed: bool,
@@ -179,8 +182,10 @@ impl Editor {
     fn request_running(&mut self, running: bool) {
         self.run_intent_revision = self.run_intent_revision.wrapping_add(1);
         self.requested_running = Some(running);
+        self.running_correction = None;
         if self.compile_failed {
             self.resume_running = running;
+            self.recovery_choice_explicit = true;
         }
     }
 
@@ -188,6 +193,7 @@ impl Editor {
         self.run_intent_revision = self.run_intent_revision.wrapping_add(1);
         self.requested_running = Some(running);
         self.resume_running = running;
+        self.recovery_choice_explicit = true;
     }
 
     fn submit(&mut self) -> Option<Action> {
@@ -203,6 +209,7 @@ impl Editor {
             compile: self.compile,
             experience: self.experience.selected,
             running,
+            recovery: self.compile_failed,
             run_intent_revision: self.run_intent_revision,
         });
         self.status = aurora_i18n::tr!("script-saving").into();
@@ -339,6 +346,13 @@ impl Editors {
         }
     }
 
+    pub fn take_running_correction(&mut self, target: ScriptTarget) -> Option<bool> {
+        self.documents
+            .iter_mut()
+            .find(|editor| editor.target == target)
+            .and_then(|editor| editor.running_correction.take())
+    }
+
     pub fn disconnected(&mut self) {
         // the latest text is copied, and the copies stay for the next login
         // whatever the editors do now (LLScriptEdContainer's destructor
@@ -360,6 +374,9 @@ impl Editors {
             e.can_reset = false;
             e.running = None;
             e.requested_running = None;
+            e.resume_running = false;
+            e.recovery_choice_explicit = false;
+            e.running_correction = None;
             e.close_prompt = false;
             e.close_after_save = false;
             e.status = aurora_i18n::tr!("script-disconnected").into();
@@ -624,6 +641,10 @@ impl Editors {
         if let Some(editor) = self.documents.iter_mut().find(|e| e.target == target) {
             editor.raise = true;
             editor.tools.focus_start = true;
+            editor.name = name;
+            editor.can_read = can_read;
+            editor.can_edit = can_edit;
+            editor.can_reset = !target.object.is_nil();
             return None;
         }
         let request = can_read.then(Uuid::new_v4);
@@ -650,6 +671,8 @@ impl Editors {
             requested_running: None,
             run_intent_revision: 0,
             resume_running: false,
+            recovery_choice_explicit: false,
+            running_correction: None,
             status: if can_read {
                 aurora_i18n::tr!("common-loading-2")
             } else {
@@ -760,6 +783,17 @@ impl Editors {
                 e.compile_failed = !saved.compiled;
                 if saved.compiled {
                     e.resume_running = false;
+                    e.recovery_choice_explicit = false;
+                    if pending.recovery && e.run_intent_revision == pending.run_intent_revision {
+                        e.requested_running = Some(pending.running);
+                    }
+                    if e.run_intent_revision != pending.run_intent_revision {
+                        let requested = e.requested_running.unwrap_or(e.running.unwrap_or(pending.running));
+                        if requested != pending.running && !target.object.is_nil() {
+                            e.requested_running = Some(requested);
+                            e.running_correction = Some(requested);
+                        }
+                    }
                 } else {
                     e.resume_running = if e.run_intent_revision == pending.run_intent_revision {
                         pending.running
@@ -799,6 +833,7 @@ impl Editors {
 
     pub fn running(&mut self, target: ScriptTarget, running: bool, compile: Option<CompileTarget>) {
         if let Some(e) = self.documents.iter_mut().find(|e| e.target == target) {
+            let first_report = e.running.is_none();
             // LLLiveLSLEditor::processScriptRunningReply: the first reply
             // names the VM. A Lua source (its item subtype, which set Luau
             // when the editor opened) stays Lua whatever the reply says:
@@ -812,6 +847,9 @@ impl Editors {
             }
             if e.requested_running == Some(running) {
                 e.requested_running = None;
+            }
+            if first_report && e.compile_failed && !e.recovery_choice_explicit {
+                e.resume_running = running;
             }
             e.running = Some(running);
         }
@@ -2206,6 +2244,115 @@ print(\"bye\")"
     }
 
     #[test]
+    fn a_recovery_run_is_retained_until_a_running_reply_confirms_it() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(91),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].source = "syntax error".into();
+        let Some(Action::Save { request, options, .. }) = editors.documents[0].save() else {
+            panic!("save invalid source")
+        };
+        assert!(options.running);
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(92),
+                compiled: false,
+                checked: true,
+                errors: vec!["syntax error".into()],
+            }),
+        );
+        editors.running(target, false, None);
+
+        editors.documents[0].source = "default { state_entry() {} }".into();
+        let Some(Action::Save { request, options, .. }) = editors.documents[0].save() else {
+            panic!("save corrected source")
+        };
+        assert!(options.running);
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(93),
+                compiled: true,
+                checked: true,
+                errors: vec![],
+            }),
+        );
+
+        editors.documents[0].source.push_str(" // another edit");
+        let Some(Action::Save { options, .. }) = editors.documents[0].save() else {
+            panic!("save before running confirmation")
+        };
+        assert!(options.running, "the recovery Run must survive a second save");
+        let Some(pending) = editors.documents[0].saving.as_ref() else {
+            panic!("second save remains pending")
+        };
+        let request = pending.request;
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(98),
+                compiled: true,
+                checked: true,
+                errors: vec![],
+            }),
+        );
+
+        editors.running(target, true, None);
+        assert_eq!(editors.documents[0].requested_running, None);
+        editors.documents[0].source.push_str(" // confirmed");
+        let Some(Action::Save { options, .. }) = editors.documents[0].save() else {
+            panic!("save after running confirmation")
+        };
+        assert!(options.running, "the confirmed simulator state remains running");
+    }
+
+    #[test]
+    fn a_stop_after_recovery_upload_dispatch_is_reconciled_after_success() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(94),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, false, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].compile_failed = true;
+        editors.documents[0].resume_running = true;
+        editors.documents[0].source = "default { state_entry() {} }".into();
+
+        let Some(Action::Save { request, options, .. }) = editors.documents[0].save() else {
+            panic!("dispatch recovery upload")
+        };
+        assert!(options.running);
+        editors.request_running(target, false);
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(95),
+                compiled: true,
+                checked: true,
+                errors: vec![],
+            }),
+        );
+
+        assert_eq!(editors.take_running_correction(target), Some(false));
+        assert_eq!(editors.documents[0].requested_running, Some(false));
+        assert_eq!(editors.take_running_correction(target), None);
+    }
+
+    #[test]
     fn a_stopped_script_stays_stopped_after_a_compile_error_is_fixed() {
         for stop_after_error in [false, true] {
             let target = ScriptTarget {
@@ -2860,5 +3007,51 @@ print(\"bye\")"
                 errors: vec![]
             })
         ));
+    }
+
+    #[test]
+    fn a_retained_recovery_draft_uses_the_new_session_permissions_and_run_state() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(96),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].source = "syntax error".into();
+        let Some(Action::Save { request, .. }) = editors.documents[0].save() else {
+            panic!("save invalid source")
+        };
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(97),
+                compiled: false,
+                checked: true,
+                errors: vec!["syntax error".into()],
+            }),
+        );
+        editors.running(target, false, None);
+        assert!(editors.documents[0].resume_running);
+        editors.documents[0].source.push_str(" // offline draft");
+
+        editors.disconnected();
+        assert!(!editors.documents[0].resume_running);
+        assert!(!editors.documents[0].recovery_choice_explicit);
+        assert!(!editors.documents[0].can_edit);
+
+        assert!(editors.open(target, "Test after reconnect".into(), true, true, 0).is_none());
+        assert!(editors.documents[0].can_edit);
+        editors.running(target, false, Some(CompileTarget::Mono));
+        assert!(!editors.documents[0].resume_running);
+
+        editors.documents[0].source = "default { state_entry() {} }".into();
+        let Some(Action::Save { options, .. }) = editors.documents[0].save() else {
+            panic!("save retained draft in the new session")
+        };
+        assert!(!options.running, "the new session's status replaces prior recovery intent");
     }
 }
