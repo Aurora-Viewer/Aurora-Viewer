@@ -394,15 +394,11 @@ fn unsaved_parts(w: &Window) -> Vec<String> {
 
 /// The edits put back as the server has them; a new pick or classified is
 /// dropped.
-fn revert(w: &mut Window) {
+pub(super) fn revert(w: &mut Window) {
     for e in [&mut w.about, &mut w.fl_about, &mut w.notes] {
         e.text = e.base.clone();
     }
-    if w.pick_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil()) {
-        w.pick_edit = None;
-    } else if let Some((e, base)) = w.pick_edit.as_mut() {
-        *e = base.clone();
-    }
+    w.cancel_pick();
     if w.classified_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil()) {
         w.classified_edit = None;
     } else if let Some((e, base)) = w.classified_edit.as_mut() {

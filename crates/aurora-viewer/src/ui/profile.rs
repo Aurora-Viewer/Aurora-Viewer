@@ -257,6 +257,9 @@ struct Window {
     pick_sel: Option<Uuid>,
     /// Our pick being edited and its saved state.
     pick_edit: Option<(PickEdit, PickEdit)>,
+    /// How many times Save or Cancel ended the edit of a pick: the image
+    /// picker opened before belongs to the edit that ended.
+    pick_edits_ended: u32,
     classified_sel: Option<Uuid>,
     classifieds_asked: bool,
     /// Pick / classified / parcel details already asked for.
@@ -409,6 +412,7 @@ impl Window {
             web: WebView::default(),
             pick_sel: None,
             pick_edit: None,
+            pick_edits_ended: 0,
             classified_sel: None,
             classifieds_asked: false,
             asked: HashSet::new(),
@@ -435,6 +439,7 @@ impl Window {
         if self.pick_save_waits() {
             return false;
         }
+        self.pick_edits_ended += 1;
         let Some((edit, base)) = &mut self.pick_edit else {
             return true;
         };
@@ -462,6 +467,16 @@ impl Window {
             );
         }
         true
+    }
+
+    /// Cancel: the draft back as the server has the pick, a new pick dropped.
+    fn cancel_pick(&mut self) {
+        self.pick_edits_ended += 1;
+        if self.pick_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil()) {
+            self.pick_edit = None;
+        } else if let Some((e, base)) = self.pick_edit.as_mut() {
+            *e = base.clone();
+        }
     }
 
     /// A content edit of a pick whose parcel is not known yet is held, also
@@ -562,6 +577,15 @@ enum PictureSlot {
     Classified(Uuid),
 }
 
+/// One edit of a pick, up to its Save or Cancel, and the picture it has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PickedEdit {
+    pick: Uuid,
+    /// `Window::pick_edits_ended` during this edit.
+    ended: u32,
+    snapshot: Uuid,
+}
+
 struct PhotoPreview {
     slot: PictureSlot,
     asset: Uuid,
@@ -589,8 +613,9 @@ pub struct ProfileUi {
     pub wanted_images: HashSet<Uuid>,
     picker: TexturePicker,
     picker_slot: Option<PictureSlot>,
-    /// The pick the picker was opened for and the picture it last gave it.
-    picker_pick: Option<(Uuid, Uuid)>,
+    /// The edit of a pick the picker was opened for, with the picture it last
+    /// gave it.
+    picker_pick: Option<PickedEdit>,
     /// Banners of the Aurora window by profile picture (`banner_image`),
     /// made by the viewer when it decodes the picture.
     pub banners: HashMap<Uuid, egui::TextureHandle>,
@@ -1065,7 +1090,7 @@ impl ProfileUi {
         };
         self.picker.open(title, current);
         self.picker_slot = Some(slot);
-        self.picker_pick = self.picked_edit().map(|e| (e.id, e.snapshot));
+        self.picker_pick = self.picked_edit();
     }
 
     /// The picker gave a picture: a snapshot goes into the edit, saved with
@@ -1075,8 +1100,8 @@ impl ProfileUi {
             Some(PictureSlot::Pick(id)) => {
                 if let Some((e, _)) = self.windows.iter_mut().find(|w| w.id == id).and_then(|w| w.pick_edit.as_mut()) {
                     e.snapshot = asset;
-                    self.picker_pick = Some((e.id, asset));
                 }
+                self.picker_pick = self.picked_edit();
                 None
             }
             Some(PictureSlot::Classified(id)) => {
@@ -1102,27 +1127,28 @@ impl ProfileUi {
         }
     }
 
-    /// The pick being edited that the picker changes, if it changes one.
-    fn picked_edit(&self) -> Option<&PickEdit> {
+    /// The edit of a pick that the picker changes, if it changes one.
+    fn picked_edit(&self) -> Option<PickedEdit> {
         let Some(PictureSlot::Pick(id)) = self.picker_slot else {
             return None;
         };
         let w = self.windows.iter().find(|w| w.id == id)?;
-        w.pick_edit.as_ref().map(|(e, _)| e)
+        w.pick_edit.as_ref().map(|(e, _)| PickedEdit {
+            pick: e.id,
+            ended: w.pick_edits_ended,
+            snapshot: e.snapshot,
+        })
     }
 
     /// In Firestorm each pick has its own picture control (LLTextureCtrl,
     /// indra/newview/lltexturectrl.cpp, in LLPanelProfilePick,
     /// indra/newview/llpanelprofilepicks.cpp), whose picker stays open and
     /// changes that pick only. Our window has one draft for all of them: the
-    /// picker closes once the draft is another pick, is gone, or has another
-    /// picture than the picker's (Cancel), rather than change the wrong one
-    /// (visible difference).
+    /// picker closes once the draft is another pick, is gone, has another
+    /// picture than the picker's, or its edit ended with Save or Cancel,
+    /// rather than change the wrong one (visible difference).
     fn close_stale_picker(&mut self, ctx: &egui::Context) {
-        if self.picker.open
-            && matches!(self.picker_slot, Some(PictureSlot::Pick(_)))
-            && self.picked_edit().map(|e| (e.id, e.snapshot)) != self.picker_pick
-        {
+        if self.picker.open && matches!(self.picker_slot, Some(PictureSlot::Pick(_))) && self.picked_edit() != self.picker_pick {
             self.picker.close(ctx);
         }
     }
@@ -2565,8 +2591,9 @@ fn pick_detail(
         }
     });
     let mut save = false;
+    let mut cancel = false;
     let waiting = w.pick_save_waits();
-    if own && let Some((e, base)) = w.pick_edit.as_mut() {
+    if own && let Some((e, base)) = &w.pick_edit {
         widgets::divider(ui, p);
         ui.horizontal(|ui| {
             if e.id.is_nil() {
@@ -2585,7 +2612,7 @@ fn pick_detail(
                     .add_enabled(dirty, egui::Button::new(aurora_i18n::tr!("common-cancel")))
                     .clicked()
                 {
-                    *e = base.clone();
+                    cancel = true;
                 }
             }
         });
@@ -2599,6 +2626,9 @@ fn pick_detail(
     }
     if save {
         w.save_pick(actions);
+    }
+    if cancel {
+        w.cancel_pick();
     }
 }
 
@@ -3301,6 +3331,108 @@ mod tests {
         ui.windows[0].pick_edit = None;
         ui.close_stale_picker(&ctx);
         assert!(!ui.picker.open, "the draft is gone");
+    }
+
+    /// Save and Cancel end the edit the image picker was opened for, also when
+    /// they leave the pick's picture as it is: the picker closes with it. The
+    /// classic window's own buttons are clicked, then the Aurora window's bar.
+    #[test]
+    fn save_and_cancel_close_the_image_picker_of_a_pick_with_the_same_picture() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let p = crate::theme::Theme::default().palette();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(7048);
+        let pick = PickInfo {
+            id: Uuid::from_u128(2),
+            creator: world.agent_id,
+            parcel: Uuid::from_u128(3),
+            snapshot: Uuid::from_u128(1),
+            name: "Old name".into(),
+            ..Default::default()
+        };
+        world.profiles.picks.insert(pick.id, pick.clone());
+        world.profiles.parcels.insert(pick.parcel, Default::default());
+        let mut emoji = super::super::emoji::Emoji::load();
+        let images = HashMap::new();
+        let c = TabCtx {
+            p: &p,
+            world: &world,
+            images: &images,
+            own: true,
+        };
+        let ctx = egui::Context::default();
+        // the picker open on our pick, whose name alone was then changed
+        let edited = || {
+            let mut w = Window::new(world.agent_id);
+            w.follow_pick(&pick);
+            let mut ui = ProfileUi {
+                windows: vec![w],
+                ..Default::default()
+            };
+            ui.open_picker(PictureSlot::Pick(world.agent_id), pick.snapshot);
+            ui.windows[0].pick_edit.as_mut().unwrap().0.name = "New name".into();
+            ui.close_stale_picker(&ctx);
+            assert!(ui.picker.open, "typing in the pick keeps its picker");
+            ui
+        };
+        let closed = |ui: &mut ProfileUi, name: &str, by: &str| {
+            let (e, base) = ui.windows[0].pick_edit.clone().expect("the pick is still shown");
+            assert!(e == base && e.name == name && e.snapshot == pick.snapshot, "{by} did its work");
+            ui.close_stale_picker(&ctx);
+            assert!(!ui.picker.open, "{by} ends the edit");
+        };
+
+        for (label, name) in [
+            (aurora_i18n::tr!("ui-profile-save-pick"), "New name"),
+            (aurora_i18n::tr!("common-cancel"), "Old name"),
+        ] {
+            let mut ui = edited();
+            let mut frames = Frames::new();
+            let mut frame = |events: Vec<egui::Event>| {
+                frames.shapes(events, |root: &mut egui::Ui| {
+                    let area = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), Vec2::new(300.0, 700.0));
+                    let mut child = root.new_child(egui::UiBuilder::new().max_rect(area));
+                    pick_detail(
+                        &mut child,
+                        &c,
+                        &mut emoji,
+                        &mut ui.windows[0],
+                        pick.id,
+                        &mut HashSet::new(),
+                        &mut HashSet::new(),
+                        &mut Vec::new(),
+                        &mut None,
+                    );
+                })
+            };
+            frame(Vec::new());
+            let pos = frame(Vec::new())
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + Vec2::new(3.0, 5.0)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no button {label}"));
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+            closed(&mut ui, name, label);
+        }
+
+        let mut ui = edited();
+        assert!(save_all(&mut ui.windows[0], &mut Vec::new()));
+        closed(&mut ui, "New name", "the bar's Save");
+        let mut ui = edited();
+        aurora::revert(&mut ui.windows[0]);
+        closed(&mut ui, "Old name", "the bar's Cancel");
     }
 
     /// A profile asked for from a place that names its resident (a group's
