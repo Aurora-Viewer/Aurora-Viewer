@@ -369,6 +369,13 @@ pub(super) fn show(
         if (!confirmation && !document_confirmation && flat_button(ui, p, close_label).clicked())
             || ui.input(|i| i.key_pressed(egui::Key::Escape))
         {
+            // Escape is the save question's Cancel: its group stops closing
+            if matches!(dialog, EditDialog::Discard(_))
+                && !done
+                && let Some(host) = &mut st.tab_host
+            {
+                host.cancel_close();
+            }
             done = true;
         }
     };

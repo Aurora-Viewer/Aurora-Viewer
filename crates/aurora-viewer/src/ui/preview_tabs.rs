@@ -56,7 +56,8 @@ struct Group {
     keys: Vec<Uuid>,
     selected: Uuid,
     /// A tab asked for (a focus, a failed save) while another tab's question
-    /// waits: selected once that question is answered, never over it.
+    /// waits or the group closes: selected once that question is answered or
+    /// the close is given up, never over them.
     pending: Option<Uuid>,
     closing: bool,
     labels: Arc<[Member]>,
@@ -168,6 +169,7 @@ impl Hosts {
             group.keys.retain(|id| live.contains_key(id));
             group.labels = group.keys.iter().map(|id| live[id].clone()).collect();
             if group.asking().is_none()
+                && !group.closing
                 && let Some(id) = group.pending.take()
                 && live.get(&id).is_some_and(|member| member.enabled)
                 && group.keys.contains(&id)
@@ -198,10 +200,16 @@ impl Hosts {
         self.groups.retain(|group| !group.keys.is_empty());
     }
     /// The window of `member`'s group, its tab selected (or selected once
-    /// another tab's waiting question is answered).
+    /// another tab's waiting question is answered, or the close under way
+    /// given up: the tab in front carries the close on, one brought forward
+    /// meanwhile would close at once, before the others' saves end).
     pub fn focus(&mut self, member: Uuid) -> Option<String> {
         let group = self.groups.iter_mut().find(|group| group.keys.contains(&member))?;
-        group.select(member);
+        if group.closing && group.selected != member {
+            group.pending = Some(member);
+        } else {
+            group.select(member);
+        }
         Some(window_id(group.kind, group.slot))
     }
     /// A member that cannot close (a failed save): its group stops closing
@@ -517,6 +525,33 @@ mod tests {
         assert!(hosts.view(keys[2]).unwrap().active());
         hosts.update([member(1), member(2), member(3)]);
         assert!(hosts.view(keys[2]).unwrap().active());
+    }
+    #[test]
+    fn a_focus_while_the_group_closes_does_not_hand_the_close_to_that_tab() {
+        let mut hosts = Hosts::default();
+        let keys = [1, 2].map(Uuid::from_u128);
+        let closing = |hosts: &mut Hosts| {
+            hosts.group(KIND, keys.to_vec());
+            hosts.update([member(1), member(2)]);
+            let mut view = hosts.view(keys[0]).unwrap();
+            view.closing(&mut false);
+            hosts.report(&mut view);
+            // the first tab saves; the second item is opened again meanwhile
+            assert!(hosts.focus(keys[1]).is_some());
+            hosts.update([member(1), member(2)]);
+            assert!(hosts.view(keys[0]).unwrap().active(), "the tab that saves stays in front");
+        };
+        closing(&mut hosts);
+        // the save fails: the close stops, the failed tab shows
+        assert!(hosts.cancel_member(keys[0]));
+        hosts.update([member(1), member(2)]);
+        let first = hosts.view(keys[0]).unwrap();
+        assert!(first.active() && !first.closing);
+        // the save ends: the next tab carries the close on
+        closing(&mut hosts);
+        hosts.update([member(2)]);
+        let second = hosts.view(keys[1]).unwrap();
+        assert!(second.active() && second.closing);
     }
     #[test]
     fn a_cancelled_close_or_failed_save_never_hides_another_tabs_question() {

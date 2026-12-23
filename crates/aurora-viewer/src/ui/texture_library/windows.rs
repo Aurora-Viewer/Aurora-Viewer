@@ -54,7 +54,7 @@ pub(super) struct PreviewGroup {
     /// A preview asked for while the selected material's save question
     /// waits: selected once it is answered, never over it.
     pending: Option<Uuid>,
-    closing: bool,
+    pub(super) closing: bool,
     dirty: HashSet<Uuid>,
 }
 
@@ -448,9 +448,16 @@ impl LibraryUi {
             .expect("a free slot");
         // an earlier group of this slot may have been minimized
         widgets::open_floater(ctx, &window_id(id), &mut false);
+        // a save question already waiting stays in front; the first item
+        // asked for shows once it is answered (`show_previews`)
+        let asking = items.iter().copied().find(|id| {
+            self.windows
+                .iter()
+                .any(|window| window.id == *id && window.editor.as_ref().is_some_and(|editor| editor.confirm_close))
+        });
         self.preview_groups.push(PreviewGroup {
             id,
-            selected: items[0],
+            selected: asking.unwrap_or(items[0]),
             items,
             pending: None,
             closing: false,
@@ -523,7 +530,11 @@ impl LibraryUi {
                 group.pending = Some(focus);
             }
             if !asking {
-                if let Some(id) = group.pending.take().filter(|id| group.items.contains(id) && allowed(id)) {
+                // nor does it take over a close under way: the tab in front
+                // carries it on, and one brought forward would close at once
+                if !group.closing
+                    && let Some(id) = group.pending.take().filter(|id| group.items.contains(id) && allowed(id))
+                {
                     group.selected = id;
                 }
                 if !allowed(&group.selected)

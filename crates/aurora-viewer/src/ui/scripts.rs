@@ -210,6 +210,12 @@ impl Editor {
     }
 }
 
+/// The key of an inventory script among the tab groups. An object's script has
+/// none, even under the same item id: it is never a tab.
+fn tab_key(target: ScriptTarget) -> Option<Uuid> {
+    target.object.is_nil().then_some(target.item)
+}
+
 #[derive(Default)]
 pub struct Editors {
     pub documents: Vec<Editor>,
@@ -781,7 +787,7 @@ impl Editors {
         e.close_after_save = false;
         // a tab that fails to compile stops its group's close and comes to
         // the front; an editor of its own stays where it is, as before
-        if !result.as_ref().is_ok_and(|saved| saved.compiled) && self.tab_hosts.cancel_member(target.item) {
+        if !result.as_ref().is_ok_and(|saved| saved.compiled) && tab_key(target).is_some_and(|key| self.tab_hosts.cancel_member(key)) {
             e.raise = true;
         }
         true
@@ -861,26 +867,34 @@ impl Editors {
         if self.panels.preferences.show(ctx, p, settings) {
             actions.push(Action::SettingsChanged);
         }
-        self.tab_hosts
-            .update(self.documents.iter().filter(|e| !e.closed).map(|e| super::preview_tabs::Member {
-                key: e.target.item,
-                name: e.name.clone(),
-                dirty: e.dirty(),
-                enabled: true,
-                asking: e.close_prompt,
-            }));
+        self.tab_hosts.update(
+            self.documents
+                .iter()
+                .filter(|e| !e.closed)
+                .filter_map(|e| Some((e, tab_key(e.target)?)))
+                .map(|(e, key)| super::preview_tabs::Member {
+                    key,
+                    name: e.name.clone(),
+                    dirty: e.dirty(),
+                    enabled: true,
+                    asking: e.close_prompt,
+                }),
+        );
         for host in self.tab_hosts.opened() {
             super::widgets::open_floater(ctx, &host, &mut false);
         }
         for editor in &self.documents {
-            if editor.raise || editor.close_prompt {
-                self.tab_hosts.focus(editor.target.item);
+            if (editor.raise || editor.close_prompt)
+                && let Some(key) = tab_key(editor.target)
+            {
+                self.tab_hosts.focus(key);
             }
         }
         let mut host_views: std::collections::HashMap<_, _> = self
             .documents
             .iter()
-            .filter_map(|e| self.tab_hosts.view(e.target.item).map(|host| (e.target.item, host)))
+            .filter_map(|e| tab_key(e.target))
+            .filter_map(|key| self.tab_hosts.view(key).map(|host| (key, host)))
             .collect();
         // tabs whose preprocessing failed: their groups stop closing once
         // every view has reported, or a later tab's report would undo it
@@ -889,7 +903,7 @@ impl Editors {
             if e.closed {
                 continue;
             }
-            let mut host = host_views.remove(&e.target.item);
+            let mut host = tab_key(e.target).and_then(|key| host_views.remove(&key));
             let id = format!("script_editor_{}_{}", e.target.object, e.target.item);
             let window_id = host.as_ref().map_or_else(|| id.clone(), |host| host.window_id());
             e.host_window = host.as_ref().map(|_| window_id.clone());
@@ -959,7 +973,7 @@ impl Editors {
                         e.compile_failed = true;
                         e.errors = vec![reason];
                         e.status = aurora_i18n::tr!("script-preproc-failed").into();
-                        cancelled.push(e.target.item);
+                        cancelled.extend(tab_key(e.target));
                         if let Some(host) = &mut host
                             && host.active()
                         {
@@ -979,7 +993,8 @@ impl Editors {
             }
             if focus_host {
                 let source = egui::Id::unique((&id, "source_text"));
-                ctx.memory_mut(|memory| memory.request_focus(source));
+                // the text shown: the preprocessed one is a field of its own
+                ctx.memory_mut(|memory| memory.request_focus(view::visible_id(source, e.tools.processed)));
                 focus::activate(ctx, source);
             }
             let mut open = true;
@@ -1127,7 +1142,10 @@ impl Editors {
             let id = egui::Id::unique((&window, "source_text"));
             if search.owns(id) {
                 bound = true;
-                if self.tab_hosts.view(e.target.item).is_some_and(|host| !host.active()) {
+                if tab_key(e.target)
+                    .and_then(|key| self.tab_hosts.view(key))
+                    .is_some_and(|host| !host.active())
+                {
                     break;
                 }
                 let window = e.host_window.as_deref().unwrap_or(&window);
@@ -1339,6 +1357,81 @@ mod tests {
         let mut output = frame(ctx, editors, vec![]);
         output.textures_delta.clear();
         output.shapes.iter().any(|shape| find(&shape.shape, label))
+    }
+
+    #[test]
+    fn an_object_s_script_of_the_same_id_takes_no_part_in_the_inventory_s_tabs() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let targets = [721, 722].map(|n| ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(n),
+        });
+        let object = ScriptTarget {
+            object: Uuid::from_u128(9),
+            ..targets[0]
+        };
+        // the object's editor first: it is met first in the list
+        for target in [object, targets[0], targets[1]] {
+            let request = editors.open(target, "Test".into(), true, true, 0).unwrap();
+            editors.loaded(request, target, Ok("default {}".into()));
+        }
+        editors.running(object, false, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].experience.loading = None;
+        editors.group_inventory(&targets.map(|target| target.item));
+        settle(&ctx, &mut editors);
+        assert!(editors.documents[0].host_window.is_none(), "a window of its own");
+        assert!(editors.documents[1].host_window.is_some());
+        assert_eq!(editors.documents[1].host_window, editors.documents[2].host_window);
+        // raised, or its save failed: the group's tabs do not move
+        editors.tab_hosts.focus(targets[1].item);
+        editors.documents[0].raise = true;
+        settle(&ctx, &mut editors);
+        editors.documents[0].source.push_str("// draft");
+        let Some(Action::Save { request, .. }) = editors.documents[0].save() else {
+            panic!("save action")
+        };
+        editors.saved(request, object, &Err("offline".into()));
+        assert!(!editors.documents[0].raise);
+        settle(&ctx, &mut editors);
+        assert!(editors.tab_hosts.view(targets[1].item).unwrap().active());
+    }
+
+    #[test]
+    fn go_to_line_of_a_tab_in_the_back_brings_it_forward() {
+        let ctx = egui::Context::default();
+        let (mut editors, targets) = grouped_scripts(&ctx);
+        click_label(&ctx, &mut editors, "Script 1");
+        settle(&ctx, &mut editors);
+        // (opened once the tab is in the back: its window is above the group's)
+        editors.documents[0].tools.goto = true;
+        editors.documents[0].tools.goto_line = 2;
+        settle(&ctx, &mut editors);
+        assert!(editors.tab_hosts.view(targets[1].item).unwrap().active());
+        click_label(&ctx, &mut editors, aurora_i18n::tr!("script-goto-go"));
+        settle(&ctx, &mut editors);
+        assert!(!editors.documents[0].tools.goto);
+        assert!(
+            editors.tab_hosts.view(targets[0].item).unwrap().active(),
+            "the line asked for shows"
+        );
+    }
+
+    #[test]
+    fn a_tab_showing_the_preprocessed_text_takes_the_keyboard_there() {
+        let ctx = egui::Context::default();
+        let (mut editors, targets) = grouped_scripts(&ctx);
+        editors.documents[1].tools.has_processed = true;
+        editors.documents[1].tools.processed_source = "default {}".into();
+        editors.documents[1].tools.processed = true;
+        click_label(&ctx, &mut editors, "Script 1");
+        settle(&ctx, &mut editors);
+        assert!(editors.tab_hosts.view(targets[1].item).unwrap().active());
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(view::visible_id(source_id(targets[1]), true))
+        );
     }
 
     #[test]

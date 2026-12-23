@@ -472,3 +472,52 @@ fn a_notecard_attachment_stays_open_when_its_tab_goes_to_the_back() {
     );
     assert!(f.state.windows[0].state.attachment_preview.is_some());
 }
+
+#[test]
+fn escape_on_the_save_question_stops_the_group_s_close() {
+    let (mut f, ids) = dirty_notecards();
+    f.close_host();
+    assert!(matches!(f.state.windows[0].state.dialog, Some(EditDialog::Discard(id)) if id == ids[0]));
+    f.frame(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    f.settle();
+    assert_eq!(f.state.windows.len(), 2);
+    assert!(f.state.windows.iter().all(|w| w.state.dialog.is_none()), "it does not ask again");
+    assert!(!f.state.windows[0].state.tab_host.as_ref().unwrap().closing);
+}
+
+#[test]
+fn alt_enter_on_an_item_whose_properties_are_open_selects_its_tab() {
+    let mut f = Fixture::new(6);
+    let ids = [9101, 9102].map(Uuid::from_u128);
+    f.state.open_properties_many(&ids);
+    f.settle();
+    assert!(f.state.windows[0].state.tab_host.as_ref().unwrap().active());
+    assert!(f.state.is_main());
+    context_catalog::properties_windows(&f.ctx, &mut f.state, vec![ids[1]]);
+    f.settle();
+    assert_eq!(f.state.windows.len(), 2);
+    assert!(f.state.windows[1].state.tab_host.as_ref().unwrap().active());
+}
+
+#[test]
+fn a_failed_save_shows_its_notecard_in_the_group_it_joined_meanwhile() {
+    let (mut f, ids) = dirty_notecards();
+    let request = Uuid::from_u128(9200);
+    assert!(
+        f.state.windows[1]
+            .state
+            .start_content_save(request, 7, "Draft 1".into(), false)
+            .is_ok()
+    );
+    f.state.group_documents(&ids, None);
+    // the reply comes before the next draw
+    assert!(f.state.windows[1].state.finish_content_save(request, Some("Save failed")));
+    f.settle();
+    assert!(f.state.windows[1].state.tab_host.as_ref().unwrap().active());
+}

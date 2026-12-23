@@ -131,7 +131,7 @@ pub(super) fn commands(
             // its own, as many as asked for, the list free behind them
             shortcuts::Command::Properties => {
                 if let Some(id) = st.selected.filter(|id| st.selection.contains(id)) {
-                    context_catalog::properties_windows(st, vec![id]);
+                    context_catalog::properties_windows(ui.ctx(), st, vec![id]);
                 }
             }
             // Shift+F10: the selection's menu at its row, else the menu of

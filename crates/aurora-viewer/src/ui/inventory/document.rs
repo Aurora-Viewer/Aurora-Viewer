@@ -510,9 +510,9 @@ impl InventoryUi {
         self.save_pending = false;
         if let Some(reason) = error {
             self.close_after_save = false;
-            if let Some(host) = &mut self.tab_host {
-                host.cancel_close();
-            }
+            // its group is looked up at the next draw: this window may have
+            // joined another one since `tab_host` was taken
+            self.tab_close_failed = true;
             self.preview_message = aurora_i18n::tr!("notecard-save-failed", reason = reason);
             return true;
         }

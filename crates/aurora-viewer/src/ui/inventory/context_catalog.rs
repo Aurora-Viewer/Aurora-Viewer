@@ -1390,17 +1390,17 @@ fn restore_label(inv: &Inventory, ids: &[Uuid], editing: bool) -> String {
 
 /// The properties of `ids`, each in a window of its own (one already open
 /// for an item is kept, not doubled), the list free behind them.
-pub(super) fn properties_windows(st: &mut InventoryUi, ids: Vec<Uuid>) {
+pub(super) fn properties_windows(ctx: &egui::Context, st: &mut InventoryUi, ids: Vec<Uuid>) {
     // The main inventory holds every Properties window and groups the ones
     // asked together in tabs; a folder window asks it (its own list holds
     // none of them, `InventoryUi::answer_properties`), as `execute` does.
+    let ask = match ids.as_slice() {
+        [id] => super::document::PropertiesAsk::One(*id),
+        _ => super::document::PropertiesAsk::Many(ids),
+    };
     if st.is_main() {
-        st.open_properties_many(&ids);
+        st.answer_properties(ctx, ask);
     } else {
-        let ask = match ids.as_slice() {
-            [id] => super::document::PropertiesAsk::One(*id),
-            _ => super::document::PropertiesAsk::Many(ids),
-        };
         st.properties_asked.push(ask);
     }
 }

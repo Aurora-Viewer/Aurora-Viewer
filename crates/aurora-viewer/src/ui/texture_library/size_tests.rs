@@ -731,3 +731,39 @@ fn opening_a_resource_while_a_material_save_question_waits_keeps_the_question_in
     f.click_label(aurora_i18n::tr!("common-cancel"));
     assert_eq!(f.resources.preview_groups[0].selected, ids[0], "then the one asked for");
 }
+
+#[test]
+fn a_new_batch_keeps_a_waiting_material_question_in_front_and_a_close_is_not_handed_over() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+    let mut f = Fixture::new(avatars, Preferences::default());
+    let ids = [113, 114].map(Uuid::from_u128);
+    f.resources.open_group(&f.ctx, &f.world, ids.to_vec());
+    f.settle();
+    // (its editor is made when its tab first shows)
+    f.click_label("Preview 114");
+    Arc::make_mut(&mut f.resources.windows[1].editor.as_mut().unwrap().draft).roughness_factor = 0.23;
+    f.resources.windows[1].editor.as_mut().unwrap().confirm_close = true;
+    // both opened together again: the second one still asks
+    f.resources.open_group(&f.ctx, &f.world, ids.to_vec());
+    f.settle();
+    assert_eq!(f.resources.preview_groups[0].selected, ids[1]);
+    let _ = f.label(aurora_i18n::tr!("ui-inventory-dialogs-this-document-has-unsaved-changes"));
+    // answered with Save while the group closes: the first material, opened
+    // again meanwhile, neither comes forward nor closes
+    let editor = f.resources.windows[1].editor.as_mut().unwrap();
+    editor.confirm_close = false;
+    editor.close_after_save = true;
+    let request = Uuid::from_u128(9400);
+    assert!(f.resources.begin_material_save(ids[1], request));
+    f.resources.preview_groups[0].closing = true;
+    f.resources.open_preview(&f.ctx, &f.world, ids[0]);
+    f.settle();
+    assert_eq!(f.resources.windows.len(), 2);
+    assert_eq!(f.resources.preview_groups[0].selected, ids[1]);
+    f.resources.material_saved(request, &Err("Save failed".to_owned()));
+    f.settle();
+    assert_eq!(f.resources.windows.len(), 2);
+    assert_eq!(f.resources.preview_groups[0].selected, ids[1]);
+    assert!(!f.resources.preview_groups[0].closing);
+}
