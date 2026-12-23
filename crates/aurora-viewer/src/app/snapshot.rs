@@ -1773,14 +1773,18 @@ impl App {
         let wanted = if cutout { alpha_format } else { s.format };
         let (format, path) = match chosen {
             //path isn't blank, but we are isolating something
-            Some(path) if cutout => {
+            Some(mut path) if cutout => {
                 //lets sanity check the given extention
                 let given = snapshot::FileFormat::of_path(&path).unwrap();
 
                 if given.alpha_support() {(given,path)}
                 else
                 //if provided path doesn't pick an alpha format fall back to png
-                {(snapshot::FileFormat::Png,path)}
+                
+                {
+                    path.set_extension(snapshot::FileFormat::Png.extension());
+                    (snapshot::FileFormat::Png,path)
+                }
 
 
             }
