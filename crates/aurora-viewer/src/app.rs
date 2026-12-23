@@ -15632,6 +15632,7 @@ impl App {
             self.contents_drop_demo_input(&mut raw, vp, (w, h));
             self.contents_folder_drag_demo_input(&mut raw);
             self.toolbar_item_demo_input(&mut raw);
+            ui::bars::demo::reshown_input(&ctx, self.frame_count, &mut raw);
             if self.frame_count == 420
                 && std::env::var("AURORA_DEMO_ACTIONS").as_deref() == Ok("open-multi")
                 && let Some(c) = &self.interactions.contents
@@ -23135,6 +23136,14 @@ impl App {
                 // saved)
                 if demo_hidden.is_some() && ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) == 600 && !self.interface.hidden {
                     a.bar = BarAction::ToggleInterface;
+                }
+                // `reshown`: hidden at 600, whatever the bars, back at 660
+                if self.demo && ui::bars::demo::get().reshown {
+                    match ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) {
+                        600 => a.bar = BarAction::HideInterface,
+                        660 if self.interface.hidden => a.bar = BarAction::ToggleInterface,
+                        _ => {}
+                    }
                 }
                 if self.demo && ui::bars::demo::get().immersive {
                     match ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) {
