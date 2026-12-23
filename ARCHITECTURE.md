@@ -5977,6 +5977,9 @@ acknowledged consolidation per selected set/session from old crawl/backstroke
 folders, moving AO links/containers and preserving source folders and foreign contents.
 Original animation items remain untouched. `ao/swimming_tests.rs` covers depth,
 loading handoff, list selection and local/observer transition consistency.
+A selection that plays is kept for up to three seconds while the next one
+downloads; one that is not loaded itself is never held, so the region's stock
+motion stays on until the AO's own is there (`ao/loading_tests.rs`).
 The AO prefetches four unique assets per frame after an assignment revision.
 `AgentAnimationChanges` carries stops/starts in the same bounded reliable
 message; the runtime retains the underlying locomotion context when its own
