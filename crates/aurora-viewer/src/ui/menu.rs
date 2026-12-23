@@ -695,10 +695,15 @@ fn placed(
             side.align = popup.get_best_align();
         } else {
             // results too wide for both sides of the button go below or
-            // above it: egui would leave them at the side asked for, over it
-            let fits = |at| beside(at, anchor, width / ratio, gap, screen).is_some();
-            if searched.is_some() && !above_or_below(asked) && !fits(asked) && !fits(asked.flipped_x()) {
-                popup = popup.align(egui::RectAlign::BOTTOM_START);
+            // above it, where there is more room: egui, which measures them
+            // before the bars' scale, would leave them at a side, over it
+            // (`searched_beside` found neither wide enough)
+            if searched.is_some() && !above_or_below(asked) {
+                let room = |align| side_room(anchor, align, gap, screen);
+                let (below, above) = (egui::RectAlign::BOTTOM_START, egui::RectAlign::TOP_START);
+                popup = popup
+                    .align(if room(above) > room(below) { above } else { below })
+                    .align_alternatives(&[]);
             }
             side.align = popup.get_best_align();
             side.room = side_room(anchor, side.align, gap, screen) / ratio;

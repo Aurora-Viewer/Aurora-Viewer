@@ -414,6 +414,37 @@ fn a_search_with_no_room_on_its_side_is_as_tall_on_the_other() {
     }
 }
 
+/// With enlarged bars, results that fit beside their button only before they
+/// are scaled go below or above it, clear of it.
+#[test]
+fn results_too_wide_once_scaled_go_below_or_above_their_button() {
+    let mut count = 0;
+    for asked in [RectAlign::RIGHT, RectAlign::LEFT] {
+        for ratio in [1.25, 1.5, 1.75] {
+            for wide in [640.0, 700.0, 760.0, 800.0, 860.0, 920.0] {
+                let case = Case {
+                    ratio,
+                    screen: Vec2::new(wide, 900.0),
+                    ..Case::new(At::Middle, asked)
+                };
+                let (button, menu) = (case.button(), shots(case, "e", None)[99].menu);
+                let room = button.left() - case.gap;
+                if menu.width() <= room || menu.width() / ratio > room {
+                    // wide enough beside it, or too narrow at any scale
+                    continue;
+                }
+                count += 1;
+                assert_eq!(wrong(case, "e", None), None, "{asked:?} at {ratio}, {wide} wide");
+                assert!(
+                    menu.top() >= button.bottom() || menu.bottom() <= button.top(),
+                    "{asked:?} at {ratio}, {wide} wide: {menu:?} over {button:?}"
+                );
+            }
+        }
+    }
+    assert!(count >= 6, "{count} cases");
+}
+
 /// Results that grow too wide for the side asked for, then narrow again, as
 /// letters are typed: the menu crosses its button once, and stays there.
 #[test]
