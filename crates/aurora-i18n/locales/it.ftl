@@ -1101,7 +1101,6 @@ import-suffix-games = Standard dei motori di gioco
 import-suffix-words = Suffissi descrittivi
 import-show-payment = Mostra i pagamenti del caricamento
 import-preview-weights = Pesi della pelle
-import-preview-joints = Giunture
 import-preview-overrides = Posizioni delle giunture importate
 import-explode-hulls = Scomponi gli involucri
 import-local-free = Anteprima locale gratuita
@@ -1348,7 +1347,6 @@ inventory-tile-small = Piccola
 inventory-tile-medium = Media
 inventory-tile-large = Grande
 inventory-folder-empty = La cartella è vuota.
-inventory-column-modified = Modificato
 inventory-pill-link = Link
 inventory-pill-protected = Bloccato
 inventory-take-off = Togli
@@ -4767,7 +4765,6 @@ media-plugins-page-waiting = Download dei plugin multimediali: { $percent } %
 media-plugins-page-failed = Non è stato ancora possibile scaricare i plugin multimediali (Preferenze › Suono e voce › Multimedia)
 media-plugins-page-offer = Le pagine web e i contenuti multimediali richiedono il supporto web e multimediale di Aurora (circa { $size } MB).
 media-plugins-consent-title = Scaricare il supporto web e multimediale?
-media-plugins-consent = Le pagine web (profili, ricerca, browser web) e i contenuti multimediali sugli oggetti richiedono il supporto web e multimediale di Aurora: circa { $size } MB, scaricati una sola volta da GitHub e conservati su questo computer.
 media-plugins-consent-later = Non ora
 media-plugins-consent-later-hint = È possibile scaricarlo più tardi in Preferenze › Suono e voce › Multimedia, oppure dove comparirebbe una pagina web o un contenuto multimediale.
 common-inventory = Inventario
@@ -6579,7 +6576,6 @@ ui-options-network = Rete
 ui-options-maximum-bandwidth = Banda massima
 ui-options-maximum-bandwidth-hint = Quanto possono inviare i simulatori. Con più banda oggetti, avatar e ciò che indossano arrivano più in fretta; se vanno persi dei pacchetti, la banda richiesta si riduce da sola.
 ui-options-download-connections = Connessioni di download
-ui-options-download-connections-hint = Quante texture e mesh vengono scaricate contemporaneamente. Automatico segue la connessione; Limitato aiuta quando la rete cade mentre una regione si carica. Con una scheda di rete nota per perdere il link con molti download, restano sempre limitati. Si applica al prossimo avvio.
 ui-options-download-connections-detected = Su questo computer i download restano limitati: è stata trovata { $adapter }.
 ui-options-download-connections-blocked = Non disponibile su questo computer: { $adapter } perde la connessione quando vengono eseguiti troppi download insieme.
 ui-options-download-connections-automatic = Automatico
@@ -11154,8 +11150,6 @@ search-aurora-remind = Promemoria
 ui-context-do-not-show-again = Non mostrare più
 ui-options-confirm-teleports = Conferma i teleport
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Chiedere conferma prima di teletrasportarsi a un segnaposto, a una voce della cronologia o a un link di teleport
-ui-options-confirm-inventory-delete = Conferma l'eliminazione degli oggetti dell'inventario
-ui-options-confirm-inventory-delete-help = Chiede conferma prima di spostare oggetti nel Cestino. Le eliminazioni definitive dal Cestino chiedono sempre conferma.
 ui-options-warn-hypergrid-suitcase = Avvisa degli oggetti indossati lasciati indietro
 ui-options-warn-hypergrid-suitcase-help = Prima di un teleport Hypergrid, elenca gli oggetti indossati che non sono in My Suitcase: l'altra grid non può caricarli
 ui-hypergrid-suitcase-title = Alcuni oggetti indossati restano qui
@@ -14029,10 +14023,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Identificatore dell'oggetto live non valido o duplicato.
 blender-live-connection = Connessione
 blender-live-objects = Oggetti
-blender-live-plugins = Plugin
-blender-shape-send = Aggiungi uno scheletro con il mio corpo
 import-preview-bend = Piegatura di prova (°)
-blender-shape-apply = Applica il mio corpo allo scheletro selezionato
 blender-shape-missing = Il corpo indossato e i suoi permessi nell'inventario devono essere caricati prima.
 blender-shape-no-modify = Questo corpo non può essere modificato in Second Life. Il trasferimento non è disponibile.
 blender-shape-sending = Trasferimento del corpo…
@@ -14040,9 +14031,7 @@ blender-shape-changed = Il corpo indossato o i suoi permessi di modifica sono ca
 blender-shape-failed = Trasferimento del corpo non riuscito: { $error }
 blender-shape-invalid = Questo corpo non contiene una definizione di avatar valida e utilizzabile.
 blender-shape-too-large = Questo corpo supera il limite di trasferimento di 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Cerca Blender
-blender-live-choose-blender = Installa in Blender…
 blender-live-choose-executable = Scegli l'eseguibile di Blender in cui installare il plugin
 blender-live-choosing = Scelta dell'eseguibile di Blender…
 blender-live-checking = Controllo del Blender selezionato…
@@ -14067,7 +14056,6 @@ blender-live-invalid-executable = Scegliere l'eseguibile di Blender (blender.exe
 blender-live-installer-timeout = Blender non ha terminato in tempo. Riprovare l'operazione. I file precedenti vengono salvati in una copia di sicurezza durante l'installazione.
 blender-live-installer-no-report = Blender non è riuscito a completare questa operazione. Verificare che questo eseguibile si avvii normalmente, poi riprovare.
 blender-live-empty = Nessun oggetto in questa anteprima.
-blender-live-visible = Mostra questo oggetto sul mio avatar
 blender-live-upload = Importa
 blender-live-restore = Ripristina gli oggetti rimossi
 blender-live-upload-frozen = Istantanea di LiveMesh. Ulteriori modifiche live non cambiano questa bozza. Usare di nuovo Importa per una nuova istantanea.
@@ -14094,7 +14082,6 @@ blender-live-invalid-color = Superficie vuota o colore del materiale non valido.
 blender-live-invalid-weights = Vertice senza pesi, normale non valida o indice di giuntura non valido.
 blender-live-invalid-revision = Le revisioni devono aumentare all'interno di una connessione.
 blender-live-port = Porta
-blender-live-addon-outdated = Il plugin di Blender è obsoleto e non può connettersi. Aggiornarlo nella scheda Plugin, poi riavviare Blender.
 blender-live-stopped = Anteprima disattivata
 blender-live-start = Attiva l'anteprima
 blender-live-stop = Ferma e rimuovi
@@ -14107,7 +14094,6 @@ blender-live-counts =
         [one] { $triangles } triangolo
        *[other] { $triangles } triangoli
     }
-blender-live-revision = Revisione { $revision }
 blender-live-error = Anteprima: { $error }
 blender-live-no-avatar = L'avatar non è ancora disponibile. Inviare di nuovo quando compare.
 blender-live-instructions = In Blender, installare Aurora LiveMesh, selezionare le mesh, poi aprire Barra laterale › Aurora › Connect to Aurora.
@@ -14171,17 +14157,6 @@ blender-live-invalid-link = Parentela dell'oggetto live non valida.
 blender-object-root = { $name } (radice)
 blender-object-child = { $name } — collegato a { $root }
 blender-object-child-frame = Posizione e rotazione relative alla radice: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } oggetto
-       *[other] { $objects } oggetti
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prim
-    } · { $triangles ->
-        [one] { $triangles } triangolo
-       *[other] { $triangles } triangoli
-    }
 blender-object-linkset = { $name } — radice #1 · { $prims } prim
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Permessi in blocco

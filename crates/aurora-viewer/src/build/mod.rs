@@ -45,7 +45,8 @@
 //     Maxsted, InWorldz viewer), Kadah Coba (FS:KC, Copy Keys, toolbox
 //     expander, new prim defaults), Zi Ree (FS:Zi, attachment spinners),
 //     Cinder Roxley (FS:CR, decimal precision), Beq Janus (FS:Beq, physics
-//     shape in edit) and Alexie Birman (patch, rez under land group)
+//     shape in edit), Alexie Birman (patch, rez under land group) and Armin
+//     Weatherwax (AW, OpenSim limits)
 //   newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
@@ -159,6 +160,13 @@ const UNLIMITED_PLACEMENT_RAY: f32 = 129.0;
 /// SL prim size limits (llmath/xform.h: DEFAULT_MIN_PRIM_SCALE / MAX).
 pub const MIN_PRIM_SCALE: f32 = 0.01;
 pub const MAX_PRIM_SCALE: f32 = 64.0;
+/// The highest place of an object, LLWorld::getRegionMaxHeight (llmath/xform.h
+/// SL_MAX_OBJECT_Z, and OS_MAX_OBJECT_Z on an OpenSim grid). The Second Life
+/// viewer and Alchemy keep 4096 m everywhere; Firestorm's limit follows the
+/// grid, since OpenSim takes objects up to 10,000 m (#6079).
+/// `World::max_object_height` gives the one that applies.
+pub const MAX_OBJECT_Z: f32 = 4096.0;
+pub const OPENSIM_MAX_OBJECT_Z: f32 = 10_000.0;
 
 /// The sizes a prim may take on the agent's region: OpenSim regions may set
 /// their own in OpenSimExtras (MinPrimScale, MaxPrimScale, which
@@ -1300,6 +1308,10 @@ pub struct BuildTool {
     /// Everything the floater keeps between frames (tabs, clipboards,
     /// fields being typed, secondary floaters).
     pub ui: ui::FloaterState,
+    /// Ask before items leave an object's contents: the inventory's
+    /// `inventory.confirm_delete` (the DeleteItems ignore box), given by the
+    /// app each frame.
+    pub confirm_contents_delete: bool,
     /// Capability requests in flight (tag -> what for).
     pub caps: HashMap<u64, edits::CapPurpose>,
     next_tag: u64,
@@ -1446,6 +1458,7 @@ impl Default for BuildTool {
             align: align::Align::default(),
             place: place::Place::default(),
             ui: ui::FloaterState::default(),
+            confirm_contents_delete: true,
             caps: HashMap::new(),
             next_tag: 1,
             menu_selection: false,

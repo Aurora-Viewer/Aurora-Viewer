@@ -177,7 +177,7 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
 /// group (`member`) gets the group's and everyone's masks, anyone else
 /// everyone's. An item nobody owns allows nothing. A god's rights are the
 /// caller's (`with_god`). A friend's grant to modify their objects
-/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see TASKS.md.
+/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see the AV plan.
 /// The same rule as `task_operation_mask`, without the grant.
 pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool) -> u32 {
     task_operation_mask(item, agent, member, manipulate, false)
@@ -1035,6 +1035,7 @@ pub fn demo_mutate(inv: &mut Inventory, agent: Uuid, change: Mutation) -> Result
                     }
                     if body.has("thumbnail") {
                         it.thumbnail = body["thumbnail"]["asset_id"].as_uuid();
+                        it.thumbnail_known = true;
                     }
                     if body.has("flags") {
                         it.flags = body["flags"].as_u32();
