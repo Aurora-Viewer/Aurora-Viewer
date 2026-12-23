@@ -248,6 +248,8 @@ pub struct ProbeManager {
     pub level: u8,
     /// Cube slots including the default probe's.
     pub slots: u32,
+    /// Normalized cubemap edge size the captures were drawn with.
+    pub resolution: u32,
     /// "HDR and Emissive" the captures were drawn with: when it changes
     /// they are all drawn again (`refresh`).
     pub hdr: bool,
@@ -300,6 +302,7 @@ impl Default for ProbeManager {
         ProbeManager {
             level: level::FULL,
             slots: 32,
+            resolution: crate::settings::DEFAULT_PROBE_RESOLUTION,
             hdr: true,
             probes: HashMap::new(),
             default_complete: false,

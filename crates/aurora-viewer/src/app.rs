@@ -14991,8 +14991,13 @@ impl App {
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.fitted_probe_slots(self.settings.probe_count.clamp(8, 256));
-            if self.probes.slots != slots || self.probes.level != self.settings.reflection_probes {
+            let resolution = crate::settings::probe_resolution_choice(self.settings.probe_resolution);
+            if self.probes.slots != slots
+                || self.probes.resolution != resolution
+                || self.probes.level != self.settings.reflection_probes
+            {
                 self.probes.slots = slots;
+                self.probes.resolution = resolution;
                 self.probes.level = self.settings.reflection_probes.min(3);
                 self.probes.reset();
             }

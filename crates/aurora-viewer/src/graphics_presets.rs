@@ -444,7 +444,7 @@ pub(crate) fn deluxe_v45() -> Values {
         ssr: false,
         reflection_probes: 3,
         probe_count: 256,
-        probe_resolution: 512,
+        probe_resolution: DEFAULT_PROBE_RESOLUTION,
         antialiasing: 6,
         blend_order: 4,
         anisotropy: 16,
@@ -630,6 +630,7 @@ pub(crate) fn upgrade_physics_detail(s: &mut Settings) {
             avatar_physics_detail: level.avatar_physics_detail,
             hdr_emissive: level.hdr_emissive,
             pbr_enabled: level.pbr_enabled,
+        probe_resolution: level.probe_resolution,
             max_texture_resolution: level.max_texture_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
@@ -653,6 +654,7 @@ pub(crate) fn upgrade_hdr_emissive(s: &mut Settings) {
         let current = Values {
             hdr_emissive: level.hdr_emissive,
             pbr_enabled: level.pbr_enabled,
+        probe_resolution: level.probe_resolution,
             max_texture_resolution: level.max_texture_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
@@ -675,6 +677,7 @@ pub(crate) fn upgrade_max_texture_resolution(s: &mut Settings) {
         let current = Values {
             max_texture_resolution: level.max_texture_resolution,
             pbr_enabled: level.pbr_enabled,
+        probe_resolution: level.probe_resolution,
             tree_lod_factor: level.tree_lod_factor,
             local_light_count: level.local_light_count,
             ..Values::read(s)
@@ -696,6 +699,7 @@ pub(crate) fn upgrade_tree_detail(s: &mut Settings) {
         let current = Values {
             tree_lod_factor: level.tree_lod_factor,
             pbr_enabled: level.pbr_enabled,
+        probe_resolution: level.probe_resolution,
             local_light_count: level.local_light_count,
             ..Values::read(s)
         };
@@ -715,6 +719,7 @@ pub(crate) fn upgrade_local_light_count(s: &mut Settings) {
     let current = Values {
         local_light_count: level.local_light_count,
         pbr_enabled: level.pbr_enabled,
+        probe_resolution: level.probe_resolution,
         ..Values::read(s)
     };
     if current.as_shown() == level.as_shown() {
@@ -732,6 +737,7 @@ pub(crate) fn upgrade_blend_order(s: &mut Settings) {
         let current = Values {
             blend_order: level.blend_order,
             pbr_enabled: level.pbr_enabled,
+        probe_resolution: level.probe_resolution,
             ..Values::read(s)
         };
         current.as_shown() == level.as_shown()
@@ -750,6 +756,7 @@ pub(crate) fn upgrade_pbr(s: &mut Settings) {
     let level = Preset::Potato.values();
     let current = Values {
         pbr_enabled: level.pbr_enabled,
+        probe_resolution: level.probe_resolution,
         ..Values::read(s)
     };
     if current.as_shown() == level.as_shown() {

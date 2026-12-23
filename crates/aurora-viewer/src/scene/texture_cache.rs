@@ -563,7 +563,7 @@ mod tests {
         }
         legacy(&mut bytes, ALPHA_VERSION);
         let old = file("legacy-guard.bc7", &bytes);
-        assert_eq!(read(&old, 3), read(&path, 3));
+        assert_eq!(read(&old, 3), None);
         assert!(read_guarded(&old, 3, &[other], None).is_none());
         retire_rejected(&old, &[other], None).unwrap();
         assert!(read(&old, 0).is_none());
@@ -603,21 +603,23 @@ mod tests {
 
     #[test]
     fn version_six_opaque_chains_still_preserve_alpha() {
-        let mut bytes = encode(
-            &Meta {
-                alpha: AlphaKind::Opaque,
-                ..meta(2)
-            },
-            None,
-            &chain(),
-        )
-        .unwrap();
+        let opaque = Meta {
+            alpha: AlphaKind::Opaque,
+            ..meta(2)
+        };
+        let mut bytes = encode(&opaque, None, &chain()).unwrap();
         legacy(&mut bytes, ALPHA_VERSION);
-        let Some(Transcoded::Bc7(c)) = read(&file("opaque-v6.bc7", &bytes), 2) else {
-            panic!("a version 6 chain should be reusable");
+        assert!(read(&file("opaque-v6.bc7", &bytes), 2).is_none());
+        let current = encode(&opaque, None, &chain()).unwrap();
+        let Some(Transcoded::Bc7(c)) = read(&file("opaque-current.bc7", &current), 2) else {
+            panic!("a current version chain should be reusable");
         };
         assert!(c.alpha_channel);
         assert_eq!(c.levels, chain());
+        assert_eq!(
+            read(&file("rgba-marker.bc7", &encode_keep_rgba(&opaque)), 2),
+            Some(Transcoded::KeepRgba)
+        );
     }
 
     #[test]
@@ -635,13 +637,13 @@ mod tests {
         // the same chain written now is what it should be
         let path = file("kept.bc7", &encode(&lost, None, &chain()).expect("file"));
         assert!(matches!(read(&path, 0), Some(Transcoded::Bc7(_))));
-        // no alpha channel, or an alpha that was encoded: nothing was lost
+        // pre-VERSION BC7 chains are rejected regardless of alpha metadata
         let plain = Meta {
             alpha_channel: false,
             ..lost
         };
-        assert!(matches!(read(&old(&plain, "plain.bc7"), 0), Some(Transcoded::Bc7(_))));
-        assert!(matches!(read(&old(&meta(0), "mask.bc7"), 0), Some(Transcoded::Bc7(_))));
+        assert!(read(&old(&plain, "plain.bc7"), 0).is_none());
+        assert!(read(&old(&meta(0), "mask.bc7"), 0).is_none());
     }
 
     #[test]
@@ -661,13 +663,14 @@ mod tests {
             alpha_channel: false,
             ..meta(0)
         };
-        for version in [3, 4, 5] {
-            let block = at(&opaque, version, &format!("sealed-old{version}.bc7"));
-            assert_eq!((block[6], block[7], block[8]), (0xfe, 0xff, 0x41), "{version}");
+        for version in [3, 4, 5, ALPHA_VERSION, VERSION - 1] {
+            let mut bytes = encode(&opaque, None, &levels).expect("file");
+            legacy(&mut bytes, version);
+            assert!(read(&file(&format!("sealed-old{version}.bc7"), &bytes), 0).is_none(), "{version}");
         }
-        // a chain written now was sealed by the encoder, and an alpha stays
+        // a chain written now stays readable at VERSION
         assert_eq!(at(&opaque, VERSION, "sealed-now.bc7"), [0x40; 16]);
-        assert_eq!(at(&meta(0), 5, "sealed-mask.bc7"), [0x40; 16]);
+        assert_eq!(at(&meta(0), VERSION, "sealed-mask.bc7"), [0x40; 16]);
     }
 
     #[test]
@@ -762,15 +765,14 @@ mod tests {
         };
         let mut opaque = encode(&opaque_meta, None, &chain()).unwrap();
         let mut masked = encode(&meta(0), Some((8, 4, &[0; 5])), &chain()).unwrap();
-        for version in [3, 4] {
+        for version in [3, 4, EXACT_PLANE_VERSION, ALPHA_VERSION, VERSION - 1] {
             legacy(&mut opaque, version);
             legacy(&mut masked, version);
-            assert!(matches!(read(&file("old-opaque.bc7", &opaque), 0), Some(Transcoded::Bc7(_))));
+            assert_eq!(read(&file("old-opaque.bc7", &opaque), 0), None, "version {version}");
             assert_eq!(read(&file("old-mask.bc7", &masked), 0), None, "version {version}");
         }
-        // version 5 already holds the plane this version writes
-        masked[4] = EXACT_PLANE_VERSION;
-        assert!(matches!(read(&file("plane-mask.bc7", &masked), 0), Some(Transcoded::Bc7(_))));
+        let current_masked = encode(&meta(0), Some((8, 4, &[0; 5])), &chain()).unwrap();
+        assert!(matches!(read(&file("current-mask.bc7", &current_masked), 0), Some(Transcoded::Bc7(_))));
         assert_eq!(pick_mask_bytes(u32::MAX, u32::MAX), None);
     }
 
