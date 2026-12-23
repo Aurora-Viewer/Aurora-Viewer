@@ -118,7 +118,7 @@
 //     with changes by Ansariel Hiller (FS:Ansariel, incoming IMs announced,
 //     stream fading, mouselook menu and combat options, nearby chat flash,
 //     no turn to a selected object, letter keys to chat, group snooze
-//     length), Ayamo Nozaki (Exodus Viewer, mouselook combat), Kitty
+//     length), nya (Exodus Viewer, mouselook combat), Kitty
 //     Barnett (Catznip viewer, group chat snooze), Cinder Roxley (FS:CR,
 //     legacy search on teleport, IM window on offline messages), Kadah Coba
 //     (FS:KC, static eyes), Liny Odell and Chaser Zaks (look-at distance
@@ -1493,6 +1493,8 @@ pub struct App {
     texture_res_demo: Option<crate::demo::texture_res::TextureResDemo>,
     /// AURORA_DEMO_AA_SWITCH: the anti-aliasing changes still to come.
     aa_switch_demo: Vec<(u64, u8)>,
+    /// AURORA_DEMO_BLEND_ORDER_SWITCH: the transparency orders still to come.
+    blend_order_switch_demo: Option<crate::demo::blend_order_switch::BlendOrderSwitch>,
     /// AURORA_DEMO_WINDOW_SIZE_SWITCH: the window sizes still to come.
     window_size_demo: Vec<(u64, (u32, u32))>,
     /// AURORA_DEMO_RT_SWITCH: ray tracing turned on at given frames.
@@ -2036,9 +2038,44 @@ fn wanted_title_buttons(settings: &Settings) -> ui::widgets::title_buttons::Titl
     settings.title_buttons.clone()
 }
 
+/// The settings of this launch's test variables, at start: through
+/// `Settings::for_this_launch`, so that none of them reaches the user's file.
+fn test_variables_at_start(settings: &mut Settings) {
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
+        && std::env::var("AURORA_DEMO_INVENTORY")
+            .is_ok_and(|mode| matches!(mode.as_str(), "delete-confirm" | "delete-tab") || mode.starts_with("aurora-delete-confirm"))
+    {
+        settings.inventory.confirm_delete = true;
+    }
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
+        && let Ok(mode) = std::env::var("AURORA_DEMO_MINIMIZED_MUTE")
+    {
+        settings.audio.mute_when_minimized = mode != "off";
+    }
+    if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
+        // Exercise a first launch without changing the user's bindings.
+        settings.keybinds = Default::default();
+        settings.defaults_follow_reported_layout = true;
+    }
+    apply_test_overrides(settings);
+    // AURORA_DEMO_OMNIFILTER: on, on the demo's rules, for this run
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
+        && let Some(omnifilter) = crate::demo::omnifilter::settings()
+    {
+        settings.omnifilter = omnifilter;
+    }
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
+        && std::env::var_os("AURORA_DEMO_TEXTURE_LIBRARY").is_some()
+        && std::env::var_os("AURORA_DEMO_AO").is_none()
+    {
+        settings.show_ao = false;
+    }
+}
+
 /// Test overrides of the settings (used by automated captures): the
 /// graphics level first, so that the single settings after it still change
 /// it. Applied at start, and again after a new profile's level is chosen.
+/// Run through `Settings::for_this_launch`: the file keeps the user's own.
 fn apply_test_overrides(settings: &mut Settings) {
     if std::env::var_os("AURORA_DEMO").is_some()
         && let Some(preset) = std::env::var("AURORA_DEMO_TOOLBAR")
@@ -2288,39 +2325,11 @@ impl App {
         // the grid's clock, refined from the event queues' replies (#4233)
         aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
-        if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
-            && std::env::var("AURORA_DEMO_INVENTORY")
-                .is_ok_and(|mode| matches!(mode.as_str(), "delete-confirm" | "delete-tab") || mode.starts_with("aurora-delete-confirm"))
-        {
-            settings.inventory.confirm_delete = true;
-        }
-        if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
-            && let Ok(mode) = std::env::var("AURORA_DEMO_MINIMIZED_MUTE")
-        {
-            settings.audio.mute_when_minimized = mode != "off";
-        }
         crate::language_file::select(&settings.language, settings.custom_language);
         // Preferences' link table, read by their first opening
         crate::ui::options::prepare_setting_links();
-        if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
-            // Exercise a first launch without changing the user's bindings.
-            settings.keybinds = Default::default();
-            settings.defaults_follow_reported_layout = true;
-        }
-        apply_test_overrides(&mut settings);
-        // AURORA_DEMO_OMNIFILTER: on, on the demo's rules, for this run
-        if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
-            && let Some(omnifilter) = crate::demo::omnifilter::settings()
-        {
-            settings.omnifilter = omnifilter;
-        }
+        settings.for_this_launch(test_variables_at_start);
         external_links::apply_grid(&mut settings);
-        if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
-            && std::env::var_os("AURORA_DEMO_TEXTURE_LIBRARY").is_some()
-            && std::env::var_os("AURORA_DEMO_AO").is_none()
-        {
-            settings.show_ao = false;
-        }
         // (an adapter known to drop under many downloads keeps them
         // limited: #1545, net_adapters.rs)
         let net = NetClient::new(crate::net_adapters::startup_mode(&settings))?;
@@ -2952,6 +2961,7 @@ impl App {
             } else {
                 Vec::new()
             },
+            blend_order_switch_demo: std::env::var_os("AURORA_DEMO").and_then(|_| crate::demo::blend_order_switch::from_env()),
             window_size_demo: if std::env::var_os("AURORA_DEMO").is_some() {
                 crate::demo::window_size::from_env()
             } else {
@@ -3372,10 +3382,21 @@ impl App {
                 return;
             }
             if let NetCommand::QuoteMesh { request, .. } = &cmd {
+                // `bulk-mesh-refused`: the first price asked is refused
+                let refused =
+                    self.imports.demo_mode == "bulk-mesh-refused" && !std::mem::replace(&mut self.imports.demo_price_refused, true);
                 self.on_app_event(NetEvent::MeshQuoted {
                     request: *request,
                     result: if self.imports.demo_mode == "bulk-mesh-denied" {
                         Err(aurora_net::inventory::upload::Error::MeshPermission)
+                    } else if refused {
+                        Err(aurora_net::inventory::upload::Error::Refused(
+                            aurora_net::inventory::upload::Rejection {
+                                status: Some(500),
+                                identifier: String::new(),
+                                messages: Vec::new(),
+                            },
+                        ))
                     } else {
                         Ok(aurora_net::inventory::mesh_upload::Quote {
                             token: uuid::Uuid::new_v4(),
@@ -5137,7 +5158,7 @@ impl App {
                 // before the Area Search filter, which can drop the answer
                 self.ik_editor.update_poser_subject_names(&props);
                 let props = self.area_search_build_properties(props, &area_reads);
-                self.build.on_properties(&self.world, props);
+                self.build.on_properties(&self.world, props, self.object_menu.take_property_ids());
             }
             NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
@@ -8766,7 +8787,10 @@ impl App {
         }
         self.exit_windows_hidden = true;
         if let Some(window) = self.current_window.upgrade() {
-            if forced_window_size().is_none() && window.fullscreen().is_none() {
+            // (a capture's window is not the user's either: opened neither
+            // maximized nor where they left theirs)
+            let of_a_test = forced_window_size().is_some() || std::env::var_os("AURORA_CAPTURE").is_some();
+            if !of_a_test && window.fullscreen().is_none() {
                 self.settings.window_maximized = window.is_maximized();
                 // The last restored size and position already belong to a maximized window.
                 if !self.settings.window_maximized && !window.is_minimized().unwrap_or(false) {
@@ -12955,6 +12979,9 @@ impl App {
         self.poll_ao();
         self.sync_static_eyes();
         self.world.omnifilter_frame(self.settings.omnifilter, Instant::now());
+        // every frame, not in the social poll: a changed limit applies to
+        // the next block at once
+        self.world.mutes.set_limit(self.settings.mute_list_limit);
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
@@ -13577,6 +13604,14 @@ impl App {
         // the water demo's reef, a mesh whose box is nothing like it
         if self.demo && matches!(self.screen, Screen::World) && crate::demo::water::reef_to_install() {
             self.scene.install_demo_reef(&mut gfx.renderer);
+        }
+        if let Some(order) = self
+            .blend_order_switch_demo
+            .as_mut()
+            .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.stalled_for()))
+        {
+            self.settings.blend_order = order;
+            gfx.renderer.apply_settings(self.photo_render_settings());
         }
         // the order of the blended faces: the user's, the exact one only
         // where the renderer draws it (not under MSAA, scene/blend_order.rs)
@@ -16516,6 +16551,7 @@ impl App {
             crate::crash::watch_window(&gfx.window);
             crate::crash::demo_freeze();
             crate::crash::demo_thread_death();
+            crate::crash::demo_refused_memory();
         }
         if stats.presented && !self.update_acknowledged {
             self.update_acknowledged = true;
@@ -17282,17 +17318,24 @@ impl App {
                 && self.inventory_images.capturing.is_none()
                 && !self.inventory_images.staged
                 && !self.scene_capture_pending
-                // (with the MSAA and SSR asked, once their pipelines compiled)
+                // (with the MSAA, SSR and order of transparent surfaces
+                // asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()
+                && !gfx.renderer.order_pending()
             {
                 gfx.renderer.capture_request = true;
                 self.inventory_images.auto_capture_pending = true;
             }
-            // the picture of the earliest pending capture
-            if let Some((w, h, px)) = gfx.renderer.captured.take()
+            // the picture of the earliest pending capture (its own frame may
+            // have been the first to want the stochastic order: then dropped
+            // here, and asked again above once the order is drawn)
+            let picture = gfx.renderer.captured.take();
+            if picture.is_some() {
+                self.inventory_images.auto_capture_pending = false;
+            }
+            if let Some((w, h, px)) = picture.filter(|_| !gfx.renderer.captured_order_pending())
                 && !files.is_empty()
             {
-                self.inventory_images.auto_capture_pending = false;
                 let (at, file) = files.remove(0);
                 match image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8) {
                     Ok(()) => log::info!("frame {at} captured to {}", file.display()),
@@ -29221,6 +29264,15 @@ impl ApplicationHandler for App {
         // a movement key the chat bar hands to the avatar never reaches its
         // text (LLViewerWindow::handleKey returns before the focused field)
         let chat_pass = matches!(bound_key, Some(code) if self.chat_bar_passes_key(code));
+        // W held for walking, then Ctrl+R: W's repeat keeps its hold and
+        // reaches neither egui nor a shortcut (KeyBindings::held_repeat);
+        // a text field, web page or media page with the keyboard keeps its
+        // own keys' repeats; an open menu owns no held key, and neither
+        // does a page behind a menu or a dialog, which gets no key then
+        let page_keys = (self.web_has_focus() || self.media.focus.is_some()) && !ui::web_view::keyboard_taken(&self.egui_ctx);
+        let field_keys = !chat_pass && (self.egui_ctx.egui_wants_keyboard_input() || page_keys);
+        let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
+            if bound_key.is_some_and(|code| self.settings.keybinds.held_repeat(ke.repeat, &Input::key(code), &self.down, field_keys)));
         // Keep a lens shortcut out of egui: Ctrl+0 otherwise also resets
         // the interface scale at the end of the frame.
         let key_mods = match &event {
@@ -29320,6 +29372,7 @@ impl ApplicationHandler for App {
             || stationary_hidden_pointer
             || altgr_shortcut
             || claim_over_focus
+            || held_repeat
         {
             egui_winit::EventResponse {
                 consumed: false,
@@ -29461,7 +29514,7 @@ impl ApplicationHandler for App {
                         self.on_input(Input::key(bound), false);
                     }
                 }
-                if self.exit_prompt.open {
+                if self.exit_prompt.open || held_repeat {
                     return;
                 }
                 if let PhysicalKey::Code(code) = ke.physical_key {

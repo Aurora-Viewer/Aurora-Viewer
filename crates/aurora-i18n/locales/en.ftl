@@ -1303,6 +1303,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = Check the file name, folder and settings.
 import-service-unavailable = The required upload service is unavailable on this region’s server.
 import-rejected = Could not upload: the server denied the request. Your draft is preserved.
+import-price-failed = No price for “{ $name }”. Nothing was uploaded, and your draft is preserved.
 import-error-http = HTTP response: { $status }
 import-error-code = Code: { $code }
 import-error-no-details = The server provided no further reason.
@@ -5305,6 +5306,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = Could not set
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = Cannot disable scripts. Damage is enabled throughout the region, so scripts must be allowed for weapons to work.
 ui-land-files-could-not-read-the-file = Could not read the file.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Cannot take objects from multiple regions at once
+build-take-no-permitted-objects = Cannot take any objects from this selection
+build-take-properties-unavailable = Take could not be completed because the object permissions were not received. Try again.
+build-take-region-changed = Take could not be completed because the region changed
+build-take-objects-changed = Take could not be completed because an object is no longer available or its permissions or restrictions changed
+build-take-folder-changed = Take could not be completed because the destination folder is no longer available
 build-copy-no-permission = Copy failed because you lack permission to copy the object '{ $name }'.
 build-copy-no-permission-unnamed = Copy failed because you lack permission to copy the object.
 world-groups-could-not-join-the-session-it-no-longer-exists = Could not join the session (it no longer exists).
@@ -6819,6 +6825,9 @@ world-profiles-lifetime-premium = Lifetime Premium
 world-profiles-premium = Premium
 world-profiles-premium-plus = Premium Plus
 ui-context-take = Take
+ui-context-take-not-owned = You do not own all of the objects you are taking.
+ui-context-take-permissions-warning = If you continue, next owner permissions will be applied and may restrict your ability to modify or copy these objects.
+ui-context-take-question = Are you sure you want to take these items?
 world-notifications-take-l-from-your-account = Take L$ from your account
 world-notifications-take-control-of-your-keys = Take control of your keys
 ui-context-take-copy = Take copy
@@ -7517,10 +7526,6 @@ appearance-xml-export-failed = Could not export the appearance file.
 appearance-xml-export-refused = You do not have permission to export this item. Exporting requires the Modify permission.
 appearance-xml-export-mine = Export my appearance XML…
 appearance-xml-saved = Appearance saved to { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 worn item was left out of the export because you do not have permission to modify it.
-   *[other] { $count } worn items were left out of the export because you do not have permission to modify them.
-    }
 common-unmute = Unmute
 ui-options-restore-default-shortcuts = Reset default shortcuts
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restore the local environment (selected sky, water and day cycle) at the next login
@@ -12710,11 +12715,16 @@ ui-land-p-of-max = of { $max }
 ui-land-p-for = For
 ui-land-p-nearby = Nearby
 ui-land-p-nearby-tip = Ban them now, for the time chosen above.
+ui-land-p-choose-tip = Choose from your friends, who is nearby, a search by name or a UUID.
 ui-land-p-permanent = Permanent
 ui-land-p-sent = Bans and list changes are sent right away. Each one can be undone.
 ui-land-people-tab = People
 ui-land-p-undo-full = Undo would make a list longer than { $max } residents, so nothing was changed.
 ui-land-p-did-ban = { $name } is banned.
+ui-land-p-did-ban-several = { $count ->
+    [one] { $count } resident is banned.
+   *[other] { $count } residents are banned.
+    }
 ui-land-p-did-allow = { $name } is always allowed.
 ui-land-p-did-remove = { $count ->
     [one] { $count } resident taken off the list.
@@ -18188,6 +18198,8 @@ import-checks-open = { $count ->
    *[other] { $count } to look at
     }
 import-checks-nothing = Nothing to fix. It can go up as it is.
+import-checks-nothing-unsure = Nothing to fix in the file, but it may already be in your inventory.
+import-checks-unsure = check inventory first
 import-check-leave = Ignore
 import-check-undo = Undo
 import-check-left = Ignored: { $head }

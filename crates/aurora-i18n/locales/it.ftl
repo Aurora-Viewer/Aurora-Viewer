@@ -6637,10 +6637,6 @@ appearance-xml-export-failed = Non è stato possibile salvare il file dell'aspet
 appearance-xml-export-refused = L'esportazione richiede i permessi di modifica su questo oggetto.
 appearance-xml-export-mine = Esporta il mio XML dell'aspetto…
 appearance-xml-saved = Aspetto salvato in { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 oggetto indossato è stato escluso: l'esportazione richiede i permessi di modifica su di esso.
-   *[other] { $count } oggetti indossati sono stati esclusi: l'esportazione richiede i permessi di modifica su di essi.
-    }
 common-unmute = Riattiva l'audio
 ui-options-restore-default-shortcuts = Ripristina le scorciatoie predefinite
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Ripristina l'ambiente locale (cielo, acqua e ciclo giornata selezionati) al prossimo accesso

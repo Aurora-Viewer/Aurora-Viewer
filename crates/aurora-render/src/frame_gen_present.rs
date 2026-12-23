@@ -462,7 +462,10 @@ impl Presenter {
         };
         let thread = std::thread::Builder::new()
             .name("frame gen pacing".into())
-            .spawn(move || pacer.run(rx))
+            .spawn(move || {
+                crate::render_thread::enter_render_thread();
+                pacer.run(rx)
+            })
             .ok();
         let real = std::array::from_fn(|i| reals[i].0.clone());
         let real_raw = std::array::from_fn(|i| reals[i].1.clone());

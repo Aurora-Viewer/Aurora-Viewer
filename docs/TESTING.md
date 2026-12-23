@@ -11,6 +11,14 @@ People and Conversations start closed in ordinary demos. Open either
 from the toolbar, or choose a scenario that uses it. `AURORA_DEMO_UI=1`
 opens both and the inventory.
 
+**A variable is for its launch alone.** The viewer runs with the value it
+gives, and settings.json keeps the user's own, whatever saves it; the next
+launch without the variable is as before. A setting changed by hand
+meanwhile (Preferences, a graphics level, Debug Settings) is saved, also one
+the variable had changed. A capture's window is not remembered either
+(`settings/test_hold.rs`). Many demo scenarios change settings while the
+viewer runs, after the start: those still stay in the demo's own settings.
+
 ```powershell
 $env:AURORA_DEMO = "1"
 $env:AURORA_DEMO_MAP = "1"          # a scenario, if needed
@@ -370,12 +378,12 @@ height: between 2048 and 4096 m, a position only varies in steps of
 
 `AURORA_GRAPHICS_PRESET` writes the quality settings of a level of
 Preferences › Graphics › Presets (`graphics_presets.rs`) at start, as a
-click on it would, and they are saved with the profile; the single
-overrides of the table then still apply on top (`AURORA_AA=3` with a level
-reads as "Custom" in the page).
+click on it would, for that launch alone; the single overrides of the table
+then still apply on top (`AURORA_AA=3` with a level reads as "Custom" in the
+page).
 
 `AURORA_HDR=0` turns "HDR and Emissive" off, as Potato and Low do (the
-Legacy Viewer's RenderDisableVintageMode), and is saved with the profile:
+Second Life viewer's RenderDisableVintageMode), for that launch alone:
 no automatic or manual exposure, no tone mapping nor sharpening, the opaque
 and alpha-masked PBR faces and the PBR terrain without their emissive (the
 blended ones and the HUDs keep it), reflection probes clamped to 1 in 8-bit
@@ -402,10 +410,7 @@ Shadows switch follows it, as in Preferences: 0 turns it off, 1 to 4 on;
 with the switch off no object or avatar casts a shadow, whatever the
 quality. `AURORA_DEMO_SOFT_SHADOWS` comes after it: the scenario turns the
 switch on and raises a lower quality to High (3), over `AURORA_SHADOWS=0`
-too. Like the other overrides of settings, the values are saved with the
-profile of the run: the next run without the variable keeps them. On a grid
-launch that profile is the tester's own: set Shadows back in Preferences
-after the test.
+too.
 
 `AURORA_BLEND_ORDER`: the setting Preferences › Graphics › Image ›
 Transparency, "Order of transparent surfaces" (a list of Standard, Exact
@@ -418,9 +423,7 @@ the default): a coarser level mixes the fainter layers (up to 25 %, 13 %,
 6 % and 3 % of alpha) with their neighbours instead of placing them one by
 one. Standard is drawn under MSAA and on a device without the depth test
 before the shader. `AURORA_RIGGED_BLEND`, when set, chooses the order
-instead of the setting, which then only gives the precision. Like the other
-overrides of settings, the value is saved with the profile of the run
-(the demo's): the next run without the variable keeps it.
+instead of the setting, which then only gives the precision.
 
 `AURORA_RENDER_SCALE`: the world's linear resolution percentage (50–100),
 before spatial upscaling. HUDs, labels and controls stay at native
@@ -433,8 +436,7 @@ display of another scale recomputes the percentage without a restart. With
 FSR as the anti-aliasing, FSR's mode sets the world's size instead. RLVa's
 resolution divisor takes precedence; saved photos ignore the user scale.
 `AURORA_TEXTURE_BUDGET_MB` selects a manual texture budget (256–32768 MB).
-Both follow the normal saved graphics settings path; use `AURORA_DEMO=1` for
-isolated comparisons. A Retina comparison can use
+Use `AURORA_DEMO=1` for isolated comparisons. A Retina comparison can use
 `AURORA_WINDOW_SIZE=1440,900`, `AURORA_GRAPHICS_PRESET=high`,
 `AURORA_DEMO_TEXTURES=9000`, `AURORA_DEMO_CROWD=20` and the same capture
 frame, changing only `AURORA_RENDER_SCALE` between 100, 67 and 50. Without
@@ -443,10 +445,10 @@ the automatic scale: the log's `world resolution` line shows half the
 window's physical size on a 2× display.
 
 `AURORA_MAX_TEXTURE_RES` sets Preferences › Graphics › Maximum texture
-resolution (the Legacy Viewer's RenderMaxTextureResolution), saved with the
-profile like a change in the page; another value takes the choice just below
-it. World textures load no larger than that on their largest side, and those
-loaded larger are lowered on the GPU within a few frames (the log tells each
+resolution (the Second Life viewer's RenderMaxTextureResolution) for that
+launch; another value takes the choice just below it. World textures load no
+larger than that on their largest side, and those loaded larger are lowered
+on the GPU within a few frames (the log tells each
 change: `textures: maximum resolution 2048 -> 512 px`); our own bakes, HUDs,
 the sky and the texture and profile picture windows keep their full size.
 The demo's own textures are drawn, not streamed, and never pass 512 px:
@@ -650,7 +652,7 @@ rate.
 | `AURORA_DEMO_JOYSTICK=<mode>` | Synthetic controller input and preferences, avatar camera cycling, lens reset gestures or six-axis camera flight |
 | `AURORA_DEMO_GAME_CONTROL=<scenario>` | Game Controls: a synthetic gamepad walks, flies the flycam or moves the cursor, or a Preferences › Game Controls tab opens |
 | `AURORA_CAPTURE=<file.png>` | Saves a screenshot of the frame |
-| `AURORA_CAPTURE_FRAMES=<n>` | Frame captured (240 by default) |
+| `AURORA_CAPTURE_FRAMES=<n>` | Frame captured (240 by default), or a later one while the pipelines of the settings asked compile (Details, `AURORA_CAPTURE`) |
 | `AURORA_CAPTURE_EXIT=1` | Quits after the screenshot |
 | `AURORA_DEMO_RENDER_TEXTURE=1` | Captures the demo world through a caller-owned render target |
 | `AURORA_DEMO_XR_DEVICE=1` | Uses OpenXR-compatible Vulkan initialization for the Linux demo |
@@ -898,6 +900,15 @@ previous session (without ever writing it): this is what is needed to see
 what a saved layout gives in a window of another size (the windows keep
 their edge). A layout is only written by a normal exit, for example
 `AURORA_DEMO_EXIT=quit` without `AURORA_CAPTURE`.
+
+`AURORA_CAPTURE` shows the settings asked for: while the pipelines for new
+MSAA samples, for SSR or for the stochastic order of transparent surfaces
+(`AURORA_BLEND_ORDER=5`) compile on their worker, the screenshot waits, and is
+then of a later frame than `AURORA_CAPTURE_FRAMES` says, the scene having gone
+on. With warm shader caches there is next to nothing to wait for. When the
+driver refuses the stochastic order's pipelines, the screenshot is taken in
+the sorted order, and the log says so (`oit stochastic: no pipelines for …`).
+A photo (`AURORA_DEMO_SNAPSHOT`) does not wait for that order.
 
 `AURORA_CAPTURE` with a sky scenario (`AURORA_DEMO_CLOUDS`,
 `AURORA_DEMO_SKY_OPTICS`, `AURORA_DEMO_NIGHT_SKY`) or `AURORA_DEMO_LAMP_ROWS`:
@@ -3685,8 +3696,9 @@ button order and full label tooltips in both notification styles.
 `symbols` (#6686): a script's dialog drawn as Firestorm's, every triangle
 as text (▶ ◀ and their look-alikes on plain buttons, ▶ with U+FE0E or
 U+FE0F); the message holds text symbols, the same with U+FE0F (text too),
-then ⌚ ⭐ ☕ ⚡ as text and ✅ ✨ ❌ ⏯ ❣ 🔥 🌡 as pictures (⏯ and ❣ have no
-text glyph: never an empty box).
+then ⌚ ☕ ⚡ ⬜ as text, and as pictures ⭐ ⏱ ⏩ ❓ ❗ ⚽ ⛔ ⬛, which no text font
+of Firestorm has, and ✅ ✨ ❌ ⏯ ❣ 🔥 🌡 (⏯ and ❣ have no text glyph: never
+an empty box).
 `scripted`: every window a
 scripted object sends at once (an llDialog menu, an llTextBox, an
 llRequestPermissions question, an llLoadURL link and an object's
@@ -4205,7 +4217,35 @@ object receives commands, and list/radial menus share visibility and ordering.
 Show Textures on an avatar or attachment opens the same grid;
 changing avatars replaces the inspected bakes without exposing full asset UUIDs.
 
-**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+`take-locked` locks the bell and opens Take's mandatory OK/Cancel warning at
+frame 740. `take-other` makes the bell another resident's modifiable and
+transferable object and warns about next-owner permissions. `take-separate`
+selects the bell and crate, locks the bell and makes the crate non-owned, then
+chooses Take as separate items; both warnings appear in one dialog. Capture
+at frame 780. The `-yes` modes confirm at frame 820; the result at frame 900
+should show the bell gone, and for separate items the crate gone as well.
+Without confirmation both objects stay; Cancel or Escape must leave them in
+the world. On the grid, also verify an unlocked owned object takes immediately,
+locked owned no-copy objects still ask, Take Copy does not ask, and the original
+combined/separate mode and destination are retained. Check both list and pie
+menus. Select an owned object and a non-transferable object owned by another
+resident. Both Take and Take as separate items must ask before sending DeRez;
+OK takes only the owned object and leaves the non-transferable one in the world.
+A changed or missing initially eligible root, newly forbidden Take or newly
+required warning must refuse the delayed confirmation and report the reason in
+the Build window's status. An initially ineligible root must not become a new
+target even if its permissions change while the question is open. When object
+properties are still pending, either mode waits before presenting the
+confirmation. Cancel or a timeout leaves every object in the world; a received
+permission denial excludes that root. When the wait ends, the eligible roots
+determine the destination from their rez folders (or Objects when there is no
+common usable folder); the destination stays fixed while the confirmation is
+open. The original selection policy still applies when the confirmation is answered. Pending Take retains the required
+property replies while Area Search is active and through cache trimming.
+For a reachable clicked surface, verify that the delayed Take respects the
+original menu selection policy and revalidates it at confirmation.
+
 `profile` opens the bell's actual demo ObjectProperties in the directly editable
 General form: name/description, group and share/deed, everyone/next-owner rights,
 click action, sale type/price and search inclusion, plus actual pathfinding flags.
@@ -5444,6 +5484,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
+| `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences would: the log gives the longest frame |
 | `AURORA_RAIN=<0..1>` | Rain of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW=<0..1>` | Snow of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW_LYING=<0..1>` | Snow held at least this deep on the ground |
@@ -5975,6 +6016,20 @@ both open states and the selection count. Capture at frame 620.
   With `AURORA_PROFILE=1`, the `rt shadows:` line gives the same for every
   skeleton (`… left waiting at most, for … frames at most, … m behind at
   most; a frame may pose … vertices`).
+- **`AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,<frame>:<order>…]`**:
+  the order of transparent surfaces changes at each frame given (orders of
+  `AURORA_BLEND_ORDER`, above), as Preferences › Graphics would. The log
+  gives `demo blend order: the longest frame before the change took … ms`,
+  then `the longest of the … frames after order <n> was chosen took … ms`
+  at the next change, or 1,800 frames later; a picture the render thread
+  holds counts for as long as it is held. The frames keep the sorted order
+  until the stochastic one's pipelines are ready; `AURORA_CAPTURE` waits for
+  them. A capture still waiting when the next change comes is saved in that
+  later order: leave the pipelines time to be made between two changes. To
+  see the driver compile the stochastic order's pipelines as on a first use,
+  start in another order (`AURORA_BLEND_ORDER=0`) and add
+  `AURORA_PIPELINE_CACHE=0` and, with NVIDIA's driver,
+  `__GL_SHADER_DISK_CACHE_PATH=<an empty folder>`, a new one for each run.
 - **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
   shadows turned on at the first frame, as Preferences › Graphics would
   (leave `AURORA_RT_SHADOWS` unset: the setting is off in the demo), then at
@@ -6746,6 +6801,13 @@ both open states and the selection count. Capture at frame 620.
   default and with `copy` they stay behind them. `<n>,long` (with
   `layered` or not): they hang to the waist, in front of what the avatar
   wears on its back.
+  - For the shadow of hair in the shadow maps (AV-2880): `14,long` with
+    `AURORA_DEMO_SHEER=skinsolid`, `AURORA_DEMO_CAM=0,5,1.3`,
+    `AURORA_DEMO_TOD=2`, `AURORA_DEMO_SUN=215,40`, `AURORA_LOCAL_LIGHTS=0`,
+    `AURORA_SHADOWS=4`, `AURORA_RT_SHADOWS=0`, `AURORA_CONTACT_SHADOWS=0`,
+    frame 700: the back and the legs are evenly lit between the strands,
+    with no flat grey patch in the shape of a card (the nearly clear parts
+    of its texture cast nothing, object.wgsl `blend_casts`).
   - To read in `perf summary`: `g_transparent` + `g_post` (see
     [Profiling](#profiling)), `blend`, `blend_tris_k`. `32` with
     `AURORA_DEMO_CROWD=40` and `AURORA_DEMO_POS="129,134"` gives ~970
@@ -9162,7 +9224,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   Cancel. Cancel takes the two files out of the queue; Upload sends them.
 - **`AURORA_DEMO_IMPORTS=inspectors`** loads every type, including local
   previews, in the same window. Queue selection replaces the former type tabs.
-- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-maps|material-loading|material-texture-zoom|mesh|mesh-normals|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-avatar-joints|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
+- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-maps|material-loading|material-texture-zoom|mesh|mesh-normals|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-avatar-joints|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-mesh-refused|bulk-upload|bulk-slow|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
   writes files specific to this launch into `.scratch/import-demo/<uuid>/`
   then opens the chosen flow: RGBA image, PBR material, Collada cube,
   BVH / `.anim` animations and synthetic WAV sound. Check the settings, the
@@ -9308,6 +9370,9 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   rights, with a mesh and a texture selected. The footer reports the
   mesh refusal; deselecting the mesh allows the texture upload.
   Recalculating fees simulates the same refusal.
+  `bulk-mesh-refused` refuses the first price asked (HTTP 500), then accepts:
+  press Calculate price once, the footer names the mesh that has no price;
+  press it again, the message goes and the price comes.
   `mesh-low` shows Lowest to really compare the geometries and
   their counters. Choosing "File" for a generated LOD must open the
   file picker; cancelling keeps the LOD, choosing a valid file restarts
@@ -9330,13 +9395,21 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   of 51 fictitious L$. Uploaded files leave the list after acknowledgement;
   reopening stays empty. Local previews and unselected / failed /
   cancelled drafts remain; no real transfer or payment.
+  `bulk-slow` is the same batch on a server that answers each upload after
+  4 seconds and the last file never: the footer shows the upload under way.
+  The count goes up to 5 of 5, its bar moves with it, on the line of the text
+  and right beside "Cancel remaining".
   `bulk-failed` is `bulk` on a server that leaves the first upload without
   an answer once, as after an HTTP 500: untick `mesh-demo` (or calculate its
   fee), press Upload and confirm. The failed
   row shows its error and is no longer ticked, the rows behind it are
   cancelled, and the price and Upload follow the rows that are left: after
   "Resume remaining files", and for a file added afterwards. "Resume this
-  draft" on the failed row ticks it again.
+  draft" on the failed row ticks it again; until it is uploaded, the row
+  keeps an amber triangle and its tooltip says that the file may be in the
+  inventory already, as do its settings once the window's own message, which
+  says it first, is another one. "Checked for you" then has the same triangle
+  and does not say that the file can go up as it is.
   `mesh-physics` shows the physics shape and its edges; `mesh-degenerate`
   injects a triangle defect, which must appear in the preview and block
   the quote with a diagnostic. The convex analysis must allow it to be solved.
@@ -11364,14 +11437,19 @@ Viewer's upload window.
   proportions (the 2D font's images are wider than tall), and the same
   colour emojis, same size, in the input field and in the sent line.
   `AURORA_EMOJI_FONT=<file>` compares two fonts.
-- **`AURORA_DEMO_CRASH=panic|panic-os|native|native-jump|native-null|missing|normal|recovery|freeze|freeze-answered|start-hang|oom|overflow|thread`**, only
+- **`AURORA_DEMO_CRASH=panic|panic-os|native|native-jump|native-null|abort|missing|normal|recovery|freeze|freeze-answered|start-hang|oom|oom-wait|oom-full|overflow|thread`**, only
   with `AURORA_DEMO`: triggers a Rust panic (`panic-os`: one whose message
   prints the operating system's error 2, and `public-report.md` then holds
   ``OS error: `2 (NotFound)` `` under "Rust panic"), a native exception
   (SIGSEGV on Linux; `native-jump`: a call to an address where no code is,
   as through a stale pointer, and the report's stack is then `?` followed
   by the viewer's own frame that made the call, never the crash handler's;
-  `native-null`: the same through a null pointer), an abnormal exit without a trace, a normal close or
+  `native-null`: the same through a null pointer), an abort (`abort`:
+  `std::process::abort()`, a fast fail with exit code `0xC0000409` on
+  Windows, which no handler of the viewer sees: the report's "Windows
+  error record" row then names Windows' own Application Error record,
+  `aurora-viewer.exe` and its offset, with "fast fail code 7" where
+  Windows Error Reporting is on; SIGABRT on Linux), an abnormal exit without a trace, a normal close or
   an exit without a watcher. The `recovery` mode makes it possible to check the
   recovery at the next launch (relaunch with `normal`). Linux has no
   watcher: every mode's window opens at the next launch, as with
@@ -11379,8 +11457,8 @@ Viewer's upload window.
   ended by SIGTERM, SIGHUP or SIGINT (`kill -TERM` gives no window); one
   that crashed after its normal close (a native crash trace written in
   the exit that follows) is reported instead. No
-  connection and no GPU initialisation, except for `freeze` and
-  `freeze-answered` (and `start-hang`, below): the viewer
+  connection and no GPU initialisation, except for `freeze`,
+  `freeze-answered`, `oom-wait` and `oom-full` (and `start-hang`, below): the viewer
   starts and its main thread stops answering once the window shows. With
   `freeze`, 13 s later the process ends itself with exit code 1, as Task
   Manager's End task would. The window then says "Frozen, then ended" and `public-report.md`
@@ -11411,7 +11489,20 @@ Viewer's upload window.
   asks for 64 TB at start: the allocator's failure path writes `oom.txt`
   and the process fails fast (`0xC0000409`); the report says
   `| Crash | Out of memory (70368744177664 bytes) |` with the allocation's
-  stack. `overflow` recurses until the stack overflows (`0xC00000FD`): the
+  stack, and `| Waited for that memory (ms) | 0 |`: no block of the viewer
+  is that large, so it is not waited for. `oom-wait` acts once the window
+  shows: the main thread is refused 4 MB for 0.6 s, then a background thread
+  for 1.5 s, and both get them. The viewer goes on, and its log says `the
+  system refused memory 2 times so far, 2 of them given after a wait;
+  longest wait 1500 ms` (a little more). `oom-full` does the same, then 11 s
+  later refuses the background thread for good: the viewer ends after 2 s,
+  and the report holds `| Waited for that memory (ms) | 2000 |` and, in Last
+  state, `| Memory requests the system refused (count / given after a wait /
+  longest wait in ms) | 3/2/2000 |` (or a few ms more). No memory is really used up in either.
+  On macOS the requests wait the same, but nothing tells it: no watchdog
+  writes that log line, and no `oom.txt` is written, so the report has none
+  of these rows.
+  `overflow` recurses until the stack overflows (`0xC00000FD`): the
   report is a native exception with its stack, written by the vectored
   handler. On Linux, `native` and `overflow` write `native.txt` from the
   fatal signal handler, then end with SIGSEGV and SIGABRT (after the
@@ -11725,6 +11816,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   session log` in demo), `OS GPU reset records` and `Vulkan layers
   installed`: read it in the session's
   `public-report.md` under the crash folder of `%LOCALAPPDATA%\Aurora`.
+  With `AURORA_DEMO_SNAPSHOT=save:3840x2160:png:<folder>`,
+  `AURORA_DEMO_SNAPSHOT_TILE=1024` (a photo in many parts),
+  `AURORA_DEMO_SNAPSHOT_FRAME=700` and the loss at frame 705, the first
+  table also has the `Photo`, `Photo cost` and `Photo video memory (MB)`
+  rows: `photo to disk, 3840 x 2160: part <n> of <m> under way when the card
+  was lost, …`.
 - **`AURORA_DEMO_GPU_LOST_UPLOAD=<frame>`**, with `AURORA_DEMO=1`: at that
   frame, once in the run, the world frame loses its device inside its
   interface upload, after every check of the frame, right before
@@ -13112,7 +13209,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   tab's section of "Manage", scrolled to and unfolded (`options` on "What
   visitors can do", `general` on "Sale and ownership", `covenant` on the
   overview); `people-allowed` opens People on the allowed list (the
-  list a compact window shows first); `visibility` opens "Visibility and search" with its
+  list a compact window shows first), `people-picker` with the resident
+  picker its Choose button opens, `people-typed` with the start of a
+  friend's name typed and the friend suggested (both with `:owner`); `visibility` opens "Visibility and search" with its
   advanced rows unfolded and a five-paragraph parcel description (the
   description field taller than its label, #4647; with `:owner`, since a
   member sees the field greyed); `people` asks for the
@@ -14378,9 +14477,11 @@ items, and has no route for another avatar. Mesh override diagnostics and
 rigged extents from the reference debug dump are not separate XML records;
 the current joint transforms already include the applied pose/overrides.
 The Legacy Viewer’s wearable importer and Aurora's Import XML button (shape,
-physics and layer editors) consume the parameter IDs and values. The
-parameters of a worn item the agent may not modify are left out (stricter
-than the Legacy Viewer), and the notice says how many worn items were.
+physics and layer editors) consume the parameter IDs and values. Every worn
+item is written whatever its permissions, as in the Second Life viewer: with
+`AURORA_DEMO_SHAPE=readonly` as well (a worn shape without modify rights),
+the file still holds the `wearable="shape"` parameters, and the notice only
+says where it was saved.
 
 In My Outfits, double-click an unworn attachment or clothing item to add it
 beside the current outfit; double-click a worn one to take it off. Worn and
@@ -18552,9 +18653,17 @@ What the inventory must show with these scenarios:
   ratio and added to the scene's glow (check with
   `AURORA_DEMO_GLOW_LAYERS=1` or `shell`, `AURORA_DEBUG_GLOW=1`: the same
   glow as `AURORA_OIT=0`). The method is made the first frame it is on and
-  not before (the log's `oit stochastic: made` and `pipelines for <n>
-  sample(s) made in <ms>` lines: the first frame with it on pays them once);
-  off, nothing of it exists and the scene module does not hold its shaders.
+  not before (the log's `oit stochastic: made` line), its pipelines on a
+  worker thread (`making the pipelines for <n> sample(s) on a worker`, then
+  `pipelines for <n> sample(s) made in <ms> on a worker`): until then the
+  frames draw the blended faces in the sorted order and keep coming (no
+  `has not finished a frame` line, no stall notice), and the "Compiling
+  shader" notice shows where the choice was made with the world in view.
+  `AURORA_DEMO_BLEND_ORDER_SWITCH` measures it. Where the driver refuses
+  them, the log says `no pipelines for <n> sample(s)` and the sorted order
+  stays with that number of samples until the method is turned off and on
+  again or the shaders are reloaded; another number is tried for itself.
+  Off, nothing of it exists and the scene module does not hold its shaders.
   A face that gives a value that is not a finite number (a NaN alpha, an
   infinite light) costs its own pixel at most: the resolve counts such a
   sample for nothing (an infinite one for the most the target holds), and
@@ -19573,7 +19682,8 @@ What the inventory must show with these scenarios:
   Windows only: elsewhere the variable changes nothing.
 - **`AURORA_ALLOCATOR=system`**: the process allocates with the system's
   allocator (the Windows process heap), as before, instead of mimalloc
-  (`allocator.rs`). The choice holds for the whole run, read before
+  (`allocator.rs`), which has the blocks over 16 MB from the system on
+  Windows anyway. The choice holds for the whole run, read before
   `main`; the log's first line says which one runs (`starting (windows
   x86_64, mimalloc allocator)`). The system heap has one lock for every
   thread: when the background jobs decode and build in a burst (the camera
@@ -21477,3 +21587,19 @@ Double-click the edge to reset it. Shrinking the window fits the columns
 without discarding the preferred queue width.
 The human checks the same document in the online PBR importer and confirms
 the ordinary price/permission dialog before uploading.
+
+## Chat web hyperlink context menu (#6231)
+
+Send or receive a plain HTTPS link, a labeled web link and a `www.example.org`
+link in a conversation. Right-click the hyperlink itself, not its preview.
+Open follows the same trust policy as a left click. Copy link places the
+resolved URL on the clipboard, including the scheme for a scheme-less link.
+Repeat with previews enabled and disabled, in nearby chat, private IMs and
+group conversations, using the available chat styles. Ordinary left clicks,
+text selection and the surrounding message menu remain unchanged.
+
+Display a script dialog containing `https://example.org` and right-click
+the hyperlink. The same Open and Copy link actions are available through
+the shared `text_with_links` / `text_with_links_emoji` renderer.
+Incoming IM person-card toasts render their bodies as ordinary text and
+are outside this hyperlink menu's scope.

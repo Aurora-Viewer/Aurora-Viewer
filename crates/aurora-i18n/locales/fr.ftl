@@ -1303,6 +1303,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = Vérifiez le nom, le dossier et les paramètres du fichier.
 import-service-unavailable = Cette région ne propose pas le service d’import nécessaire.
 import-rejected = Le serveur a refusé l’import. Le brouillon est conservé.
+import-price-failed = Pas de tarif pour « { $name } ». Rien n’a été envoyé, et le brouillon est conservé.
 import-error-http = Réponse HTTP { $status }
 import-error-code = Code : { $code }
 import-error-no-details = Le serveur n’a fourni aucun motif supplémentaire.
@@ -5314,6 +5315,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = Impossible de
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = Impossible de désactiver les scripts. Les dégâts sont autorisés dans toute la région. Pour que les armes fonctionnent, les scripts doivent être autorisés.
 ui-land-files-could-not-read-the-file = Impossible de lire le fichier.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Impossible de prendre des objets de plusieurs régions à la fois
+build-take-no-permitted-objects = Impossible de prendre les objets de cette sélection
+build-take-properties-unavailable = Impossible de prendre les objets : les permissions des objets n’ont pas été reçues. Réessayez.
+build-take-region-changed = Impossible de prendre les objets : la région a changé
+build-take-objects-changed = Impossible de prendre les objets : un objet n’est plus disponible ou ses permissions ou restrictions ont changé
+build-take-folder-changed = Impossible de prendre les objets : le dossier de destination n’est plus disponible
 build-copy-no-permission = La copie a échoué car vous ne disposez pas de l'autorisation nécessaire pour copier l'objet '{ $name }'.
 build-copy-no-permission-unnamed = La copie a échoué car vous ne disposez pas de l'autorisation nécessaire pour copier l'objet.
 world-groups-could-not-join-the-session-it-no-longer-exists = Impossible de rejoindre la session (elle n'existe plus).
@@ -6828,6 +6834,9 @@ world-profiles-lifetime-premium = Premium à vie
 world-profiles-premium = Premium
 world-profiles-premium-plus = Premium Plus
 ui-context-take = Prendre
+ui-context-take-not-owned = Vous ne possédez pas tous les objets que vous allez prendre.
+ui-context-take-permissions-warning = Si vous continuez, les permissions du prochain propriétaire seront appliquées et pourront limiter votre capacité à modifier ou à copier ces objets.
+ui-context-take-question = Voulez-vous vraiment prendre ces objets ?
 world-notifications-take-l-from-your-account = Prendre des L$ de votre compte
 world-notifications-take-control-of-your-keys = Prendre le contrôle de vos touches
 ui-context-take-copy = Prendre une copie
@@ -7528,10 +7537,6 @@ appearance-xml-export-failed = Impossible d’enregistrer le fichier d’apparen
 appearance-xml-export-refused = L’export demande les droits de modification sur cet élément.
 appearance-xml-export-mine = Exporter mon apparence en XML…
 appearance-xml-saved = Apparence enregistrée dans { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 élément porté a été laissé de côté : l’export demande les droits de modification.
-   *[other] { $count } éléments portés ont été laissés de côté : l’export demande les droits de modification.
-    }
 common-unmute = Rétablir le son
 ui-options-restore-default-shortcuts = Rétablir les raccourcis par défaut
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Rétablit l'environnement local (ciel, eau, cycle du jour choisis) à la prochaine connexion
@@ -12721,11 +12726,16 @@ ui-land-p-of-max = sur { $max }
 ui-land-p-for = Durée
 ui-land-p-nearby = À proximité
 ui-land-p-nearby-tip = Bannir maintenant, pour la durée choisie au-dessus.
+ui-land-p-choose-tip = Choisir parmi vos amis, les personnes à proximité, une recherche par nom ou un UUID.
 ui-land-p-permanent = Définitif
 ui-land-p-sent = Les bannissements et les changements de liste partent tout de suite. Chacun peut être annulé.
 ui-land-people-tab = Personnes
 ui-land-p-undo-full = L'annulation rendrait une liste plus longue que { $max } résidents : rien n'a été changé.
 ui-land-p-did-ban = { $name } est banni.
+ui-land-p-did-ban-several = { $count ->
+    [one] { $count } résident est banni.
+   *[other] { $count } résidents sont bannis.
+    }
 ui-land-p-did-allow = { $name } est toujours autorisé.
 ui-land-p-did-remove = { $count ->
     [one] { $count } résident retiré de la liste.
@@ -18203,6 +18213,8 @@ import-checks-open = { $count ->
    *[other] { $count } points à voir
     }
 import-checks-nothing = Rien à corriger. Il peut partir tel quel.
+import-checks-nothing-unsure = Rien à corriger dans le fichier, mais il est peut-être déjà dans votre inventaire.
+import-checks-unsure = inventaire à vérifier
 import-check-leave = Ignorer
 import-check-undo = Annuler
 import-check-left = Ignoré : { $head }
