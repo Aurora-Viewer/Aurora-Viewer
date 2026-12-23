@@ -340,7 +340,11 @@ impl PlanetUi {
     /// The grid the planet shows: its land file. Another grid forgets the
     /// land and the regions held (the land of the next is read again).
     pub fn set_grid(&mut self, grid: &str) {
-        if self.grid != grid {
+        // the first grid named keeps what is held: nothing was read for
+        // another one (the demo's made-up land is given before)
+        if self.grid.is_empty() {
+            grid.clone_into(&mut self.grid);
+        } else if self.grid != grid {
             let view = self.view;
             *self = PlanetUi {
                 view,
@@ -1039,7 +1043,9 @@ mod tests {
         assert_ne!(land_file("agni"), land_file("aditi"));
         assert!(land_file("custom-ab").ends_with(std::path::Path::new("planet").join("custom-ab.bin")));
         let mut ui = PlanetUi::default();
+        ui.land.mark_region(1000, 1000);
         ui.set_grid("agni");
+        assert!(ui.land.count() > 0, "the first grid keeps the land already given");
         ui.regions.insert("ahern".into(), (1, 1, None));
         ui.land.mark_region(1000, 1000);
         ui.set_grid("agni");
