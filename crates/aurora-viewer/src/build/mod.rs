@@ -3705,6 +3705,25 @@ impl BuildTool {
         highlights
     }
 
+    /// The outlines that are no selection of the build tools: the prims a menu
+    /// or Inspect marks (true = root colour) first, then the object of a Pay,
+    /// Buy or Open window. A prim of both keeps its mark, so that Inspect's
+    /// highlighted row stays the one in the root's colour.
+    pub fn add_outlines(
+        &self,
+        highlights: &mut ObjectHighlights,
+        s: &BuildSettings,
+        marked: impl IntoIterator<Item = (usize, bool)>,
+        window: Vec<(usize, bool)>,
+    ) {
+        for (idx, current) in marked {
+            if !highlights.contours.contains_key(&idx) {
+                highlights.wire.entry(idx).or_insert(current);
+            }
+        }
+        self.add_window_outline(highlights, s, window);
+    }
+
     /// Add the objects a Pay, Buy or Open window is about
     /// (`Interactions::outline`), drawn as the selection a right click makes:
     /// the style chosen for selections, "Show highlight" asked, and never
@@ -3714,7 +3733,7 @@ impl BuildTool {
     /// selection the single ContextSilhouetteColor. There is one selection in
     /// Firestorm: a real one takes its place, and here the outline comes back
     /// once it is gone if the window is still up.
-    pub fn add_window_outline(&self, highlights: &mut ObjectHighlights, s: &BuildSettings, outline: Vec<(usize, bool)>) {
+    fn add_window_outline(&self, highlights: &mut ObjectHighlights, s: &BuildSettings, outline: Vec<(usize, bool)>) {
         if !s.show_highlight || !self.selection.is_empty() {
             return;
         }

@@ -396,6 +396,14 @@ impl GrabMotion {
     }
 }
 
+/// The linkset of root `root_id`, while `prim` is still part of it: relinked
+/// or gone, the prim is no longer about that object (`Interactions::confirm`
+/// refuses it too).
+fn still_linked(world: &World, prim: Uuid, root_id: Uuid) -> Option<usize> {
+    let (idx, _) = root(world, world.objects.index_of_uuid(&prim)?)?;
+    (world.objects.get(idx)?.full_id == root_id).then_some(idx)
+}
+
 impl Interactions {
     /// The objects whose Pay, Buy or Open window is up, whole linksets
     /// (true = root colour), for the outline that says which object the
@@ -414,6 +422,10 @@ impl Interactions {
     /// (LLSelectMgr::deselectAllIfTooFar, llselectmgr.cpp). RLVa's part of
     /// that rule holds: under @interact only a HUD keeps it.
     ///
+    /// An object relinked while its window is up loses the outline once it is
+    /// not the one the window names: the prim clicked for Pay and Buy, which
+    /// `confirm` checks, the root for Open, whose contents are listed.
+    ///
     /// None in mouselook, which ends the selection in Firestorm
     /// (LLAgentCamera::changeCameraToMouselook, llagentcamera.cpp) and puts
     /// the windows away: here both come back after it.
@@ -421,12 +433,12 @@ impl Interactions {
         if mouselook {
             return Vec::new();
         }
-        let dialog = self.dialog.as_ref().map(|d| &d.target);
-        let contents = self.contents.as_ref().map(|c| &c.target);
+        let dialog = self.dialog.as_ref().map(|d| (d.target.clicked_id, d.target.root));
+        let contents = self.contents.as_ref().map(|c| (c.target.object, c.target.root));
         let roots: Vec<ObjKey> = dialog
             .into_iter()
             .chain(contents)
-            .filter_map(|target| world.objects.index_of_uuid(&target.root))
+            .filter_map(|(prim, root)| still_linked(world, prim, root))
             .filter(|&idx| crate::build::rlva_keeps_menu_selection(world, idx))
             .filter_map(|idx| Some(world.objects.get(idx)?.key))
             .collect();
@@ -892,6 +904,51 @@ mod tests {
             local_ids: vec![t.clicked.local_id],
         });
         assert!(state.outline(&w, false).is_empty());
+    }
+
+    /// The outline never shows another object than the window's: gone once the
+    /// linkset it was opened on is no longer that one.
+    #[test]
+    fn an_object_relinked_under_its_window_loses_the_outline() {
+        fn relink(w: &mut World, local_id: u32, parent_id: u32) {
+            for event in crate::demo::action_events() {
+                if let aurora_net::NetEvent::ObjectUpdates { handle, objects } = event
+                    && let Some(mut update) = objects.into_iter().find(|o| o.local_id == local_id)
+                {
+                    update.parent_id = parent_id;
+                    w.apply(aurora_net::NetEvent::ObjectUpdates {
+                        handle,
+                        objects: vec![update],
+                    });
+                    return;
+                }
+            }
+            panic!("no demo object {local_id}");
+        }
+        let mut w = world();
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        let (mut buy, mut pay, mut open) = (Interactions::default(), Interactions::default(), Interactions::default());
+        buy.open(target(&w, child, &buy.props).unwrap());
+        pay.open(menu_target(&w, child, Action::Pay).unwrap());
+        open.contents = Some(contents_of(menu_target(&w, child, Action::Open).unwrap()));
+        for state in [&buy, &pay, &open] {
+            assert_eq!(state.outline(&w, false), vec![(root, true), (child, false)]);
+        }
+
+        // the child clicked is unlinked: an object of its own, that Pay and
+        // Buy refuse; the contents listed are still the root's
+        relink(&mut w, 974, 0);
+        let root = index(&w, 971);
+        assert!(buy.outline(&w, false).is_empty());
+        assert!(pay.outline(&w, false).is_empty());
+        assert_eq!(open.outline(&w, false), vec![(root, true)]);
+
+        // the root is linked under another object: that one is not outlined
+        relink(&mut w, 971, 972);
+        assert!(open.outline(&w, false).is_empty());
+        relink(&mut w, 971, 0);
+        assert_eq!(open.outline(&w, false), vec![(index(&w, 971), true)]);
     }
 
     /// LLSelectMgr::deselectAllIfTooFar: @interact leaves only a HUD.

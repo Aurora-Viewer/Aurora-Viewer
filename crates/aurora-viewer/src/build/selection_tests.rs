@@ -3680,6 +3680,32 @@ fn a_create_beside_a_given_up_preview_takes_no_look_of_its_own() {
     assert!(!last.no_defaults && last.pose.is_some(), "another size: its look and place");
 }
 
+/// Inspect open beside a Pay, Buy or Open window of the same object: the row
+/// highlighted in Inspect keeps the root's colour, the others the children's,
+/// in each outline style.
+#[test]
+fn a_window_outline_leaves_the_prims_inspect_marks_as_they_are() {
+    let (world, mut tool, mut settings) = fixture();
+    let (root, child, other) = (object(&world, 99610), object(&world, 99612), object(&world, 99614));
+    settings.show_highlight = true;
+    for (supported, detailed) in [(true, true), (true, false), (false, true), (false, false)] {
+        tool.wireframe_supported = supported;
+        settings.show_detailed_selection = detailed;
+        let mut highlights = tool.prepare_highlights(&world, &settings, false);
+        let window = vec![(root, true), (child, false), (other, false)];
+        tool.add_outlines(&mut highlights, &settings, [(root, false), (child, true)], window);
+        assert_eq!(highlights.wire.get(&root), Some(&false));
+        assert_eq!(highlights.wire.get(&child), Some(&true));
+        assert!(!highlights.contours.contains_key(&root) && !highlights.contours.contains_key(&child));
+        let drawn = if supported && detailed {
+            &highlights.wire
+        } else {
+            &highlights.contours
+        };
+        assert_eq!(drawn.get(&other), Some(&false), "the window's other prims are outlined");
+    }
+}
+
 /// A Pay, Buy or Open window outlines its object in the selection's style,
 /// with "Show highlight" on, unless something is selected.
 #[test]
