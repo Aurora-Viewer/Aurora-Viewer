@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm and Alchemy sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Second Life viewer] newview/lltoolplacer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
 //     newview/llselectmgr.h, newview/llviewerobject.cpp,
 //     newview/llviewerobject.h, newview/llviewerwindow.cpp,
@@ -914,8 +917,9 @@ fn a_worn_prims_huge_pasted_position_keeps_its_direction() {
     assert!(at.normalize().abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4), "{at}");
 }
 
-/// LLToolPlacer::addObject refuses an avatar's attachment, its child prims
-/// too, with the refusal sound; the ground at the same point is accepted.
+/// LLToolPlacer::addObject (Second Life viewer, indra/newview/lltoolplacer.cpp,
+/// originally LGPL 2.1) refuses an avatar's attachment, its child prims too,
+/// with the refusal sound; the ground at the same point is accepted.
 #[test]
 fn nothing_is_created_on_an_attachment() {
     let mut world = world();
