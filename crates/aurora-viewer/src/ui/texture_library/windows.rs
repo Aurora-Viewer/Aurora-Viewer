@@ -502,6 +502,9 @@ impl LibraryUi {
             let before = group.items.clone();
             group.items.retain(|id| valid.contains(id));
             if group.items.is_empty() {
+                // (its last texture discarded, or gone from the inventory:
+                // the next group of this slot opens inside the viewer)
+                widgets::closed_by_user(ctx, &window_id(group.id));
                 continue;
             }
             group.keep_selected(&before);
