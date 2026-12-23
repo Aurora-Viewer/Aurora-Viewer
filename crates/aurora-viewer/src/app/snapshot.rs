@@ -870,6 +870,11 @@ impl Snapshots {
         self.covered = Some(covered);
     }
 
+    /// The line says a refusal: `covered` is set only while it does.
+    fn refusal_said(&self) -> bool {
+        self.covered.is_some()
+    }
+
     /// A LUT import's outcome. A refusal still said (a file dialog opened
     /// while the tables were read) is not put away: the outcome takes the
     /// place of what it covers, and comes once it ends. It is a notice: said
@@ -901,17 +906,16 @@ impl Snapshots {
     /// stored draw failure is dropped when the photo starts. Quiet previews
     /// and requests rejected during a 360° capture must not erase an outcome
     /// that is already being shown (#6530).
-    pub(super) fn clear_message_for_photo(&mut self, purpose: &Purpose, capturing: bool) {
+    pub(super) fn clear_message_for_photo(&mut self, purpose: &Purpose, capturing: bool, now: f64) {
         if !capturing && !purpose.quiet() {
             // The viewfinder mirrors the same outcome on its own line; drop
             // its copy too when it is the one being cleared, so the stale
-            // failure does not linger there until it expires.
-            if let Some((text, _)) = &self.message
-                && matches!(&self.vf.message, Some((shown, _, _)) if shown == text)
-            {
-                self.vf.message = None;
+            // failure does not linger there until it expires, nor its time
+            // hold back the photo's progress.
+            if let Some((text, _)) = &self.message {
+                self.vf.unsay(text, None, now);
             }
-            self.message = None;
+            self.empty_line();
         }
     }
 
@@ -1720,7 +1724,8 @@ impl App {
         // a 360° capture owns the renderer's snapshot slot and the frozen
         // world until its panorama is made: a photo would be taken for a face
         let capturing = self.capture_360.capturing();
-        self.snapshots.clear_message_for_photo(&purpose, capturing);
+        let now = self.egui_ctx.input(|i| i.time);
+        self.snapshots.clear_message_for_photo(&purpose, capturing, now);
         self.snapshots.draw_failures.forget(&purpose);
         if capturing {
             self.snapshots.draw_failures.set(purpose, DrawFailure::Busy);
@@ -2245,8 +2250,8 @@ impl App {
                 self.snapshots.vf.say_outcome(&text, error, now);
             }
             Asker::Photo => self.snapshots.say_outcome(text, error),
-            Asker::Director => self.director.looks.say(text),
-            Asker::World => self.snapshots.world_ui.looks.say(text),
+            Asker::Director => self.director.looks.say(text, error),
+            Asker::World => self.snapshots.world_ui.looks.say(text, error),
         }
     }
 
@@ -3382,6 +3387,7 @@ LUT_3D_SIZE {n}
                 inventory,
                 item_saved: self.snapshots.message_item.is_some(),
                 notice: message_is_notice(self.snapshots.message.as_ref(), self.snapshots.notice.as_ref()),
+                refusal: self.snapshots.refusal_said(),
                 profile,
                 profile_posted: self.snapshots.message_profile,
                 email,
@@ -3475,6 +3481,7 @@ LUT_3D_SIZE {n}
                 inventory,
                 item_saved: s.message_item.is_some(),
                 notice: message_is_notice(s.message.as_ref(), s.notice.as_ref()),
+                refusal: s.refusal_said(),
                 profile,
                 profile_posted: s.message_profile,
                 email,
@@ -4638,27 +4645,36 @@ mod tests {
         let mut s = Snapshots::default();
         s.say("Could not draw the photo.".to_owned(), true);
         assert!(s.message.is_some());
-        s.clear_message_for_photo(&Purpose::Preview, false);
+        s.clear_message_for_photo(&Purpose::Preview, false, 1.0);
         assert!(s.message.is_some(), "an automatic preview must not erase a failure");
-        s.clear_message_for_photo(&Purpose::Save(None), true);
+        s.clear_message_for_photo(&Purpose::Save(None), true, 1.0);
         assert!(s.message.is_some(), "a rejected 360° request is not a new photo");
-        s.clear_message_for_photo(&Purpose::Save(None), false);
+        s.clear_message_for_photo(&Purpose::Save(None), false, 1.0);
         assert_eq!(s.message, None);
 
         // the viewfinder's copy of the same outcome goes with it
         let mut s = Snapshots::default();
         s.say("Could not draw the photo.".to_owned(), true);
         s.vf.say("Could not draw the photo.".to_owned(), true, 0.0);
-        s.clear_message_for_photo(&Purpose::Save(None), false);
+        s.clear_message_for_photo(&Purpose::Save(None), false, 1.0);
         assert_eq!(s.message, None);
         assert_eq!(s.vf.message, None, "the mirrored viewfinder line is dropped too");
+        s.vf.busy("Saving", 1.0);
+        assert!(s.vf.message.is_some(), "the photo's progress shows at once");
         // a different viewfinder line is left alone
         let mut s = Snapshots::default();
         s.say("Could not draw the photo.".to_owned(), true);
         s.vf.say("Shutter set.".to_owned(), false, 0.0);
-        s.clear_message_for_photo(&Purpose::Save(None), false);
+        s.clear_message_for_photo(&Purpose::Save(None), false, 1.0);
         assert_eq!(s.message, None);
         assert!(s.vf.message.is_some(), "an unrelated viewfinder line stays");
+        // a refusal goes too, and an import's outcome after it is the line
+        // at once, not left waiting under a refusal no longer said
+        let mut s = Snapshots::default();
+        s.say_refusal("A file window is already open".to_owned());
+        s.clear_message_for_photo(&Purpose::Save(None), false, 1.0);
+        s.say_outcome("LUT imported".to_owned(), false);
+        assert_eq!(s.message, Some(("LUT imported".to_owned(), false)));
     }
 
     #[test]
@@ -4733,10 +4749,12 @@ mod tests {
         s.say_refusal(refusal.clone());
         s.say_refusal("Still reading".to_owned());
         assert!(notice(&s), "no View under a refusal");
+        assert!(s.refusal_said());
         s.unrefuse(&refusal, None);
         assert!(notice(&s), "the line says the other refusal");
         s.unrefuse("Still reading", None);
         assert_eq!(s.message, posted, "the result is back");
+        assert!(!s.refusal_said(), "and is no refusal");
         assert!(s.message_profile && !notice(&s), "with its View");
         // an import's notice covered stays a notice: no View under it
         s.notice = Some("LUT imported".to_owned());

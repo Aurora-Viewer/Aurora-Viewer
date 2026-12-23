@@ -1,14 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterenvironmentadjust.cpp,
+//   [Firestorm] newview/llfloaterenvironmentadjust.cpp,
 //   newview/llfloaterenvironmentadjust.h,
 //   newview/llpanelsnapshotinventory.cpp, newview/llpanelsnapshotpostcard.cpp
 //     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/floater_snapshot.xml,
+//   [Firestorm] newview/skins/default/xui/en/floater_snapshot.xml,
 //   newview/skins/default/xui/en/panel_snapshot_local.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Beq Janus (FS:Beq, optional timestamps in names) and
+//     Liny Odell (FS:LO, folder kept between sessions)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -220,6 +222,8 @@ pub struct View<'a> {
     /// The message is a notice (a refused dialog, an import), not a result:
     /// no button of an earlier result beside it.
     pub notice: bool,
+    /// That notice is a refused click: what to do is said in it.
+    pub refusal: bool,
     /// The destination is the profile feed.
     pub profile: Option<ProfileView>,
     /// The message tells of a post to the profile feed ("View").
@@ -570,23 +574,25 @@ impl SnapshotUi {
         // (a LUT import, its file dialog already open) is never silent. The
         // outcome of an earlier photo waits for the end of the progress.
         let message = view.message.filter(|_| !busy || view.notice);
-        if let Some((text, true)) = message {
-            // an error has no button beside it: its reason wraps, never cut,
-            // and scrolls past a few lines (from its top: each message said,
-            // the same text again included, has its own place)
+        if let Some((text, error)) = message.filter(|(_, error)| *error || view.refusal) {
+            // an error or a refusal has no button beside it: its reason
+            // wraps, never cut, and scrolls past a few lines (from its top:
+            // each message said, the same text again included, has its own
+            // place)
+            let color = if *error { p.danger } else { p.warn };
             crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("photo_error", view.message_seq))
                 .max_height(ERROR_MAX_HEIGHT)
                 .show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.danger)).wrap())
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap())
                 });
-        } else if let Some((text, error)) = message {
+        } else if let Some((text, _)) = message {
             // the button on the right, the text cut before it (a long file
             // name never widens the window)
             let line = Vec2::new(ui.available_width(), 26.0);
             ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = match () {
-                    _ if *error || view.notice => None,
+                    _ if view.notice => None,
                     _ if view.item_saved => Some((aurora_i18n::tr!("photo-show-in-inventory"), Action::ShowItem)),
                     _ if view.profile_posted => Some((aurora_i18n::tr!("photo-profile-show"), Action::ShowProfile)),
                     _ => view
@@ -598,9 +604,8 @@ impl SnapshotUi {
                 {
                     out.push(action);
                 }
-                let color = if *error { p.danger } else { p.success };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate());
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.success)).truncate());
                 });
             });
         }
@@ -2154,6 +2159,7 @@ mod tests {
             inventory: None,
             item_saved: false,
             notice: false,
+            refusal: false,
             profile: None,
             profile_posted: false,
             email: None,
@@ -2244,9 +2250,15 @@ mod tests {
 
     /// The texts painted by the photo window's shutter row and its line.
     fn actions_texts(view: &View) -> Vec<String> {
-        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        let (galleys, _) = actions_galleys(view);
+        galleys.iter().map(|galley| galley.text().to_owned()).collect()
+    }
+
+    /// The same as laid out, with the palette they are painted in.
+    fn actions_galleys(view: &View) -> (Vec<std::sync::Arc<egui::Galley>>, Palette) {
+        fn texts(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::Galley>>) {
             match shape {
-                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Text(text) => out.push(text.galley.clone()),
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
                 _ => {}
             }
@@ -2257,12 +2269,39 @@ mod tests {
         let p = theme.palette();
         let mut panel = SnapshotUi::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(WIDTH);
             panel.actions(ui, &p, view, &mut Vec::new());
         });
         output.textures_delta.clear();
         let mut out = Vec::new();
         output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
-        out
+        (out, p)
+    }
+
+    /// A refusal is read whole, on several rows, in the warning colour; a
+    /// result keeps its one row in the success one.
+    #[test]
+    fn a_refusal_wraps_in_the_warning_colour() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let title = aurora_i18n::tr!("photo-folder-dialog");
+        let message = (aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned(), false);
+        let drawn = |refusal: bool| {
+            let view = View {
+                message: Some(&message),
+                notice: true,
+                refusal,
+                ..test_view(&catalog)
+            };
+            let (galleys, p) = actions_galleys(&view);
+            let line = galleys.iter().find(|galley| galley.text() == message.0).expect("the line is drawn");
+            (line.elided, line.rows.len() > 1, line.job.sections[0].format.color, p)
+        };
+        let (cut, wrapped, color, p) = drawn(true);
+        assert!(!cut && wrapped, "never cut");
+        assert_eq!(color, p.warn);
+        let (_, wrapped, color, p) = drawn(false);
+        assert!(!wrapped, "a result has one row");
+        assert_eq!(color, p.success);
     }
 
     /// A click refused while a photo is sent says so under the progress
