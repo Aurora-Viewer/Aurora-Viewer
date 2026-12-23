@@ -10438,7 +10438,7 @@ Viewer's upload window.
   minimize (Hyprland, Sway) keeps the window focused, so nothing is shown
   unless the window is moved away from the screen first.
   `AURORA_DEMO_OPTIONS=3:attention` opens the switches.
-- **`AURORA_DEMO_EXIT=1|cancel|logout|quit|quit-anyway`**: opens the modal at frame 650.
+- **`AURORA_DEMO_EXIT=1|cancel|logout|quit|quit-anyway|mouselook|mouselook-answer`**: opens the modal at frame 650.
   `1` leaves it interactive; the other modes make the choice at frame 800.
   Take screenshots at `740,900` to compare the blurred background then the
   resumed session or the return to the login. `quit` ends the process at
@@ -10447,6 +10447,13 @@ Viewer's upload window.
   disabled. The choices are simulated offline, with no login request.
   `quit-anyway` quits as "Quit anyway" does when friendship offers wait
   (with `AURORA_DEMO_FRIEND_PROMPT`: the offers are kept for the next run).
+  `mouselook` enters mouselook at frame 600, then quits at 800, so that with
+  `AURORA_DEMO_FRIEND_PROMPT=1` (or `kept`) the friendship offers' dialog opens in
+  mouselook; `mouselook-answer` then answers it as "Answer now" at frame 900.
+  The log says `demo exit check` at frames 860 and 960: mouselook, whether
+  the cursor is held, the dialog, the conversations and the bell (in
+  mouselook under the dialog, the cursor must not be held; after "Answer
+  now", mouselook is off and the conversations and the bell are open).
 - **`AURORA_DEMO_VOICE_PREFS=<modes>`**: comma-separated `avatar`, `raw`
   (AGC, AEC and noise suppression off; high-pass remains enabled), `no-lips`,
   `no-indicators`, `no-self`, `no-dot`, `no-call-visuals`, `no-conversation`.

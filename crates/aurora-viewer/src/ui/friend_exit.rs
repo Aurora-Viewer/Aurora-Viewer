@@ -37,6 +37,8 @@ pub struct FriendExit {
     /// The next exit goes ahead without asking (the user chose to leave,
     /// or nobody is there to answer).
     pass: bool,
+    /// The next frame answers as "Answer now" (AURORA_DEMO_EXIT).
+    answer_next: bool,
 }
 
 impl FriendExit {
@@ -65,6 +67,12 @@ impl FriendExit {
     /// held is dropped, not taken, and the offers were already kept.
     pub fn cancel(&mut self) {
         self.held = None;
+    }
+
+    /// The dialog answers "Answer now" at its next frame, as its button
+    /// would (the demo, AURORA_DEMO_EXIT=mouselook-answer).
+    pub fn answer_next(&mut self) {
+        self.answer_next = true;
     }
 
     /// The dialog, over everything, naming `names`.
@@ -140,7 +148,7 @@ impl FriendExit {
             }
         });
         // the backdrop or Escape: stay, never the destructive answer
-        if choice.is_none() && modal.should_close() {
+        if choice.is_none() && (modal.should_close() || std::mem::take(&mut self.answer_next)) {
             choice = Some(Choice::Answer);
         }
         match choice {

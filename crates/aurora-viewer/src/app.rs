@@ -12792,6 +12792,30 @@ impl App {
                     self.friend_exit.let_through();
                     self.confirm_exit(ui::exit::Action::Quit);
                 }
+                // the quit in mouselook (entered at 600, below)
+                "mouselook" | "mouselook-answer" => self.confirm_exit(ui::exit::Action::Quit),
+                _ => {}
+            }
+        }
+        // AURORA_DEMO_EXIT=mouselook[-answer]: the friendship offers' dialog
+        // over mouselook, then its "Answer now" (TESTING.md)
+        if self.demo
+            && matches!(self.frame_count, 600 | 860 | 900 | 960)
+            && let Ok(mode) = std::env::var("AURORA_DEMO_EXIT")
+            && mode.starts_with("mouselook")
+        {
+            match self.frame_count {
+                600 if !self.camera.mouselook() => self.toggle_mouselook(),
+                900 if mode == "mouselook-answer" => self.friend_exit.answer_next(),
+                860 | 960 => log::info!(
+                    "demo exit check (frame {}): mouselook {}, cursor held {}, friendship dialog {}, conversations {}, bell {}",
+                    self.frame_count,
+                    self.camera.mouselook(),
+                    self.cursor_hold.held(),
+                    self.friend_exit.open(),
+                    self.panels.chat,
+                    self.notif_ui.open
+                ),
                 _ => {}
             }
         }
