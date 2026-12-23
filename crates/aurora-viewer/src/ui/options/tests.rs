@@ -442,6 +442,7 @@ const BEFORE: &[&str] = &[
     "colors",
     "bandwidth_kbps",
     "download_connections",
+    "downloads_at_once",
     "no_neighbour_regions",
     "cache_size_mb",
     "cache_location",

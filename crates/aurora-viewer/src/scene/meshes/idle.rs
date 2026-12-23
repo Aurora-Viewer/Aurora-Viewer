@@ -114,8 +114,9 @@ impl MeshStreamer {
                 continue;
             };
             e.idle_since = None;
-            if e.looked.swap(false, Ordering::Relaxed) {
-                // a window shows it without asking for it
+            if e.looked.swap(false, Ordering::Relaxed) || e.unsaved() {
+                // a window shows it without asking for it, or its file does
+                // not have it all yet: the write takes its bytes from here
                 self.idle.add(id, e, now);
                 continue;
             }
@@ -158,6 +159,15 @@ mod tests {
     fn left(s: &mut MeshStreamer, id: Uuid, now: Instant) {
         s.clock = now;
         s.leave_scene(&id);
+    }
+
+    /// Wait until the disk cache has the file of `id`.
+    fn written(s: &MeshStreamer, id: Uuid) {
+        let until = Instant::now() + Duration::from_secs(30);
+        while s.entries[&id].unsaved() {
+            assert!(Instant::now() < until, "its write never ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn held(s: &MeshStreamer, ids: &[Uuid]) -> Vec<bool> {
@@ -262,6 +272,8 @@ mod tests {
             invalid: None,
             truncated: false,
             extra: false,
+            started_high: None,
+            request: None,
         }
     }
 
@@ -445,6 +457,7 @@ mod tests {
             key,
             status: 206,
             complete: true,
+            total: None,
             offset: HELD as u64,
             data: Ok(vec![0; HELD]),
             cancelled: false,
@@ -463,6 +476,7 @@ mod tests {
         let e = &s.entries[&id];
         assert!(e.stage == Stage::Known && e.bytes.holds((HELD, HELD)));
         assert_eq!(s.idle.bytes, 2 * HELD);
+        written(&s, id);
         assert_eq!(s.let_idle_go(start + AFTER * 3).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -625,6 +639,181 @@ mod tests {
         assert!(s.entries[&id].has_work());
         s.update(&jobs, &fetcher, cap, &rig);
         assert_eq!((s.entries[&id].stage == Stage::Fetching, s.requests), (true, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A grid with one asset: what the streamer asks for is answered from
+    /// it, and what the jobs give back is handed to the streamer.
+    struct Grid {
+        jobs: Jobs,
+        rx: crossbeam_channel::Receiver<JobResult>,
+        _rt: tokio::runtime::Runtime,
+        fetcher: aurora_net::Fetcher,
+        rig: Arc<crate::scene::anim::Rig>,
+        asset: Vec<u8>,
+    }
+
+    /// The vertices, the weights (both as text) and the indices of each face.
+    type Faces = Vec<(String, String, Vec<u16>)>;
+
+    impl Grid {
+        fn new(asset: impl FnOnce(&crate::scene::avatar::AvatarLibrary) -> Vec<u8>) -> Self {
+            let lib = crate::scene::avatar::AvatarLibrary::load();
+            let (jobs, rx) = Jobs::with_parallelism(4);
+            let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+            let (fetcher, _results) = aurora_net::Fetcher::new(rt.handle(), reqwest::Client::new(), 1, Default::default());
+            Grid {
+                jobs,
+                rx,
+                _rt: rt,
+                fetcher,
+                rig: lib.rig.clone(),
+                asset: asset(&lib),
+            }
+        }
+
+        /// Frames until `done`, or a level of `id` is built: its faces, and
+        /// whether the job that read the asset went on to build it.
+        fn frames(&self, s: &mut MeshStreamer, id: Uuid, done: impl Fn(&MeshEntry) -> bool) -> Option<(Faces, bool)> {
+            let until = Instant::now() + Duration::from_secs(30);
+            let mut went_on = false;
+            while !done(&s.entries[&id]) {
+                assert!(Instant::now() < until, "the mesh never came");
+                s.update(&self.jobs, &self.fetcher, Some("https://assets.example/cap"), &self.rig);
+                for (key, range) in s.entries[&id].inflight.clone() {
+                    if !s.by_key.contains_key(&key) {
+                        continue; // answered, still parsed
+                    }
+                    let (start, len) = range.map_or((0, self.asset.len()), |r| s.entries[&id].bytes.request(r));
+                    let reply = aurora_net::FetchResult {
+                        key,
+                        status: if range.is_some() { 206 } else { 200 },
+                        complete: range.is_none(),
+                        total: None,
+                        offset: start as u64,
+                        data: Ok(self.asset[start..(start + len).min(self.asset.len())].to_vec()),
+                        cancelled: false,
+                    };
+                    s.on_mesh_reply(reply, &self.jobs, &self.rig);
+                }
+                match self.rx.recv_timeout(Duration::from_millis(5)) {
+                    Ok(JobResult::MeshCache { id, arrival }) => {
+                        went_on |= arrival.as_ref().is_some_and(|a| a.started_high.is_some());
+                        s.on_cache(id, arrival.map(|a| *a));
+                    }
+                    Ok(JobResult::MeshPart { id, arrival }) => {
+                        went_on |= arrival.started_high.is_some();
+                        s.on_part(id, *arrival, &self.jobs);
+                    }
+                    Ok(JobResult::Geometry { key, geom, .. }) => {
+                        let crate::scene::GeomKey::Mesh { id, lod, alt } = key else {
+                            panic!("not a mesh");
+                        };
+                        assert!(s.on_geometry_done(&id, lod, alt, geom.mesh_build));
+                        let faces = geom.faces.iter().flatten().map(|f| match f {
+                            crate::scene::jobs::FaceUpload::Memory(g) => {
+                                (format!("{:?}", g.vertices), format!("{:?}", g.skin), g.indices.to_vec())
+                            }
+                            crate::scene::jobs::FaceUpload::Staged(_) => panic!("there is no device"),
+                        });
+                        return Some((faces.collect(), went_on));
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+
+        /// The level `lod` as built from the asset, never let go.
+        fn reference(&self, lod: u8) -> Faces {
+            let mut s = MeshStreamer::new(PathBuf::new());
+            let id = Uuid::from_u128(99);
+            s.want_variant(id, lod, 0);
+            let (faces, _) = self.frames(&mut s, id, |_| false).expect("built");
+            assert!(!faces.is_empty());
+            faces
+        }
+    }
+
+    /// Downloaded whole and built by the job that read it, its file still
+    /// waiting for the writer when its time to go comes: what is written is
+    /// the mesh, and it comes back from there as it was.
+    #[test]
+    fn a_mesh_whose_file_waits_for_the_writer_comes_back_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-idle-{}", Uuid::new_v4()));
+        let grid = Grid::new(super::super::tests::rigged_asset);
+        let reference = grid.reference(3);
+        let mut s = MeshStreamer::new(dir.clone());
+        s.idle.budget = 0;
+        // the writer is busy
+        let (release, busy) = crossbeam_channel::bounded::<()>(1);
+        assert!(grid.jobs.try_raw_write(usize::MAX, || move || {
+            let _ = busy.recv();
+        }));
+        let id = Uuid::from_u128(1);
+        s.want_variant(id, 3, 0);
+        let (faces, went_on) = grid.frames(&mut s, id, |_| false).expect("built");
+        assert!(went_on && faces == reference);
+        assert!(s.entries[&id].save_pending && s.entries[&id].bytes.is_whole());
+
+        let start = Instant::now();
+        left(&mut s, id, start);
+        let early = s.let_idle_go(start + AFTER * 2).len();
+        release.send(()).expect("writer");
+        let until = Instant::now() + Duration::from_secs(30);
+        while s.submit_saves(&grid.jobs) != 0 {
+            assert!(Instant::now() < until, "the writer never came back");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        written(&s, id);
+        assert_eq!(early + s.let_idle_go(start + AFTER * 4).len(), 1);
+        assert!(s.entries[&id].bytes.is_empty());
+
+        s.want_variant(id, 3, 0);
+        let (faces, went_on) = grid.frames(&mut s, id, |_| false).expect("built again");
+        assert_eq!(s.requests, 1, "it was downloaded a second time");
+        assert!(faces == reference && !went_on);
+        let bytes = std::mem::take(&mut s.entries.get_mut(&id).expect("entry").bytes);
+        assert!(bytes.is_whole() && *bytes.into_parts()[0].1 == grid.asset);
+        assert_eq!(early, 0, "let go before its file was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only its start downloaded, and kept from the writer for the blocks
+    /// that follow, when its time to go comes: wanted again, the rest is
+    /// asked for from where that start ends.
+    #[test]
+    fn a_mesh_let_go_after_its_start_goes_on_from_there() {
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-idle-{}", Uuid::new_v4()));
+        let grid = Grid::new(|_| crate::demo::lod_repair::asset(false).expect("asset").0);
+        let reference = grid.reference(0);
+        let mut s = MeshStreamer::new(dir.clone());
+        s.idle.budget = 0;
+        let id = Uuid::from_u128(1);
+        s.want_variant(id, 0, 0);
+        assert!(grid.frames(&mut s, id, |e| !e.bytes.is_empty()).is_none());
+        let held = s.entries[&id].bytes.ranges();
+        assert_eq!(held, [(0, 8 << 10)]);
+        assert!(s.entries[&id].save_after.is_some());
+
+        let start = Instant::now();
+        left(&mut s, id, start);
+        let early = s.let_idle_go(start + AFTER * 2).len();
+        s.save_due(&grid.jobs, start + AFTER * 2);
+        written(&s, id);
+        assert_eq!(early + s.let_idle_go(start + AFTER * 4).len(), 1);
+        assert!(s.entries[&id].bytes.is_empty());
+
+        s.want_variant(id, 0, 0);
+        let (faces, _) = grid.frames(&mut s, id, |_| false).expect("built");
+        assert!(faces == reference);
+        assert_eq!(s.requests, 2, "its start was downloaded a second time");
+        assert!(s.downloaded <= grid.asset.len() as u64);
+        let bytes = std::mem::take(&mut s.entries.get_mut(&id).expect("entry").bytes);
+        for (at, part) in bytes.into_parts() {
+            assert!(grid.asset[at..at + part.len()] == **part);
+        }
+        assert_eq!(early, 0, "let go before its file was written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1238,6 +1238,96 @@ fn a_tip_fix_asks_for_the_price_and_its_undo_puts_exact_fit_back() {
     assert!(draft.auto_quote && draft.fix_baseline.is_none());
 }
 
+/// The preview expanded takes the settings' room beside the queue, the
+/// price moving over Options under the queue; Esc, a question of the footer
+/// and Options each bring the settings back.
+#[test]
+fn the_expanded_preview_takes_the_settings_room_until_esc_a_question_or_options() {
+    let mut f = Fixture::new();
+    f.settle();
+    let column = |f: &Fixture| {
+        f.ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("import_preview_column")))
+            .expect("preview column")
+    };
+    let rect = |f: &Fixture, key: &str| f.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(key))).expect(key);
+    let beside = column(&f);
+    let options = rect(&f, "import_options_button");
+    let expand = |f: &mut Fixture| {
+        f.imports.preview_expanded = true;
+        for _ in 0..30 {
+            f.frame(Vec::new());
+        }
+    };
+    expand(&mut f);
+    let wide = column(&f);
+    assert_eq!(wide.right(), beside.right(), "the preview keeps its right edge");
+    assert!(
+        wide.left() < beside.left() - 300.0,
+        "the preview takes the settings' room: {wide:?} from {beside:?}"
+    );
+    let price = rect(&f, "import_footer_price");
+    let under = rect(&f, "import_options_button");
+    assert!(price.bottom() <= under.top(), "the price over Options");
+    assert!(price.right() <= wide.left() + 1.0, "the price under the queue");
+    assert!((under.left() - options.left()).abs() < 1.0, "Options stays where it was");
+    // Esc brings the settings back, and the app leaves it to the window
+    assert!(f.imports.takes_escape(&f.ctx));
+    f.frame(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    assert!(!f.imports.preview_expanded, "Esc");
+    assert!(!f.imports.takes_escape(&f.ctx), "the next Esc is the world's");
+    assert!(f.imports.open, "Esc only sets the preview back: the window stays");
+    for _ in 0..30 {
+        f.frame(Vec::new());
+    }
+    assert_eq!(column(&f), beside, "back beside the settings");
+    // closed while expanded: it opens again beside the settings
+    expand(&mut f);
+    f.imports.window_closed();
+    assert!(!f.imports.preview_expanded, "closed");
+    // the footer's question needs its whole width
+    expand(&mut f);
+    f.imports.confirm = true;
+    f.frame(Vec::new());
+    assert!(!f.imports.preview_expanded, "a question of the footer");
+    f.imports.confirm = false;
+    // Options opens the settings' page
+    expand(&mut f);
+    f.imports.tab = Tab::Permissions;
+    f.frame(Vec::new());
+    assert!(!f.imports.preview_expanded, "Options");
+    f.imports.tab = Default::default();
+    // a row whose preview has no expand button (the texture)
+    expand(&mut f);
+    let texture = f.imports.entries[1].id;
+    f.click_row(texture);
+    f.frame(Vec::new());
+    assert_eq!(f.imports.active, Some(texture));
+    assert!(!f.imports.preview_expanded, "a texture's preview has no button to set it back");
+    // a message, in the price's place where the queue has no room for
+    // both, over the button and whole (its line's room is added)
+    let mesh = f.imports.entries[0].id;
+    f.click_row(mesh);
+    f.frame(Vec::new());
+    f.imports.message = "Something went wrong".into();
+    f.ctx
+        .data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique("import_footer_message")));
+    expand(&mut f);
+    let message = rect(&f, "import_footer_message");
+    let options = rect(&f, "import_options_button");
+    assert!(
+        message.bottom() < options.top() && message.height() > 10.0,
+        "{message:?} over {options:?}"
+    );
+    assert!(message.top() > column(&f).top() + 400.0, "in the footer: {message:?}");
+}
+
 /// A mesh rigged to the pelvis and its Fitted Mesh volume, the file moving
 /// the pelvis 2 cm, uploaded with its weights and joint positions.
 fn rigged_entry() -> Entry {
