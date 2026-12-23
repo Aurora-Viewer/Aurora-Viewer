@@ -24,7 +24,7 @@ use crate::world::World;
 use aurora_render::curvature::horizon_distance;
 use aurora_render::far_objects::{FarModel, FarModelDraw};
 use aurora_render::far_survey::Picture;
-use aurora_render::far_terrain::{FarDraw, FarFrame, FarPatch};
+use aurora_render::far_terrain::{FarDraw, FarFrame, FarPatch, RealLand};
 use build::{Job, Known};
 use glam::Vec3;
 use heights::Store;
@@ -36,10 +36,10 @@ use survey::{Place, RegionSurvey, Rounds, Square};
 use tiles::{Pixels, TileSource};
 use tree::Key;
 
-/// The real terrain is drawn up to this many times the draw distance
-/// (`Scene::build_lists`).
-const REAL_END: f32 = 1.5;
-/// The crossfade's width before it (m), at most.
+/// Past this many times the draw distance, what is not on the real terrain
+/// (drawn whole, `Scene::build_lists`) is the far one's, a crossfade before.
+const PAST: f32 = 1.5;
+/// The blocks' crossfade's width (m), at most.
 const BAND: f32 = 64.0;
 /// The land's chunks of a 256 m region, along a side.
 const CHUNKS: u32 = 8;
@@ -162,11 +162,11 @@ fn reach(distance: f32, eye: f32, water: f32, radius: Option<f32>) -> f32 {
     }
 }
 
-/// Where the real terrain ends (m from the camera) and the width of the
-/// crossfade before it, all of it past the draw distance itself.
+/// `FarFrame::start` and `band`, all of it past the draw distance itself.
 fn seam(draw_distance: f32) -> (f32, f32) {
-    let start = draw_distance * REAL_END;
-    (start, BAND.min((start - draw_distance) * 0.5))
+    let past = draw_distance * PAST;
+    let band = BAND.min((past - draw_distance) * 0.5);
+    (past - band, band)
 }
 
 /// One patch's life.
@@ -255,6 +255,8 @@ pub struct FarTerrain {
     real_mark: Option<u64>,
     /// The chunks of real terrain.
     land: HashMap<Cell, [u32; 2]>,
+    /// The same as a frame is told.
+    real_land: Arc<Vec<RealLand>>,
     /// The sea level the patches were made for (m).
     water: f32,
     /// The area's sea level last found, and what it was found for (the
@@ -287,7 +289,6 @@ struct Chosen {
     eye: Vec3,
     origin: (u32, u32),
     reach: f32,
-    start: f32,
     /// The draw distance.
     objects: f32,
     real: Option<u64>,
@@ -298,7 +299,7 @@ impl Chosen {
     /// Whether `now` asks for another choice.
     fn stale(&self, now: &Chosen) -> bool {
         self.eye.distance(now.eye) > MOVE
-            || (self.start - now.start).abs() > 1.0
+            || (self.objects - now.objects).abs() > 1.0
             || (self.reach - now.reach).abs() > 64.0
             || (self.origin, self.real, self.map) != (now.origin, now.real, now.map)
     }
@@ -340,6 +341,7 @@ impl FarTerrain {
             real: HashSet::new(),
             real_mark: None,
             land: HashMap::new(),
+            real_land: Arc::default(),
             water: 0.0,
             sea: None,
             draws: Arc::default(),
@@ -647,6 +649,7 @@ impl FarTerrain {
         self.real.clear();
         self.real_mark = None;
         self.land.clear();
+        self.real_land = Arc::default();
         self.draws = Arc::default();
         self.chosen = None;
         self.seen.clear();
@@ -730,23 +733,25 @@ impl FarTerrain {
             eye: input.eye,
             origin,
             reach,
-            start,
             objects: input.draw_distance,
             real: self.real_mark,
             map: self.map_generation.unwrap_or_default(),
         };
         if changed || self.chosen.is_none_or(|c| c.stale(&wanted)) {
             self.chosen = Some(wanted);
-            self.choose(&wanted, start - band, water, now);
+            self.choose(&wanted, water, now);
             self.longest = self.longest.max(now.elapsed());
         }
         self.make(water);
         self.let_go(now);
         self.log(now);
-        (!self.draws.is_empty()).then(|| FarFrame {
+        // (with no patch left too, where all the land has come: the surveys
+        // and the light objects go with the frame)
+        Some(FarFrame {
             draws: self.draws.clone(),
             models: self.models.clone(),
             model_pixels: input.limits.pixels,
+            land: self.real_land.clone(),
             start,
             objects: input.draw_distance,
             objects_lead: input.objects_lead,
@@ -868,14 +873,19 @@ impl FarTerrain {
     }
 
     /// Choose the patches again.
-    fn choose(&mut self, wanted: &Chosen, covered: f32, water: f32, now: Instant) {
+    fn choose(&mut self, wanted: &Chosen, water: f32, now: Instant) {
         self.last_choice = Some(now);
         let mut draws = Vec::new();
         for root in tree::roots(wanted.origin, wanted.eye, wanted.reach) {
-            self.select(root, wanted, covered, water, now, &mut draws);
+            self.select(root, wanted, water, now, &mut draws);
         }
         draws.truncate(aurora_render::far_terrain::MAX_PATCHES as usize);
         self.draws = Arc::new(draws);
+        let land = self.land.iter().map(|(cell, &real)| RealLand {
+            origin: Key::around(*cell, 1).corner(wanted.origin),
+            real,
+        });
+        self.real_land = Arc::new(land.collect());
         // the pictures no choice asks for any more are not fetched
         let nodes = &mut self.nodes;
         if let Some(tiles) = &mut self.tiles {
@@ -890,7 +900,7 @@ impl FarTerrain {
 
     /// Adds what covers `key`; false when something of it is not ready.
     #[allow(clippy::too_many_arguments)]
-    fn select(&mut self, key: Key, wanted: &Chosen, covered: f32, water: f32, now: Instant, out: &mut Vec<FarDraw>) -> bool {
+    fn select(&mut self, key: Key, wanted: &Chosen, water: f32, now: Instant, out: &mut Vec<FarDraw>) -> bool {
         if !self.with_land.contains(&key) {
             return true;
         }
@@ -905,14 +915,14 @@ impl FarTerrain {
         let rank = distance - key.size() * 4.0;
         if !split {
             if self.want(key, rank, now) {
-                self.push(key, wanted, covered, out);
+                self.push(key, wanted, out);
                 return true;
             }
             // not there yet: its children, if they were drawn until now
             if key.level > 1 {
                 for child in key.children() {
                     if self.nodes.get(&child).is_some_and(|n| n.patch.is_some()) {
-                        self.push(child, wanted, covered, out);
+                        self.push(child, wanted, out);
                     }
                 }
             }
@@ -921,7 +931,7 @@ impl FarTerrain {
         let mark = out.len();
         let mut whole = true;
         for child in key.children() {
-            whole &= self.select(child, wanted, covered, water, now, out);
+            whole &= self.select(child, wanted, water, now, out);
         }
         if whole || near_real {
             return true;
@@ -929,7 +939,7 @@ impl FarTerrain {
         // until its children are all there it stands for them
         if self.want(key, rank, now) {
             out.truncate(mark);
-            self.push(key, wanted, covered, out);
+            self.push(key, wanted, out);
             return true;
         }
         false
@@ -965,7 +975,7 @@ impl FarTerrain {
         node.patch.is_some()
     }
 
-    fn push(&self, key: Key, wanted: &Chosen, covered: f32, out: &mut Vec<FarDraw>) {
+    fn push(&self, key: Key, wanted: &Chosen, out: &mut Vec<FarDraw>) {
         let Some(patch) = self.nodes.get(&key).and_then(|n| n.patch.clone()) else {
             return;
         };
@@ -975,16 +985,17 @@ impl FarTerrain {
             None
         };
         let origin = key.corner(wanted.origin);
-        // all of it under real terrain
+        // all of it real terrain: only the blocks past the objects are left
         if real == Some([u32::MAX; 2]) {
+            if patch.blocks.is_empty() {
+                return;
+            }
             let far = Vec3::new(
                 (origin[0] - wanted.eye.x).abs().max((origin[0] + 256.0 - wanted.eye.x).abs()),
                 (origin[1] - wanted.eye.y).abs().max((origin[1] + 256.0 - wanted.eye.y).abs()),
                 (wanted.eye.z - patch.range[0]).abs().max((wanted.eye.z - patch.range[1]).abs()),
             );
-            // (its blocks start nearer than its land: where the objects end)
-            let covered = if patch.blocks.is_empty() { covered } else { wanted.objects };
-            if far.length() + MOVE < covered {
+            if far.length() + MOVE < wanted.objects {
                 return;
             }
         }
@@ -1252,7 +1263,7 @@ mod tests {
     fn the_crossfade_is_past_the_draw_distance() {
         for dd in [32.0, 64.0, 128.0, 256.0, 1024.0] {
             let (start, band) = seam(dd);
-            assert!(band > 0.0 && start - band >= dd, "{dd}: {start} {band}");
+            assert!(band > 0.0 && start >= dd, "{dd}: {start} {band}");
         }
     }
 
@@ -1315,7 +1326,6 @@ mod tests {
 
     /// Frames until nothing changes any more.
     fn settle(far: &mut FarTerrain, land: &HashMap<Cell, [u32; 2]>, eye: Vec3, reach: f32, draw_distance: f32) {
-        let (start, band) = seam(draw_distance);
         far.set_land(land.len() as u64, land.clone());
         // (by the clock: a busy PC is slow to make the patches)
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -1324,12 +1334,11 @@ mod tests {
                 eye,
                 origin: ORIGIN,
                 reach,
-                start,
                 objects: draw_distance,
                 real: far.real_mark,
                 map: 0,
             };
-            far.choose(&wanted, start - band, 20.0, Instant::now());
+            far.choose(&wanted, 20.0, Instant::now());
             far.make(20.0);
             let changed = far.take_made() | far.take_tiles();
             if !changed && far.jobs == 0 && far.nodes.values().all(|n| n.patch.is_some() || Some(n.used) != far.last_choice) {
@@ -1394,6 +1403,54 @@ mod tests {
         let kept = at((1008, 1000)).expect("drawn past its real chunks");
         assert_eq!((kept.size, kept.real), (256.0, Some([0xff, 0])));
         assert_eq!(at((1005, 1000)).expect("no real land").real, None);
+    }
+
+    #[test]
+    fn real_land_is_not_drawn_over_however_far() {
+        let mut far = far_with([(1000, 1000), (1001, 1000)].into_iter());
+        // 400 m up at a draw distance of 64 m: all of it is far past that
+        let eye = Vec3::new(256.0, 128.0, 400.0);
+        let whole = HashMap::from([((1000, 1000), [u32::MAX; 2])]);
+        settle(&mut far, &whole, eye, 2000.0, 64.0);
+        let drawn: Vec<_> = far.draws.iter().map(|d| d.origin).collect();
+        assert_eq!(drawn, [[256.0, 0.0]], "the region that has not come alone");
+        let real = RealLand {
+            origin: [0.0, 0.0],
+            real: [u32::MAX; 2],
+        };
+        assert_eq!(*far.real_land, [real], "pointed at as real land");
+        // both have come, the second but for one chunk: its patch is there for it
+        let most = [u32::MAX - 1, u32::MAX];
+        let both = HashMap::from([((1000, 1000), [u32::MAX; 2]), ((1001, 1000), most)]);
+        settle(&mut far, &both, eye, 2000.0, 64.0);
+        let drawn: Vec<_> = far.draws.iter().map(|d| (d.origin, d.real)).collect();
+        assert_eq!(drawn, [([256.0, 0.0], Some(most))]);
+        assert_eq!(far.real_land.len(), 2);
+    }
+
+    #[test]
+    fn a_frame_without_patches_still_carries_the_surveys_and_the_objects() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.main_region = Some(aurora_net::origin_to_handle(ORIGIN.0, ORIGIN.1));
+        let mut far = far_with(std::iter::empty());
+        far.set_land(1, HashMap::from([((1000, 1000), [u32::MAX; 2])]));
+        let input = Input {
+            eye: Vec3::new(128.0, 128.0, 400.0),
+            distance: 2000.0,
+            draw_distance: 64.0,
+            radius: None,
+            grid: None,
+            keep: false,
+            objects: false,
+            limits: objects::Limits::HIGH,
+            dt: 0.016,
+            objects_lead: 0.0,
+            survey: false,
+            quiet: true,
+        };
+        let frame = far.update(&mut world, &input).expect("a frame");
+        assert!(frame.draws.is_empty());
+        assert_eq!(frame.land.len(), 1);
     }
 
     #[test]

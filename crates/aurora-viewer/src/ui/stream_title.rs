@@ -202,6 +202,7 @@ impl StreamTitleUi {
                 }
                 if menu::item(ui, p, "x", aurora_i18n::tr!("common-close")) {
                     *open = false;
+                    widgets::closed_by_user(ui.ctx(), WINDOW);
                 }
             });
         });
@@ -267,46 +268,48 @@ impl StreamTitleUi {
     }
 
     fn history_list(&mut self, ui: &mut egui::Ui, p: &Palette, titles: &StreamTitles, order: &[u64]) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            if order.is_empty() {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(aurora_i18n::tr!("stream-title-history-empty"))
-                        .size(12.5)
-                        .color(p.muted),
-                );
-            }
-            let radius = ui.visuals().window_corner_radius;
-            for played in titles.history().iter().rev() {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-                if !ui.is_rect_visible(rect) {
-                    continue;
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                if order.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(aurora_i18n::tr!("stream-title-history-empty"))
+                            .size(12.5)
+                            .color(p.muted),
+                    );
                 }
-                let selected = self.selected.contains(&played.id);
-                if selected {
-                    ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
-                }
-                let left = egui::pos2(rect.left() + 8.0, rect.center().y);
-                let cut = widgets::paint_elided(ui, &played.title, left, rect.width() - 16.0, FontId::proportional(12.5), p.ink);
-                let resp = if cut { resp.on_hover_text(&played.title) } else { resp };
-                if resp.clicked() {
-                    let modifiers = ui.input(|i| i.modifiers);
-                    self.click(played.id, order, modifiers);
-                }
-                if resp.secondary_clicked() && !selected {
-                    self.selected = vec![played.id];
-                    self.anchor = Some(played.id);
-                }
-                menu::context_menu(&resp, p, |ui| {
-                    if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("stream-title-copy-selected")) {
-                        ui.ctx().copy_text(self.selection_text(titles));
+                let radius = ui.visuals().window_corner_radius;
+                for played in titles.history().iter().rev() {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+                    if !ui.is_rect_visible(rect) {
+                        continue;
                     }
-                });
-            }
-        });
+                    let selected = self.selected.contains(&played.id);
+                    if selected {
+                        ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
+                    }
+                    let left = egui::pos2(rect.left() + 8.0, rect.center().y);
+                    let cut = widgets::paint_elided(ui, &played.title, left, rect.width() - 16.0, FontId::proportional(12.5), p.ink);
+                    let resp = if cut { resp.on_hover_text(&played.title) } else { resp };
+                    if resp.clicked() {
+                        let modifiers = ui.input(|i| i.modifiers);
+                        self.click(played.id, order, modifiers);
+                    }
+                    if resp.secondary_clicked() && !selected {
+                        self.selected = vec![played.id];
+                        self.anchor = Some(played.id);
+                    }
+                    menu::context_menu(&resp, p, |ui| {
+                        if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("stream-title-copy-selected")) {
+                            ui.ctx().copy_text(self.selection_text(titles));
+                        }
+                    });
+                }
+            });
     }
 
     /// The titles chosen, one per line, in the list's order
@@ -461,5 +464,50 @@ mod tests {
                 ui.show(ctx, p, titles, audio, &mut true, &mut false);
             },
         );
+    }
+
+    /// "Close" in the text's menu closes the stream title, which was a window
+    /// outside before it was a text: it opens inside the next time.
+    #[test]
+    fn closed_from_the_text_s_menu_it_opens_inside_the_next_time() {
+        use crate::ui::widgets::elide_tests::{Frames, painted};
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let ctx = frames.ctx.clone();
+        let id = egui::Id::unique(WINDOW);
+        crate::outside::want(&ctx, id, true);
+        let mut ui = StreamTitleUi::default();
+        let (mut open, mut history) = (true, false);
+        let mut draw = |frames: &mut Frames, events, open: &mut bool| {
+            frames.run(events, |root| {
+                ui.text_only(root.ctx(), &p, "Aurora", true, 0.0, open, &mut history);
+            })
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = draw(&mut frames, Vec::new(), &mut open);
+        }
+        let mut click = |frames: &mut Frames, texts: &[crate::ui::widgets::elide_tests::Text], source: &str, button, open: &mut bool| {
+            let pos = painted(texts, source).rect.center();
+            for pressed in [true, false] {
+                let event = egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                draw(frames, vec![egui::Event::PointerMoved(pos), event], open);
+            }
+            draw(frames, Vec::new(), open);
+            draw(frames, Vec::new(), open)
+        };
+        let texts = click(&mut frames, &texts, "Aurora", egui::PointerButton::Secondary, &mut open);
+        assert!(open && crate::outside::wanted(&ctx, id));
+        let close = aurora_i18n::tr!("common-close");
+        click(&mut frames, &texts, close, egui::PointerButton::Primary, &mut open);
+        assert!(!open);
+        assert!(!crate::outside::wanted(&ctx, id));
     }
 }

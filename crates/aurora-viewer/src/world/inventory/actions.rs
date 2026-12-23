@@ -25,6 +25,9 @@
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, protected folders), Zi
+//     Ree (FS:Zi, no-copy items not restored) and Hecklezz (FS:TJ, folder
+//     from selection on recent tabs)
 //   newview/daeexport.cpp
 //     Copyright (C) 2013 Latif Khalifa
 //     Authors: Latif Khalifa, Cinder Biscuits
@@ -174,14 +177,32 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
 /// group (`member`) gets the group's and everyone's masks, anyone else
 /// everyone's. An item nobody owns allows nothing. A god's rights are the
 /// caller's (`with_god`). A friend's grant to modify their objects
-/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see TASKS.md.
+/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see the AV plan.
+/// The same rule as `task_operation_mask`, without the grant.
 pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool) -> u32 {
+    task_operation_mask(item, agent, member, manipulate, false)
+}
+
+/// The rights `agent` may use on an item of an object's contents, as
+/// LLAgent::allowOperation(op, item, GP_OBJECT_MANIPULATE) answers for each
+/// bit (indra/newview/llagent.cpp, through LLPermissions::allowOperationBy,
+/// indra/llinventory/llpermissions.cpp); LLTaskInvFVBridge::isItemRenameable
+/// and renameItem (indra/newview/llpanelobjectinventory.cpp) ask it for
+/// Modify. The owner's mask for the agent who owns the item, for a member
+/// with the object-manipulation power (`manipulate`) when a group owns it,
+/// and for a friend who granted the agent the right to modify their objects
+/// (`granted`, LLAgent::isGrantedProxy; never for a group's item); the
+/// group's and everyone's masks for another member of the item's group
+/// (`member`); everyone's mask otherwise. An item nobody owns allows
+/// nothing. A god's rights are the caller's (`with_god`).
+pub fn task_operation_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool, granted: bool) -> u32 {
     let acts_as_owner = if item.group_owned {
         member && manipulate
-    } else if item.owner_id.is_nil() {
-        return 0;
     } else {
-        owns(false, item.owner_id, agent)
+        if item.owner_id.is_nil() {
+            return 0;
+        }
+        item.owner_id == agent || granted
     };
     if acts_as_owner {
         item.owner_mask
@@ -860,6 +881,17 @@ pub fn paste(
         ..Default::default()
     };
     let outfit = links && outfit_destination(inv, to);
+    // a link is not linked again (LLInvFVBridge::isClipboardPasteableAsLink,
+    // as `paste_allowed`; #6028), whether pasted or dropped as a link: every
+    // id of the selection, before `roots` drops a link inside a selected
+    // folder
+    if links
+        && ids
+            .iter()
+            .any(|id| inv.items.get(id).is_some_and(|it| matches!(it.asset_type, 24 | 25)))
+    {
+        return Err(aurora_i18n::tr!("world-inventory-actions-this-item-type-cannot-be-linked").into());
+    }
     for id in roots(inv, ids) {
         if id == to || under(inv, to, id) {
             return Err(aurora_i18n::tr!("world-inventory-actions-a-folder-cannot-be-copied-into-itself").into());
@@ -1003,6 +1035,7 @@ pub fn demo_mutate(inv: &mut Inventory, agent: Uuid, change: Mutation) -> Result
                     }
                     if body.has("thumbnail") {
                         it.thumbnail = body["thumbnail"]["asset_id"].as_uuid();
+                        it.thumbnail_known = true;
                     }
                     if body.has("flags") {
                         it.flags = body["flags"].as_u32();
@@ -1259,7 +1292,13 @@ pub fn paste_allowed(
             if cut {
                 relocatable(inv, *id, protected) && !holds_worn.contains(id)
             } else if links {
-                original(inv, *id).is_some_and(|id| {
+                // LLInvFVBridge::isClipboardPasteableAsLink
+                // (indra/newview/llinventorybridge.cpp): a link's actual
+                // type cannot be linked (LLAssetType::lookupCanLink), so a
+                // copied link does not offer Paste as link (#6028; Aurora
+                // linked its original instead)
+                inv.items.get(id).is_none_or(|it| !matches!(it.asset_type, 24 | 25))
+                    && original(inv, *id).is_some_and(|id| {
                     !library(inv, id) && !in_type(inv, id, 14) && inv.items.get(&id).is_none_or(|it| !matches!(it.asset_type, 2 | 49))
                 })
             } else {
@@ -1459,6 +1498,105 @@ mod label_rights_tests {
                 ..Default::default()
             };
             assert_eq!(label_missing_rights(&item, agent), missing, "{case}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod task_operation_tests {
+    use super::*;
+    use aurora_net::build::TaskItem;
+
+    #[test]
+    fn task_item_rights_follow_allow_operation() {
+        let agent = Uuid::from_u128(0xA);
+        let other = Uuid::from_u128(0xB);
+        let group = Uuid::from_u128(0x6);
+        let library_owner = Uuid::from_u128(0x11B);
+        let item = |owner_id: Uuid, group_owned: bool, owner_mask: u32, group_mask: u32, everyone_mask: u32| TaskItem {
+            owner_id: if group_owned { Uuid::nil() } else { owner_id },
+            group_id: group,
+            group_owned,
+            owner_mask,
+            group_mask,
+            everyone_mask,
+            ..Default::default()
+        };
+        // (case, item, member, manipulate, granted, rights)
+        let cases = [
+            ("own, full", item(agent, false, FULL, 0, 0), false, false, false, FULL),
+            (
+                "own, no copy",
+                item(agent, false, MODIFY | TRANSFER, 0, 0),
+                false,
+                false,
+                false,
+                MODIFY | TRANSFER,
+            ),
+            (
+                "own, no modify",
+                item(agent, false, COPY | TRANSFER, 0, 0),
+                false,
+                false,
+                false,
+                COPY | TRANSFER,
+            ),
+            (
+                "own, no transfer",
+                item(agent, false, COPY | MODIFY, 0, 0),
+                false,
+                false,
+                false,
+                COPY | MODIFY,
+            ),
+            ("group owned, power", item(other, true, FULL, COPY, 0), true, true, false, FULL),
+            ("group owned, member", item(other, true, FULL, COPY, 0), true, false, false, COPY),
+            ("group owned, not member", item(other, true, FULL, COPY, 0), false, false, false, 0),
+            (
+                "group owned, a friend's rights do not count",
+                item(other, true, FULL, 0, 0),
+                false,
+                false,
+                true,
+                0,
+            ),
+            (
+                "someone else's",
+                item(other, false, FULL, 0, TRANSFER),
+                false,
+                false,
+                false,
+                TRANSFER,
+            ),
+            (
+                "someone else's, group member",
+                item(other, false, FULL, MODIFY, 0),
+                true,
+                false,
+                false,
+                MODIFY,
+            ),
+            (
+                "someone else's, may modify their objects",
+                item(other, false, FULL, 0, 0),
+                false,
+                false,
+                true,
+                FULL,
+            ),
+            (
+                "someone else's, granted, no modify",
+                item(other, false, COPY | TRANSFER, 0, 0),
+                false,
+                false,
+                true,
+                COPY | TRANSFER,
+            ),
+            ("Library", item(library_owner, false, FULL, 0, COPY), false, false, false, COPY),
+            ("nobody's", item(Uuid::nil(), false, FULL, FULL, FULL), true, true, true, 0),
+        ];
+        for (case, item, member, manipulate, granted, rights) in cases {
+            assert_eq!(task_operation_mask(&item, agent, member, manipulate, granted), rights, "{case}");
         }
     }
 }

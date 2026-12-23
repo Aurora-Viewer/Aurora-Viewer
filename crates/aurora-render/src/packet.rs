@@ -147,6 +147,12 @@ pub(crate) struct FramePacket {
     /// drawn for if they still wait.
     pub drawn_forgotten: Vec<u64>,
     pub capture: Option<Capture>,
+    /// The video memory free, in bytes, negative past the budget, and when
+    /// it was read, with a capture or a photo under way (none without a
+    /// reading): what a Ray
+    /// Reconstruction refused for one is tried again by (dlss.rs
+    /// `snapshot_begins`).
+    pub memory_free: Option<(i64, std::time::Instant)>,
     /// The panorama to project from the cube of the six faces, before the
     /// frame is drawn (equirect.rs); answered by a later result.
     pub equirect: Option<Box<crate::EquirectJob>>,
@@ -158,6 +164,8 @@ pub(crate) struct FramePacket {
     pub thumbnail: Option<u64>,
     /// The second camera's view, drawn after this frame (second_view.rs).
     pub second_view: Option<crate::second_view::SecondViewJob>,
+    /// The window's present gate, sent once (present_gate.rs).
+    pub present_gate: Option<Box<dyn crate::present_gate::PresentGate>>,
     /// Start the motion history again (`Renderer::cut_motion_history`).
     pub motion_cut: bool,
     /// How far every position moved since the last frame (m, x and y): a
