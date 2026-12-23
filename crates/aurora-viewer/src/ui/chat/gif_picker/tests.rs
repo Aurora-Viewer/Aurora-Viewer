@@ -181,11 +181,57 @@ fn no_favourite_asks_nothing() {
     assert_eq!(request.query, Query::Favorites(Vec::new()));
     picker.begin(request);
     assert!(!picker.loading, "nothing to wait for");
-    picker.settings.toggle_favorite(Provider::Giphy, "x");
+    let rating = picker.rating();
+    picker.settings.toggle_favorite(Provider::Giphy, "x", rating);
     assert_eq!(
         picker.wanted(0.0).map(|r| r.query),
         Some(Query::Favorites(vec!["x".into()])),
         "a new favourite asks again"
+    );
+}
+
+#[test]
+fn favourites_and_recent_gifs_kept_under_a_wider_filter_are_not_asked_for() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT, SIM_ACCESS_PG};
+    let adult = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
+    let general = AgentAccess {
+        max: SIM_ACCESS_PG,
+        preferred: SIM_ACCESS_PG,
+    };
+    let mut picker = demo_picker();
+    picker.settings.rating = Rating::Relaxed;
+    picker.access = adult;
+    picker.settings.toggle_favorite(Provider::Giphy, "wide", Rating::Relaxed);
+    picker.settings.toggle_favorite(Provider::Giphy, "strict", Rating::Strict);
+    picker.settings.note_sent(Provider::Giphy, "sent-wide", Rating::Relaxed);
+    picker.favorites = true;
+    let open = picker.wanted(0.0).expect("the favourites");
+    assert_eq!(open.query, Query::Favorites(vec!["strict".into(), "wide".into()]));
+    picker.begin(open);
+    // the account is limited to General: the favourite kept under Relaxed is
+    // not asked for again, the Strict one is
+    picker.access = general;
+    let narrowed = picker.wanted(0.0).expect("the cap changed");
+    assert_eq!(narrowed.query, Query::Favorites(vec!["strict".into()]));
+    picker.begin(narrowed);
+    assert_eq!(picker.wanted(0.0), None, "nothing else to ask");
+    // the recent GIFs follow the same rule
+    picker.favorites = false;
+    picker.recent = true;
+    let recent = picker.wanted(0.0).expect("the recent tab");
+    assert_eq!(
+        recent.query,
+        Query::Favorites(Vec::new()),
+        "the sent GIF kept under Relaxed is not asked for by a General account"
+    );
+    picker.access = adult;
+    assert_eq!(
+        picker.wanted(0.0).map(|r| r.query),
+        Some(Query::Favorites(vec!["sent-wide".into()])),
+        "the account widens: it comes back"
     );
 }
 

@@ -257,19 +257,60 @@ fn a_button_hidden_by_the_user_stays_hidden() {
 #[test]
 fn favourites_are_kept_newest_first_per_service() {
     let mut s = Settings::default();
-    s.toggle_favorite(Provider::Giphy, "a");
-    s.toggle_favorite(Provider::Klipy, "k");
-    s.toggle_favorite(Provider::Giphy, "b");
-    assert_eq!(s.favorite_ids(Provider::Giphy), ["b", "a"]);
+    s.toggle_favorite(Provider::Giphy, "a", Rating::Moderate);
+    s.toggle_favorite(Provider::Klipy, "k", Rating::Moderate);
+    s.toggle_favorite(Provider::Giphy, "b", Rating::Moderate);
+    assert_eq!(s.favorite_ids(Provider::Giphy, Rating::Moderate), ["b", "a"]);
     assert!(s.is_favorite(Provider::Klipy, "k") && !s.is_favorite(Provider::Giphy, "k"));
-    s.toggle_favorite(Provider::Giphy, "a");
-    assert_eq!(s.favorite_ids(Provider::Giphy), ["b"]);
+    s.toggle_favorite(Provider::Giphy, "a", Rating::Moderate);
+    assert_eq!(s.favorite_ids(Provider::Giphy, Rating::Moderate), ["b"]);
     for i in 0..60 {
-        s.toggle_favorite(Provider::Giphy, &format!("g{i}"));
+        s.toggle_favorite(Provider::Giphy, &format!("g{i}"), Rating::Moderate);
     }
-    assert_eq!(s.favorite_ids(Provider::Giphy).len(), MAX_FAVORITES);
-    assert_eq!(s.favorite_ids(Provider::Giphy)[0], "g59");
-    assert_eq!(s.favorite_ids(Provider::Klipy), ["k"], "the other service keeps its own");
+    assert_eq!(s.favorite_ids(Provider::Giphy, Rating::Moderate).len(), MAX_FAVORITES);
+    assert_eq!(s.favorite_ids(Provider::Giphy, Rating::Moderate)[0], "g59");
+    assert_eq!(
+        s.favorite_ids(Provider::Klipy, Rating::Moderate),
+        ["k"],
+        "the other service keeps its own"
+    );
+}
+
+#[test]
+fn a_favourite_or_a_sent_gif_keeps_the_filter_it_was_seen_under() {
+    let mut s = Settings::default();
+    s.toggle_favorite(Provider::Giphy, "wide", Rating::Relaxed);
+    s.toggle_favorite(Provider::Giphy, "middle", Rating::Moderate);
+    s.toggle_favorite(Provider::Giphy, "strict", Rating::Strict);
+    s.note_sent(Provider::Klipy, "wide", Rating::Relaxed);
+    s.note_sent(Provider::Klipy, "strict", Rating::Strict);
+    // an account held at General asks only for what the Strict filter could show
+    assert_eq!(s.favorite_ids(Provider::Giphy, Rating::Strict), ["strict"]);
+    assert_eq!(s.recent_ids(Provider::Klipy, Rating::Strict), ["strict"]);
+    // Moderate: nothing kept under Relaxed
+    assert_eq!(s.favorite_ids(Provider::Giphy, Rating::Moderate), ["strict", "middle"]);
+    assert_eq!(s.recent_ids(Provider::Klipy, Rating::Moderate), ["strict"]);
+    // Adult: all of them, newest first
+    assert_eq!(s.favorite_ids(Provider::Giphy, Rating::Relaxed), ["strict", "middle", "wide"]);
+    assert_eq!(s.recent_ids(Provider::Klipy, Rating::Relaxed), ["strict", "wide"]);
+    assert_eq!(s.favorites.len(), 3, "the others are kept, not deleted");
+}
+
+#[test]
+fn a_favourite_saved_before_the_filter_was_kept_counts_as_relaxed() {
+    // a settings file from before issue #5835: no rating saved
+    let old = r#"{
+        "favorites": [{"provider": "Giphy", "id": "kept"}, {"provider": "Klipy", "id": "slug"}],
+        "recent": [{"provider": "Giphy", "id": "sent"}]
+    }"#;
+    let s: Settings = serde_json::from_str(old).expect("a settings file from before the filter was kept");
+    assert_eq!(s.favorite_ids(Provider::Giphy, Rating::Relaxed), ["kept"]);
+    assert_eq!(s.recent_ids(Provider::Giphy, Rating::Relaxed), ["sent"]);
+    // hidden from any account below Relaxed: nothing says what they show
+    assert!(s.favorite_ids(Provider::Giphy, Rating::Moderate).is_empty());
+    assert!(s.favorite_ids(Provider::Giphy, Rating::Strict).is_empty());
+    assert!(s.favorite_ids(Provider::Klipy, Rating::Moderate).is_empty());
+    assert!(s.recent_ids(Provider::Giphy, Rating::Moderate).is_empty());
 }
 
 #[test]
@@ -350,18 +391,22 @@ fn sent_links_are_trusted_pictures_for_the_previews() {
 #[test]
 fn recent_gifs_stay_apart_by_service_newest_first_and_bounded() {
     let mut s = Settings::default();
-    s.note_sent(Provider::Giphy, "a");
-    s.note_sent(Provider::Klipy, "k");
-    s.note_sent(Provider::Giphy, "b");
-    s.note_sent(Provider::Giphy, "a");
-    assert_eq!(s.recent_ids(Provider::Giphy), ["a", "b"]);
-    assert_eq!(s.recent_ids(Provider::Klipy), ["k"]);
+    s.note_sent(Provider::Giphy, "a", Rating::Moderate);
+    s.note_sent(Provider::Klipy, "k", Rating::Moderate);
+    s.note_sent(Provider::Giphy, "b", Rating::Moderate);
+    s.note_sent(Provider::Giphy, "a", Rating::Moderate);
+    assert_eq!(s.recent_ids(Provider::Giphy, Rating::Moderate), ["a", "b"]);
+    assert_eq!(s.recent_ids(Provider::Klipy, Rating::Moderate), ["k"]);
     for i in 0..30 {
-        s.note_sent(Provider::Giphy, &format!("g{i}"));
+        s.note_sent(Provider::Giphy, &format!("g{i}"), Rating::Moderate);
     }
-    assert_eq!(s.recent_ids(Provider::Giphy).len(), MAX_RECENT);
-    assert_eq!(s.recent_ids(Provider::Giphy)[0], "g29");
-    assert_eq!(s.recent_ids(Provider::Klipy), ["k"], "one service's list leaves the other's");
+    assert_eq!(s.recent_ids(Provider::Giphy, Rating::Moderate).len(), MAX_RECENT);
+    assert_eq!(s.recent_ids(Provider::Giphy, Rating::Moderate)[0], "g29");
+    assert_eq!(
+        s.recent_ids(Provider::Klipy, Rating::Moderate),
+        ["k"],
+        "one service's list leaves the other's"
+    );
     let old: Settings = serde_json::from_str("{}").expect("settings saved before the recent GIFs");
     assert!(old.recent.is_empty());
 }

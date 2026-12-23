@@ -26738,10 +26738,16 @@ impl ApplicationHandler for App {
                 }
                 self.chat_ui.gif_open = !matches!(mode, crate::demo::Gifs::NoKey | crate::demo::Gifs::Menu);
                 if mode == crate::demo::Gifs::Recent {
+                    // kept under the filter this account may use now
+                    let rating = self
+                        .settings
+                        .gifs
+                        .rating
+                        .at_most(crate::gif_search::Rating::for_access(self.world.agent_access()));
                     for n in 0..5 {
                         self.settings
                             .gifs
-                            .note_sent(crate::gif_search::Provider::Giphy, &format!("demo{n}"));
+                            .note_sent(crate::gif_search::Provider::Giphy, &format!("demo{n}"), rating);
                     }
                 }
                 self.chat_ui.gifs.demo_scene(mode);
