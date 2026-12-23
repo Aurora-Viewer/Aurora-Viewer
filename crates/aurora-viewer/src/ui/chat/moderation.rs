@@ -328,7 +328,7 @@ pub fn confirm(ctx: &egui::Context, p: &Palette, world: &World, c: &Confirm) -> 
         crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.ink));
         if !groups.is_empty() {
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                 for (_, name) in &groups {
                     ui.label(egui::RichText::new(name).size(12.5).color(p.muted));
                 }

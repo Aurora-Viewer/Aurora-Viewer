@@ -1006,7 +1006,7 @@ impl Emoji {
         let cols = 9usize;
         let cell = 30.0;
         let rows = list.len().div_ceil(cols);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(220.0)
             // a short list of favourites leaves the tabs under the pointer
             .auto_shrink([false, !on_favorites])
