@@ -8623,7 +8623,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
 | `AURORA_DEMO_LURE=<case>` | Teleport offers and requests received |
 | `AURORA_DEMO_MATURITY=agree\|disagree\|fail` | Maturity rating changed, the server's answer |
-| `AURORA_DEMO_ACCESS=general\|moderate` | The demo account's maturity rating, so every window that honours it shows a restricted account |
+| `AURORA_DEMO_ACCESS=general\|moderate\|adult` | The demo account's maturity rating, so every window that honours it shows a restricted account; `adult` (the default) leaves it to the other scenarios |
 | `AURORA_DEMO_TELEPORT_ACCESS=entry\|region\|lure[:accept]` | A teleport refused for its content rating, and its prompt |
 | `AURORA_DEMO_HOME=<outcome>[:set]` | World › Set Home to Here and the region's answer |
 | `AURORA_DEMO_USERINFO=hidden\|liaison\|opensim\|fail\|savefail` | Preferences › Privacy › Visibility, the account settings the grid keeps |
@@ -12539,11 +12539,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Adult" and the notification list shows "Maturity rating not changed".
   `fail`: the request fails, the same notice at once. A teleport asked
   meanwhile waits for the answer and is dropped on a failure.
-- **`AURORA_DEMO_ACCESS=general|moderate`**: the demo account's maturity
-  rating, its ceiling and the preference it holds (`agent_access_max` /
-  `agent_region_access` of the login reply), which is adult otherwise and
-  what `AURORA_DEMO_LURE` asks for; it takes precedence over a lure
-  scenario. With
+- **`AURORA_DEMO_ACCESS=general|moderate|adult`**: the demo account's
+  maturity rating, its ceiling and the preference it holds
+  (`agent_access_max` / `agent_region_access` of the login reply). `general`
+  and `moderate` take precedence over a lure scenario; `adult`, the default,
+  leaves the account as it is otherwise (adult, or what `AURORA_DEMO_LURE`
+  asks for). With
   `general` the GIF filter of Preferences › Chat stays Strict, Moderate and
   Relaxed greyed with the note under them (#5835); `moderate` greys out
   Relaxed only. The same account shows `AURORA_DEMO_PLACES`'s badges, the
