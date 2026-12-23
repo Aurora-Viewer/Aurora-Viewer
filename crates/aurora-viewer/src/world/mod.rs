@@ -74,7 +74,7 @@
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
-//     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
+//     invitations, Legacy Bake), Cinder Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
 //     online and chat sounds, experience notice sound), Kadah Coba (FS:KC,
 //     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in

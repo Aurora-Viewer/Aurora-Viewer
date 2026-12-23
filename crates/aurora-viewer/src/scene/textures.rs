@@ -12,6 +12,7 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvovolume.cpp
 //     Copyright (C) 2007-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, Legacy Bake)
 //   newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
