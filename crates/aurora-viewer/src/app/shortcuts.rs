@@ -98,7 +98,7 @@ impl App {
     pub(super) fn dock_contacts(&mut self) {
         // LLMultiFloater::addFloater(this, true): docked into Conversations,
         // selected
-        self.settings.contacts.torn_off = false;
+        crate::ui::contacts::dock_back(&self.egui_ctx, &mut self.settings.contacts);
         self.panels.contacts = false;
         self.chat_ui.contacts = true;
     }
@@ -133,7 +133,9 @@ impl App {
 
     /// handle_reset_camera_angles: the view reset (Esc), then the camera
     /// and focus offsets the Ctrl / Shift wheel moves back to their defaults
-    /// (CameraOffsetRearView, FocusOffsetRearView): the rear view's.
+    /// (CameraOffsetRearView, FocusOffsetRearView): the rear view's. Shift+Esc
+    /// is the full reset, not the staged Escape key: it goes through
+    /// `reset_camera_view`, which stops the pilot as `resetView` does.
     pub(super) fn reset_camera_angles(&mut self) {
         if self.photo_escape() {
             return;

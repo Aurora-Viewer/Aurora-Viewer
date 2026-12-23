@@ -62,6 +62,7 @@ impl App {
             eye: shot.eye,
             fov_y: shot.fov_y,
             size: picture.size,
+            fall_seen: self.fall_seen_at(shot.eye),
         });
     }
 

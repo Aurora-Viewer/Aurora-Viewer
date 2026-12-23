@@ -29,9 +29,10 @@
 //!
 //! Every shader function of `gi_common.wgsl` has its twin here; the tests
 //! run the passes on the GPU against them. Not drawn yet: the tracer and the
-//! shading's read come with the ray-tracing module (TASKS.md, "Real-time
+//! shading's read come with the ray-tracing module (the AV plan, "Real-time
 //! global illumination").
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Mat3, Quat, UVec2, UVec3, Vec2, Vec3};
@@ -863,7 +864,7 @@ impl GiVolume {
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gi update"),
             source: wgpu::ShaderSource::Wgsl(update_source().into()),
         });

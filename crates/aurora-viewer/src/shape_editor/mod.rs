@@ -105,6 +105,9 @@ pub struct State {
     pub copy_name: Option<String>,
     pub close_confirmation: bool,
     pub close_after_save: bool,
+    /// The save asked for by a close is done and closed the window: the
+    /// window's code, which did not close it itself, sees it once.
+    pub closed_by_save: bool,
     pub models: HashMap<(i32, bool), Arc<Model>>,
     /// Live avatar edits continue during dragging; comparison images wait
     /// until the control is released and edits have settled.
@@ -158,6 +161,7 @@ impl Default for State {
             copy_name: None,
             close_confirmation: false,
             close_after_save: false,
+            closed_by_save: false,
             models: HashMap::new(),
             editing: false,
             edited_at: None,
@@ -352,6 +356,7 @@ impl State {
                 world.inventory.add_items(vec![item]);
                 self.message = aurora_i18n::tr!("shape-saved").into();
                 self.copy_name = None;
+                self.closed_by_save = self.close_after_save;
                 // A copied shape is worn through the regular confirmed COF path.
                 if copied {
                     self.close(world);

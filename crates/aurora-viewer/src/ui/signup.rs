@@ -219,14 +219,11 @@ impl SignupUi {
         self.is_open() && [&self.web, &self.legal_web].iter().any(|w| w.focused && w.running())
     }
 
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
         if !self.is_open() {
             return None;
         }
-        [&mut self.legal_web, &mut self.web]
-            .into_iter()
-            .find(|w| w.focused && w.running())
-            .and_then(WebView::plugin_mut)
+        [&mut self.legal_web, &mut self.web].into_iter().find(|w| w.focused && w.running())
     }
 
     /// The system ids of the window's browser processes.

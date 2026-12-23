@@ -519,8 +519,8 @@ dependencies = [
 name = "aurora-assets"
 version = "0.1.0"
 dependencies = [
- "aurora-j2k",
  "aurora-llsd",
+ "aurora-mesh",
  "base64 0.23.1",
  "cc",
  "flate2",
@@ -592,15 +592,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aurora-j2k"
-version = "0.1.0"
-dependencies = [
- "openjpeg-sys",
- "pnj2k",
- "rayon",
-]
-
-[[package]]
 name = "aurora-llsd"
 version = "0.1.0"
 dependencies = [
@@ -626,6 +617,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-mesh"
+version = "0.1.0"
+dependencies = [
+ "aurora-llsd",
+ "bevy_mikktspace",
+ "bytemuck",
+ "flate2",
+ "glam 0.34.3",
+]
+
+[[package]]
 name = "aurora-msg"
 version = "0.1.0"
 dependencies = [
@@ -647,6 +649,7 @@ dependencies = [
  "aurora-version",
  "base64 0.23.1",
  "crossbeam-channel",
+ "flate2",
  "glam 0.34.3",
  "log",
  "md5",
@@ -692,8 +695,10 @@ dependencies = [
  "ash",
  "aurora-assets",
  "aurora-llsd",
+ "aurora-mesh",
  "aurora-version",
  "bcdec_rs",
+ "block2 0.6.2",
  "bytemuck",
  "egui",
  "egui-wgpu",
@@ -704,8 +709,10 @@ dependencies = [
  "log",
  "naga",
  "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
  "objc2-metal-fx",
+ "objc2-quartz-core 0.3.2",
  "openxr",
  "parking_lot 0.13.0",
  "pollster 1.0.3",
@@ -760,6 +767,7 @@ dependencies = [
  "aurora-i18n",
  "aurora-llsd",
  "aurora-media",
+ "aurora-mesh",
  "aurora-net",
  "aurora-prim",
  "aurora-proxy",
@@ -772,6 +780,7 @@ dependencies = [
  "block2 0.6.2",
  "chrono",
  "chrono-tz",
+ "crc32fast",
  "crossbeam-channel",
  "directories",
  "dispatch2",
@@ -794,6 +803,7 @@ dependencies = [
  "libc",
  "libmimalloc-sys",
  "log",
+ "lz4_flex",
  "md5",
  "memmap2",
  "meshopt",
@@ -3517,6 +3527,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3680,7 +3696,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -3705,7 +3721,7 @@ dependencies = [
 [[package]]
 name = "naga-types"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
@@ -4207,6 +4223,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -7646,7 +7663,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 [[package]]
 name = "wgpu"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -7675,7 +7692,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -7709,7 +7726,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-apple"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "wgpu-hal",
 ]
@@ -7717,7 +7734,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-emscripten"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "wgpu-hal",
 ]
@@ -7725,7 +7742,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-wasm"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "wgpu-hal",
 ]
@@ -7733,7 +7750,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-windows-linux-android"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "wgpu-hal",
 ]
@@ -7741,7 +7758,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -7796,7 +7813,7 @@ dependencies = [
 [[package]]
 name = "wgpu-naga-bridge"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "naga",
  "wgpu-types",
@@ -7805,7 +7822,7 @@ dependencies = [
 [[package]]
 name = "wgpu-types"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",

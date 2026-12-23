@@ -168,6 +168,56 @@ try {
     $unknownSig = Get-CrashSignature $unknown $unknownFrames
     Assert-Triage $unknownSig.UnidentifiedModule 'A module without a debug or code ID needs manual triage.'
     Assert-Triage (-not (Get-TriageSignature (Format-TriageSection $unknownFrames '' $unknownSig))) 'An unknown module must not become a reference for automatic duplicate closure.'
+    Assert-Triage (-not (Test-SignatureUsable $unknownSig)) 'An unknown module must not look for duplicates.'
+
+    # How the stack walk ended: a fixed row, its first words read.
+    $cutRow = '| Stack walk | cut short: the crash handler stopped while writing it |'
+    Assert-Triage ($null -eq $r.Walk) 'A report without the row does not say how its walk ended.'
+    foreach ($case in @(
+            @('| Stack walk | finished |', 'finished'),
+            @($cutRow, 'cut short'),
+            @('| Stack walk | stopped early: a frame in no module |', 'stopped early'),
+            @('| Stack walk | finished, trust me <b> |', $null),
+            @('| Stack walk | complete |', $null))) {
+        $walk = (Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?') $case[0])).Walk
+        Assert-Triage ($walk -eq $case[1]) "Row $($case[0]) must read as $($case[1]), not $walk."
+    }
+    # A walk from a fault in no module, cut short after the caller: one
+    # frame to sign, the triage leaves it to a person.
+    $cut = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?', '01 aurora_viewer+0x2011') $cutRow)
+    $cutFrames = Get-SymbolizedFrames $cut $symFile
+    $cutSig = Get-CrashSignature $cut $cutFrames
+    Assert-Triage ((@($cutSig.Frames) -join '|') -eq 'aurora_viewer::run::closure' -and $cutSig.IncompleteStack) 'A stack cut short before three frames must not be signed by them.'
+    Assert-Triage (-not (Test-SignatureUsable $cutSig)) 'A stack cut short must not look for duplicates.'
+    Assert-Triage (-not (Test-SignatureUsable (Get-ReportSignature $cut $cutFrames))) 'The runner''s signature of a stack cut short must not look for duplicates.'
+    $cutFreeze = Read-CrashReport (New-Report 'Freeze' @('00 aurora_viewer+0x2011') $cutRow)
+    Assert-Triage (Get-ReportSignature $cutFreeze (Get-SymbolizedFrames $cutFreeze $symFile)).IncompleteStack 'A freeze stack cut short before three frames must not be signed by them.'
+    $cutSection = Format-TriageSection $cutFrames 'Aurora-Viewer-v0.8.0-windows-x64-symbols.zip' $cutSig
+    Assert-Triage (-not (Get-TriageSignature ("x`n" + $cutSection + "`n"))) 'A stack cut short must not become a reference for automatic duplicate closure.'
+    Assert-Triage ($cutSection.Contains('The stack walk did not finish (cut short) and leaves fewer than 3 frames to sign. Check duplicates manually.')) "The section must say why: $cutSection"
+    Assert-Triage ((Get-TriageTitle $cut $cutSig) -eq 'Crash: native exception 0xC0000005 in aurora_viewer::run::closure') 'A stack cut short is still titled by its first frame.'
+    $early = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?', '01 aurora_viewer+0x2011') '| Stack walk | stopped early: a frame in no module |')
+    Assert-Triage (Get-CrashSignature $early (Get-SymbolizedFrames $early $symFile)).IncompleteStack 'A stack stopped early before three frames must not be signed by them.'
+    # The same frames from a walk that finished: signed as before.
+    $whole = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?', '01 aurora_viewer+0x2011') '| Stack walk | finished |')
+    $wholeSig = Get-CrashSignature $whole (Get-SymbolizedFrames $whole $symFile)
+    Assert-Triage (-not $wholeSig.IncompleteStack -and (Test-SignatureUsable $wholeSig) -and $wholeSig.Id -eq $cutSig.Id) 'A finished walk is signed by its frames, however few.'
+    $unsaid = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 ?', '01 aurora_viewer+0x2011'))
+    Assert-Triage (Test-SignatureUsable (Get-CrashSignature $unsaid (Get-SymbolizedFrames $unsaid $symFile))) 'A report that does not say how its walk ended is signed as before.'
+    # Three frames or more above the end: the signature reads them all.
+    $deep = Read-CrashReport ($native -replace '(\| GPU \|[^\n]*\n)', "`$1| Stack walk | stopped early: a frame base outside the stack |`n")
+    Assert-Triage ($deep.Walk -eq 'stopped early') 'The row must be read among the others.'
+    $deepSig = Get-CrashSignature $deep (Get-SymbolizedFrames $deep $symFile)
+    Assert-Triage (-not $deepSig.IncompleteStack -and $deepSig.Id -eq $sig.Id) 'A stack stopped below its first three frames keeps their signature.'
+    # Without symbols: the offsets of the viewer it holds, the build apart.
+    $cutBare = Get-CrashSignature $cut (Get-SymbolizedFrames $cut $null)
+    Assert-Triage $cutBare.IncompleteStack 'An unsymbolized stack cut short before three of its frames must not be signed by them.'
+    $deepBare = Get-CrashSignature $deep (Get-SymbolizedFrames $deep $null)
+    Assert-Triage (-not $deepBare.IncompleteStack) 'An unsymbolized stack with three of its frames keeps their signature.'
+    # Another program's module, cut short after one of its frames.
+    $hookCut = Read-CrashReport (($hookReport -replace '(\| GPU \|[^\n]*\n)', "`$1$cutRow`n") -replace '(?s)```text\r?\n00 osmimhk64.*?```', "``````text`n00 osmimhk64+0x40835`n``````")
+    $hookCutSig = Get-CrashSignature $hookCut (Get-SymbolizedFrames $hookCut $null)
+    Assert-Triage ((@($hookCutSig.Frames) -join '|') -eq 'osmimhk64+0x40835' -and $hookCutSig.IncompleteStack) "A foreign module's stack cut short must not be signed by its first frame ($(@($hookCutSig.Frames) -join '|'))."
     # Only system frames: still the viewer build's signature, as before.
     $systemOnly = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 kernelbase+0x1234', '01 ntdll+0x7ee4c'))
     Assert-Triage ((@((Get-CrashSignature $systemOnly (Get-SymbolizedFrames $systemOnly $null)).Frames)[0]) -eq "unsymbolized $id") 'A stack of system frames alone keeps the build signature.'
@@ -230,6 +280,8 @@ try {
     Assert-Triage ($sameSig.Id -eq $lostSig.Id) 'Another version, driver, card of the family or stack must stay in the group.'
     $fault = Read-CrashReport (New-Report 'GPU device lost' @('00 aurora_viewer+0x1015') '| GPU work at the loss | last submission frame 12, 0.008 s before, not finished, frame 11 finished 0.009 s before, a fault in the work of that frame (not a hang) |')
     Assert-Triage ((Get-ReportSignature $fault @()).Frames[2] -eq 'fault') 'A fault is told from a hang.'
+    $stall = Read-CrashReport (New-Report 'GPU device lost' @('00 aurora_viewer+0x1015') '| GPU work at the loss | last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, a hang (the card had finished nothing for 0.5 s or more) |')
+    Assert-Triage ((Get-ReportSignature $stall @()).Frames[2] -eq 'hang') 'A GPU that finished nothing is a hang, however fresh the last submission.'
     $start = Read-CrashReport (New-Report 'GPU device lost' @() '| GPU work at the loss | nothing submitted yet (lost while starting) |')
     $startKind = Read-CrashReport (New-Report 'GPU device lost at startup' @())
     Assert-Triage ((Get-ReportSignature $start @()).Id -eq (Get-ReportSignature $startKind @()).Id) 'A loss before the first submission is a loss at startup.'
@@ -238,6 +290,44 @@ try {
     Assert-Triage ((Get-ReportSignature $bare @()).Frames[2] -eq 'loss not described') 'A loss without its work row has its own group.'
     $linux = Read-CrashReport ((New-Report 'GPU device lost' @() $hangRow).Replace('Windows 11 Pro (26200, x86_64)', 'Linux (CachyOS Linux rolling) (7.0.1, x86_64)'))
     Assert-Triage ((Get-ReportSignature $linux @()).Id -ne $lostSig.Id) 'The same card on another system is another group.'
+    # The render pass the card stopped in, where the report names one.
+    $passRow = '| GPU pass at the first loss | {0} |'
+    $inPass = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f 'the ray-traced passes [ray-traced]')")
+    $inPassSig = Get-ReportSignature $inPass @()
+    Assert-Triage ((@($inPassSig.Frames) -join '|') -eq 'GPU device lost|NVIDIA RTX 40|hang|pass ray-traced|Windows') "GPU loss in a pass keys: $(@($inPassSig.Frames) -join '|')"
+    Assert-Triage ((Get-TriageTitle $inPass $inPassSig) -eq 'Crash: GPU device lost, NVIDIA RTX 40, hang, pass ray-traced (Windows)') "GPU loss in a pass title: $(Get-TriageTitle $inPass $inPassSig)"
+    $inScene = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f 'scene pass A (sky, terrain, objects, far terrain) [scene-a]')")
+    Assert-Triage ((Get-ReportSignature $inScene @()).Frames[3] -eq 'pass scene-a') 'A pass whose name has brackets of its own must be read.'
+    $between = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f "after the frame's last pass, or at the next frame's start (the markers cannot tell which)")")
+    Assert-Triage ((Get-ReportSignature $between @()).Frames[3] -eq 'between frames') 'A loss between two frames has its own group.'
+    Assert-Triage (@($inPassSig.Id, (Get-ReportSignature $inScene @()).Id, (Get-ReportSignature $between @()).Id, $lostSig.Id | Sort-Object -Unique).Count -eq 4) 'Each pass is its own group.'
+    # A row without a pass, or with one the viewer never writes, keeps the
+    # group of the reports without the row.
+    foreach ($noPass in @(
+            'asked for; the driver does not offer them', 'asked for; this device opened without them', 'on; not read yet',
+            'on; not saved at the loss', 'not read: the loss was simulated', 'not read: Vulkan did not confirm the loss',
+            'none: no pass had finished', 'unreadable: values no frame sent',
+            'the ray-traced passes [evil]', 'the ray-traced passes [RAY-TRACED]', '<img src=x> [ray-traced] x', '[ray-traced]')) {
+        $without = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f $noPass)")
+        Assert-Triage ((Get-ReportSignature $without @()).Id -eq $lostSig.Id) "A report without a pass ($noPass) must stay in the group of those before the row."
+    }
+    $startPass = Read-CrashReport (New-Report 'GPU device lost' @() "| GPU work at the loss | nothing submitted yet (lost while starting) |`n$($passRow -f 'the ray-traced passes [ray-traced]')")
+    Assert-Triage ((Get-ReportSignature $startPass @()).Id -eq (Get-ReportSignature $startKind @()).Id) 'A loss at startup has no pass.'
+    # The triage's list is the viewer's (PASSES, in its order).
+    $model = [IO.File]::ReadAllText("$PSScriptRoot/../crates/aurora-render/src/gpu_diagnostics/model.rs")
+    $listed = [regex]::Match($model, '(?s)const PASSES: .*?= \[(.*?)\n\];').Groups[1].Value
+    $viewerPasses = @([regex]::Matches($listed, '(?m)^\s*\("([^"]+)",') | ForEach-Object { $_.Groups[1].Value })
+    Assert-Triage ($viewerPasses.Count -gt 0 -and ($viewerPasses -join '|') -ceq ($GpuPasses -join '|')) "The viewer's passes ($($viewerPasses -join ', ')) must be the triage's ($($GpuPasses -join ', '))."
+    foreach ($pass in $viewerPasses) {
+        $read = Read-CrashReport (New-Report 'GPU device lost' @() "$hangRow`n$($passRow -f "its name [$pass]")")
+        Assert-Triage ($read.GpuPass -ceq "pass $pass") "The pass $pass must be read ($($read.GpuPass))."
+    }
+    # A row the user pasted above the viewer's report is not this report's.
+    $pasted = ($passRow -f 'the ray-traced passes [ray-traced]') + "`n`n"
+    foreach ($own in @($hangRow, "$hangRow`n$($passRow -f 'none: no pass had finished')")) {
+        $quoting = Read-CrashReport ($pasted + (New-Report 'GPU device lost' @() $own))
+        Assert-Triage ((Get-ReportSignature $quoting @()).Id -eq $lostSig.Id) 'A row above the marker must not be read.'
+    }
     $section = Format-TriageSection @() $null $lostSig
     Assert-Triage ($section.Contains('Grouped by card family') -and (Get-TriageSignature ("x`n" + $section + "`n")) -eq $lostSig.Id) 'A grouped section must say so and give its signature.'
     $hostileRisk = Read-CrashReport (New-Report 'GPU device lost' @() '| Risk factors | <img src=x> |')
@@ -275,9 +365,29 @@ try {
     $hungBare = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF |`n| Window | answering until the end |")
     Assert-Triage ((@((Get-ReportSignature $hung @()).Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|exit code 0xCFFFFFFF|window answering|Windows') "A named exit code keys: $(@((Get-ReportSignature $hung @()).Frames) -join '|')"
     Assert-Triage ((Get-ReportSignature $hung @()).Id -eq (Get-ReportSignature $hungBare @()).Id) 'A named exit code is the group of the bare one.'
+    $hungPass = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF |`n| Window | answering until the end |`n$($passRow -f 'the ray-traced passes [ray-traced]')")
+    Assert-Triage ((Get-ReportSignature $hungPass @()).Id -eq (Get-ReportSignature $hungBare @()).Id) 'The pass of a recovered loss does not group a shutdown.'
     $restart = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | not seen: Windows started again right after (system crash, power loss or forced restart) |')
     Assert-Triage ((Get-ReportSignature $restart @()).Frames[2] -eq 'system restarted') 'A restart of the system has its own group.'
     Assert-Triage ((Get-ReportSignature $restart @()).Id -ne $shutdownSig.Id -and $shutdownSig.Id -ne $lostSig.Id) 'Each way of ending is its own group.'
+    $oomKill = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |')
+    Assert-Triage ((Get-ReportSignature $oomKill @()).Frames[2] -eq 'out-of-memory kill') "An out-of-memory kill keys: $(@((Get-ReportSignature $oomKill @()).Frames) -join '|')"
+    # Linux, where the kernel's line is read: a control group's limit keys the same.
+    $cgroupKill = Read-CrashReport ((New-Report 'Unexpected shutdown' @() '| End of session | seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group) |') -replace 'Windows 11 Pro \(26200, x86_64\)', 'Linux (Arch Linux) (7.3.8, x86_64)')
+    $cgroupFrames = @((Get-ReportSignature $cgroupKill @()).Frames)
+    Assert-Triage ($cgroupFrames[2] -eq 'out-of-memory kill' -and $cgroupFrames[-1] -eq 'Linux') "A control group's limit on Linux keys: $($cgroupFrames -join '|')"
+    # A window that froze while the system thrashed, then the kill: grouped
+    # with the kills, not by the stack it waited in.
+    $killedFrozen = Read-CrashReport (New-Report 'Freeze' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |`n| Window | not answering for about 30 s at the end |")
+    $killedFrozenSig = Get-ReportSignature $killedFrozen (Get-SymbolizedFrames $killedFrozen $symFile)
+    Assert-Triage ((@($killedFrozenSig.Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|out-of-memory kill|window not answering|Windows') "A frozen window the killer ended keys: $(@($killedFrozenSig.Frames) -join '|')"
+    Assert-Triage ((Get-TriageTitle $killedFrozen $killedFrozenSig) -eq 'Crash: unexpected shutdown, NVIDIA RTX 40, out-of-memory kill, window not answering (Windows)') 'A frozen window the killer ended has the kills'' title.'
+    $killedStalled = Read-CrashReport (New-Report 'GPU not responding' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |`n| Window | not answering for about 30 s at the end |")
+    $killedStalledSig = Get-ReportSignature $killedStalled (Get-SymbolizedFrames $killedStalled $symFile)
+    Assert-Triage ((@($killedStalledSig.Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|out-of-memory kill|window not answering|Windows') "A GPU stall the killer ended keys: $(@($killedStalledSig.Frames) -join '|')"
+    # A freeze the killer did not end keeps its stack.
+    $frozen = Read-CrashReport (New-Report 'Freeze' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') '| Window | not answering for about 30 s at the end |')
+    Assert-Triage (-not (Get-ReportSignature $frozen (Get-SymbolizedFrames $frozen $symFile)).Grouped) 'A freeze without a kill is signed by its stack.'
     # A window that answered again just before the end stays with the
     # windows that answered: the same exit code keeps one group.
     $lateFreeze = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |`n| Window | answering again 1 s before the end, after not answering for about 12 s |")

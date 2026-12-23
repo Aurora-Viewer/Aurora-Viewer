@@ -192,7 +192,7 @@ fn scroll(
     size: egui::Vec2,
     show: impl FnOnce(&mut egui::Ui, egui::Vec2) -> super::embedded::EditorResult,
 ) -> super::embedded::EditorResult {
-    let out = egui::ScrollArea::both()
+    let out = crate::ui::scroll_area::ScrollArea::both()
         .id_salt(id.with("scroll"))
         .max_height(size.y)
         .auto_shrink([false, false])

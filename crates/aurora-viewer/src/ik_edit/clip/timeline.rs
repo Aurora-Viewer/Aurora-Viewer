@@ -17,7 +17,7 @@ use super::*;
 use crate::ui::menu;
 use document::{Channel, KeyPick, Keying};
 
-const WINDOW_ID: &str = "avatar-studio-animation-timeline-window-v3";
+pub(in crate::ik_edit) const WINDOW_ID: &str = "avatar-studio-animation-timeline-window-v3";
 /// Height of the toolbar's buttons.
 const TOOL_HEIGHT: f32 = 24.0;
 /// An icon-only toolbar button.
@@ -1424,7 +1424,7 @@ impl Editor {
             let output = ui
                 .scope(|ui| {
                     ui.spacing_mut().item_spacing.y = ROW_GAP;
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("avatar-studio-animation-timeline-tracks")
                         .auto_shrink([false, false])
                         .max_height(list_height)
