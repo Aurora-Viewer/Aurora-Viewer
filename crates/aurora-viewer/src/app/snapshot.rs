@@ -864,6 +864,21 @@ impl Snapshots {
         self.covered = Some(covered);
     }
 
+    /// A LUT import's outcome. A refusal still said (a file dialog opened
+    /// while the tables were read) is not put away: the outcome takes the
+    /// place of what it covers, and comes once it ends. It is a notice: said
+    /// under a photo's progress too, with no action of an earlier result.
+    fn say_outcome(&mut self, text: String, error: bool) {
+        let notice = Some(text.clone());
+        match &mut self.covered {
+            Some(covered) => *covered = (Some((text, error)), notice),
+            None => {
+                self.notice = notice;
+                self.say(text, error);
+            }
+        }
+    }
+
     /// The refusal is over: the line says again what it covered, unless it
     /// says something else since (a result, an error).
     fn unrefuse(&mut self, refusal: &str) {
@@ -2146,7 +2161,10 @@ impl App {
             self.snapshots.refusals.push(refusal);
         }
         match asker {
-            Asker::Photo if self.viewfinder_on() => self.photo_say_to(asker, text, false),
+            Asker::Photo if self.viewfinder_on() => {
+                let now = self.egui_ctx.input(|i| i.time);
+                self.snapshots.vf.say_refusal(&text, now);
+            }
             Asker::Photo => self.snapshots.say_refusal(text),
             Asker::Director => self.director.looks.say_refusal(text),
             Asker::World => self.snapshots.world_ui.looks.say_refusal(text),
@@ -2212,12 +2230,9 @@ impl App {
         match asker {
             Asker::Photo if self.viewfinder_on() => {
                 let now = self.egui_ctx.input(|i| i.time);
-                self.snapshots.vf.say(text, error, now);
+                self.snapshots.vf.say_outcome(&text, error, now);
             }
-            Asker::Photo => {
-                self.snapshots.notice = Some(text.clone());
-                self.snapshots.say(text, error);
-            }
+            Asker::Photo => self.snapshots.say_outcome(text, error),
             Asker::Director => self.director.looks.say(text),
             Asker::World => self.snapshots.world_ui.looks.say(text),
         }
@@ -3030,10 +3045,9 @@ impl App {
             self.settings.save();
             // the outcome is said in the window that asked, like a refusal
             if asker == Asker::Photo {
-                self.snapshots.notice = Some(text.clone());
-                self.snapshots.say(text.clone(), false);
                 let now = self.egui_ctx.input(|i| i.time);
-                self.snapshots.vf.say(text, false, now);
+                self.snapshots.vf.say_outcome(&text, false, now);
+                self.snapshots.say_outcome(text, false);
             } else {
                 self.photo_say_to(asker, text, false);
             }
@@ -3041,8 +3055,9 @@ impl App {
         if !failures.is_empty() {
             let text = aurora_i18n::tr!("photo-lut-failed", error = failures.join("; "));
             if asker == Asker::Photo {
-                self.snapshots.say(text.clone(), true);
-                self.photo_vf_error(&text);
+                let now = self.egui_ctx.input(|i| i.time);
+                self.snapshots.vf.say_outcome(&text, true, now);
+                self.snapshots.say_outcome(text, true);
             } else {
                 self.photo_say_to(asker, text, true);
             }
@@ -4724,7 +4739,18 @@ mod tests {
         s.unrefuse(&refusal);
         assert_eq!(s.message, Some(("Photo saved".to_owned(), false)));
         assert!(s.covered.is_none());
-        // so does a new photo's empty line
+        // an import's outcome waits under a refusal still said, in place of
+        // what it covered; with none said it is the line at once
+        s.say_refusal(refusal.clone());
+        s.say_outcome("LUT imported".to_owned(), false);
+        assert_eq!(s.message, Some((refusal.clone(), false)), "the refusal is still said");
+        s.unrefuse(&refusal);
+        assert_eq!(s.message, Some(("LUT imported".to_owned(), false)));
+        assert!(notice(&s), "no View under an import");
+        s.say_outcome("LUT not imported".to_owned(), true);
+        assert_eq!(s.message, Some(("LUT not imported".to_owned(), true)));
+        assert!(notice(&s), "said under a photo's progress too");
+        // a new photo's empty line forgets it too
         s.say_refusal(refusal.clone());
         s.empty_line();
         s.say_refusal(refusal.clone());

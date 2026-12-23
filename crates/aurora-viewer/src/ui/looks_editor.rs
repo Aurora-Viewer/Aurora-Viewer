@@ -324,10 +324,14 @@ fn family(id: &str) -> String {
 }
 
 impl LooksUi {
-    /// An import's outcome, said under the import. It stays.
+    /// An import's outcome, said under the import. It stays. A refusal still
+    /// said there is not put away: the outcome comes once it ends (as
+    /// `Snapshots::say_outcome`).
     pub fn say(&mut self, text: String) {
-        self.note = Some(text);
-        self.covered = None;
+        match &mut self.covered {
+            Some(covered) => *covered = Some(text),
+            None => self.note = Some(text),
+        }
     }
 
     /// A refusal said there for a time. The outcome it covers is set aside,
@@ -339,7 +343,7 @@ impl LooksUi {
     }
 
     /// The refusal is over: the note says again what it covered, unless it
-    /// says something else since (another refusal, an import's outcome).
+    /// says another refusal since.
     pub fn unrefuse(&mut self, refusal: &str) {
         if self.note.as_deref() == Some(refusal) {
             self.note = self.covered.take().flatten();
@@ -1800,7 +1804,7 @@ mod tests {
     use super::*;
 
     /// A refusal said over an import's outcome gives it back once it ends;
-    /// an outcome said since stays, and what was covered is forgotten.
+    /// an outcome said meanwhile waits for its end, in place of the first.
     #[test]
     fn a_refusal_gives_back_the_outcome_it_covered() {
         let (busy, reading) = ("A file window is already open", "Still reading");
@@ -1824,9 +1828,11 @@ mod tests {
         ui.unrefuse(reading);
         ui.unrefuse(busy);
         assert_eq!(ui.note.as_deref(), Some("LUT not imported"));
-        // an outcome said since stays, and is what the next refusal covers
+        // an outcome said meanwhile leaves the refusal, comes after it, and
+        // is what the next refusal covers
         ui.say_refusal(busy.to_owned());
         ui.say("LUT imported".to_owned());
+        assert_eq!(ui.note.as_deref(), Some(busy), "the refusal is still said");
         ui.unrefuse(busy);
         assert_eq!(ui.note.as_deref(), Some("LUT imported"));
         ui.say_refusal(busy.to_owned());

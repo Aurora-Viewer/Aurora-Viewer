@@ -109,3 +109,40 @@ fn a_held_line_survives_a_slow_frame() {
     assert!(late.line(13.0).is_none());
     assert!(late.message.is_none());
 }
+
+/// An uncertain upload's warning covered by a refusal comes back once the
+/// refusal ends, with its whole time; a line already over does not. An
+/// import's outcome waits for the refusal's end.
+#[test]
+fn a_refusal_gives_back_the_line_it_covered() {
+    let (warning, refusal, other) = ("Check before retrying", "A file window is open", "Still reading");
+    let line = |vf: &Viewfinder| vf.message.clone();
+    let mut vf = Viewfinder::default();
+    vf.say(warning, true, 10.0);
+    vf.say_refusal(refusal, 11.0);
+    vf.say_refusal(refusal, 11.5);
+    vf.say_refusal(other, 12.0);
+    vf.unsay(refusal, 13.0);
+    assert_eq!(line(&vf).map(|l| l.0), Some(other.to_owned()), "the other refusal is still said");
+    vf.unsay(other, 14.0);
+    assert_eq!(line(&vf), Some((warning.to_owned(), true, 16.6)));
+    vf.busy("Uploading", 15.0);
+    assert_eq!(line(&vf).map(|l| l.0), Some(warning.to_owned()), "read before the progress");
+    // its time over before the refusal: read already, it does not come back
+    vf.say_refusal(refusal, 17.0);
+    vf.unsay(refusal, 18.0);
+    assert_eq!(line(&vf), None);
+    // an outcome under a refusal, then with none said
+    vf.say_refusal(refusal, 20.0);
+    vf.say_outcome("LUT imported", false, 21.0);
+    assert_eq!(line(&vf).map(|l| l.0), Some(refusal.to_owned()));
+    vf.unsay(refusal, 22.0);
+    assert_eq!(line(&vf), Some(("LUT imported".to_owned(), false, 24.6)));
+    vf.say_outcome("LUT not imported", true, 23.0);
+    assert_eq!(line(&vf), Some(("LUT not imported".to_owned(), true, 25.6)));
+    // a line said over the refusal stays, and what was covered is forgotten
+    vf.say_refusal(refusal, 24.0);
+    vf.say("Photo saved", false, 25.0);
+    vf.unsay(refusal, 25.1);
+    assert_eq!(line(&vf), Some(("Photo saved".to_owned(), false, 27.6)));
+}

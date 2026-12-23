@@ -95,6 +95,10 @@ pub struct Viewfinder {
     /// Until when the line said last (`say`) keeps the top over a work in
     /// progress (`busy`).
     said_until: f64,
+    /// The refusal on the line (`say_refusal`), and what comes back once it
+    /// ends: the line it covered, or an outcome that came meanwhile
+    /// (`say_outcome`). Out of date once the line says something else.
+    covered: Option<(String, Option<(String, bool)>)>,
     /// The shutter button is held by the mouse.
     mouse_down: bool,
     /// AE-L: the automatic exposure held.
@@ -541,6 +545,40 @@ impl Viewfinder {
         self.said_until = until;
     }
 
+    /// A refusal on the line, held while what it tells of lasts (`hold`).
+    /// The line it covers, if its time is not over, is set aside and comes
+    /// back with it (`unsay`); a refusal over another keeps what the first
+    /// one covered (as `Snapshots::say_refusal`).
+    pub fn say_refusal(&mut self, text: &str, now: f64) {
+        let shown = now < self.said_until;
+        let line = match self.under_refusal() {
+            Some(line) => line.take(),
+            // (a work in progress is written again by itself)
+            None if shown => self.message.take().map(|(text, error, _)| (text, error)),
+            None => None,
+        };
+        self.say(text, false, now);
+        self.covered = Some((text.to_owned(), line));
+    }
+
+    /// An outcome that does not put away a refusal still on the line: it
+    /// comes once the refusal ends.
+    pub fn say_outcome(&mut self, text: &str, error: bool, now: f64) {
+        match self.under_refusal() {
+            Some(line) => *line = Some((text.to_owned(), error)),
+            None => self.say(text, error, now),
+        }
+    }
+
+    /// What waits under the refusal the line says, if it says one.
+    fn under_refusal(&mut self) -> Option<&mut Option<(String, bool)>> {
+        let said = self.message.as_ref().map(|(text, _, _)| text);
+        self.covered
+            .as_mut()
+            .filter(|(refusal, _)| said == Some(refusal))
+            .map(|(_, line)| line)
+    }
+
     /// A work in progress (saving, uploading…) on the line at the top, written
     /// again each frame: it waits while a line said (`say`) is still shown, so
     /// a refusal or an error said during an upload is read before the
@@ -573,11 +611,16 @@ impl Viewfinder {
         self.message.as_ref()
     }
 
-    /// The line `text` goes now, if the line still says it (`hold` ended).
+    /// The line `text` goes now, if the line still says it (`hold` ended);
+    /// what a refusal covered comes back, with its whole time to be read.
     pub fn unsay(&mut self, text: &str, now: f64) {
         if self.message.as_ref().is_some_and(|(said, _, _)| said == text) {
+            let line = self.under_refusal().and_then(Option::take);
             self.message = None;
             self.said_until = now;
+            if let Some((text, error)) = line {
+                self.say(text, error, now);
+            }
         }
     }
 
