@@ -192,7 +192,7 @@ fn rule_menu(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
         for op in Op::ALL {
             if menu::check(ui, p, "search-filled", op_name(op), rule.op == op, true) {
                 if rule.op != op {
-                    rule.literal_name_spaces = false;
+                    rule.clear_quick_name();
                 }
                 rule.op = op;
                 // an op without a value hides the field: no hidden text may still match
@@ -211,7 +211,7 @@ fn rule_menu(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
                 )
                 .changed()
             {
-                rule.literal_name_spaces = false;
+                rule.clear_quick_name();
             }
             if rule.op == Op::Pattern {
                 menu::info(ui, p, "info-circle", aurora_i18n::tr!("inventory-smart-pattern-tip"));

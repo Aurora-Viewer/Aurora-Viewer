@@ -6,7 +6,7 @@
 //! (`world/favorites.rs`); the demo keeps them in memory.
 
 use super::smart::SmartQuery;
-use crossbeam_channel::{self as mpsc, Sender};
+use crossbeam_channel::{self as mpsc, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -32,7 +32,11 @@ struct Store {
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
-    let mut guard = STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    with_store(&STORE, f)
+}
+
+fn with_store<R>(storage: &Mutex<Option<Store>>, f: impl FnOnce(&mut Store) -> R) -> R {
+    let mut guard = storage.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     f(guard.get_or_insert_with(Store::default))
 }
 
@@ -72,53 +76,63 @@ pub fn load(account_dir: PathBuf) {
         store.writer = Some(writer.clone());
     });
     let spawned = std::thread::Builder::new().name("aurora-smart-searches".into()).spawn(move || {
-        let read = match read_saved(&path) {
-            Ok(saved) => saved,
-            Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("Cannot read the saved smart searches: {error}");
-                }
-                Vec::new()
-            }
-        };
-        with(|store| {
-            // this account still, and what was saved before the read stays after
-            if store.writer.as_ref().is_some_and(|w| w.same_channel(&writer)) {
-                let added = std::mem::replace(&mut store.saved, read);
-                // The early searches keep their ids, which a window may
-                // already hold (`active_smart`); a read one that collides
-                // takes a fresh id, nothing refers to it yet.
-                let mut next = next_id(&store.saved).max(next_id(&added));
-                for saved in &mut store.saved {
-                    if added.iter().any(|s| s.id == saved.id) {
-                        saved.id = next;
-                        next += 1;
-                    }
-                }
-                let early = !added.is_empty();
-                store.saved.extend(added);
-                store.revision += 1;
-                // supersedes the queued write of the early list alone
-                if early {
-                    let _ = writer.send(store.saved.clone());
-                }
-            }
-        });
-        drop(writer);
-        // a refused write is tried again, and once more when the account's
-        // writer is dropped (save_retry)
-        crate::save_retry::write_latest("smart searches", &writes, |saved| {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
-            crate::atomic_file::write(&path, &bytes)
-        });
+        load_and_write(&STORE, path, writer, writes);
     });
     if let Err(error) = spawned {
         log::warn!("Cannot start the smart searches' storage: {error}");
         with(|store| store.writer = None);
     }
+}
+
+fn load_and_write(storage: &Mutex<Option<Store>>, path: PathBuf, writer: Sender<Vec<Saved>>, writes: Receiver<Vec<Saved>>) {
+    let read = match read_saved(&path) {
+        Ok(saved) => saved,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            log::warn!("Cannot read the saved smart searches; saving disabled for this session: {error}");
+            with_store(storage, |store| {
+                if store.writer.as_ref().is_some_and(|w| w.same_channel(&writer)) {
+                    store.writer = None;
+                }
+            });
+            // The early changes may already have queued writes. Drop the
+            // receiver without running the writer so none can replace the file.
+            return;
+        }
+    };
+    with_store(storage, |store| {
+        // this account still, and what was saved before the read stays after
+        if store.writer.as_ref().is_some_and(|w| w.same_channel(&writer)) {
+            let added = std::mem::replace(&mut store.saved, read);
+            // The early searches keep their ids, which a window may
+            // already hold (`active_smart`); a read one that collides
+            // takes a fresh id, nothing refers to it yet.
+            let mut next = next_id(&store.saved).max(next_id(&added));
+            for saved in &mut store.saved {
+                if added.iter().any(|s| s.id == saved.id) {
+                    saved.id = next;
+                    next += 1;
+                }
+            }
+            let early = !added.is_empty();
+            store.saved.extend(added);
+            store.revision += 1;
+            // supersedes the queued write of the early list alone
+            if early {
+                let _ = writer.send(store.saved.clone());
+            }
+        }
+    });
+    drop(writer);
+    // a refused write is tried again, and once more when the account's
+    // writer is dropped (save_retry)
+    crate::save_retry::write_latest("smart searches", &writes, |saved| {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
+        crate::atomic_file::write(&path, &bytes)
+    });
 }
 
 fn next_id(saved: &[Saved]) -> u64 {
@@ -174,17 +188,76 @@ mod tests {
     use super::*;
     use crate::ui::inventory::view::SearchField;
 
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> std::io::Result<Self> {
+            let dir = Self(std::env::temp_dir().join(format!("aurora-smart-searches-{}", uuid::Uuid::new_v4())));
+            std::fs::create_dir(&dir.0)?;
+            Ok(dir)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn early_search() -> Saved {
+        Saved {
+            id: 1,
+            name: "Early search".into(),
+            query: SmartQuery::from_quick("Teegle", SearchField::Name),
+        }
+    }
+
     #[test]
-    fn a_downgrade_save_cannot_replace_the_upgraded_searches() -> std::io::Result<()> {
-        struct TestDir(PathBuf);
-        impl Drop for TestDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
+    fn unreadable_saved_searches_discard_queued_writes() -> std::io::Result<()> {
+        for filename in [FILE, LEGACY_FILE] {
+            let dir = TestDir::new()?;
+            let path = dir.0.join(FILE);
+            let unreadable = dir.0.join(filename);
+            let original = b"not valid json";
+            std::fs::write(&unreadable, original)?;
+            let (writer, writes) = mpsc::unbounded();
+            let saved = vec![early_search()];
+            let storage = Mutex::new(Some(Store {
+                saved: saved.clone(),
+                writer: Some(writer.clone()),
+                ..Store::default()
+            }));
+            writer.send(saved.clone()).unwrap();
+            load_and_write(&storage, path.clone(), writer, writes);
+            with_store(&storage, |store| {
+                assert!(store.writer.is_none());
+                assert_eq!(store.saved, saved);
+            });
+            assert_eq!(std::fs::read(unreadable)?, original.as_slice());
+            if filename == LEGACY_FILE {
+                assert!(!path.exists());
             }
         }
+        Ok(())
+    }
 
-        let dir = TestDir(std::env::temp_dir().join(format!("aurora-smart-searches-{}", uuid::Uuid::new_v4())));
-        std::fs::create_dir(&dir.0)?;
+    #[test]
+    fn missing_saved_searches_allow_queued_writes() -> std::io::Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.0.join(FILE);
+        let (writer, writes) = mpsc::unbounded();
+        let saved = vec![early_search()];
+        writer.send(saved.clone()).unwrap();
+        // The account was switched while the first read was pending.
+        let storage = Mutex::new(Some(Store::default()));
+        load_and_write(&storage, path.clone(), writer, writes);
+        assert_eq!(read_saved(&path)?, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn a_downgrade_save_cannot_replace_the_upgraded_searches() -> std::io::Result<()> {
+        let dir = TestDir::new()?;
         let legacy_path = dir.0.join(LEGACY_FILE);
         let path = dir.0.join(FILE);
         let mut legacy = Saved {

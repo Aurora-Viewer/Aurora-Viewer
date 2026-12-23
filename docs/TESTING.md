@@ -15437,6 +15437,14 @@ What the inventory must show with these scenarios:
   again). Leading spaces and case do not change the match; `Teegle +horse`
   retains the space before `+`. Repeat in both inventory styles and a
   separate folder window.
+- Search Name for `"(worn)"` with a worn item, then switch to advanced
+  search. The item remains in the results, including after saving and
+  reopening the search; taking it off removes it from the results. A
+  manually authored Name Is rule still matches the bare name.
+- In a disposable account's local settings directory, a malformed
+  `inventory-smart-searches-v2.json` must remain unchanged after adding a
+  saved search. The same holds for a malformed legacy file when v2 is
+  absent. With both files absent, saving a search creates the v2 file.
 - Items stay in their folders, including in Recent, Worn,
   searches and filtered views. Collapse / Expand acts on these
   folders; the field selector is to the right of the input.

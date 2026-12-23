@@ -3199,6 +3199,10 @@ smart searches, shared by every inventory window and written off the frame
 thread. Until the first save to `inventory-smart-searches-v2.json`, it reads
 the legacy `inventory-smart-searches.json`. The files are separate so an
 older viewer's save cannot discard significant spaces in newer Name rules.
+A failed read other than missing files disables the account's writer for the
+session, including writes queued during the read. Converted quoted Name
+rules search the generated label, like quick search; manual Is rules still
+search the bare name. The view cache tracks worn tags for converted rules too.
 
 `ui/inventory/key_order.rs` gives a focused inventory list its keys one at a
 time, as Firestorm handles each key in turn (`LLViewerWindow::handleKey`):

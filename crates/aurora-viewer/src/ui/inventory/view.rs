@@ -1794,7 +1794,11 @@ impl ViewCache {
         // LLGestureBridge::getLabelSuffix (llinventorybridge.cpp): `+worn`
         // finds what the avatar wears (#4423). The same text as the rows'
         // tag (`Facts::worn_label`), lowercase like the searched names.
-        let worn_tags = if smart.is_none() && !text.is_empty() && matches!(prefs.search_field, SearchField::Name | SearchField::All) {
+        let uses_name_label = match smart {
+            Some(q) => q.uses_name_label(),
+            None => !text.is_empty() && matches!(prefs.search_field, SearchField::Name | SearchField::All),
+        };
+        let worn_tags = if uses_name_label {
             facts
                 .worn
                 .iter()
@@ -2684,6 +2688,32 @@ mod tests {
         }
         // the description has no label tags
         assert!(search_text(&inv, &facts, SearchField::Description, &worn).is_empty());
+    }
+
+    #[test]
+    fn converted_quoted_name_search_tracks_worn_labels() {
+        use super::super::smart::SmartQuery;
+        let (mut inv, mut facts) = fixture();
+        let mut jacket = item(20, id(2), "Denim Jacket", 100);
+        jacket.asset_type = 5;
+        jacket.inv_type = 18;
+        inv.add_items(vec![jacket, item(21, id(2), "Spare Jacket", 100)]);
+        facts.worn.insert(id(20));
+        let worn = aurora_i18n::tr!("common-worn").to_lowercase();
+        let text = format!("\"({worn})\"");
+        let quick = search_text(&inv, &facts, SearchField::Name, &text);
+        assert_eq!(quick, [id(20)]);
+        let filters = Filters {
+            smart: Some(SmartQuery::from_quick(&text, SearchField::Name)),
+            ..Filters::default()
+        };
+        let prefs = InventoryPreferences::default();
+        let mut cache = ViewCache::default();
+        cache.search(&inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+        assert_eq!(cache.results, quick);
+        facts.worn.clear();
+        cache.search(&inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+        assert!(cache.results.is_empty());
     }
 
     #[test]

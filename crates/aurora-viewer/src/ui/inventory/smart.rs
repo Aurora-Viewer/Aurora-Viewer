@@ -121,6 +121,9 @@ pub struct Rule {
     /// A term of a quick Name `+` search can also match a generated suffix tag.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) quick_name_tags: bool,
+    /// A quoted Name term carried over from quick search matches the generated label.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) quick_name_quoted: bool,
     pub bits: u32,
     pub age: Age,
     pub hours: u32,
@@ -135,6 +138,7 @@ impl Default for Rule {
             text: String::new(),
             literal_name_spaces: false,
             quick_name_tags: false,
+            quick_name_quoted: false,
             bits: 0,
             age: Age::Newer,
             hours: 24,
@@ -179,6 +183,7 @@ impl Rule {
     pub(super) fn clear_quick_name(&mut self) {
         self.literal_name_spaces = false;
         self.quick_name_tags = false;
+        self.quick_name_quoted = false;
     }
 }
 
@@ -214,7 +219,11 @@ impl Group {
 
     fn uses_name_label(&self) -> bool {
         self.nodes.iter().any(|node| match node {
-            Node::Rule(rule) => rule.literal_name_spaces && rule.field == Field::Name && !rule.is_blank(),
+            Node::Rule(rule) => {
+                rule.field == Field::Name
+                    && ((rule.literal_name_spaces && rule.op == Op::Contains) || (rule.quick_name_quoted && rule.op == Op::Is))
+                    && !rule.is_blank()
+            }
             Node::Group(group) => group.uses_name_label(),
         })
     }
@@ -255,6 +264,10 @@ impl SmartQuery {
 
     pub fn uses(&self, field: Field) -> bool {
         self.root.uses(field)
+    }
+
+    pub(super) fn uses_name_label(&self) -> bool {
+        self.root.uses_name_label()
     }
 
     /// Exactly these items, by their inventory ids: "Show in inventory" of
@@ -301,6 +314,7 @@ impl SmartQuery {
                 let mut rule = Rule::text(*field, op, word);
                 rule.literal_name_spaces = name && op == Op::Contains;
                 rule.quick_name_tags = rule.literal_name_spaces && text.contains('+');
+                rule.quick_name_quoted = name && op == Op::Is;
                 query.root.nodes.push(Node::Rule(rule));
             } else {
                 query.root.nodes.push(Node::Group(Group {
@@ -336,6 +350,7 @@ pub struct Subject<'a> {
 enum Test {
     Text(Field, Regex),
     QuickName(String, bool),
+    QuotedNameLabel(Regex),
     /// Creators whose name matched, resolved once per query.
     Creators(HashSet<Uuid>),
     Types(u32),
@@ -349,7 +364,7 @@ enum Test {
 
 impl Test {
     fn applies_to_folders(&self) -> bool {
-        matches!(self, Test::QuickName(..)) || matches!(self, Test::Text(field, _) if field.applies_to_folders())
+        matches!(self, Test::QuickName(..) | Test::QuotedNameLabel(_)) || matches!(self, Test::Text(field, _) if field.applies_to_folders())
     }
 }
 
@@ -379,7 +394,7 @@ impl Matcher {
         Self {
             root: compile_group(&query.root, &lowered, recent, time / 60 * 60),
             folders: query.root.only_folder_fields(),
-            uses_name_label: query.root.uses_name_label(),
+            uses_name_label: query.uses_name_label(),
         }
     }
 
@@ -442,6 +457,8 @@ fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64) -
             };
             if field == Field::Creator {
                 Test::Creators(names.iter().filter(|(_, name)| pattern.is_match(name)).map(|(id, _)| *id).collect())
+            } else if field == Field::Name && rule.op == Op::Is && rule.quick_name_quoted {
+                Test::QuotedNameLabel(pattern)
             } else {
                 Test::Text(field, pattern)
             }
@@ -487,6 +504,7 @@ fn eval(node: &Compiled, s: &Subject) -> bool {
 fn run(test: &Test, s: &Subject) -> bool {
     match test {
         Test::QuickName(term, tags) => super::view::matches_name_term(s.name_label, s.name.len(), term, *tags),
+        Test::QuotedNameLabel(pattern) => pattern.is_match(s.name_label),
         Test::Text(field, pattern) => match field {
             Field::Name => pattern.is_match(s.name),
             Field::Description => !s.folder && pattern.is_match(s.desc),
@@ -707,7 +725,9 @@ mod tests {
         assert!(m.matches(&subject("red top hat")));
         assert!(!m.matches(&subject("red shoe")));
         let exact = SmartQuery::from_quick("\"hat\"", SearchField::Name);
-        assert_eq!(exact.root.nodes, [Node::Rule(Rule::text(Field::Name, Op::Is, "hat"))]);
+        let mut expected = Rule::text(Field::Name, Op::Is, "hat");
+        expected.quick_name_quoted = true;
+        assert_eq!(exact.root.nodes, [Node::Rule(expected)]);
         let all = SmartQuery::from_quick("hat", SearchField::All);
         let Node::Group(group) = &all.root.nodes[0] else {
             panic!("All is a group")
@@ -721,11 +741,22 @@ mod tests {
         let names = HashMap::new();
         let mut item = subject("teegle");
         item.name_label = "teegle (link)";
-        for text in ["teegle ", "teegle + (link) "] {
+        for text in ["teegle ", "teegle + (link) ", "\"(link)\"", "\"teegle\""] {
             let query = SmartQuery::from_quick(text, SearchField::Name);
             let saved: SmartQuery = serde_json::from_str(&serde_json::to_string(&query).unwrap()).unwrap();
-            assert!(Matcher::new(&saved, &names, 0, 0).matches(&item), "{text:?}");
+            let matcher = Matcher::new(&saved, &names, 0, 0);
+            assert!(matcher.uses_name_label);
+            assert!(matcher.matches(&item), "{text:?}");
         }
+        let quoted = SmartQuery::from_quick("\"(link)\"", SearchField::Name);
+        let matcher = Matcher::new(&quoted, &names, 0, 0);
+        assert!(!matcher.matches(&subject("teegle")));
+        assert!(!matcher.matches(&subject("teegle (link)s")));
+        let manual = one(Rule::text(Field::Name, Op::Is, "(link)"));
+        let matcher = Matcher::new(&manual, &names, 0, 0);
+        assert!(!matcher.uses_name_label);
+        assert!(!matcher.matches(&item));
+        assert!(matcher.matches(&subject("teegle (link)")));
     }
 
     #[test]
