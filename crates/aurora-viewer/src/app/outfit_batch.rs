@@ -36,7 +36,7 @@ const MIN_GAP: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_secs(2);
 /// After this long, an outfit worn and drawn is photographed as it is, one
 /// that is not is skipped.
-const LOAD_LIMIT: Duration = Duration::from_secs(60);
+pub(super) const LOAD_LIMIT: Duration = Duration::from_secs(60);
 /// The camera's framing (`outfit_portrait::REFRAME`) and a moment to hold
 /// still before the photo.
 const FRAME_WAIT: Duration = Duration::from_millis(2000);
@@ -92,6 +92,18 @@ enum State {
 impl State {
     fn finished(&self) -> bool {
         matches!(self, State::Done { .. } | State::NotDone | State::Skipped(_) | State::Failed(_))
+    }
+
+    /// What is worn is compared with what was framed now: just before the
+    /// photo is asked for, then every frame until it is taken, since what
+    /// comes on and off again in between may be in it. (While the camera is
+    /// framed nothing is taken yet: only how it ends counts.)
+    fn look_read(&self, now: Instant, paused: bool) -> bool {
+        match self {
+            State::Framing { until, .. } => now >= *until && !paused,
+            State::Shooting { .. } => true,
+            _ => false,
+        }
     }
 }
 
@@ -657,12 +669,7 @@ impl App {
         let last_wear = b.last_wear;
         let check_due = b.checked.is_none_or(|t| now.saturating_duration_since(t) >= CHECK_EVERY);
         let portrait_again = if matches!(state, State::Framing { .. } | State::Shooting { .. }) {
-            // read just before the photo is asked for and as it is taken:
-            // what came on or off in between may be in it
-            let read = match state {
-                State::Framing { until, .. } => now >= until && !paused,
-                _ => self.outfit_portrait_batch_shot_ready(),
-            };
+            let read = state.look_read(now, paused);
             let inv = &self.world.inventory;
             portrait_superseded(
                 crate::world::outfit_folders::old_style_outfit(inv, outfit),
@@ -1386,6 +1393,24 @@ mod tests {
         // what is worn changed: any outfit
         assert_eq!(portrait_superseded(false, false, true, false), Some(true));
         assert_eq!(portrait_superseded(false, false, true, true), Some(false));
+    }
+
+    /// An item that comes on once the photo is asked for and goes off before
+    /// it is ready is seen only by a check in between.
+    #[test]
+    fn the_look_is_read_all_along_the_photo() {
+        let now = Instant::now();
+        let framing = State::Framing { until: now, missing: 0 };
+        assert!(framing.look_read(now, false), "just before the photo is asked for");
+        assert!(!framing.look_read(now, true), "paused: no photo yet");
+        let still = State::Framing {
+            until: now + FRAME_WAIT,
+            missing: 0,
+        };
+        assert!(!still.look_read(now, false), "nothing taken yet");
+        let shooting = State::Shooting { since: now, missing: 0 };
+        assert!(shooting.look_read(now, false) && shooting.look_read(now, true));
+        assert!(!State::Saving { missing: 0 }.look_read(now, false), "taken");
     }
 
     #[test]

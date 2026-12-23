@@ -25,7 +25,7 @@
 //! photo and save it, and end it once the batch stops.
 
 use super::App;
-use super::outfit_batch::{OwnWear, wear_shows};
+use super::outfit_batch::{LOAD_LIMIT, OwnWear, wear_shows};
 use super::snapshot::Purpose;
 use crate::snapshot::isolate::{Isolation, Mode};
 use crate::snapshot::portrait::{self, Backdrop, Lighting, PortraitSettings};
@@ -105,6 +105,8 @@ pub(super) struct Session {
     /// changes, and what it left an old-style outfit as (`wear_shows`).
     wear: OwnWear,
     old_style_worn: Option<(Uuid, Vec<Uuid>)>,
+    /// When that wear was sent.
+    wore_at: Option<Instant>,
     /// The outfit is the one worn (`outfit_portrait_look`).
     worn: bool,
     /// Its wear from here is still on its way.
@@ -122,14 +124,43 @@ pub(super) struct Session {
     batch: bool,
 }
 
-/// Whether the outfit's wear from the window is still on its way: a change
-/// is `pending` or an attachment being `linking`, or an outfit folder's
-/// answered wear (`done`) has yet to show its base link. Otherwise it was
-/// refused, or another outfit was worn since, and it is offered again. An
-/// `old_style` outfit shows as its answer comes, so nothing is left to wait
-/// for after it.
-fn still_wearing(pending: bool, linking: bool, done: bool, old_style: bool) -> bool {
-    pending || linking || (done && !old_style)
+/// What an outfit still has to show once its wear is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Awaited {
+    /// An outfit folder: its base link.
+    Base,
+    /// An old-style outfit, none of whose items the Current Outfit linked
+    /// yet: its objects, each linked once it is attached
+    /// (`update_attachment_inventory`).
+    Objects,
+    /// Nothing: an old-style outfit already seen worn, or a folder that is no
+    /// outfit any more (edited since).
+    Nothing,
+}
+
+/// `recorded`: the old-style outfit was seen worn (`wear_shows`).
+fn awaited(outfit_folder: bool, old_style: bool, recorded: bool) -> Awaited {
+    match (outfit_folder, old_style) {
+        (true, _) => Awaited::Base,
+        (_, true) if !recorded => Awaited::Objects,
+        _ => Awaited::Nothing,
+    }
+}
+
+/// Whether the outfit's wear from the window, sent `since`, is still on its
+/// way: a change is `pending` or an attachment being `linking`, or the
+/// answered wear (`done`) has yet to show what is `awaited`. Otherwise it was
+/// refused, or another outfit was worn since, and it is offered again; so is
+/// one whose objects never came, after `LOAD_LIMIT`.
+fn still_wearing(pending: bool, linking: bool, done: bool, awaited: Awaited, since: Option<Duration>) -> bool {
+    pending
+        || linking
+        || (done
+            && match awaited {
+                Awaited::Base => true,
+                Awaited::Objects => since.is_some_and(|d| d < LOAD_LIMIT),
+                Awaited::Nothing => false,
+            })
 }
 
 impl App {
@@ -191,6 +222,7 @@ impl App {
             previous: None,
             wear: OwnWear::default(),
             old_style_worn: None,
+            wore_at: None,
             worn: false,
             wearing: false,
             over: false,
@@ -549,8 +581,15 @@ impl App {
         };
         let done = s.wear.done();
         s.worn = wear_shows(inv, &mut s.old_style_worn, s.outfit, done && !linking);
-        let old_style = crate::world::outfit_folders::old_style_outfit(inv, s.outfit);
-        s.wearing = !s.worn && s.previous.is_some() && still_wearing(pending, linking, done, old_style);
+        let awaited = awaited(
+            inv.folders
+                .get(&s.outfit)
+                .is_some_and(|f| f.info.type_default == crate::world::appearance::FT_OUTFIT),
+            crate::world::outfit_folders::old_style_outfit(inv, s.outfit),
+            s.old_style_worn.as_ref().is_some_and(|(id, _)| *id == s.outfit),
+        );
+        let since = s.wore_at.map(|t| t.elapsed());
+        s.wearing = !s.worn && s.previous.is_some() && still_wearing(pending, linking, done, awaited, since);
     }
 
     fn outfit_portrait_view(&self) -> Option<window::View<'_>> {
@@ -669,6 +708,7 @@ impl App {
                 let wear = self.outfit_wear_followed(outfit);
                 if let Some(s) = &mut self.outfit_portrait {
                     s.wear = wear;
+                    s.wore_at = Some(Instant::now());
                 }
             }
             window::Action::PutBack => {
@@ -683,7 +723,7 @@ impl App {
                 // the same outfit in the square photo mode, the choices kept
                 let settings = s.settings;
                 let previous = s.previous;
-                let (wear, record) = (s.wear, s.old_style_worn.take());
+                let (wear, wore_at, record) = (s.wear, s.wore_at, s.old_style_worn.take());
                 self.end_outfit_portrait_photo();
                 self.outfit_portrait = None;
                 self.settings.outfit_portrait = settings;
@@ -691,6 +731,7 @@ impl App {
                 if let Some(s) = &mut self.outfit_portrait {
                     s.previous = previous;
                     s.wear = wear;
+                    s.wore_at = wore_at;
                     s.old_style_worn = record;
                 }
             }
@@ -747,11 +788,6 @@ impl App {
     /// The batch's session is open.
     pub(super) fn outfit_portrait_batch_open(&self) -> bool {
         self.outfit_portrait.as_ref().is_some_and(|s| s.batch && !s.over)
-    }
-
-    /// The batch's photo is drawn (`outfit_portrait_batch_shot` takes it).
-    pub(super) fn outfit_portrait_batch_shot_ready(&self) -> bool {
-        self.outfit_portrait.as_ref().is_some_and(|s| s.batch && s.shot.is_some())
     }
 
     /// The batch's photo, once drawn: taken from the session, which goes on
@@ -860,6 +896,9 @@ mod tests {
     use crate::world::inventory::Inventory;
     use crate::world::outfit_folders::{DEMO_OLD_STYLE, seed_demo_old_style};
 
+    /// The wear was just sent.
+    const SENT: Option<Duration> = Some(Duration::ZERO);
+
     /// The Current Outfit's links are now to these items.
     fn link(inv: &mut Inventory, targets: &[Uuid]) {
         let cof = crate::world::appearance::cof(inv).expect("Current Outfit");
@@ -897,7 +936,7 @@ mod tests {
         let mut wear = OwnWear::sent(Some(request), false);
         // on its way: not worn yet, and not offered again
         assert!(!wear_shows(&inv, &mut record, DEMO_OLD_STYLE, wear.done()));
-        assert!(still_wearing(true, false, wear.done(), true));
+        assert!(still_wearing(true, false, wear.done(), Awaited::Objects, SENT));
         // answered: worn, though no base link says so
         link(&mut inv, &own);
         wear.answer(request, true);
@@ -907,21 +946,65 @@ mod tests {
         link(&mut inv, &[own[0], other]);
         wear.answer(Uuid::from_u128(21), true);
         assert!(!wear_shows(&inv, &mut record, DEMO_OLD_STYLE, wear.done()));
-        assert!(!still_wearing(false, false, wear.done(), true));
+        assert!(!still_wearing(
+            false,
+            false,
+            wear.done(),
+            awaited(false, true, record.is_some()),
+            SENT
+        ));
     }
 
     #[test]
     fn a_refused_wear_is_offered_again() {
-        for old_style in [false, true] {
+        for awaited in [Awaited::Base, Awaited::Objects] {
             let refused = OwnWear::sent(None, true);
-            assert!(!still_wearing(false, false, refused.done(), old_style));
+            assert!(!still_wearing(false, false, refused.done(), awaited, SENT));
             let mut failed = OwnWear::sent(Some(Uuid::from_u128(20)), false);
             failed.answer(Uuid::from_u128(20), false);
-            assert!(!still_wearing(false, false, failed.done(), old_style));
+            assert!(!still_wearing(false, false, failed.done(), awaited, SENT));
             // an attachment of it still being linked
-            assert!(still_wearing(false, true, false, old_style));
+            assert!(still_wearing(false, true, false, awaited, SENT));
         }
         // an outfit folder's base link can follow the answer
-        assert!(still_wearing(false, false, true, false));
+        assert!(still_wearing(false, false, true, awaited(true, false, false), SENT));
+    }
+
+    #[test]
+    fn an_old_style_outfit_of_objects_is_on_its_way_until_one_is_linked() {
+        let mut inv = Inventory::default();
+        crate::world::appearance::seed_demo(&mut inv, Uuid::from_u128(1));
+        seed_demo_old_style(&mut inv, Uuid::from_u128(1));
+        let own = inv.folders[&DEMO_OLD_STYLE].items.clone();
+        for id in &own {
+            inv.items.get_mut(id).expect("its item").asset_type = 6;
+        }
+        let request = Uuid::from_u128(20);
+        let mut wear = OwnWear::sent(Some(request), false);
+        let mut record = None;
+        // answered, none of its objects attached yet: on its way, for as
+        // long as an outfit may take
+        link(&mut inv, &[]);
+        wear.answer(request, true);
+        assert!(!wear_shows(&inv, &mut record, DEMO_OLD_STYLE, wear.done()));
+        let objects = awaited(false, true, record.is_some());
+        assert!(still_wearing(false, false, wear.done(), objects, SENT));
+        assert!(
+            !still_wearing(false, false, wear.done(), objects, Some(LOAD_LIMIT)),
+            "they never came"
+        );
+        // the first one linked: worn
+        link(&mut inv, &own[..1]);
+        assert!(wear_shows(&inv, &mut record, DEMO_OLD_STYLE, wear.done()));
+        assert_eq!(awaited(false, true, record.is_some()), Awaited::Nothing);
+    }
+
+    /// Items taken out of an old-style outfit's folder, or the folder moved
+    /// out of My Outfits, while its window is open.
+    #[test]
+    fn a_folder_that_is_no_outfit_any_more_is_offered_again() {
+        for recorded in [false, true] {
+            assert!(!still_wearing(false, false, true, awaited(false, false, recorded), SENT));
+        }
     }
 }
