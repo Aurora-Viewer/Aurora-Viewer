@@ -895,6 +895,12 @@ pub struct ObjectStore {
     free: Vec<usize>,
     by_key: FastMap<ObjKey, usize>,
     by_uuid: FastMap<Uuid, usize>,
+    /// Every avatar seen this session, in an update or a coarse location,
+    /// with the legacy name its update gave (empty when none). A J3 / L3
+    /// line can still name them after they left the region and the name
+    /// cache forgot them (#5837); kept until logout.
+    seen_avatars: HashMap<Uuid, String>,
+    seen_revision: u64,
     /// Local BP display choices for this region visit; not saved in caches.
     blinn_phong_previews: HashSet<Uuid>,
     /// parent key -> child indices
@@ -1557,6 +1563,9 @@ impl ObjectStore {
         if (pose_active || o.scale_correction.is_some()) && !self.correcting.contains(&idx) {
             self.correcting.push(idx);
         }
+        if let Some((id, name)) = self.get(idx).filter(|o| o.is_avatar()).map(|o| (o.full_id, o.display_name())) {
+            self.note_avatar(id, name);
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -1839,6 +1848,46 @@ impl ObjectStore {
     /// The objects with a hover text (llSetText) that are not avatars.
     pub fn texted(&self) -> impl Iterator<Item = (usize, &Object)> {
         self.labelled(&self.texted_slots, |o| !o.is_avatar() && !o.text.is_empty())
+    }
+
+    /// Every avatar seen this session, in an update or a coarse location,
+    /// with the legacy name its update gave (empty when none), and a
+    /// revision that changes when a resident joins or a name arrives.
+    pub fn seen_avatars(&self) -> impl Iterator<Item = (Uuid, &str)> + '_ {
+        self.seen_avatars.iter().map(|(id, name)| (*id, name.as_str()))
+    }
+
+    pub fn seen_revision(&self) -> u64 {
+        self.seen_revision
+    }
+
+    /// Note an avatar of an object update or a coarse location: a warning
+    /// can still name them after they leave the region.
+    fn note_avatar(&mut self, id: Uuid, name: Option<String>) {
+        if id.is_nil() {
+            return;
+        }
+        let name = name.unwrap_or_default();
+        match self.seen_avatars.get_mut(&id) {
+            Some(old) => {
+                if !name.is_empty() && *old != name {
+                    *old = name;
+                    self.seen_revision = self.seen_revision.wrapping_add(1);
+                }
+            }
+            None => {
+                self.seen_avatars.insert(id, name);
+                self.seen_revision = self.seen_revision.wrapping_add(1);
+            }
+        }
+    }
+
+    /// The ids of the coarse locations a region sent (CoarseLocations):
+    /// avatars further away than the loaded objects.
+    pub fn note_coarse_avatars(&mut self, ids: impl IntoIterator<Item = Uuid>) {
+        for id in ids {
+            self.note_avatar(id, None);
+        }
     }
 
     pub fn index_of(&self, key: &ObjKey) -> Option<usize> {
@@ -2203,6 +2252,10 @@ impl ObjectStore {
         let key = obj.key;
         if obj.motion_time.is_nan() {
             obj.motion_time = self.motion_time(key.region);
+        }
+        if obj.is_avatar() {
+            let (id, name) = (obj.full_id, obj.display_name());
+            self.note_avatar(id, name);
         }
         let idx = match self.free.pop() {
             Some(i) => i,

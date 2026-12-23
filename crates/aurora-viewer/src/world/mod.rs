@@ -4448,6 +4448,7 @@ impl World {
                     self.map
                         .agent_found(a.id, ox as f64 + pos.x as f64, oy as f64 + pos.y as f64, Some(pos.z));
                 }
+                self.objects.note_coarse_avatars(positions.iter().map(|(id, _)| *id));
                 self.coarse.insert(handle, positions);
                 None
             }

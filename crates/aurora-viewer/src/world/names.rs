@@ -477,6 +477,10 @@ pub struct AvatarNames {
     /// (LLWorld::getAvatars), for the scopes that hide only those.
     rlva_nearby: HashSet<Uuid>,
     cache: HashMap<Uuid, AvatarName>,
+    /// Names erased from `cache` this session (expired, replaced or
+    /// refetched), kept until logout: a J3 / L3 warning can still name a
+    /// resident by an old name after the cache forgot it (#5837).
+    forgotten: HashMap<Uuid, Vec<AvatarName>>,
     /// Names looked up while missing or expired: requested at the next poll.
     ask: Mutex<HashSet<Uuid>>,
     /// Requests in flight (sent at, unix time).
@@ -519,6 +523,12 @@ fn with_alias(n: &AvatarName, alias: &str) -> AvatarName {
         a.display_name = format!("'{alias}'");
     }
     a
+}
+
+/// The name fields a copy can show: an updated expiry alone is not a new
+/// name to keep in `forgotten`.
+fn same_name(a: &AvatarName, b: &AvatarName) -> bool {
+    a.username == b.username && a.display_name == b.display_name && a.legacy_first == b.legacy_first && a.legacy_last == b.legacy_last
 }
 
 impl AvatarNames {
@@ -576,13 +586,24 @@ impl AvatarNames {
         self.cache.get(id)
     }
 
-    /// Every name the cache holds, expired ones included and in no order:
-    /// the residents a text written by the viewer may name, for the privacy
-    /// filters that rewrite it before it leaves the viewer (the Dev
-    /// Toolbox's copies). Never a display accessor, and it queues nothing:
-    /// `@shownames` hides a name on screen, but a copy must not carry it.
+    /// Every name the cache holds or forgot this session, expired ones
+    /// included and in no order: the residents a text written by the viewer
+    /// may name, for the privacy filters that rewrite it before it leaves
+    /// the viewer (the Dev Toolbox's copies). Never a display accessor, and
+    /// it queues nothing: `@shownames` hides a name on screen, but a copy
+    /// must not carry it.
     pub fn known(&self) -> impl Iterator<Item = (Uuid, &AvatarName)> + '_ {
-        self.cache.iter().map(|(id, n)| (*id, n))
+        let cached = self.cache.iter().map(|(id, n)| (*id, n));
+        let forgotten = self.forgotten.iter().flat_map(|(id, names)| names.iter().map(move |n| (*id, n)));
+        cached.chain(forgotten)
+    }
+
+    /// Keep a name the copy may still meet after it leaves the cache.
+    fn forget(&mut self, id: Uuid, name: AvatarName) {
+        let kept = self.forgotten.entry(id).or_default();
+        if !kept.iter().any(|n| same_name(n, &name)) {
+            kept.push(name);
+        }
     }
     /// The display name RlvUtil::filterNames (indra/newview/rlvcommon.cpp)
     /// replaces for `id`: the one LLAvatarNameCache::get gives with the
@@ -720,6 +741,11 @@ impl AvatarNames {
         self.pending.remove(&id);
         self.generation += 1;
         let old = self.cache.insert(id, name);
+        if let Some(old) = old.clone()
+            && self.cache.get(&id).is_some_and(|new| !same_name(&old, new))
+        {
+            self.forget(id, old.clone());
+        }
         self.realias(&id);
         old
     }
@@ -792,7 +818,9 @@ impl AvatarNames {
 
     /// Forget a name (our own, refused as out of date) and ask it again.
     pub fn refetch(&mut self, id: &Uuid) {
-        self.cache.remove(id);
+        if let Some(old) = self.cache.remove(id) {
+            self.forget(*id, old);
+        }
         self.aliased.remove(id);
         self.pending.remove(id);
         self.generation += 1;
@@ -805,15 +833,23 @@ impl AvatarNames {
         let max_unrefreshed = t - MAX_UNREFRESHED_TIME;
         if self.last_expire_check == 0.0 || self.last_expire_check < max_unrefreshed {
             self.last_expire_check = t;
-            let before = self.cache.len();
-            self.cache.retain(|_, n| n.expires >= max_unrefreshed);
+            let expired: Vec<Uuid> = self
+                .cache
+                .iter()
+                .filter(|(_, n)| n.expires < max_unrefreshed)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in &expired {
+                if let Some(name) = self.cache.remove(id) {
+                    self.forget(*id, name);
+                }
+            }
             let cache = &self.cache;
             self.aliased.retain(|id, _| cache.contains_key(id));
-            let expired = before - self.cache.len();
-            if expired > 0 {
+            if !expired.is_empty() {
                 self.generation += 1;
             }
-            log::info!("avatar names: {expired} expired, {} cached", self.cache.len());
+            log::info!("avatar names: {} expired, {} cached", expired.len(), self.cache.len());
         }
     }
 
@@ -914,6 +950,37 @@ mod tests {
         assert_eq!(known, [(jane, "Jane Doe".to_owned()), (bob, "Bob".to_owned())]);
         // a copy never asks the grid for a name, and an expired one is kept
         assert!(names.take_asks().is_empty());
+    }
+
+    #[test]
+    fn a_name_the_cache_forgets_stays_known_for_the_session() {
+        let mut names = AvatarNames::default();
+        let (jane, bob) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut expired = named("Jane Doe", "janedoe", "janedoe", "Resident", false);
+        expired.expires = 1.0;
+        names.cache.insert(jane, expired);
+        names.idle();
+        assert!(names.raw(&jane).is_none(), "the cache erased Jane");
+        // an old name replaced by a new one stays too
+        names.cache.insert(bob, named("Bob Old", "bob.smith", "Bob", "Smith", false));
+        names.process(bob, named("Bob New", "bob.smith", "Bob", "Smith", false));
+        // and a name dropped for a refetch
+        let eve = Uuid::from_u128(4);
+        names
+            .cache
+            .insert(eve, named("Eve Example", "eve.example", "Eve", "Example", false));
+        names.refetch(&eve);
+        let mut known: Vec<(Uuid, String)> = names.known().map(|(id, n)| (id, n.display_name.clone())).collect();
+        known.sort();
+        assert_eq!(
+            known,
+            [
+                (jane, "Jane Doe".to_owned()),
+                (bob, "Bob New".to_owned()),
+                (bob, "Bob Old".to_owned()),
+                (eve, "Eve Example".to_owned()),
+            ]
+        );
     }
 
     #[test]

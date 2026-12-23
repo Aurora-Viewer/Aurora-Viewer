@@ -103,6 +103,11 @@ impl RecentPeople {
     pub fn list(&self) -> &[Met] {
         &self.people
     }
+    /// Changes when a resident joins or leaves the list: what a filter
+    /// that replaces their names depends on (#5837).
+    pub fn membership_revision(&self) -> u64 {
+        self.membership_revision
+    }
     pub fn len(&self) -> usize {
         self.people.len()
     }
