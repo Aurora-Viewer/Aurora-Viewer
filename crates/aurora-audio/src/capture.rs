@@ -748,6 +748,7 @@ where
         .build_input_stream::<T, _, _>(
             *config,
             move |data: &[T], info| {
+                crate::device_thread::enter();
                 let timestamp = info.timestamp();
                 shared.capture_delay_ms.store(
                     timestamp.callback.duration_since(timestamp.capture).as_millis().min(500) as u32,

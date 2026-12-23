@@ -7072,10 +7072,11 @@ both open states and the selection count. Capture at frame 620.
   the green one of the left is a ball and the one next to it a knot. In
   the near row the six knots must look the same: the second, the fourth
   and the sixth are drawn from the lighter version of their high level
-  ("Lighten dense meshes seen from a distance"). The two settings are off
-  by default: the scenario draws with both on for its launch, whatever
-  Preferences say, and saves nothing; the switches of the test bar change
-  them for that launch, those of Preferences do nothing in it. The copies "as uploaded"
+  ("Lighten dense meshes seen from a distance"). By default the first of
+  the two settings is off and the second on: the scenario draws with both
+  on for its launch, whatever Preferences say, and saves nothing; the
+  switches of the test bar change them for that launch, those of
+  Preferences do nothing in it. The copies "as uploaded"
   are meshes held in memory, which are never repaired nor lightened; with
   the switches of `AURORA_LOD_REPAIR_BAR=1` off the
   three repaired columns are drawn as uploaded too. `switch` does it by itself: off at frame 600, on again at
@@ -11387,14 +11388,19 @@ Viewer's upload window.
   proportions (the 2D font's images are wider than tall), and the same
   colour emojis, same size, in the input field and in the sent line.
   `AURORA_EMOJI_FONT=<file>` compares two fonts.
-- **`AURORA_DEMO_CRASH=panic|panic-os|native|native-jump|native-null|missing|normal|recovery|freeze|freeze-answered|start-hang|oom|overflow|thread`**, only
+- **`AURORA_DEMO_CRASH=panic|panic-os|native|native-jump|native-null|abort|missing|normal|recovery|freeze|freeze-answered|start-hang|oom|oom-wait|oom-full|overflow|thread`**, only
   with `AURORA_DEMO`: triggers a Rust panic (`panic-os`: one whose message
   prints the operating system's error 2, and `public-report.md` then holds
   ``OS error: `2 (NotFound)` `` under "Rust panic"), a native exception
   (SIGSEGV on Linux; `native-jump`: a call to an address where no code is,
   as through a stale pointer, and the report's stack is then `?` followed
   by the viewer's own frame that made the call, never the crash handler's;
-  `native-null`: the same through a null pointer), an abnormal exit without a trace, a normal close or
+  `native-null`: the same through a null pointer), an abort (`abort`:
+  `std::process::abort()`, a fast fail with exit code `0xC0000409` on
+  Windows, which no handler of the viewer sees: the report's "Windows
+  error record" row then names Windows' own Application Error record,
+  `aurora-viewer.exe` and its offset, with "fast fail code 7" where
+  Windows Error Reporting is on; SIGABRT on Linux), an abnormal exit without a trace, a normal close or
   an exit without a watcher. The `recovery` mode makes it possible to check the
   recovery at the next launch (relaunch with `normal`). Linux has no
   watcher: every mode's window opens at the next launch, as with
@@ -11402,8 +11408,8 @@ Viewer's upload window.
   ended by SIGTERM, SIGHUP or SIGINT (`kill -TERM` gives no window); one
   that crashed after its normal close (a native crash trace written in
   the exit that follows) is reported instead. No
-  connection and no GPU initialisation, except for `freeze` and
-  `freeze-answered` (and `start-hang`, below): the viewer
+  connection and no GPU initialisation, except for `freeze`,
+  `freeze-answered`, `oom-wait` and `oom-full` (and `start-hang`, below): the viewer
   starts and its main thread stops answering once the window shows. With
   `freeze`, 13 s later the process ends itself with exit code 1, as Task
   Manager's End task would. The window then says "Frozen, then ended" and `public-report.md`
@@ -11434,7 +11440,20 @@ Viewer's upload window.
   asks for 64 TB at start: the allocator's failure path writes `oom.txt`
   and the process fails fast (`0xC0000409`); the report says
   `| Crash | Out of memory (70368744177664 bytes) |` with the allocation's
-  stack. `overflow` recurses until the stack overflows (`0xC00000FD`): the
+  stack, and `| Waited for that memory (ms) | 0 |`: no block of the viewer
+  is that large, so it is not waited for. `oom-wait` acts once the window
+  shows: the main thread is refused 4 MB for 0.6 s, then a background thread
+  for 1.5 s, and both get them. The viewer goes on, and its log says `the
+  system refused memory 2 times so far, 2 of them given after a wait;
+  longest wait 1500 ms` (a little more). `oom-full` does the same, then 11 s
+  later refuses the background thread for good: the viewer ends after 2 s,
+  and the report holds `| Waited for that memory (ms) | 2000 |` and, in Last
+  state, `| Memory requests the system refused (count / given after a wait /
+  longest wait in ms) | 3/2/2000 |` (or a few ms more). No memory is really used up in either.
+  On macOS the requests wait the same, but nothing tells it: no watchdog
+  writes that log line, and no `oom.txt` is written, so the report has none
+  of these rows.
+  `overflow` recurses until the stack overflows (`0xC00000FD`): the
   report is a native exception with its stack, written by the vectored
   handler. On Linux, `native` and `overflow` write `native.txt` from the
   fatal signal handler, then end with SIGSEGV and SIGABRT (after the
@@ -12772,7 +12791,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   off) and the way out), `immersivetags` (the same with the name tags
   shown: the label violet), `immersivehuds` (the same with the HUDs
   hidden: struck-through screen; with `AURORA_DEMO_HUDS=1` the demo HUDs
-  go; nothing saved).
+  go; nothing saved), `reshown` (with either bars: hidden at frame 600,
+  shown again at 660, then the first button of the left toolbar clicked at
+  frame 720: with `AURORA_DEMO_TOOLBAR=side` the Environment window
+  opens, also with `AURORA_BAR_SCALE` and `AURORA_UI_SCALE` apart, #7004;
+  capture at 780).
   The chat bar: `autohide` (shown only while it is used, as with
   Preferences › Chat › "Chat bar" on "Shown when typing", with either
   bars: with the islands the chat island goes and the dock gets its
@@ -13131,7 +13154,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   tab's section of "Manage", scrolled to and unfolded (`options` on "What
   visitors can do", `general` on "Sale and ownership", `covenant` on the
   overview); `people-allowed` opens People on the allowed list (the
-  list a compact window shows first); `visibility` opens "Visibility and search" with its
+  list a compact window shows first), `people-picker` with the resident
+  picker its Choose button opens, `people-typed` with the start of a
+  friend's name typed and the friend suggested (both with `:owner`); `visibility` opens "Visibility and search" with its
   advanced rows unfolded and a five-paragraph parcel description (the
   description field taller than its label, #4647; with `:owner`, since a
   member sees the field greyed); `people` asks for the
@@ -14789,9 +14814,9 @@ only the gesture's requested motions.
 
 **Inventory icons:** `aurora-system-folders` adds one folder of every system folder type with a symbol (Textures, Sounds… Settings, Materials, Marketplace stock and version) to the root and shows the root in Aurora's explorer: each folder shows its category's symbol cut out of the folder, in the sidebar's tree and the list (expand one for its open icon); Trash and plain folders keep theirs. `aurora-gallery-system-folders` shows the same root as a gallery: the symbols must stay sharp at the largest tile size and at 200% UI scale (`AURORA_UI_SCALE=2`). `aurora-filtered` keeps only Animations, Objects and Textures: the filter list shows each type's symbol before its name, and the type chip the three symbols before their names. Settings items show sky, water or day cycle by their kind (Demo sky). The icons are generated by `scripts/generate-inventory-icons.py`.
 
-**Expanded inventory layout (#1020):** `aurora-columns` opens the wide explorer with a resized folder sidebar and custom column widths; `aurora-columns-hidden` keeps only Name and Permissions. Compare `aurora-medium`, `aurora-wide`, `aurora-rights` and the compact `aurora` layout. Drag the sidebar gap or column-header boundaries, hold the pointer stationary, then resize/reopen the window: widths remain saved and rows stay aligned with their headers. Double-click a boundary to fit the column on its left (the Name's boundary restores the column's default width). The Columns toolbar menu toggles Type, Permissions and Modified independently; Name stays visible. Reset inventory layout restores all columns and responsive widths. Check folder windows, filtered results, ordinary row selection and drag/drop at 100% and 150% UI scale. Medium views now give permissions their own column instead of appending them to the name; compact trees keep their existing inline rights. These controls are local and need no grid connection. `aurora-columns-all` (#2520) shows every column (Creator, Type, Rights, Modified, Description, Worn, Items), Creator moved first, sorted by type in reverse: click a title to sort (again to reverse, the arrow follows), drag a title sideways to move its column, right-click the titles for the columns' menu (Size all columns to fit, Reset column widths), double-click a divider to fit the column on its left. Creator names follow `@shownames`.
+**Expanded inventory layout (#1020):** `aurora-columns` opens the wide explorer with a resized folder sidebar and custom column widths; `aurora-columns-hidden` keeps only Name and Permissions. Compare `aurora-medium`, `aurora-wide`, `aurora-rights` and the compact `aurora` layout. Drag the sidebar gap or column-header boundaries, hold the pointer stationary, then resize/reopen the window: widths remain saved and rows stay aligned with their headers. Double-click a boundary to fit the column on its left (the Name's boundary restores the column's default width). The Columns toolbar menu toggles Type, Permissions and Acquired independently; Name stays visible. Reset inventory layout restores all columns and responsive widths. Check folder windows, filtered results, ordinary row selection and drag/drop at 100% and 150% UI scale. Medium views now give permissions their own column instead of appending them to the name; compact trees keep their existing inline rights. These controls are local and need no grid connection. `aurora-columns-all` (#2520) shows every column (Creator, Type, Rights, Acquired, Description, Worn, Items), Creator moved first, sorted by type in reverse: click a title to sort (again to reverse, the arrow follows), drag a title sideways to move its column, right-click the titles for the columns' menu (Size all columns to fit, Reset column widths), double-click a divider to fit the column on its left. Creator names follow `@shownames`.
 
-**Gallery and combination views (#2520):** `aurora-gallery` opens the wide explorer on the right-click tests' folder in the gallery view, with the demo's textures as the pictures of an object, a gesture, a sky, a material, the shirt, the link to the object and the subfolder; `aurora-gallery-medium` is the same at the medium width; `aurora-combination` shows the pictured entries as tiles above the list of the others; `aurora-gallery-large` adds the 1,500 pictured objects of the large folder, for scrolling and profiling (`AURORA_PROFILE=1`) against `aurora-wide` in the list view. The View button of the toolbar switches List view, Gallery view and Combination view, and sets the tiles' size (Small, Medium, the Legacy Viewer's 128 px, Large); Ctrl and the wheel over the tiles step it from 64 to 256 px. Look for: the folders first, then the items, the pictured ones first; the type's icon in a picture's corner, large where there is no picture; the Worn, Link and Locked tags, the star and the rights letters on the picture; two lines of name. A click selects, Ctrl and Shift as in the list, a double-click goes into a folder or opens an item; the arrows step a tile or a row, and down from the last tiles goes on into the combination view's list; drag a tile onto a folder tile, or into the space between the tiles. Drag the bar between the tiles and the list, double-click it to reset. A search shows its results as rows in every view. `aurora-compact` and `aurora-tiles` (Aurora's) show the same folder in the Compact view (the names alone, side by side in as many columns as fit, left to right then down; Dolphin's runs down its columns and scrolls sideways) and the Tiles view (a 48 px picture beside the name, the type and the date, or the Worn / Link tag), both in the list's order; Ctrl+Shift+1…6 (Cmd+Option+1…6 on a Mac, rebindable) switch the large, medium and small gallery, the Compact view, the Details (the list) and the Tiles, Windows Explorer's order. `aurora-groups` groups the list by type (View › Group by: none, type, modified date, creator): a header per group with its count, Folders first, a click closes or opens it; the tiles keep their order. View › Remember each folder's view (off by default) keeps the view chosen in a folder for that folder only. `aurora-folder-previews` shows the top in the large gallery with the right-click tests selected: a folder without a picture of its own borrows its items' (their own pictures first, then its textures; one on medium tiles and on the Tiles view's cards, up to four in a 2×2 grid from 176 px, none on small ones), with the folder's icon in a corner; only a folder already loaded, never fetched for it, nothing under `@viewtexture`.
+**Gallery and combination views (#2520):** `aurora-gallery` opens the wide explorer on the right-click tests' folder in the gallery view, with the demo's textures as the pictures of an object, a gesture, a sky, a material, the shirt, the link to the object and the subfolder; `aurora-gallery-medium` is the same at the medium width; `aurora-combination` shows the pictured entries as tiles above the list of the others; `aurora-gallery-large` adds the 1,500 pictured objects of the large folder, for scrolling and profiling (`AURORA_PROFILE=1`) against `aurora-wide` in the list view. The View button of the toolbar switches List view, Gallery view and Combination view, and sets the tiles' size (Small, Medium, the Legacy Viewer's 128 px, Large); Ctrl and the wheel over the tiles step it from 64 to 256 px. Look for: the folders first, then the items, the pictured ones first; the type's icon in a picture's corner, large where there is no picture; the Worn, Link and Locked tags, the star and the rights letters on the picture; two lines of name. A click selects, Ctrl and Shift as in the list, a double-click goes into a folder or opens an item; the arrows step a tile or a row, and down from the last tiles goes on into the combination view's list; drag a tile onto a folder tile, or into the space between the tiles. Drag the bar between the tiles and the list, double-click it to reset. A search shows its results as rows in every view. `aurora-compact` and `aurora-tiles` (Aurora's) show the same folder in the Compact view (the names alone, side by side in as many columns as fit, left to right then down; Dolphin's runs down its columns and scrolls sideways) and the Tiles view (a 48 px picture beside the name, the type and the date, or the Worn / Link tag), both in the list's order; Ctrl+Shift+1…6 (Cmd+Option+1…6 on a Mac, rebindable) switch the large, medium and small gallery, the Compact view, the Details (the list) and the Tiles, Windows Explorer's order. `aurora-groups` groups the list by type (View › Group by: none, type, date acquired, creator): a header per group with its count, Folders first, a click closes or opens it; the tiles keep their order. View › Remember each folder's view (off by default) keeps the view chosen in a folder for that folder only. `aurora-folder-previews` shows the top in the large gallery with the right-click tests selected: a folder without a picture of its own borrows its items' (their own pictures first, then its textures; one on medium tiles and on the Tiles view's cards, up to four in a 2×2 grid from 176 px, none on small ones), with the folder's icon in a corner; only a folder already loaded, never fetched for it, nothing under `@viewtexture`.
 
 **`AURORA_DEMO_INVENTORY`** — opens a synthetic inventory: personal
 folder, subfolder, outfits, objects, documents, texture, sound, gesture,
@@ -14873,7 +14898,7 @@ separate searches enabled and disabled; that preference controls only the text.
   Narrow: icon tabs, toolbar (filters, CMT, Sort, New, Collapse all, Expand all), the tree with
   C/M/T at the end of each item, the selection's card (Wear, Add,
   Properties, More). Medium: the column of shortcuts (with their counts) and
-  folders, the explorer of the revealed folder with Type and Modified.
+  folders, the explorer of the revealed folder with Type and Acquired.
   Wide: breadcrumb, Ctrl F inside the empty search field, the filter count,
   the details pane (picture, Give, Properties, creator, owner, acquired,
   next owner switches) and the status bar. Hover an object or clothing row
@@ -18695,32 +18720,37 @@ What the inventory must show with these scenarios:
   geometry first. A cached repair can supply the first geometry of a
   lower level. A cached lighter high level can be used as soon as the
   viewer requests that version. A cache miss leaves the original visible.
-  - With "Lighten dense meshes seen from a distance" enabled and at least
-    two workers, Aurora measures total CPU use in the background while
-    meshes arrive or jobs wait. Samples are at least 125 ms apart.
-    Below 70% it can build lighter versions of static and worn meshes
+  - With "Lighten dense meshes seen from a distance" enabled, Aurora
+    measures total CPU use in the background while meshes arrive or jobs
+    wait. Samples are at least 125 ms apart. Below 70% and with at least
+    two workers, it can build lighter versions of static and worn meshes
     already in memory while unrelated downloads continue. New scene
     arrivals and queued results take priority. While the renderer is
     preparing its pipelines, at most one build can start. A frame taking
     over 1.5 times the usual interval and over 25 ms pauses starts for
     250 ms.
     Each build uses one worker. Up to half the pool, capped at four, can
-    work on these versions. At least one worker stays available for
+    work on these versions. Such a batch leaves at least one worker to
     initial loading. With `AURORA_PROFILE=1`, check
     `generated levels of detail: started=N room=R cpu=P% calm=C queued=Q`.
   - Lower-level repairs and requests missing source blocks return to
     normal scheduling after two seconds with no initial mesh work and
     at most eight textures downloading or decoding, or when their wait
     expires. Repair-only mode keeps its early batches of local static
-    meshes after 250 ms of idle time. Single-worker pools retain the
-    regular calm-scene timing. Look for `the scene is calm` and
-    `held long enough` on those paths.
+    meshes after 250 ms of idle time, except on a single worker. Look
+    for `the scene is calm` and `held long enough` in that mode. With the
+    lighter versions on, neither line is written: the repairs show in the
+    counts of the `mesh load:` line, the lighter versions in `started=N`.
   - A number sets the wait in seconds, 30 by default. In a continuously
     busy scene, an overdue high version can start singly every 500 ms
     with spare workers and a stable frame interval. When the machine
-    reports CPU use, even this path needs more than one logical
-    processor's worth of free time. This threshold governs scheduling.
-    Completion depends on the worker pool and the GPU.
+    reports CPU use, this rate needs more than one logical processor's
+    worth of free time. Without it, while frames stay uneven or with a
+    single worker, one version still starts every two seconds, the oldest
+    request first, and every ten seconds when other jobs never leave a
+    worker free: a busy computer gets its lighter versions late, never not
+    at all. A calm scene does the same without the wait. This threshold
+    governs scheduling. Completion depends on the worker pool and the GPU.
     `0` keeps the uploaded-first path with no hold. `off` restores the
     order where the requested generated level can delay the first draw.
   - Compare cold and warm visits with the same graphics settings and
@@ -18820,7 +18850,8 @@ What the inventory must show with these scenarios:
   order. The decoder and tangent improvements apply to both modes.
   Leave vertex preparation unchanged to isolate the cost of ordering.
   Each `mesh order` sample counts faces and triangles by implementation.
-  Its elapsed worker time includes the choice. Ordered cache replays
+  Its elapsed worker time includes the choice. A face that Quasar leaves
+  in the order of its asset counts with the others. Ordered cache replays
   bypass it. Compare the same camera and cold caches on both runs.
   Use meshes with adjacent and scattered triangles to exercise both
   decisions. Compare transparency in `AURORA_DEMO_HAIR_CARDS=160,layered,outer`.
@@ -19190,7 +19221,11 @@ What the inventory must show with these scenarios:
   bars this one. What to look for: the bars' text as sharp as the windows'
   at every pair (1.5 / 1, 1 / 1.5, 0.75 / 2), their menus and tooltips at
   the bars' size, opening from their button and staying on the screen, and
-  the windows laid out under the bars' room (`ui::bar_scale`).
+  the windows laid out under the bars' room (`ui::bar_scale`). With
+  `AURORA_DEMO_VOLUME=open`, the volume panel just under the speaker
+  (#7003); with `AURORA_DEMO_BARS=legacy,reshown` and
+  `AURORA_DEMO_TOOLBAR=side` (their buttons), the side toolbars answering
+  once hidden and shown again (#7004).
 - **`AURORA_TEXT_SIZE=<size>`**: the text size (0.8 to 2, Preferences ›
   Appearance › Text size) of this launch, never saved: to capture any
   scenario at a large text size, for example the Conversations window and
@@ -19590,7 +19625,8 @@ What the inventory must show with these scenarios:
   Windows only: elsewhere the variable changes nothing.
 - **`AURORA_ALLOCATOR=system`**: the process allocates with the system's
   allocator (the Windows process heap), as before, instead of mimalloc
-  (`allocator.rs`). The choice holds for the whole run, read before
+  (`allocator.rs`), which has the blocks over 16 MB from the system on
+  Windows anyway. The choice holds for the whole run, read before
   `main`; the log's first line says which one runs (`starting (windows
   x86_64, mimalloc allocator)`). The system heap has one lock for every
   thread: when the background jobs decode and build in a burst (the camera

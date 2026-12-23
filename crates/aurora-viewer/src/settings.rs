@@ -999,8 +999,8 @@ pub struct Settings {
     /// A mesh with a dense high level is drawn from a lighter version that
     /// Aurora generates from it while the object does not fill the screen
     /// (`scene::high_band`), and as uploaded up close. The Legacy Viewer has
-    /// one high level. Off by default while it is marked experimental, like
-    /// `lod_repair`.
+    /// one high level. On by default (the human's request, 2026-12-22; off
+    /// from 2026-12-09 until then), and still marked experimental.
     pub lod_lighten: bool,
     /// With `lod_lighten`, what an avatar wears is drawn as uploaded while
     /// the avatar stands closer than `lod_worn_distance`; off, from its
@@ -2587,7 +2587,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 56;
+const SETTINGS_VERSION: u32 = 57;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3071,7 +3071,7 @@ impl Default for Settings {
             occlusion_culling: true,
             lod_factor: 2.0,
             lod_repair: false,
-            lod_lighten: false,
+            lod_lighten: true,
             lod_worn_original: true,
             lod_worn_distance: crate::scene::WORN_NEAR,
             lod_test_bar: false,
@@ -4441,6 +4441,13 @@ impl Settings {
         }
         if self.settings_version < 56 {
             crate::graphics_presets::upgrade_pbr(&mut self);
+        }
+        if self.settings_version < 57 {
+            // dense meshes are lightened from a distance by default (the
+            // human's request, 2026-12-22): every earlier file wrote the
+            // former "off", which cannot be told from a choice, so it turns
+            // on once, and turning it off since stays
+            self.lod_lighten = true;
         }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
@@ -7271,6 +7278,24 @@ mod tests {
         }
         let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "maps": { "world_globe": false } }));
         assert!(!chosen.maps.world_globe);
+    }
+
+    /// Dense meshes are lightened from a distance by default since version
+    /// 57: an earlier file, which wrote the former "off", turns it on once;
+    /// one saved since keeps its choice. The repair of poor levels, in the
+    /// same group of Preferences, stays off and as it was chosen.
+    #[test]
+    fn dense_meshes_are_lightened_by_default_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let default = Settings::default().sanitized();
+        assert!(default.lod_lighten && !default.lod_repair);
+        for (version, repair) in [(0, false), (55, true), (56, false)] {
+            let former = read(serde_json::json!({ "settings_version": version, "lod_lighten": false, "lod_repair": repair }));
+            assert!(former.lod_lighten, "version {version}");
+            assert_eq!(former.lod_repair, repair, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "lod_lighten": false }));
+        assert!(!chosen.lod_lighten);
     }
 
     /// The bandwidth is the Second Life viewer's 3,000 by default since

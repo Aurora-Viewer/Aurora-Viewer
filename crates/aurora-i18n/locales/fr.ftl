@@ -1572,7 +1572,6 @@ inventory-tile-small = Petite
 inventory-tile-medium = Moyenne
 inventory-tile-large = Grande
 inventory-folder-empty = Le dossier est vide.
-inventory-column-modified = Modifié
 inventory-pill-link = Lien
 inventory-pill-protected = Verrouillé
 inventory-search-no-copy = pas de copie
@@ -1680,7 +1679,8 @@ inventory-details-picture = Changer la vignette
 inventory-details-in = { $kind } · dans { $folder }
 inventory-details-creator = Créateur
 inventory-details-owner = Propriétaire
-inventory-details-acquired = Acquis le
+inventory-details-acquired = Acquisition
+inventory-details-newest-item = Élément le plus récent
 inventory-details-your-rights = Vos droits
 inventory-details-next-owner = Prochain propriétaire
 inventory-move-folder-count = { $count ->
@@ -12721,11 +12721,16 @@ ui-land-p-of-max = sur { $max }
 ui-land-p-for = Durée
 ui-land-p-nearby = À proximité
 ui-land-p-nearby-tip = Bannir maintenant, pour la durée choisie au-dessus.
+ui-land-p-choose-tip = Choisir parmi vos amis, les personnes à proximité, une recherche par nom ou un UUID.
 ui-land-p-permanent = Définitif
 ui-land-p-sent = Les bannissements et les changements de liste partent tout de suite. Chacun peut être annulé.
 ui-land-people-tab = Personnes
 ui-land-p-undo-full = L'annulation rendrait une liste plus longue que { $max } résidents : rien n'a été changé.
 ui-land-p-did-ban = { $name } est banni.
+ui-land-p-did-ban-several = { $count ->
+    [one] { $count } résident est banni.
+   *[other] { $count } résidents sont bannis.
+    }
 ui-land-p-did-allow = { $name } est toujours autorisé.
 ui-land-p-did-remove = { $count ->
     [one] { $count } résident retiré de la liste.
