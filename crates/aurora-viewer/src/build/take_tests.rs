@@ -496,6 +496,71 @@ fn take_waits_for_pending_owner_properties_before_freezing_the_roots() {
 }
 
 #[test]
+fn take_resolves_the_destination_from_eligible_roots_after_properties_arrive() {
+    use crate::ui::context::flags::*;
+    use aurora_net::build::derez;
+    for separate in [false, true] {
+        // Agreed folders, conflicting folders and a denied root from a
+        // different folder. Only the eligible roots decide the destination.
+        for (allowed, second_folder, expected_folder) in [(true, 2, 2), (true, 5, 7), (false, 5, 2)] {
+            let (mut world, mut tool, keys) = take_fixture();
+            world.inventory = inventory();
+            folder(&mut world.inventory, 7, 1, 6, false);
+            let properties = keys.map(|key| {
+                let index = world.objects.index_of(&key).unwrap();
+                let object = world.objects.get_mut(index).unwrap();
+                object.update_flags &= !OBJECT_YOU_OWNER;
+                object.update_flags |= OBJECT_MODIFY | OBJECT_TRANSFER;
+                object.owner_id = crate::demo::DEMO_NOVA;
+                let mut props = tool.props.remove(&object.full_id).unwrap();
+                props.owner_id = object.owner_id;
+                let first = key == keys[0];
+                props.owner_mask = if first || allowed { aurora_net::build::perm::TRANSFER } else { 0 };
+                props.folder_id = Uuid::from_u128(if first { 2 } else { second_folder });
+                props
+            });
+            let mut pending = tool.request_take(&mut world, false, separate, None).expect("properties pending");
+            assert!(pending.waiting_for_properties());
+            assert_eq!(pending.destination, Uuid::from_u128(7));
+            tool.selection.clear();
+            let [first, second] = properties;
+            tool.on_properties(&world, vec![first], pending.property_ids());
+            assert!(tool.advance_take(&world, &mut pending, Instant::now()));
+            assert!(pending.waiting_for_properties());
+            assert!(derez_commands(&tool).is_empty());
+            tool.on_properties(&world, vec![second], pending.property_ids());
+            assert!(tool.advance_take(&world, &mut pending, Instant::now()));
+            assert!(!pending.waiting_for_properties());
+            let destination = Uuid::from_u128(expected_folder);
+            assert_eq!(pending.destination, destination);
+            assert!(derez_commands(&tool).is_empty());
+
+            // Later folder metadata must not redirect an already displayed
+            // question. Its destination remains frozen until confirmation.
+            for key in keys {
+                let id = world.objects.get(world.objects.index_of(&key).unwrap()).unwrap().full_id;
+                tool.props.get_mut(&id).unwrap().folder_id = Uuid::from_u128(5);
+            }
+            assert!(tool.advance_take(&world, &mut pending, Instant::now()));
+            assert_eq!(pending.destination, destination);
+            tool.confirm_take(&mut world, pending);
+            let commands = derez_commands(&tool);
+            let expected = if allowed { keys.as_slice() } else { &keys[..1] };
+            assert_eq!(commands.len(), if separate { expected.len() } else { 1 });
+            assert!(
+                commands
+                    .iter()
+                    .all(|(_, d, folder)| *d == derez::TAKE_INTO_AGENT_INVENTORY && *folder == destination)
+            );
+            assert_eq!(
+                commands.iter().flat_map(|(ids, _, _)| ids.iter().copied()).collect::<Vec<_>>(),
+                expected.iter().map(|key| key.local_id).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
 fn unresolved_take_properties_cannot_dispatch_and_expire() {
     use crate::ui::context::flags::*;
     for separate in [false, true] {

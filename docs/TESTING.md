@@ -4237,8 +4237,10 @@ the Build window's status. An initially ineligible root must not become a new
 target even if its permissions change while the question is open. When object
 properties are still pending, either mode waits before presenting the
 confirmation. Cancel or a timeout leaves every object in the world; a received
-permission denial excludes that root. The original selection policy still
-applies when the confirmation is answered. Pending Take retains the required
+permission denial excludes that root. When the wait ends, the eligible roots
+determine the destination from their rez folders (or Objects when there is no
+common usable folder); the destination stays fixed while the confirmation is
+open. The original selection policy still applies when the confirmation is answered. Pending Take retains the required
 property replies while Area Search is active and through cache trimming.
 For a reachable clicked surface, verify that the delayed Take respects the
 original menu selection policy and revalidates it at confirmation.

@@ -2760,6 +2760,7 @@ impl BuildTool {
         }
         let seat = Self::take_seat(world);
         let mut eligible = Vec::new();
+        let mut eligible_indices = Vec::new();
         let mut waiting = false;
         for (&r, saved) in roots.iter().zip(&pending.original_roots) {
             match self.take_root_permission(world, r, seat) {
@@ -2769,6 +2770,7 @@ impl BuildTool {
                         return false;
                     }
                     eligible.push(*saved);
+                    eligible_indices.push(r);
                 }
                 Some(false) => {}
                 None => waiting = true,
@@ -2786,6 +2788,9 @@ impl BuildTool {
             self.status = aurora_i18n::tr!("build-take-no-permitted-objects").into();
             return false;
         }
+        // The properties have arrived. Only roots that will actually be
+        // taken determine the destination; freeze it with those roots.
+        pending.destination = self.take_destination(world, &eligible_indices, false);
         pending.roots = eligible;
         pending.waiting_since = None;
         self.status.clear();
@@ -2869,8 +2874,9 @@ impl BuildTool {
             self.status = aurora_i18n::tr!("build-take-objects-changed").into();
             return;
         };
-        // The original destination was chosen by handle_take. Do not send
-        // into a folder that became unavailable, trashed or a library folder.
+        // The destination was frozen with the eligible roots before the
+        // question. Do not send into a folder that became unavailable,
+        // trashed or a library folder.
         if !pending.destination.is_nil()
             && take_folder(&world.inventory, [pending.destination], Self::folder_of_type(world, 14)) != Some(pending.destination)
         {
