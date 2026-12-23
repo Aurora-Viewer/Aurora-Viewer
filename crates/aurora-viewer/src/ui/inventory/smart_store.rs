@@ -27,6 +27,7 @@ struct Store {
     /// Bumped by every change: lets a caller notice one cheaply.
     revision: u64,
     writer: Option<Sender<Vec<Saved>>>,
+    saving_disabled: bool,
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
@@ -75,12 +76,13 @@ pub fn load(account_dir: PathBuf) {
         };
         store.writer = Some(writer.clone());
     });
+    let identity = writer.clone();
     let spawned = std::thread::Builder::new().name("aurora-smart-searches".into()).spawn(move || {
         load_and_write(&STORE, path, writer, writes);
     });
     if let Err(error) = spawned {
         log::warn!("Cannot start the smart searches' storage: {error}");
-        with(|store| store.writer = None);
+        with(|store| disable_saving(store, &identity));
     }
 }
 
@@ -90,39 +92,13 @@ fn load_and_write(storage: &Mutex<Option<Store>>, path: PathBuf, writer: Sender<
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => {
             log::warn!("Cannot read the saved smart searches; saving disabled for this session: {error}");
-            with_store(storage, |store| {
-                if store.writer.as_ref().is_some_and(|w| w.same_channel(&writer)) {
-                    store.writer = None;
-                }
-            });
+            with_store(storage, |store| disable_saving(store, &writer));
             // The early changes may already have queued writes. Drop the
             // receiver without running the writer so none can replace the file.
             return;
         }
     };
-    with_store(storage, |store| {
-        // this account still, and what was saved before the read stays after
-        if store.writer.as_ref().is_some_and(|w| w.same_channel(&writer)) {
-            let added = std::mem::replace(&mut store.saved, read);
-            // The early searches keep their ids, which a window may
-            // already hold (`active_smart`); a read one that collides
-            // takes a fresh id, nothing refers to it yet.
-            let mut next = next_id(&store.saved).max(next_id(&added));
-            for saved in &mut store.saved {
-                if added.iter().any(|s| s.id == saved.id) {
-                    saved.id = next;
-                    next += 1;
-                }
-            }
-            let early = !added.is_empty();
-            store.saved.extend(added);
-            store.revision += 1;
-            // supersedes the queued write of the early list alone
-            if early {
-                let _ = writer.send(store.saved.clone());
-            }
-        }
-    });
+    with_store(storage, |store| finish_load(store, read, &writer, &writes));
     drop(writer);
     // a refused write is tried again, and once more when the account's
     // writer is dropped (save_retry)
@@ -133,6 +109,56 @@ fn load_and_write(storage: &Mutex<Option<Store>>, path: PathBuf, writer: Sender<
         let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
         crate::atomic_file::write(&path, &bytes)
     });
+}
+
+fn disable_saving(store: &mut Store, writer: &Sender<Vec<Saved>>) {
+    if store.writer.as_ref().is_some_and(|w| w.same_channel(writer)) {
+        store.writer = None;
+        store.saving_disabled = true;
+        store.revision += 1;
+    }
+}
+
+/// Reconcile the loaded list with the account's most recent early snapshot,
+/// even if another account is already active. Called under the store lock:
+/// a subsequent edit or account switch cannot race this queue replacement.
+fn finish_load(store: &mut Store, mut read: Vec<Saved>, writer: &Sender<Vec<Saved>>, writes: &Receiver<Vec<Saved>>) {
+    let queued = writes.try_iter().last();
+    if store.writer.as_ref().is_some_and(|w| w.same_channel(writer)) {
+        let early = std::mem::take(&mut store.saved);
+        merge_early(&mut read, early);
+        store.saved = read;
+        store.revision += 1;
+        // An empty snapshot is still an edit: an early search may have been
+        // created and deleted while the read was pending.
+        if queued.is_some() {
+            let _ = writer.send(store.saved.clone());
+        }
+    } else if let Some(early) = queued {
+        // The previous account's last edit is in the channel, not the
+        // current store. Never write its early-only snapshot over the file.
+        merge_early(&mut read, early);
+        let _ = writer.send(read);
+    }
+}
+
+fn merge_early(read: &mut Vec<Saved>, early: Vec<Saved>) {
+    // Preserve early ids, which an inventory window may already hold.
+    // A loaded search that collides gets a fresh id instead.
+    let mut next = next_id(read).max(next_id(&early));
+    for saved in read.iter_mut() {
+        if early.iter().any(|s| s.id == saved.id) {
+            saved.id = next;
+            next += 1;
+        }
+    }
+    read.extend(early);
+}
+
+/// True only when persistent storage failed to initialise for this account.
+/// The demo's intentionally in-memory store is not a failure.
+pub(super) fn saving_disabled() -> bool {
+    with(|store| store.saving_disabled)
 }
 
 fn next_id(saved: &[Saved]) -> u64 {
@@ -231,6 +257,7 @@ mod tests {
             load_and_write(&storage, path.clone(), writer, writes);
             with_store(&storage, |store| {
                 assert!(store.writer.is_none());
+                assert!(store.saving_disabled);
                 assert_eq!(store.saved, saved);
             });
             assert_eq!(std::fs::read(unreadable)?, original.as_slice());
@@ -253,6 +280,107 @@ mod tests {
         load_and_write(&storage, path.clone(), writer, writes);
         assert_eq!(read_saved(&path)?, saved);
         Ok(())
+    }
+
+    #[test]
+    fn switching_accounts_before_load_finishes_merges_the_latest_early_snapshot() -> std::io::Result<()> {
+        for filename in [FILE, LEGACY_FILE] {
+            let dir = TestDir::new()?;
+            let path = dir.0.join(FILE);
+            let mut original = early_search();
+            original.name = "Existing search".into();
+            std::fs::write(dir.0.join(filename), serde_json::to_vec(&[original.clone()])?)?;
+            let (writer, writes) = mpsc::unbounded();
+            let early = early_search();
+            writer.send(vec![early.clone()]).unwrap();
+            let mut renamed = early;
+            renamed.name = "Renamed before loading".into();
+            writer.send(vec![renamed.clone()]).unwrap();
+            let (new_writer, new_writes) = mpsc::unbounded();
+            let mut new_search = early_search();
+            new_search.name = "Other account".into();
+            let storage = Mutex::new(Some(Store {
+                saved: vec![new_search.clone()],
+                writer: Some(new_writer.clone()),
+                ..Store::default()
+            }));
+            load_and_write(&storage, path.clone(), writer, writes);
+            original.id = 2;
+            assert_eq!(read_saved(&path)?, [original, renamed]);
+            with_store(&storage, |store| {
+                assert_eq!(store.saved, [new_search]);
+                assert!(store.writer.as_ref().is_some_and(|w| w.same_channel(&new_writer)));
+                assert!(!store.saving_disabled);
+            });
+            assert!(new_writes.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_early_snapshot_preserves_loaded_searches_for_active_and_switched_accounts() {
+        for still_active in [true, false] {
+            let (writer, writes) = mpsc::unbounded();
+            writer.send(vec![early_search()]).unwrap();
+            writer.send(Vec::new()).unwrap();
+            let mut store = Store {
+                writer: still_active.then(|| writer.clone()),
+                ..Store::default()
+            };
+            let mut original = early_search();
+            original.name = "Existing search".into();
+            finish_load(&mut store, vec![original.clone()], &writer, &writes);
+            assert_eq!(writes.try_recv().unwrap(), [original.clone()]);
+            assert!(writes.is_empty());
+            if still_active {
+                assert_eq!(store.saved, [original]);
+            } else {
+                assert!(store.saved.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_read_from_a_previous_account_does_not_disable_the_current_writer() -> std::io::Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.0.join(FILE);
+        // A directory where the file should be produces an I/O error rather
+        // than a JSON parse error or NotFound, on all supported platforms.
+        std::fs::create_dir(&path)?;
+        let (writer, writes) = mpsc::unbounded();
+        writer.send(vec![early_search()]).unwrap();
+        let (new_writer, new_writes) = mpsc::unbounded();
+        let storage = Mutex::new(Some(Store {
+            writer: Some(new_writer.clone()),
+            ..Store::default()
+        }));
+        load_and_write(&storage, path.clone(), writer, writes);
+        with_store(&storage, |store| {
+            assert!(!store.saving_disabled);
+            assert!(store.writer.as_ref().is_some_and(|w| w.same_channel(&new_writer)));
+        });
+        assert!(path.is_dir());
+        assert!(new_writes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_active_account_load_uses_the_merged_snapshot_not_queued_partial_edits() {
+        let (writer, writes) = mpsc::unbounded();
+        let early = early_search();
+        let mut original = early.clone();
+        original.name = "Existing search".into();
+        let mut store = Store {
+            saved: vec![early.clone()],
+            writer: Some(writer.clone()),
+            ..Store::default()
+        };
+        writer.send(store.saved.clone()).unwrap();
+        finish_load(&mut store, vec![original.clone()], &writer, &writes);
+        original.id = 2;
+        assert_eq!(store.saved, [original, early]);
+        assert_eq!(writes.try_recv().unwrap(), store.saved);
+        assert!(writes.is_empty());
     }
 
     #[test]

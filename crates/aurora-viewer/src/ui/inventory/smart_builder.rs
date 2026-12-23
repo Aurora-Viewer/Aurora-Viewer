@@ -178,6 +178,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
         ui.add_space(6.0);
         widgets::divider(ui, p);
         ui.add_space(2.0);
+        super::controls::saved_search_warning(ui, p, smart_store::saving_disabled());
         footer(ui, p, query, &mut active, salt);
     });
     st.active_smart = active;

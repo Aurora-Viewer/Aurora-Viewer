@@ -1623,6 +1623,7 @@ inventory-smart-empty = No rules yet: everything is shown
 inventory-smart-reset = Reset
 inventory-smart-save = Save…
 inventory-smart-save-tip = Save these rules as a smart search.
+inventory-smart-storage-disabled = Saved search storage is unavailable. Changes will be lost on restart.
 inventory-smart-save-name = Name of the smart search
 inventory-smart-save-confirm = Save
 inventory-smart-untitled = Smart search

@@ -2472,11 +2472,17 @@ fn rights_rank(inv: &Inventory, id: Uuid) -> u32 {
 /// Inventory text matching on a label and query already folded to the same case.
 pub(crate) fn matches_text(value: &str, query: &str, preserve_spaces: bool) -> bool {
     if let Some(exact) = query.trim_end().strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
-        return value.split_whitespace().any(|word| word == exact);
+        return matches_quoted_word(value, exact);
     }
     query
         .split('+')
         .all(|token| value.contains(if preserve_spaces { token } else { token.trim() }))
+}
+
+/// Quoted quick Name terms match one complete whitespace-separated word;
+/// interior spaces are significant and a multiword term cannot match.
+pub(super) fn matches_quoted_word(value: &str, exact: &str) -> bool {
+    value.split_whitespace().any(|word| word == exact)
 }
 
 /// Preserve literal name spaces, but allow padded + terms to match generated label tags.
@@ -2714,6 +2720,41 @@ mod tests {
         facts.worn.clear();
         cache.search(&inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
         assert!(cache.results.is_empty());
+    }
+
+    #[test]
+    fn converted_quoted_name_search_keeps_empty_and_multiword_queries_unmatched() {
+        use super::super::smart::SmartQuery;
+        let (mut inv, mut facts) = fixture();
+        inv.add_items(vec![
+            item(20, id(2), "Photo", 100),
+            item(21, id(2), "Photo  x", 100),
+            item(22, id(2), "Ring", 100),
+        ]);
+        facts.worn.insert(id(20));
+        facts.worn.insert(id(22));
+        facts.worn_labels.insert(id(22), "Worn on Left Hand".into());
+        let root = inv.root;
+        folder(&mut inv, 23, root, -1, "Photo");
+        let prefs = InventoryPreferences::default();
+        let mut cache = ViewCache::default();
+        for text in ["\"photo\"", "\"photo \"", "\"(worn on left hand)\"", "\"\"", "\" \""] {
+            let mut quick = search_text(&inv, &facts, SearchField::Name, text);
+            if text == "\"photo\"" {
+                assert!(!quick.is_empty());
+            } else {
+                assert!(quick.is_empty(), "{text:?}");
+            }
+            let filters = Filters {
+                smart: Some(SmartQuery::from_quick(text, SearchField::Name)),
+                ..Filters::default()
+            };
+            cache.search(&inv, inv.root, "", &prefs, &filters, 0, None, &facts, facts.agent, 1000);
+            let mut advanced = cache.results.clone();
+            quick.sort();
+            advanced.sort();
+            assert_eq!(advanced, quick, "{text:?}");
+        }
     }
 
     #[test]

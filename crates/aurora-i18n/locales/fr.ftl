@@ -1629,6 +1629,7 @@ inventory-smart-empty = Aucune règle : tout est affiché
 inventory-smart-reset = Réinitialiser
 inventory-smart-save = Enregistrer…
 inventory-smart-save-tip = Enregistrer ces règles comme recherche intelligente
+inventory-smart-storage-disabled = Le stockage des recherches enregistrées est indisponible. Les modifications seront perdues au redémarrage.
 inventory-smart-save-name = Nom de la recherche intelligente
 inventory-smart-save-confirm = Enregistrer
 inventory-smart-untitled = Recherche intelligente

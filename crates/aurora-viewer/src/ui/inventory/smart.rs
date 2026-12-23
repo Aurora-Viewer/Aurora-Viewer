@@ -165,6 +165,8 @@ impl Rule {
     /// empty text, no type or right chosen, or Date with no age.
     pub fn is_blank(&self) -> bool {
         match self.field {
+            // A quoted empty term matches no word, not every item.
+            Field::Name if self.quick_name_quoted && self.op == Op::Is => false,
             f if f.is_text() => self.op.needs_value() && self.match_text().is_empty(),
             Field::Type | Field::Permissions => self.bits == 0,
             Field::Date => self.age == Age::Any,
@@ -350,7 +352,7 @@ pub struct Subject<'a> {
 enum Test {
     Text(Field, Regex),
     QuickName(String, bool),
-    QuotedNameLabel(Regex),
+    QuotedNameLabel(String),
     /// Creators whose name matched, resolved once per query.
     Creators(HashSet<Uuid>),
     Types(u32),
@@ -431,6 +433,7 @@ fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64) -
         Field::Name if rule.literal_name_spaces && rule.op == Op::Contains => {
             Test::QuickName(rule.text.to_lowercase(), rule.quick_name_tags)
         }
+        Field::Name if rule.quick_name_quoted && rule.op == Op::Is => Test::QuotedNameLabel(rule.text.to_lowercase()),
         Field::Type => Test::Types(rule.bits),
         Field::Permissions => Test::Rights(rule.bits),
         Field::Worn => Test::Worn,
@@ -457,8 +460,6 @@ fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64) -
             };
             if field == Field::Creator {
                 Test::Creators(names.iter().filter(|(_, name)| pattern.is_match(name)).map(|(id, _)| *id).collect())
-            } else if field == Field::Name && rule.op == Op::Is && rule.quick_name_quoted {
-                Test::QuotedNameLabel(pattern)
             } else {
                 Test::Text(field, pattern)
             }
@@ -504,7 +505,7 @@ fn eval(node: &Compiled, s: &Subject) -> bool {
 fn run(test: &Test, s: &Subject) -> bool {
     match test {
         Test::QuickName(term, tags) => super::view::matches_name_term(s.name_label, s.name.len(), term, *tags),
-        Test::QuotedNameLabel(pattern) => pattern.is_match(s.name_label),
+        Test::QuotedNameLabel(term) => super::view::matches_quoted_word(s.name_label, term),
         Test::Text(field, pattern) => match field {
             Field::Name => pattern.is_match(s.name),
             Field::Description => !s.folder && pattern.is_match(s.desc),
@@ -757,6 +758,52 @@ mod tests {
         assert!(!matcher.uses_name_label);
         assert!(!matcher.matches(&item));
         assert!(matcher.matches(&subject("teegle (link)")));
+    }
+
+    #[test]
+    fn converted_quoted_name_terms_have_exactly_quick_search_word_semantics() {
+        use super::super::view::{SearchField, matches_text};
+        let names = HashMap::new();
+        for text in [
+            "\"photo\"",
+            "\"photo \"",
+            "\" photo\"",
+            "\"photo  x\"",
+            "\"(worn on left hand)\"",
+            "\"(worn)\"",
+            "\"(link)\"",
+            "\"\"",
+            "\" \"",
+            "  \"PHOTO\"  ",
+            "\"a+b\"",
+        ] {
+            let query = SmartQuery::from_quick(text, SearchField::Name);
+            let restored: SmartQuery = serde_json::from_str(&serde_json::to_string(&query).unwrap()).unwrap();
+            assert!(!restored.is_empty());
+            let matcher = Matcher::new(&restored, &names, 0, 0);
+            assert!(matcher.uses_name_label);
+            for (name, label) in [
+                ("photo", "photo"),
+                ("photo", "photo (worn)"),
+                ("photo  x", "photo  x"),
+                ("photo x", "photo x"),
+                ("ring", "ring (worn on left hand)"),
+                ("ring", "ring (link)"),
+                ("a+b", "a+b"),
+                ("", ""),
+            ] {
+                let mut item = subject(name);
+                item.name_label = label;
+                assert_eq!(
+                    matcher.matches(&item),
+                    matches_text(label, &text.trim_start().to_lowercase(), true),
+                    "{text:?} on {label:?}"
+                );
+            }
+        }
+        // Manual Is continues to support trimmed multiword patterns.
+        let manual = one(Rule::text(Field::Name, Op::Is, " photo x "));
+        assert!(Matcher::new(&manual, &names, 0, 0).matches(&subject("my photo x")));
     }
 
     #[test]

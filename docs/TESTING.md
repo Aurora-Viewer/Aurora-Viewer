@@ -15440,11 +15440,18 @@ What the inventory must show with these scenarios:
 - Search Name for `"(worn)"` with a worn item, then switch to advanced
   search. The item remains in the results, including after saving and
   reopening the search; taking it off removes it from the results. A
-  manually authored Name Is rule still matches the bare name.
+  manually authored Name Is rule still matches the bare name. Quoted
+  `"photo "`, `"(worn on left hand)"` and `""` match nothing in both modes;
+  compare those results before and after conversion and reopening.
 - In a disposable account's local settings directory, a malformed
   `inventory-smart-searches-v2.json` must remain unchanged after adding a
-  saved search. The same holds for a malformed legacy file when v2 is
-  absent. With both files absent, saving a search creates the v2 file.
+  saved search. Both inventory styles and the advanced rule builder show
+  a warning that changes are temporary. The same holds for a malformed
+  legacy file when v2 is absent. With both files absent, saving a search
+  creates the v2 file without a warning. Store tests exercise account
+  switching during the initial read, including colliding IDs and a
+  created-then-deleted early search, and verify the old file is merged
+  while the new account's store remains unchanged.
 - Items stay in their folders, including in Recent, Worn,
   searches and filtered views. Collapse / Expand acts on these
   folders; the field selector is to the right of the input.
