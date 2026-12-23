@@ -90,9 +90,14 @@ impl App {
                 self.avatar_pics.insert(who, face);
             }
         }
+        if mode == "card" && self.frame_count == demo::ANSWER_AT + 90 {
+            self.panels.chat = true;
+            self.chat_ui.open(demo::ORION);
+            crate::ui::widgets::place_floater(&self.egui_ctx, "conversations", egui::pos2(480.0, 420.0), egui::vec2(600.0, 320.0));
+        }
         let press = match mode.as_str() {
             "accept" | "next" => Press::Accept,
-            "later" => Press::Later,
+            "later" | "card" => Press::Later,
             "decline" => Press::Decline,
             _ => return,
         };

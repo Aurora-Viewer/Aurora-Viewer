@@ -3678,7 +3678,6 @@ ui-options-toast-friends-seconds-aurora = Gilt für Hinweise im Legacy-Stil unte
 ui-options-toast-gap = Abstand zwischen Hinweisen
 ui-options-toast-gap-hint = Platz zwischen gestapelten Hinweisen und Benachrichtigungskarten.
 ui-friend-prompt-later = Später
-ui-friend-prompt-later-hint = Angebot unter der Glocke behalten und später beantworten
 ui-options-region-message-prompt = Regionsmeldungen in der Mitte des Bildschirms
 ui-options-region-message-prompt-hint = Eine Karte, die Sie mit „OK“ schließen, statt eines Toasts; die Nachricht wird weiterhin in den Chat in der Nähe geschrieben
 ui-region-message-prompt-sent = hat eine Nachricht an die Region gesendet

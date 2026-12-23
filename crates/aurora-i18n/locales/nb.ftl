@@ -3648,7 +3648,6 @@ ui-options-toast-friends-seconds-aurora = For popup-varslene som i Legacy Viewer
 ui-options-toast-gap = Avstand mellom popup-varsler
 ui-options-toast-gap-hint = Mellomrommet mellom to stablede popup-varsler og varslingskort
 ui-friend-prompt-later = Senere
-ui-friend-prompt-later-hint = Behold forespørselen under bjellen og svar på den senere
 ui-options-region-message-prompt = Regionmeldinger midt på skjermen
 ui-options-region-message-prompt-hint = Et kort du lukker med OK i stedet for et popup-varsel; meldingen skrives fortsatt i chat i nærheten
 ui-region-message-prompt-sent = sendte en melding til regionen

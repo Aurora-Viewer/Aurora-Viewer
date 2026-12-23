@@ -183,6 +183,7 @@ pub mod fit_poses;
 pub mod flying_at_exit;
 pub mod footprints;
 mod friend_join;
+mod friend_offers;
 pub mod friend_rights;
 pub mod friends_only;
 pub mod group_ban_all;
@@ -409,7 +410,8 @@ pub enum ChatKind {
     ObjectIm,
     /// Ours, with the volume of a nearby line (Normal elsewhere).
     Own(ChatType),
-    /// The card of a teleport offer or request (`teleport_invites.rs`),
+    /// The card of a teleport offer or request (`teleport_invites.rs`) or of
+    /// an offer of friendship (`friend_offers.rs`),
     /// by its invitation: never written to the transcript.
     Invite(u64),
     /// The card of a resident's inventory offer (`inventory_offers.rs`), by
@@ -6306,19 +6308,7 @@ impl World {
             d::GODLIKE_LURE_USER => self.on_godlike_lure(im, &from),
             d::LURE_ACCEPTED => self.on_teleport_offer_answered(im, true),
             d::LURE_DECLINED => self.on_teleport_offer_answered(im, false),
-            d::FRIENDSHIP_OFFERED => {
-                self.ui_sounds.push(UiSound::FriendshipOffer);
-                n.push(
-                    Kind::Friendship,
-                    aurora_i18n::tr!("world-mod-offers-you-friendship", from = from.to_string()),
-                    im.message.clone(),
-                    Data::Friend {
-                        from: im.from_agent_id,
-                        tx: im.session_id,
-                        offline: im.offline,
-                    },
-                );
-            }
+            d::FRIENDSHIP_OFFERED => self.on_friendship_offer(im, &from),
             d::TASK_INVENTORY_OFFERED => {
                 if self.on_task_inventory_offer(im, &from) {
                     return true;
@@ -6952,8 +6942,7 @@ impl World {
             && let Some(notifications::Data::Friend { from, .. }) =
                 self.notifications.list.iter().find(|n| n.id == id).map(|n| n.data.clone())
         {
-            self.social.form_friendship(from);
-            self.status.hide_from_new_friend(&mut self.social, &mut self.groups.out, from);
+            self.befriend(from);
         }
         let inv = &self.inventory;
         let folder_of = |t: i32| {
@@ -6998,12 +6987,14 @@ impl World {
             .iter()
             .find(|n| n.id == id && matches!(n.data, notifications::Data::Inventory { task: false, .. }))
             .map(|n| notifications::outcome_of(n, &r));
+        let accept = matches!(r, notifications::Response::Accept);
         let mut out = self.notifications.respond(
             id,
             r,
             |t| folders.iter().find(|(ft, _)| *ft == t).map(|(_, f)| *f).unwrap_or(root),
             calling,
         );
+        self.friendship_answered(id, accept);
         self.rlva_shared_offer_answer(id, &mut out.0);
         self.received_items.answer(id, &mut out.0);
         if let Some((asset_type, object)) = discard {

@@ -3661,7 +3661,6 @@ ui-options-toast-friends-seconds-aurora = Para as notificações pop-up do Legac
 ui-options-toast-gap = Espaço entre notificações pop-up
 ui-options-toast-gap-hint = O espaço entre duas notificações pop-up empilhadas e os cartões de notificação
 ui-friend-prompt-later = Mais tarde
-ui-friend-prompt-later-hint = Manter a oferta sob o sino e responder mais tarde
 ui-options-region-message-prompt = Mensagens de região no meio do ecrã
 ui-options-region-message-prompt-hint = Um cartão que fecha com OK em vez de uma notificação pop-up; a mensagem continua a ser escrita no chat local
 ui-region-message-prompt-sent = enviou uma mensagem à região

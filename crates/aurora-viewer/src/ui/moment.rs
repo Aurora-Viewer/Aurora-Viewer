@@ -252,7 +252,7 @@ fn answers(
         let mut resp = button(ui, p, rect, icon, label, kind, shown);
         rim(&painter, ui, rect, p, i == 0, tones, now, still);
         if i == 1 {
-            resp = resp.on_hover_text(aurora_i18n::tr!("ui-friend-prompt-later-hint"));
+            resp = resp.on_hover_text(aurora_i18n::tr!("ui-moment-later-hint"));
         }
         if resp.clicked() {
             pressed = Some(i);

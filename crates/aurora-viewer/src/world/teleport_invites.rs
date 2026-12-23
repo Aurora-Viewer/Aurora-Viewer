@@ -77,6 +77,9 @@ pub enum InviteKind {
     Offer { lure: Uuid, place: Option<Place>, godlike: bool },
     /// The sender asks to come to us: "Yes" offers them a teleport.
     Request,
+    /// The sender offers friendship (`friend_offers.rs`): the transaction
+    /// the answer carries, and whether it came while we were away.
+    Friendship { tx: Uuid, offline: bool },
 }
 
 /// What the agent's content rating makes of a lure (process_improved_im):
@@ -151,7 +154,7 @@ pub struct TeleportInvites {
 }
 
 impl TeleportInvites {
-    fn push(&mut self, from: Uuid, kind: InviteKind, message: String, rating: Rating) -> u64 {
+    pub(super) fn push(&mut self, from: Uuid, kind: InviteKind, message: String, rating: Rating) -> u64 {
         self.next += 1;
         self.list.push(Invite {
             id: self.next,
@@ -461,6 +464,9 @@ impl World {
         if v.answer != Answer::Pending {
             return Vec::new();
         }
+        if matches!(v.kind, InviteKind::Friendship { .. }) {
+            return self.answer_friendship_card(invite, accept);
+        }
         v.answer = if accept { Answer::Accepted } else { Answer::Declined };
         let (from, kind, notification, rating) = (v.from, v.kind.clone(), v.notification, v.rating);
         self.notifications.note(
@@ -494,7 +500,7 @@ impl World {
                 }
                 vec![self.offer_teleport(vec![from], "")]
             }
-            (InviteKind::Request, false) => Vec::new(),
+            (InviteKind::Request, false) | (InviteKind::Friendship { .. }, _) => Vec::new(),
         }
     }
 
@@ -607,7 +613,7 @@ impl World {
         self.conversation_card(from, line);
     }
 
-    fn set_invite_notification(&mut self, invite: u64, notification: u64) {
+    pub(super) fn set_invite_notification(&mut self, invite: u64, notification: u64) {
         if let Some(v) = self.teleport_invites.list.iter_mut().find(|v| v.id == invite) {
             v.notification = notification;
         }
@@ -815,6 +821,65 @@ mod tests {
         assert!(w.notifications.list.is_empty());
         assert_eq!(w.teleport_invites.pending_notifications().count(), 0);
         assert_eq!(w.teleport_invites.get(invite).unwrap().answer, Answer::Declined);
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn an_offer_of_friendship_waits_on_a_card_that_answers_like_its_entry() {
+        for (from_card, accept) in [(true, true), (true, false), (false, true), (false, false)] {
+            let root = temp();
+            let mut w = world(&root);
+            w.on_im(im(im::FRIENDSHIP_OFFERED, "Remember me?", b""));
+            let [entry] = &w.notifications.list[..] else {
+                panic!("one entry: {}", w.notifications.list.len());
+            };
+            assert_eq!(entry.kind, Kind::Friendship);
+            assert!(matches!(entry.data, Data::Friend { from: JANE, tx: LURE, .. }));
+            let id = entry.id;
+            assert_eq!(w.ui_sounds.iter().filter(|s| **s == UiSound::FriendshipOffer).count(), 1);
+            let s = &w.social.ims[0];
+            assert_eq!((s.other, s.unread), (JANE, 1));
+            let ChatKind::Invite(invite) = s.lines.back().unwrap().kind else {
+                panic!("no card: {:?}", s.lines.back());
+            };
+            assert_eq!(w.teleport_invites.pending_notifications().collect::<Vec<_>>(), [(id, JANE)]);
+            let log = transcript(&mut w);
+            assert!(log.len() == 1 && log[0].ends_with("Remember me?"), "{log:?}");
+            // the same answer from either, once
+            let cmds = if from_card {
+                w.answer_teleport_invite(invite, accept)
+            } else {
+                w.respond_notification(id, if accept { Response::Accept } else { Response::Decline })
+                    .0
+            };
+            match (&cmds[..], accept) {
+                ([NetCommand::AcceptFriendship { transaction: LURE, .. }], true) => {}
+                ([NetCommand::DeclineFriendship { transaction: LURE }], false) => {}
+                _ => panic!("{from_card}/{accept}: {cmds:?}"),
+            }
+            assert_eq!(w.social.is_friend(&JANE), accept);
+            assert!(w.notifications.list.is_empty());
+            let said = if accept { Answer::Accepted } else { Answer::Declined };
+            assert_eq!(w.teleport_invites.get(invite).unwrap().answer, said);
+            assert!(w.answer_teleport_invite(invite, true).is_empty(), "answered twice");
+            clean(&w, &root);
+        }
+    }
+
+    #[test]
+    fn a_friendship_card_answers_once_its_entry_is_gone() {
+        let root = temp();
+        let mut w = world(&root);
+        w.on_im(im(im::FRIENDSHIP_OFFERED, "", b""));
+        w.notifications.list.clear();
+        let invite = w.teleport_invites.list[0].id;
+        let cmds = w.answer_teleport_invite(invite, true);
+        assert!(
+            matches!(&cmds[..], [NetCommand::AcceptFriendship { transaction: LURE, .. }]),
+            "{cmds:?}"
+        );
+        assert!(w.social.is_friend(&JANE));
+        assert_eq!(w.teleport_invites.get(invite).unwrap().answer, Answer::Accepted);
         clean(&w, &root);
     }
 

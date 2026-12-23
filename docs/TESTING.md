@@ -8535,7 +8535,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
 | `AURORA_DEMO_PRESENCE=<place>` | Friends' online / offline toasts at one of their six places, waiting under the bell's cards and list |
-| `AURORA_DEMO_FRIEND_PROMPT=1\|plain\|look\|queue\|accept\|next\|later\|decline\|sent` | Friendship offers in the middle of the view (#465), with others joining the line, without pictures, and each answer |
+| `AURORA_DEMO_FRIEND_PROMPT=1\|plain\|look\|queue\|accept\|next\|later\|decline\|sent\|card` | Friendship offers in the middle of the view (#465), with others joining the line, without pictures, and each answer |
 | `AURORA_DEMO_GIFT=1\|several\|far\|plain\|plain-light\|accept\|later\|decline\|all\|look\|sent` | A resident's gift in the middle of the view, with others joining it, without a picture, and each answer |
 | `AURORA_DEMO_TELEPORT_OFFER=1\|plain\|wide\|near\|two\|look\|accept\|local\|fail\|cancel\|later\|decline\|request\|request-plain\|request-look\|request-invite\|request-decline` | A resident's teleport offer in the middle of the view, with a picture of the place, or their request to join us, and what follows each answer |
 | `AURORA_DEMO_REGION_MESSAGE=1` | Messages to the whole region in the middle of the screen (#1404), one waiting behind the other |
@@ -10080,7 +10080,7 @@ Viewer's upload window.
   to have come: a light gathers at them (capture at
   `1000,1125,1150,1180,1290,1335,1380`). `request-decline` closes the line without
   a question.
-- **`AURORA_DEMO_FRIEND_PROMPT=1|plain|look|queue|accept|next|later|decline|sent`**:
+- **`AURORA_DEMO_FRIEND_PROMPT=1|plain|look|queue|accept|next|later|decline|sent|card`**:
   the friendship offer in the middle of the view (#465), turned on for this
   run only. Orion, who stands in the plaza, offers friendship at frame 700
   with a message: a spark leaves him and opens into the line of light, in
@@ -10095,7 +10095,9 @@ Viewer's upload window.
   waiting, who follow; `later` leaves it under the bell; `decline` asks
   first and declines at 1220. `sent`: we ask Orion instead at 700 (a spark
   goes to him), who accepts at 900 (it comes back to us): capture at
-  `715,745,770,790,925,960`. No offer gets a toast. Capture with
+  `715,745,770,790,925,960`. `card`: the first is left for later at 1100, and
+  the conversation opens on its card at 1190 (capture at `1240`). No offer
+  gets a toast. Capture with
   `AURORA_FPS_LIMIT=60` at `760,830,1000` and, for the answers, at
   `1110,1135,1160,1200,1310`; Preferences › Interface › "Reduce animations"
   leaves it still.

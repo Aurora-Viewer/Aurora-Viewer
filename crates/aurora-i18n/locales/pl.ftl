@@ -3710,7 +3710,6 @@ ui-options-toast-friends-seconds-aurora = Dla tostów Legacy Viewer (Ustawienia 
 ui-options-toast-gap = Odstęp między tostami
 ui-options-toast-gap-hint = Odstęp między dwoma ułożonymi w stos tostami i kartami powiadomień
 ui-friend-prompt-later = Później
-ui-friend-prompt-later-hint = Zostawia propozycję pod dzwonkiem, aby odpowiedzieć później
 ui-options-region-message-prompt = Wiadomości regionu na środku ekranu
 ui-options-region-message-prompt-hint = Karta zamykana przyciskiem OK zamiast tostu; wiadomość nadal trafia do czatu w pobliżu
 ui-region-message-prompt-sent = przesyła wiadomość do regionu

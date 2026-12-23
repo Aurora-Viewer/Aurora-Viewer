@@ -3636,7 +3636,6 @@ ui-options-toast-friends-seconds-aurora = 用於傳統檢視器的彈窗（偏�
 ui-options-toast-gap = 彈窗間距
 ui-options-toast-gap-hint = 兩個堆疊彈窗與通知卡片之間的間距
 ui-friend-prompt-later = 稍後
-ui-friend-prompt-later-hint = 將請求留在通知鈴鐺中，稍後再答覆
 ui-options-region-message-prompt = 區域訊息顯示在螢幕中央
 ui-options-region-message-prompt-hint = 用“確定”關閉的卡片，而不是彈窗提示；訊息仍會寫入附近聊天
 ui-region-message-prompt-sent = 向區域傳送了一條訊息

@@ -4209,7 +4209,7 @@ ui-options-toast-friends-seconds-aurora = Pour les toasts du Legacy Viewer (Pré
 ui-options-toast-gap = Écart entre les toasts
 ui-options-toast-gap-hint = L'espace entre deux toasts ou cartes de notification empilés
 ui-friend-prompt-later = Plus tard
-ui-friend-prompt-later-hint = Garder l'offre sous la cloche pour y répondre plus tard
+ui-moment-later-hint = Répondre plus tard, sous la cloche ou dans votre conversation avec la personne
 ui-gift-moment-from = Un cadeau de { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } cadeau de { $name }

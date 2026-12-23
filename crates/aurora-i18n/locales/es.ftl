@@ -3659,7 +3659,6 @@ ui-options-toast-friends-seconds-aurora = Para las notificaciones del Legacy Vie
 ui-options-toast-gap = Espacio entre notificaciones
 ui-options-toast-gap-hint = El espacio entre dos notificaciones apiladas y las tarjetas de notificación
 ui-friend-prompt-later = Más tarde
-ui-friend-prompt-later-hint = Dejar la oferta en la campana y responderla más tarde
 ui-options-region-message-prompt = Mensajes de región en el centro de la pantalla
 ui-options-region-message-prompt-hint = Una tarjeta que se cierra con «Aceptar» en lugar de una notificación; el mensaje se sigue escribiendo en el chat local
 ui-region-message-prompt-sent = envió un mensaje a la región

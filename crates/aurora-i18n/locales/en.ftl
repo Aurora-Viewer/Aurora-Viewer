@@ -4203,7 +4203,7 @@ ui-options-toast-friends-seconds-aurora = For toasts in Legacy style (Preference
 ui-options-toast-gap = Gap between toasts
 ui-options-toast-gap-hint = The space between two stacked toasts and notification cards.
 ui-friend-prompt-later = Later
-ui-friend-prompt-later-hint = Keep the offer under the bell and answer it later.
+ui-moment-later-hint = Answer it later, under the bell or in your conversation with them.
 ui-gift-moment-from = A gift from { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } gift from { $name }

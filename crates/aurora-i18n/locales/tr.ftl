@@ -3648,7 +3648,6 @@ ui-options-toast-friends-seconds-aurora = Legacy Viewer'ın bildirimleri için (
 ui-options-toast-gap = Bildirimler arası boşluk
 ui-options-toast-gap-hint = Üst üste dizilen iki bildirim ve bildirim kartı arasındaki boşluk
 ui-friend-prompt-later = Daha Sonra
-ui-friend-prompt-later-hint = Teklifi zilin altında saklayın ve daha sonra yanıtlayın
 ui-options-region-message-prompt = Ekranın ortasında bölge iletileri
 ui-options-region-message-prompt-hint = Bildirim yerine Tamam ile kapattığınız bir kart; ileti yine de yakındaki sohbete yazılır
 ui-region-message-prompt-sent = bölgeye bir ileti gönderdi

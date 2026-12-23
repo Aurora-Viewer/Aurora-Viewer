@@ -4126,7 +4126,7 @@ ui-options-toast-friends-seconds-aurora = レガシービューアのトース�
 ui-options-toast-gap = トースト通知の間隔
 ui-options-toast-gap-hint = 重なったトースト通知や通知カードの間の間隔です。
 ui-friend-prompt-later = 後で
-ui-friend-prompt-later-hint = 申請をベルの下に残し、後で返答します。
+ui-moment-later-hint = 後でベルの下、または相手との会話で返答します。
 ui-gift-moment-from = { $name }さんからのギフト
 ui-gift-moment-from-several = { $count ->
    *[other] { $name }さんからのギフト{ $count }件

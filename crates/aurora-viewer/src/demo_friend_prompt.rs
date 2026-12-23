@@ -13,7 +13,8 @@
 //! (#465), turned on for the run without saving it. Orion, who stands in the
 //! plaza, offers friendship with a message; with `queue`, `next`, `later`
 //! and `decline` Nova and Tess, who are elsewhere, ask after them. `sent`: we
-//! ask Orion instead, who accepts.
+//! ask Orion instead, who accepts. `card`: the first is put off, then the
+//! conversation opens on its card.
 
 use aurora_net::NetEvent;
 use uuid::Uuid;

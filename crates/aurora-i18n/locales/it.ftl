@@ -3647,7 +3647,6 @@ ui-options-toast-friends-seconds-aurora = Per le notifiche del Legacy Viewer (Pr
 ui-options-toast-gap = Spazio tra le notifiche
 ui-options-toast-gap-hint = Lo spazio tra le notifiche e le schede di notifica quando sono impilate.
 ui-friend-prompt-later = Più tardi
-ui-friend-prompt-later-hint = Tenere l'offerta sotto la campanella e rispondere più tardi
 ui-options-region-message-prompt = Messaggi della regione al centro dello schermo
 ui-options-region-message-prompt-hint = Una scheda da chiudere con OK al posto di una notifica; il messaggio viene comunque scritto nella chat locale
 ui-region-message-prompt-sent = ha inviato un messaggio alla regione

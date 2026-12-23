@@ -3740,7 +3740,6 @@ ui-options-toast-friends-seconds-aurora = Для классических уве
 ui-options-toast-gap = Интервал между всплывающими уведомлениями
 ui-options-toast-gap-hint = Расстояние между соседними уведомлениями и карточками по вертикали.
 ui-friend-prompt-later = Позже
-ui-friend-prompt-later-hint = Оставить предложение в центре уведомлений и ответить позже
 ui-options-region-message-prompt = Сообщения региона в центре экрана
 ui-options-region-message-prompt-hint = Показывает карточку с кнопкой «ОК». Сообщение также остаётся в общем чате.
 ui-region-message-prompt-sent = отправил сообщение региону
