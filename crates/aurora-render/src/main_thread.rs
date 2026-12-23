@@ -2505,6 +2505,7 @@ impl Renderer {
                 window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
+                gpu_is_photo: self.last_stats.gpu_is_photo,
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,
                 gpu_snapshot: self.last_stats.gpu_snapshot,
                 gpu_elements: self.last_stats.gpu_elements,

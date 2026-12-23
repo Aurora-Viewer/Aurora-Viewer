@@ -2007,6 +2007,8 @@ struct GpuTimer {
     /// The world pixels of the frame `last_ms` measures (a photo frame's are
     /// the photo's): the cost of a pixel, which plans the photo's tiles.
     last_pixels: u64,
+    /// The frame `last_ms` measures is a photo's or a capture's.
+    last_is_photo: bool,
     /// The photo or capture frame last measured, and its `slot_sent`.
     last_snapshot: Option<(u64, crate::SnapshotTime)>,
     /// The order of each readback slot's frame among those timed (the slots
@@ -2522,6 +2524,7 @@ impl GpuTimer {
             period_ns: queue.get_timestamp_period(),
             last_ms: None,
             last_pixels: 0,
+            last_is_photo: false,
             last_snapshot: None,
             slot_sent: [0; 3],
             sent: 0,
@@ -2592,6 +2595,7 @@ impl GpuTimer {
                         let all = ms(0, 1);
                         self.last_ms = Some(all);
                         self.last_pixels = self.slot_pixels[slot].get();
+                        self.last_is_photo = self.slot_snapshot[slot].get().is_some();
                         if let Some((id, size)) = self.slot_snapshot[slot].get() {
                             let time = crate::SnapshotTime { id, size, ms: all };
                             self.last_snapshot = newest_snapshot(self.last_snapshot, (self.slot_sent[slot], time));
@@ -23336,6 +23340,7 @@ impl Backend {
 
         stats.gpu_ms = self.timer.as_ref().and_then(|t| t.last_ms);
         stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
+        stats.gpu_is_photo = self.timer.as_ref().is_some_and(|t| t.last_is_photo);
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
         stats.gpu_photo_ms = self.timer.as_ref().and_then(|t| t.last_photo_ms);
         stats.target_bytes_per_pixel = self

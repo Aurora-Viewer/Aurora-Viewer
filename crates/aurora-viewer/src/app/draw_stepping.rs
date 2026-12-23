@@ -91,10 +91,7 @@ impl App {
     /// is open, when the frames are the world's and must still be able to
     /// step back.
     fn draw_load(&mut self) -> draw_stepping::Load {
-        // the last photo frame measured has the last frame's time: it is
-        // the last frame measured
-        let last = &self.last_render;
-        let photo = self.photo_frame_drawn() || last.gpu_snapshot.is_some_and(|time| last.gpu_ms == Some(time.ms));
+        let photo = self.photo_frame_drawn() || self.last_render.gpu_is_photo;
         let tex = &self.scene.textures.stats;
         let waiting = tex
             .fetching

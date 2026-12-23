@@ -3150,6 +3150,8 @@ pub struct RenderStats {
     /// The last photo or capture frame measured, the same until the next
     /// one: the crash report's photo rows.
     pub gpu_snapshot: Option<SnapshotTime>,
+    /// `gpu_ms` measures a photo's or a capture's frame, not the view's.
+    pub gpu_is_photo: bool,
     /// Video memory the render targets that follow the image's size take
     /// for each of its pixels, with the MSAA samples, the effects and the
     /// TAA history of the current settings: measured with wgpu's counters
