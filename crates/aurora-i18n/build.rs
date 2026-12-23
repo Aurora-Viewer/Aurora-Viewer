@@ -20,7 +20,7 @@ fn main() {
     for path in paths {
         println!("cargo:rerun-if-changed={}", path.display());
         let language = path.file_stem().and_then(|name| name.to_str()).expect("UTF-8 locale name");
-        let text = std::fs::read_to_string(&path).expect("a UTF-8 locale file");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
         source.push_str(&format!("({language:?}, {text:?}),\n"));
     }
     source.push_str("];\n");

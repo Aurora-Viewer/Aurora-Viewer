@@ -74,11 +74,15 @@ fn dictionaries() {
 /// release must not ship without its icon again.
 fn windows_resources() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("Cargo supplies CARGO_MANIFEST_DIR");
-    // Relative to the crate's folder, where rc.exe runs and which winresource
-    // gives it as an include folder: the path lands in the generated .rc, and
-    // an absolute one made that file differ from one checkout to the next.
-    let icon = "../../assets/branding/aurora.ico";
-    println!("cargo:rerun-if-changed={}", Path::new(&manifest).join(icon).display());
+    // The path lands in the generated .rc, and an absolute one makes that file
+    // differ from one checkout to the next. MSVC's rc.exe runs in the crate's
+    // folder and takes a relative one; windres (GNU) runs elsewhere and would
+    // look there first, so it keeps the absolute one.
+    let relative = "../../assets/branding/aurora.ico";
+    let absolute = Path::new(&manifest).join(relative).display().to_string();
+    println!("cargo:rerun-if-changed={absolute}");
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    let icon = if msvc { relative } else { absolute.as_str() };
 
     let display = std::env::var("DEP_AURORA_VERSION_DISPLAY").expect("aurora-version's build script supplies the version");
     let numeric = std::env::var("DEP_AURORA_VERSION_NUMERIC").expect("aurora-version's build script supplies the version");
