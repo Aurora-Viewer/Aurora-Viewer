@@ -18209,6 +18209,8 @@ import-checks-open = { $count ->
    *[other] { $count } points à voir
     }
 import-checks-nothing = Rien à corriger. Il peut partir tel quel.
+import-checks-nothing-unsure = Rien à corriger dans le fichier, mais il est peut-être déjà dans votre inventaire.
+import-checks-unsure = inventaire à vérifier
 import-check-leave = Ignorer
 import-check-undo = Annuler
 import-check-left = Ignoré : { $head }

@@ -9399,7 +9399,8 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   draft" on the failed row ticks it again; until it is uploaded, the row
   keeps an amber triangle and its tooltip says that the file may be in the
   inventory already, as do its settings once the window's own message, which
-  says it first, is another one.
+  says it first, is another one. "Checked for you" then has the same triangle
+  and does not say that the file can go up as it is.
   `mesh-physics` shows the physics shape and its edges; `mesh-degenerate`
   injects a triangle defect, which must appear in the preview and block
   the quote with a diagnostic. The convex analysis must allow it to be solved.

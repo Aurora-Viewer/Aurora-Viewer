@@ -18194,6 +18194,8 @@ import-checks-open = { $count ->
    *[other] { $count } to look at
     }
 import-checks-nothing = Nothing to fix. It can go up as it is.
+import-checks-nothing-unsure = Nothing to fix in the file, but it may already be in your inventory.
+import-checks-unsure = check inventory first
 import-check-leave = Ignore
 import-check-undo = Undo
 import-check-left = Ignored: { $head }
