@@ -11487,6 +11487,7 @@ mod tests {
             status: 200,
             complete: true,
             offset: 0,
+            total: None,
             data: Ok(vec![4, 5, 6, 7]),
             cancelled: false,
         });

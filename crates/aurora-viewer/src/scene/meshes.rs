@@ -1023,7 +1023,7 @@ impl MeshStreamer {
         self.pending_saves.clear();
         let entries = &self.entries;
         self.held.retain(|(id, _)| entries.contains_key(id));
-        self.local_cursor = 0;
+        (self.local_cursor, self.oldest_cursor) = (0, 0);
         self.let_go.retain(|id| entries.contains_key(id));
         self.todo.retain(|id| entries.get(id).is_some_and(|e| e.queued));
     }
