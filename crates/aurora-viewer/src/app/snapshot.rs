@@ -197,6 +197,10 @@ struct Job {
     /// What the crash report says of it (crash/photo.rs), its step's own
     /// figures filled in as each one is asked.
     noted: crash_photo::Photo,
+    /// The crash report knows of it (a step asked, or its wait).
+    known: bool,
+    /// The next step noted is its first, or its first again.
+    first: bool,
 }
 
 impl Job {
@@ -204,16 +208,32 @@ impl Job {
     /// frame: `per_pixel` bytes of video memory a pixel, `cost` a pixel's
     /// GPU time.
     fn note_step(&mut self, step: crash_photo::Step, pass: (u32, u32), per_pixel: u64, cost: &snapshot::GpuCost) {
-        let first = match step {
-            crash_photo::Step::Depth => true,
-            _ => self.next == 0 && self.context == ContextPass::None,
-        };
         let noted = &mut self.noted;
         noted.parts = self.tiles.len() as u32;
         noted.step = step;
         noted.set_pass(pass, per_pixel, cost);
         // (a photo planned again goes on: it began with its first step)
-        crash_photo::step(noted.clone(), first && noted.again == 0);
+        let first = std::mem::replace(&mut self.first, false) && noted.again == 0;
+        self.known = true;
+        crash_photo::step(noted.clone(), first);
+    }
+
+    /// Notes that it waits for the paused 3D drawing, before its first step
+    /// too: the report would not know of it.
+    fn note_wait(&mut self, per_pixel: u64, cost: &snapshot::GpuCost) {
+        if !self.known {
+            let (step, pass) = match self.context {
+                ContextPass::Pending(size) => (crash_photo::Step::Depth, size),
+                _ => (
+                    crash_photo::Step::Part(self.next as u32 + 1),
+                    self.tiles.get(self.next).map_or(self.size, |t| (t.draw.width, t.draw.height)),
+                ),
+            };
+            self.note_step(step, pass, per_pixel, cost);
+            // (its time counts from the step really asked)
+            self.first = true;
+        }
+        crash_photo::ended(self.purpose.quiet(), crash_photo::End::Waiting);
     }
 
     /// Drawn again from its first part, in `tiles`: a new instant, so the
@@ -946,7 +966,7 @@ impl App {
                 }
                 PausedPart::Draw => {}
                 PausedPart::Wait => {
-                    crash_photo::ended(job.purpose.quiet(), crash_photo::End::Waiting);
+                    job.note_wait(per_pixel, &s.gpu_cost);
                     return None;
                 }
                 PausedPart::StartOver => {
@@ -959,7 +979,8 @@ impl App {
                     job.pixels = Vec::new();
                     job.hold = None;
                     job.context = ContextPass::plan(job.size, job.tiles.len(), occlusion);
-                    crash_photo::ended(job.purpose.quiet(), crash_photo::End::Waiting);
+                    job.note_wait(per_pixel, &s.gpu_cost);
+                    job.first = true;
                     return None;
                 }
             }
@@ -1615,6 +1636,8 @@ impl App {
         }
         self.snapshots.job = Some(Job {
             noted,
+            known: false,
+            first: true,
             purpose,
             size,
             tiles,
@@ -1653,8 +1676,11 @@ impl App {
         let dlss = self.settings.dlss && aurora_render::dlss_support() == aurora_render::DlssSupport::Ready;
         let rr_refused = dlss && aurora_render::dlss_rr_snapshot_refused();
         let upscaler = photo_upscaler(renderer.dlss_drawing(), rr_refused);
+        // (as many samples as the card has, at most those asked)
+        let msaa = format!("aa-msaa{}", self.msaa_samples(renderer));
         super::crash_state::effects_drawn(&self.settings, drawn, false, upscaler)
             .split(',')
+            .map(|word| if word.starts_with("aa-msaa") { msaa.as_str() } else { word })
             .filter(|word| {
                 ["contact-shadows", "ray-tracing", "rt-", "aa-", "blend-exact"]
                     .iter()

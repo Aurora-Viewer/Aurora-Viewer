@@ -18,6 +18,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use aurora_render::SnapshotTime;
 
@@ -30,6 +31,8 @@ const PHOTO: &str = "photo.txt";
 const PHOTO_AT_LOSS: &str = "photo-at-loss.txt";
 /// A photo that ended longer before the loss or the end is not told.
 const JUST_ENDED_S: u64 = 120;
+/// Between two tries of a write that failed: it is the main thread's.
+const RETRY: Duration = Duration::from_secs(1);
 
 /// Defines an enum written to the file by a fixed word.
 macro_rules! words {
@@ -184,12 +187,15 @@ struct Notes {
     preview: Option<Noted>,
     /// The last time read: the renderer repeats it until the next.
     read: Option<SnapshotTime>,
+    /// The file could not be written then: tried again [`RETRY`] later.
+    unsaved: Option<Instant>,
 }
 
 static NOTES: Mutex<Notes> = Mutex::new(Notes {
     photo: None,
     preview: None,
     read: None,
+    unsaved: None,
 });
 
 impl Notes {
@@ -238,6 +244,15 @@ impl Notes {
         }
     }
 
+    /// Writes them when they `changed`, or when the last write failed a
+    /// while ago: the file would go on telling a photo that ended as under
+    /// way.
+    fn save(&mut self, dir: &Path, changed: bool, now: Instant) {
+        if changed || self.unsaved.is_some_and(|at| now.saturating_duration_since(at) >= RETRY) {
+            self.unsaved = (!write(dir, PHOTO, &self.text())).then_some(now);
+        }
+    }
+
     fn text(&self) -> String {
         [&self.photo, &self.preview]
             .into_iter()
@@ -270,26 +285,22 @@ pub fn ended(preview: bool, end: End) {
 /// The GPU time of the last photo frame measured (`RenderStats::gpu_snapshot`),
 /// given every frame.
 pub fn measured(reading: Option<SnapshotTime>) {
-    if let Some(reading) = reading {
-        change(|notes| notes.measured(reading));
-    }
+    change(|notes| reading.is_some_and(|reading| notes.measured(reading)));
 }
 
 fn change(apply: impl FnOnce(&mut Notes) -> bool) {
     let Ok(mut notes) = NOTES.lock() else { return };
-    if apply(&mut notes)
-        && let Some(session) = super::SESSION.get()
-    {
-        write(&session.dir, PHOTO, &notes.text());
+    let changed = apply(&mut notes);
+    if let Some(session) = super::SESSION.get() {
+        notes.save(&session.dir, changed, Instant::now());
     }
 }
 
 /// Written apart then renamed, as `alive.txt`: never read half written.
-fn write(dir: &Path, name: &str, text: &str) {
+/// Whether it was.
+fn write(dir: &Path, name: &str, text: &str) -> bool {
     let pending = dir.join("photo.pending");
-    if std::fs::write(&pending, text).is_ok() {
-        let _ = std::fs::rename(pending, dir.join(name));
-    }
+    std::fs::write(&pending, text).is_ok() && std::fs::rename(pending, dir.join(name)).is_ok()
 }
 
 /// A loss begins a run of losses: the photo as it stands is this loss's,
@@ -401,6 +412,8 @@ impl Noted {
     /// Under way at `at`, or ended just before.
     fn told(&self, at: Option<u64>) -> bool {
         match (self.ended, at) {
+            // (still to be drawn, however long it has waited)
+            (Some((_, End::Waiting)), _) => true,
             (Some((ended, _)), Some(at)) => at.saturating_sub(ended) <= JUST_ENDED_S,
             _ => true,
         }
@@ -794,6 +807,39 @@ mod tests {
             "{told:?}"
         );
         assert!(rows(&dir, false, Some(1009 + JUST_ENDED_S + 1)).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_photo_still_waiting_is_told_however_long_it_waited() {
+        let dir = scratch();
+        let mut notes = Notes::default();
+        notes.step(photo(Kind::Disk), true, 1000);
+        notes.end(false, End::Waiting, 1000);
+        write(&dir, PHOTO, &notes.text());
+        let told = rows(&dir, false, Some(1000 + 10 * JUST_ENDED_S));
+        assert!(told[0].1.contains("waiting for the paused 3D drawing at part 3 of 6"), "{told:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_write_that_failed_is_tried_again() {
+        let dir = scratch();
+        let gone = dir.join("not-there-yet");
+        let start = Instant::now();
+        let mut notes = Notes::default();
+        notes.step(photo(Kind::Disk), true, 1000);
+        notes.end(false, End::Drawn, 1009);
+        notes.save(&gone, true, start);
+        std::fs::create_dir(&gone).unwrap();
+        notes.save(&gone, false, start + RETRY / 2);
+        assert!(!gone.join(PHOTO).exists(), "not at every frame");
+        notes.save(&gone, false, start + RETRY);
+        assert_eq!(std::fs::read_to_string(gone.join(PHOTO)).unwrap(), notes.text());
+        // once written, no more
+        std::fs::remove_file(gone.join(PHOTO)).unwrap();
+        notes.save(&gone, false, start + 9 * RETRY);
+        assert!(!gone.join(PHOTO).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -2520,7 +2520,9 @@ impl GpuTimer {
                         let all = ms(0, 1);
                         self.last_ms = Some(all);
                         self.last_pixels = self.slot_pixels[slot].get();
-                        if let Some((id, size)) = self.slot_snapshot[slot].get() {
+                        // (0: a film's frame, which would hide the photo
+                        // part's read with it)
+                        if let Some((id, size)) = self.slot_snapshot[slot].get().filter(|&(id, _)| id != 0) {
                             self.last_snapshot = Some(crate::SnapshotTime { id, size, ms: all });
                         }
                         // the traced passes are in the contact shadows'
