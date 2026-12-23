@@ -7600,7 +7600,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TOOLBAR=1` | Open the "Toolbar buttons" window; the bars mockup's custom state, side toolbars, labels. |
 | `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|place\|missing` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `place` one held without full permissions, `missing` shows the button of an item the inventory does not have. |
 | `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
-| `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails. |
+| `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails; `tabs` opens a material batch. |
 | `AURORA_DEMO_UNINSTALL=confirm\|running\|result\|left` | "Remove Aurora from this computer" as a dry run: its confirmation, or the result window. |
 
 `AURORA_DEMO_UNINSTALL` opens Preferences › Language and updates on the

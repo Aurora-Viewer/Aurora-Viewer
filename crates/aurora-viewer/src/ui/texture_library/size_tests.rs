@@ -507,6 +507,30 @@ fn a_texture_preview_keeps_its_size_with_its_messages() {
 }
 
 #[test]
+fn inactive_tabs_keep_texture_exports_moving() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+    let mut f = Fixture::new(avatars, Preferences::default());
+    for item in f.world.inventory.items.values_mut() {
+        item.owner_mask = rules::COPY | rules::MODIFY | rules::TRANSFER;
+        item.everyone_mask = rules::COPY | rules::MODIFY | rules::TRANSFER;
+    }
+    let ids = [110, 111].map(Uuid::from_u128);
+    f.resources.open_group(&f.ctx, &f.world, ids.to_vec());
+    f.settle();
+    let path = std::env::temp_dir().join(format!("aurora-inactive-export-{}.png", Uuid::new_v4()));
+    {
+        let window = f.resources.windows.iter_mut().find(|window| window.id == ids[1]).unwrap();
+        window.texture.export = Some(false);
+        window.texture.export_path = Some(path.clone());
+    }
+    f.frame(Vec::new());
+    let window = f.resources.windows.iter().find(|window| window.id == ids[1]).unwrap();
+    assert!(window.texture.is_busy(), "inactive tab keeps its export pending");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn bulk_resource_tabs_keep_drafts_cameras_and_save_replies_separate() {
     let _inline = crate::scene::jobs::execute_inline_on_this_thread();
     let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());

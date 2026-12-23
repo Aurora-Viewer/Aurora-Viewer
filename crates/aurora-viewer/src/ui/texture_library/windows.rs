@@ -537,6 +537,23 @@ impl LibraryUi {
                 .iter_mut()
                 .filter(|window| window.id != item && group.items.contains(&window.id))
             {
+                if let Some(item) = catalogue::resource(&world.inventory, window.id).cloned()
+                    && item.asset_type != 57
+                {
+                    let asset = catalogue::asset(&item);
+                    self.wanted_images.insert(asset);
+                    if rules::held(&world.inventory, &item) & (rules::COPY | rules::MODIFY | rules::TRANSFER)
+                        != rules::COPY | rules::MODIFY | rules::TRANSFER
+                    {
+                        window.texture.export = None;
+                        window.texture.export_path = None;
+                    }
+                    window.texture.prepare(ctx, asset, scene);
+                    if window.texture.display.actual_size || window.texture.export.is_some() || window.pano.is_some() {
+                        scene.textures.note_usage_fixed(&asset, 16384.0);
+                    }
+                    scene.textures.note_usage_boosted(&asset, 16384.0);
+                }
                 self.preview_extras(ctx, p, world, images, window);
             }
         }

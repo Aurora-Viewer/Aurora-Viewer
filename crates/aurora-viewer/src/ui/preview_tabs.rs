@@ -246,7 +246,9 @@ impl Hosts {
 /// (egui's `always_scroll_the_only_direction`, off by default).
 pub fn tab_strip<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
     ui.style_mut().always_scroll_the_only_direction = true;
-    crate::ui::scroll_area::ScrollArea::horizontal().id_salt("preview_tabs").show(ui, add)
+    crate::ui::scroll_area::ScrollArea::horizontal()
+        .id_salt("preview_tabs")
+        .show(ui, add)
 }
 
 /// The title of every preview group's window, whatever tab is selected:
