@@ -8381,7 +8381,6 @@ photo-vf-cam-orbit-tip = Камера обертається навколо то
 photo-vf-cam-free = Вільна
 photo-vf-cam-free-tip = Вільна камера: аватар залишається, камера літає
 photo-vf-cam-first = 1-ша особа
-photo-vf-cam-first-tip = Вигляд очима аватара (M)
 photo-vf-pad-turn = Обертання
 photo-vf-pad-turn-tip = Штовхніть: камера обертається (як Ctrl + Alt + перетягування на зображенні)
 photo-vf-pad-look = Огляд

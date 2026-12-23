@@ -8233,7 +8233,6 @@ photo-vf-cam-orbit-tip = 相机围绕瞄准点旋转
 photo-vf-cam-free = 自由
 photo-vf-cam-free-tip = 自由相机：化身不动，相机飞行
 photo-vf-cam-first = 第一人称
-photo-vf-cam-first-tip = 从化身眼睛看出去的画面 (M)
 photo-vf-pad-turn = 转动
 photo-vf-pad-turn-tip = 按住推动：相机旋转（等同于 Ctrl + Alt + 拖动）
 photo-vf-pad-look = 观察

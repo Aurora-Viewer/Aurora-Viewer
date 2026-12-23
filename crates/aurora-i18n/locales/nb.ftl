@@ -8249,7 +8249,6 @@ photo-vf-cam-orbit-tip = Kameraet går rundt punktet det siktes mot
 photo-vf-cam-free = Fritt
 photo-vf-cam-free-tip = Fritt kamera: avataren blir stående, kameraet flyr
 photo-vf-cam-first = 1. person
-photo-vf-cam-first-tip = Utsikten fra avatarens øyne (M)
 photo-vf-pad-turn = Snu
 photo-vf-pad-turn-tip = Skyv: kameraet snur seg rundt (som Ctrl + Alt + dra i bildet)
 photo-vf-pad-look = Se

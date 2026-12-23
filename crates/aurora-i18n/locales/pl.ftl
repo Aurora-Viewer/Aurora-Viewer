@@ -8388,7 +8388,6 @@ photo-vf-cam-orbit-tip = Kamera obraca się wokół punktu, w który celuje
 photo-vf-cam-free = Wolna
 photo-vf-cam-free-tip = Swobodna kamera: awatar zostaje, kamera lata
 photo-vf-cam-first = 1. osoba
-photo-vf-cam-first-tip = Widok z oczu awatara (M)
 photo-vf-pad-turn = Obrót
 photo-vf-pad-turn-tip = Pchnij: kamera obraca się wokół (jak Ctrl + Alt + przeciąganie w obrazie)
 photo-vf-pad-look = Rozglądanie

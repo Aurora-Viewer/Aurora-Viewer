@@ -470,7 +470,7 @@ impl Viewfinder {
                                     CamMode::First => (
                                         aurora_i18n::tr!("photo-vf-cam-first"),
                                         mode == CamMode::First,
-                                        aurora_i18n::tr!("photo-vf-cam-first-tip"),
+                                        aurora_i18n::tr!("photo-vf-cam-first-eyes-tip"),
                                     ),
                                 })
                                 .collect();

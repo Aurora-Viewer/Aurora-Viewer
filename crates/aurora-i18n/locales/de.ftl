@@ -8315,7 +8315,6 @@ photo-vf-cam-orbit-tip = Die Kamera dreht sich um den anvisierten Punkt
 photo-vf-cam-free = Frei
 photo-vf-cam-free-tip = Freie Kamera: Der Avatar bleibt, die Kamera fliegt
 photo-vf-cam-first = 1. Person
-photo-vf-cam-first-tip = Der Blick aus den Augen des Avatars (M)
 photo-vf-pad-turn = Drehen
 photo-vf-pad-turn-tip = Drücken: Die Kamera dreht sich um (wie Strg + Alt + Ziehen im Bild)
 photo-vf-pad-look = Umsehen

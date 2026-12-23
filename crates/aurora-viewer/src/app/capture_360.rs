@@ -340,7 +340,7 @@ impl App {
         self.capture_360.epoch += 1;
         self.capture_360.look = self.capture_360_look(plan.face_size);
         self.capture_360.plan = Some(plan.clone());
-        self.capture_360.shoulder = self.camera.shoulder_view();
+        self.capture_360.shoulder = self.camera.at_or_leaving_shoulder();
         let face = (plan.face_size, plan.face_size);
         let mut noted = self.photo_noted(crash_photo::Kind::Pano, face, renderer);
         noted.size = plan.output;

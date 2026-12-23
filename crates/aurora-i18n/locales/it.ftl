@@ -8248,7 +8248,6 @@ photo-vf-cam-orbit-tip = La camera gira intorno al punto puntato
 photo-vf-cam-free = Libera
 photo-vf-cam-free-tip = Camera libera: l'avatar resta, la camera vola
 photo-vf-cam-first = 1ª persona
-photo-vf-cam-first-tip = La vista dagli occhi dell'avatar (M)
 photo-vf-pad-turn = Gira
 photo-vf-pad-turn-tip = Spingere: la camera gira intorno (come Ctrl + Alt + trascinamento nell'immagine)
 photo-vf-pad-look = Guarda

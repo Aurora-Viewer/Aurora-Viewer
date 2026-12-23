@@ -8262,7 +8262,6 @@ photo-vf-cam-orbit-tip = Kamera hedeflenen noktanın etrafında döner
 photo-vf-cam-free = Serbest
 photo-vf-cam-free-tip = Serbest kamera: avatar yerinde kalır, kamera uçar
 photo-vf-cam-first = 1. şahıs
-photo-vf-cam-first-tip = Avatarın gözlerinden görünüm (M)
 photo-vf-pad-turn = Döndür
 photo-vf-pad-turn-tip = İtin: kamera etrafında döner (görüntüde Ctrl + Alt + sürükleme gibi)
 photo-vf-pad-look = Bak
