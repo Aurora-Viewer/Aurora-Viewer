@@ -15190,6 +15190,10 @@ impl Backend {
         };
         self.motion_cut |= motion_cut;
         self.shift_weather(world_shift);
+        // (before the frame may be skipped)
+        if let (Some(rt), Some(faces)) = (&mut self.rt, &rt_faces) {
+            rt.let_go(faces);
+        }
         let mut stats = RenderStats::default();
         if let Some(t) = &mut self.timer {
             t.harvest();

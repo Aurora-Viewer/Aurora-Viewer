@@ -2583,6 +2583,19 @@ fn in_freed(freed: &[std::ops::Range<u32>], range: std::ops::Range<u32>) -> bool
     freed.get(i).is_some_and(|f| f.start < range.end)
 }
 
+/// Takes out of `levels` those of the meshes in `freed`, or `all` of them:
+/// another mesh may take their place in the arena with the same counts
+/// (their key) and other triangles.
+fn loosened<T>(levels: &mut HashMap<Key, T>, freed: &[std::ops::Range<u32>], all: bool) -> Vec<T> {
+    if !all && freed.is_empty() {
+        return Vec::new();
+    }
+    levels
+        .extract_if(|key, _| all || in_freed(freed, key.first_index..key.first_index + key.index_count))
+        .map(|(_, level)| level)
+        .collect()
+}
+
 /// Whether every face of a level built for `built` (sorted by record)
 /// stands among `now` as it was: the level's hits still read their own
 /// faces' records ([`SETTLE_FRAMES`]).
@@ -4650,6 +4663,9 @@ pub(crate) struct RtShadows {
     /// build took long ([`Built`]), and when that log last came.
     built_log: VecDeque<(u64, Built)>,
     slow_logged: Option<std::time::Instant>,
+    /// A level of the still set was let go of ([`RtShadows::let_go`]): the
+    /// next frame traced looks the set's levels up again.
+    loosened: bool,
     poser: Poser,
     reflect: Option<Reflect>,
     gi: Option<Gi>,
@@ -5200,6 +5216,7 @@ impl RtShadows {
             }),
             built_log: VecDeque::new(),
             slow_logged: None,
+            loosened: false,
             paced: Paced::new(std::time::Instant::now()),
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
@@ -6484,26 +6501,10 @@ impl RtShadows {
             index_count: Some(key.index_count),
             flags: geometry_flags(key.opaque),
         };
-        // a new still set (or a new arena): the bottom levels it holds,
-        // and the geometries it has none for yet
-        // the levels of meshes freed since last frame: another mesh may
-        // take their place in the arena, with the same counts (their key)
-        // and other triangles
-        let mut dropped = false;
-        if faces.freed_all {
-            dropped = !self.bottoms.is_empty();
-            self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
-        } else if !faces.freed.is_empty() {
-            let freed = &faces.freed;
-            let gone = self
-                .bottoms
-                .extract_if(|key, _| in_freed(freed, key.first_index..key.first_index + key.index_count));
-            for (_, b) in gone {
-                dropped |= b.held;
-                self.retired.push_back((frame, b.blas));
-            }
-        }
-        let fresh = new_set || !same_arena || self.tlas.is_none() || dropped;
+        // a new still set (or a new arena, or levels of it let go of): the
+        // bottom levels it holds, and the geometries it has none for yet
+        let loosened = std::mem::take(&mut self.loosened);
+        let fresh = new_set || !same_arena || self.tlas.is_none() || loosened;
         if fresh {
             for b in self.bottoms.values_mut() {
                 b.held = false;
@@ -6860,6 +6861,19 @@ impl RtShadows {
         if new_set {
             self.cpu.sets += 1;
             self.cpu.set_us += us;
+        }
+    }
+
+    /// Lets go of the placed faces' levels whose meshes were freed since
+    /// the last frame ([`Faces::freed`]). For every frame handed over, also
+    /// one that is skipped or not traced (a window without an image,
+    /// pipelines that compile): the main thread names each range once.
+    pub(crate) fn let_go(&mut self, faces: &Faces) {
+        // (retired on the frame to come: the last one traced may use them)
+        let frame = self.frame + 1;
+        for b in loosened(&mut self.bottoms, &faces.freed, faces.freed_all) {
+            self.loosened |= b.held;
+            self.retired.push_back((frame, b.blas));
         }
     }
 
@@ -11562,6 +11576,26 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(!in_freed(&freed, 20..40));
         assert!(!in_freed(&freed, 42..50));
         assert!(!in_freed(&[], 0..3));
+    }
+
+    /// The levels of the meshes freed go, those beside them stay: a mesh
+    /// that takes a freed place with the same counts has a level of its own.
+    #[test]
+    fn rt_shadows_the_levels_of_freed_meshes_are_let_go() {
+        let key = |first_index: u32| Key {
+            base_vertex: 0,
+            first_index,
+            index_count: 6,
+            opaque: true,
+        };
+        let all = || HashMap::from([(key(0), 'a'), (key(6), 'b'), (key(12), 'c')]);
+        let mut levels = all();
+        assert_eq!(loosened(&mut levels, &[], false), vec![]);
+        assert_eq!(levels.len(), 3);
+        assert_eq!(loosened(&mut levels, &[6..12], false), vec!['b']);
+        assert!(levels.contains_key(&key(0)) && levels.contains_key(&key(12)));
+        // more ranges freed than were kept: all of them
+        assert_eq!(loosened(&mut all(), &[6..12], true).len(), 3);
     }
 
     /// A skeleton whose level the render thread lost has its new one at
