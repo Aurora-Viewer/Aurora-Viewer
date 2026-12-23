@@ -425,6 +425,18 @@ impl DeepProfile {
     /// The probes count while the resource monitor is open (they are on
     /// for good with AURORA_PROFILE); nothing more is logged.
     pub fn set_live(&mut self, live: bool) {
+        self.set_live_with(
+            live,
+            || {
+                ProbeTotals::take(0.0);
+            },
+            probe::set_enabled,
+        );
+    }
+
+    /// [`DeepProfile::set_live`] with the process-wide probe calls passed
+    /// in, so a test can check that opening drains before it enables.
+    fn set_live_with(&mut self, live: bool, drain: impl FnOnce(), set_enabled: impl FnOnce(bool)) {
         if live == self.live {
             return;
         }
@@ -433,10 +445,8 @@ impl DeepProfile {
             self.monitor_opened = live.then(Instant::now);
             self.last_second = None;
         } else {
-            self.reset_probe_window(live, || {
-                ProbeTotals::take(0.0);
-            });
-            probe::set_enabled(live);
+            self.reset_probe_window(live, drain);
+            set_enabled(live);
         }
     }
 
@@ -881,6 +891,34 @@ mod tests {
             "{line}"
         );
         assert!(line.ends_with("skeletons_rebuilt avg=1.00 max=2"), "{line}");
+    }
+
+    #[test]
+    fn opening_the_monitor_drains_before_enabling_the_probes() {
+        use std::cell::RefCell;
+
+        let calls = RefCell::new(Vec::new());
+        let drain = || calls.borrow_mut().push("drain");
+        let set_enabled = |on: bool| calls.borrow_mut().push(if on { "enable" } else { "disable" });
+        let mut p = DeepProfile::new(false);
+        p.set_live_with(true, drain, set_enabled);
+        assert_eq!(*calls.borrow(), ["drain", "enable"]);
+        assert!(p.second.is_some() && p.last_second.is_none());
+
+        p.last_second = Some(ProbeTotals::default());
+        p.set_live_with(true, drain, set_enabled);
+        assert_eq!(calls.borrow().len(), 2, "already live: nothing to do");
+        p.set_live_with(false, drain, set_enabled);
+        assert_eq!(*calls.borrow(), ["drain", "enable", "disable"]);
+        assert!(p.second.is_none() && p.last_second.is_none());
+
+        // With AURORA_PROFILE the probes stay on and nothing is drained.
+        let mut p = DeepProfile::new(false);
+        p.enabled = true;
+        calls.borrow_mut().clear();
+        p.set_live_with(true, drain, set_enabled);
+        p.set_live_with(false, drain, set_enabled);
+        assert!(calls.borrow().is_empty());
     }
 
     #[test]

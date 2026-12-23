@@ -20521,8 +20521,10 @@ Three more lines are written without the variable, to read next to
 ### Every 10 seconds
 
 With `AURORA_PROFILE=1`, additional lines every 10 s, in demo mode too, to
-rank what a long session costs by area. Counts are those of the 10 s,
-durations in ms; a duration's `n= p50= p95= max=` is read from buckets a
+rank what a long session costs by area. A period ends at the first
+one-second probe sample that completes 10 s, so it can run slightly longer
+on slow frames; counts are those of that period, rates are divided by its
+real length, durations in ms; a duration's `n= p50= p95= max=` is read from buckets a
 quarter of a power of two wide: the percentiles are within 19 % (never above
 `max`, which is exact). The probes cost a relaxed atomic addition or two
 where they count (a packet, a request, a decode job) and nothing without the
