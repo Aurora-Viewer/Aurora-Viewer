@@ -55,7 +55,10 @@
 // onto it, the sun's history and the share's are kept within what this
 // frame's rays found around the pixel, as AMD's FidelityFX shadow denoiser
 // does (`lamp_range`), so the floor clears at once instead of holding a
-// trail. The colour the glass gives the sun
+// trail. A soft shadow that moves takes its history from where the shadow
+// was, not from the ground's own past (`followed`): it stays as long, and
+// as smooth, as a still one's (after Zeng et al., "Temporally Reliable
+// Motion Vectors for Real-time Ray Tracing", Eurographics 2021). The colour the glass gives the sun
 // (rt_shadows.wgsl `out_glass`, its ray as noisy as the shadow's) is
 // averaged the same way beside it (`glass_history`), then over the rays
 // that arrived (`glass_of`).
@@ -273,6 +276,9 @@ const HISTORY_SUN: f32 = 32.0;
 // cross that much, a lamp's rule (`LAMP_BEHIND`). rt_denoise.wgsl pools the
 // rays the frames lack (`variance_pair_at`).
 const SUN_BEHIND: f32 = 0.25;
+// How far apart the further rays are that tell where the thin end of a
+// penumbra came from (pixels, half their spacing).
+const CAME_APART: i32 = 3;
 fn sun_behind(haste: f32) -> f32 {
     return max(SUN_BEHIND / max(haste, 1e-6), 1.0);
 }
@@ -291,6 +297,30 @@ fn sun_glides(haste: f32) -> f32 {
 // (`AURORA_RT_AB`'s `trail` taken out: 128 in `params.tuning.w`)
 fn trail() -> bool {
     return (u32(params.tuning.w) & 128u) == 0u;
+}
+// (`AURORA_RT_AB`'s `follow` taken out: 256 in `params.tuning.w`)
+fn follow() -> bool {
+    return (u32(params.tuning.w) & 256u) == 0u;
+}
+
+/// Whether a ray by `pixel` was stopped by something that moves. A pixel
+/// whose own ray agrees with its history asks: the light it holds may be
+/// from before the shadow came, and a lit ray does not tell it so.
+fn shadow_moves_by(pixel: vec2<i32>, size: vec2<i32>) -> bool {
+    for (var k = 0u; k < 4u; k++) {
+        let o = vec2<i32>(i32(k & 1u) * 2 - 1, i32(k >> 1u) * 2 - 1) * SUN_RANGE;
+        let r = textureLoad(sun_tex, clamp(pixel + o, vec2<i32>(0), size - vec2<i32>(1)), 0);
+        if (r.g > 0.5 && r.a > 0.0) {
+            return true;
+        }
+    }
+    return false;
+}
+// What the glass left of the sun's ray of pixel `q` (rt_shadows.wgsl
+// `out_glass`): none of one that was stopped, whose texel holds where its
+// shadow came from.
+fn sun_glass_ray(q: vec2<i32>) -> vec3<f32> {
+    return select(textureLoad(sun_glass_now, q, 0).rgb, vec3<f32>(0.0), textureLoad(sun_tex, q, 0).g > 0.5);
 }
 // How near lit or dark the sun's history is taken to be it: under what the
 // dark end of a penumbra holds, which the mask's 16-bit floats keep.
@@ -615,11 +645,11 @@ fn light_fresh(i: u32) -> f32 {
 // rt_shadows.rs `GlassRays`): a pane costs less to a ray that meets
 // nothing else, so the glass's own ray is traced where nothing stopped
 // the first, and meets the same panes. One query serves every trace: a pass pays for each ray query its
-// shader holds, run or not. `shift`: raised to how far what stopped the ray
-// moved since last frame where the ray met it (m, rt_common.wgsl
-// `caster_shift`), where it is one of the posed level's (an avatar, what
-// it wears, a part that moves), left as it is otherwise; never in xyz,
-// which is light and nothing else.
+// shader holds, run or not. `came`: set to where what stopped the ray was last
+// frame, from where the ray met it (m, rt_common.wgsl `caster_step`),
+// where it is one of the posed level's (an avatar, what it wears, a part
+// that moves), left as it is otherwise; never in xyz, which is light and
+// nothing else.
 // Whether the lamp's rays meet what an avatar wears blended (`STRANDS`):
 // a projector's, as in the Second Life viewer's maps (pipeline.cpp
 // `generateSunShadow`, the rigged pass of `renderAlphaObjects`). A point
@@ -637,7 +667,7 @@ fn lamp_trace(
     curved: bool,
     own: f32,
     lying: f32,
-    shift: ptr<function, f32>,
+    came: ptr<function, vec4<f32>>,
 ) -> vec4<f32> {
     var through = vec3<f32>(1.0);
     // (the light's own panes let it through wherever the ray meets them)
@@ -674,7 +704,7 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, met_shift(hit, origin + dir * hit.t));
+                *came = met_step(hit, origin + dir * hit.t);
             }
             if (counted) {
                 glass_tally(false);
@@ -706,7 +736,7 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, met_shift(hit, origin + dir * hit.t));
+                *came = met_step(hit, origin + dir * hit.t);
             }
             if (counted) {
                 glass_tally(false);
@@ -836,8 +866,9 @@ fn pane_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, own: f32, lying:
 // stopped ray brings no light, and `cs_layer_direct` adds xyz as the light
 // that arrives, whatever w says. `flat` is the normal of the pixel's
 // triangle. `shift`: raised to how far the shadow of what stopped the ray
-// moved here since last frame (m; `lamp_trace`'s is what casts it).
-fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: ptr<function, f32>) -> vec4<f32> {
+// moved over the surface since last frame (m), the surface having come from
+// `rode` (`surface_step`).
+fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, rode: vec3<f32>, u: vec2<f32>, shift: ptr<function, f32>) -> vec4<f32> {
     let lt = lights[i];
     let size = light_size(i);
     // the sphere about the light's prim, and the disc the rays aim at (a
@@ -868,17 +899,119 @@ fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: pt
     let past = !EMITTER_SPHERE && own > 0.5 && last > max(reach, 0.0);
     // (the glass but the layers lying on the surface, `lying_on`)
     let lying = lying_on(flat, dir, distance(origin, params.camera.xyz));
-    var moved = 0.0;
+    var came = vec4<f32>(0.0);
     strands_cast = lt.source.y > 0.5;
-    let traced = lamp_trace(origin, dir, reach, last, past, posed, curved, own, lying, &moved);
+    let traced = lamp_trace(origin, dir, reach, last, past, posed, curved, own, lying, &came);
     if (traced.w < 0.0) {
         return traced;
     }
     let t = traced.w;
     // (the shadow goes further than what casts it, by as much as the
     // pixel is further from the light)
-    *shift = max(*shift, moved * span / max(span - t, 0.05));
+    *shift = max(*shift, shadow_shift(came, span / max(span - t, 0.05), rode, origin - params.camera.xyz));
     return vec4<f32>(vec3<f32>(0.0), min(2.0 * size * t / max(span - t, 0.05), 4.0));
+}
+
+// (`AURORA_RT_AB`'s `body` taken out: 512 in `params.tuning.w`)
+fn body() -> bool {
+    return (u32(params.tuning.w) & 512u) == 0u;
+}
+
+// Where the surface at `pixel` was last frame, from where it is (m), as far
+// as the screen tells: across the view, its way along it unknown. Zero for
+// one that stands, whatever the view does.
+fn surface_step(pixel: vec2<i32>, depth: f32, dist: f32) -> vec3<f32> {
+    let m = textureLoad(motion_tex, pixel, 0).zw;
+    let still = prev_pixel_through(params.prev_clip_from_clip, pixel, depth);
+    if (!body() || params.mode.w < 0.5 || params.camera.w > 1.5 || all(m == vec2<f32>(0.0)) || still.x < 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let at = ((vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw - m) * params.screen.xy;
+    let off = at - still;
+    if (length(off) <= SURFACE_STANDS + motion_coarse(dist)) {
+        return vec3<f32>(0.0);
+    }
+    // (a pixel's step to the right and down there, over many of them: two
+    // neighbours' places differ by less than a float tells far up)
+    let right = from_eye(pixel + vec2<i32>(64, 0), depth) - from_eye(pixel - vec2<i32>(64, 0), depth);
+    let down = from_eye(pixel + vec2<i32>(0, 64), depth) - from_eye(pixel - vec2<i32>(0, 64), depth);
+    return (right * off.x + down * off.y) / 128.0;
+}
+// The same with its way along the view, from how far the surface was last
+// frame where its history is (`back`): a leg that swings to the front hardly
+// moves on a screen that sees it from behind. `across` is `surface_step`'s,
+// zero for a surface that stands.
+fn surface_step_whole(across: vec3<f32>, back: Taps, world: vec3<f32>) -> vec3<f32> {
+    if (all(across == vec3<f32>(0.0)) || !has_history(back)) {
+        return across;
+    }
+    var was = 0.0;
+    for (var k = 0; k < 4; k++) {
+        if (back.weight[k] > 0.0) {
+            was += textureLoad(prev_guide, back.at + vec2<i32>(k & 1, k >> 1u), 0).z * back.weight[k];
+        }
+    }
+    let to = world + across - params.prev_camera.xyz;
+    let far = length(to);
+    // (the guide's distance is a 16-bit float: a step of it is none)
+    let along = was - far;
+    return across + to / max(far, 1e-6) * select(along, 0.0, abs(along) < far * GUIDE_STEP);
+}
+const GUIDE_STEP: f32 = 0.001;
+
+// How far a shadow moved over the surface it falls on since last frame (m).
+// What casts it came from `came` (`caster_step`), its shadow goes `reach`
+// times as far, and the surface came from `rode`: an arm's shadow on the
+// body it moves with stays where it is on the skin. Told by the caster's
+// move alone, every shadow a body casts on itself counted as one that
+// sweeps over a wall: under many lamps the share's history started again at
+// each frame wherever the body swayed, and its rays' noise showed on the
+// skin, in dots or in the blotches an upscaler makes of them (2026-12-22,
+// grid report). `rode` holds nothing of the way along the view (`eye`), so
+// the caster's counts there only as far as the surface stands.
+fn shadow_shift(came: vec4<f32>, reach: f32, rode: vec3<f32>, eye: vec3<f32>) -> f32 {
+    let moved = came.xyz * reach;
+    let view = normalize(eye);
+    let along = dot(moved - rode, view);
+    let across = moved - rode - view * along;
+    let went = length(moved - view * dot(moved, view));
+    let stands = 1.0 - clamp(length(rode) / max(went, 1e-6), 0.0, 1.0);
+    return length(vec2<f32>(length(across), along * stands)) + came.w * reach;
+}
+
+// The same for the sun's shadows, along the light: how far a shadow whose
+// caster stands slides on a surface that came from `rode` (`surface_step`),
+// turned as `n`. The whole step where the light grazes the surface.
+fn sun_rode(rode: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (all(rode == vec3<f32>(0.0))) {
+        return rode;
+    }
+    let slid = shadow_came(rode, n, params.sun.xyz);
+    return select(slid, rode, all(slid == vec3<f32>(0.0)));
+}
+
+// How far the sun's shadow that stopped a ray moved over the surface since
+// last frame (m): its caster's step, slid along the light onto the surface
+// (`step`, `shadow_came`), less the surface's own (`slid`, `sun_rode`).
+// `shift` is what the caster's step alone says, and stays where the surface
+// stands or which way the caster went is unknown. A thigh that swings under
+// a belly that stands: its shadow counted as a still one's, up to
+// `HISTORY_SHARP` frames of it were averaged, and the edge stayed behind on
+// the skin for as long as the leg moved (2026-12-22, grid report).
+fn sun_shift(shift: f32, step: vec3<f32>, slid: vec3<f32>) -> f32 {
+    if (all(slid == vec3<f32>(0.0)) || (shift > 0.0 && all(step == vec3<f32>(0.0)))) {
+        return shift;
+    }
+    return length(step - slid);
+}
+
+// The same of the ray that `sun_tex` holds at a pixel (`r`), as the part of
+// its softness the shadow crosses (`shadow_haste`), `across` a pixel (m).
+fn sun_ray_haste(r: vec4<f32>, step: vec3<f32>, slid: vec3<f32>, across: f32) -> f32 {
+    if (r.g <= 0.5 || all(slid == vec3<f32>(0.0)) || (r.a > 0.0 && all(step == vec3<f32>(0.0)))) {
+        return r.a;
+    }
+    return shadow_haste(length(step - slid), unpack_penumbra(r.b) * across, across);
 }
 
 // The part of its own softness a lamp's shadow may fall behind in the
@@ -972,6 +1105,41 @@ fn history_taps(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32, n: ve
     if (params.mode.w < 0.5 || came.at.x < 0.0) {
         return t;
     }
+    return taps_about(came, n);
+}
+
+// The same about where the surface was `step` (m) from `world`, beside its own
+// step: where the shadow that is here now was on it last frame.
+fn history_taps_from(
+    pixel: vec2<i32>,
+    depth: f32,
+    world: vec3<f32>,
+    dist: f32,
+    step: vec3<f32>,
+    n: vec3<f32>,
+) -> Taps {
+    let still = prev_pixel_through(params.prev_clip_from_clip, pixel, depth);
+    let here = prev_pixel(world);
+    let there = prev_pixel(world + step);
+    if (params.mode.w < 0.5 || still.x < 0.0 || here.x < 0.0 || there.x < 0.0) {
+        return Taps(vec2<i32>(0), vec4<f32>(0.0), false, 0.0);
+    }
+    var came = back_from(pixel, still, world, dist);
+    if (came.moving) {
+        if (came.at.x < 0.0) {
+            return Taps(vec2<i32>(0), vec4<f32>(0.0), false, 0.0);
+        }
+        came.at += there - here;
+        return taps_about(came, n);
+    }
+    came.expected = distance(world + step, params.prev_camera.xyz);
+    came.tolerance = 0.02 + 0.03 * came.expected;
+    came.at += there - here;
+    return taps_about(came, n);
+}
+
+fn taps_about(came: Back, n: vec3<f32>) -> Taps {
+    var t = Taps(vec2<i32>(0), vec4<f32>(0.0), false, 0.0);
     let p = came.at - vec2<f32>(0.5);
     let base = vec2<i32>(floor(p));
     let f = p - floor(p);
@@ -1250,6 +1418,7 @@ fn sun_more(
     let wide = pixel_width(pixel, depth);
     let p = vec2<f32>(id);
     let start = vec2<f32>(ign(p + vec2<f32>(5.0, 23.0)), ign(p.yx + vec2<f32>(47.0, 11.0)));
+    let slid = sun_rode(surface_step(pixel, depth, dist), flat);
     var sum = vec4<f32>(0.0);
     var masked = 0u;
     for (var k = 0u; k < count; k++) {
@@ -1270,7 +1439,7 @@ fn sun_more(
         if (far >= 0.0) {
             let penumbra = penumbra_pixels(far, params.history.y, wide);
             *near = min(*near, penumbra);
-            *haste = max(*haste, shadow_haste(shift, penumbra * wide, wide));
+            *haste = max(*haste, shadow_haste(sun_shift(shift, shadow_came(sun_came, flat, dir), slid), penumbra * wide, wide));
         }
     }
     sun_more_tally(id, count, masked);
@@ -1316,7 +1485,8 @@ fn sun_more_one(id: vec2<u32>, k: u32) -> MoreRay {
     if (far >= 0.0) {
         let penumbra = penumbra_pixels(far, params.history.y, wide);
         out.near = penumbra;
-        out.haste = shadow_haste(shift, penumbra * wide, wide);
+        let slid = sun_rode(surface_step(pixel, depth, dist), flat);
+        out.haste = shadow_haste(sun_shift(shift, shadow_came(sun_came, flat, dir), slid), penumbra * wide, wide);
     }
     return out;
 }
@@ -1472,7 +1642,7 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
         let i = weighted_light(pick.x, total, reaching, world, n);
         let tint = light_tint(i);
         var shift = 0.0;
-        let ray = light_ray(i, origin, flat, pick.yz, &shift);
+        let ray = light_ray(i, origin, flat, vec3<f32>(0.0), pick.yz, &shift);
         sent += tint;
         arrived += tint * ray.rgb;
     }
@@ -1637,6 +1807,7 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
         let rays = select(1u, RESET_RAYS, reset);
         let start = turn(id.xy, u32(params.mode.z));
         let across = pixel_width(pixel, depth);
+        let rode = surface_step(pixel, depth, dist);
         // which of the rays arrived (a bit each), and what the glass left
         // of their light (0 for one stopped)
         var arrived = 0u;
@@ -1651,7 +1822,7 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
                 to = weighted_light((f32(r) + start) / f32(RESET_RAYS), total, reaching, world, n);
             }
             var shift = 0.0;
-            let ray = light_ray(to, origin, flat, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), &shift);
+            let ray = light_ray(to, origin, flat, rode, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)), &shift);
             if (ray.w < 0.0) {
                 arrived |= 1u << r;
                 through[r] = ray.xyz;
@@ -1985,7 +2156,12 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
     // how fast the fastest shadow of what stopped a ray here or around
     // moves (rt_sun_ray.wgsl `shadow_haste`), and whether it counts as one
     // that moves (`HASTE_MOVING`, `MOVING_KEPT`)
-    var haste = ray.a;
+    // on the surface as it moves itself (`sun_shift`)
+    let back = history_taps(pixel, depth, world, dist, n);
+    let rode = surface_step_whole(surface_step(pixel, depth, dist), back, world);
+    let slid = sun_rode(rode, n);
+    let across = pixel_width(pixel, depth);
+    var haste = sun_ray_haste(ray, textureLoad(sun_glass_now, pixel, 0).rgb, slid, across);
     var moving = haste > HASTE_MOVING;
     // whether its shadow here is a sharp one (`SHARP_PENUMBRA`)
     var sharp = ray.g > 0.5 && unpack_penumbra(ray.b) < SHARP_PENUMBRA && !moving;
@@ -1998,11 +2174,10 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
     // and for how many more frames the history says a shadow that moves
     var kept_moving = select(0.0, MOVING_KEPT, moving);
     // and the colour the glass gives it, the same way (`glass_history`)
-    var glass = vec4<f32>(textureLoad(sun_glass_now, pixel, 0).rgb, sun_now);
+    var glass = vec4<f32>(sun_glass_ray(pixel), sun_now);
     // (`diag_note`'s bits and the sun's rays of this frame)
     var note = NOTE_NEW;
     var note_rays = 1.0;
-    let back = history_taps(pixel, depth, world, dist, n);
     // the means of the lamps' share and of the sun's over the last few
     // frames, on a surface that moves (`out_fast`)
     var fast = vec2<f32>(sample, sun_now);
@@ -2080,6 +2255,10 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
             tint = mix(was_tint, tint, 1.0 / frames);
         }
 
+        // (the sun's own: the shadow's where it moves, `followed`)
+        var past_sun = past;
+        var sun_back = back;
+        var followed = false;
         var was = h.g;
         if (past.sharp > 0.0) {
             was = sun_history_sharp(back, was);
@@ -2090,7 +2269,10 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         var arrived = 0.0;
         var sent = 0.0;
         sharp = false;
-        if (abs(was - sun_now) > 0.002) {
+        let differs = abs(was - sun_now) > 0.002;
+        let rides = any(rode != vec3<f32>(0.0));
+        let follows = follow() && (!back.moving || rides);
+        if (differs || (follows && (past.moving > 0.5 || rides || shadow_moves_by(pixel, size)))) {
             // A history this frame's ray disagrees with. Where the rays
             // around the pixel disagree with one another it is left be: a
             // penumbra's mixed rays, a shadow's edge. Where they all agree
@@ -2100,6 +2282,10 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
             var hi = sun_now;
             // the narrowest penumbra of what stopped a ray around
             var near = PENUMBRA_UNKNOWN;
+            // where the shadows of the stopped rays around came from: the
+            // rays, their steps and those steps' squares, summed
+            var came = vec4<f32>(0.0);
+            var came_far = 0.0;
             var count = 0u;
             for (var y = -SUN_RANGE; y <= SUN_RANGE; y++) {
                 for (var x = -SUN_RANGE; x <= SUN_RANGE; x++) {
@@ -2116,8 +2302,49 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
                     hi = max(hi, v);
                     if (r.g > 0.5) {
                         near = min(near, unpack_penumbra(r.b));
+                        let met = select(vec3<f32>(0.0), textureLoad(sun_glass_now, q, 0).rgb, r.a > 0.0);
+                        let step = met - slid;
+                        haste = max(haste, sun_ray_haste(r, met, slid, across));
+                        came += vec4<f32>(step, 1.0);
+                        came_far += dot(step, step);
                     }
-                    haste = max(haste, r.a);
+                }
+            }
+            // The thin end of a wide penumbra stops few rays: where none of
+            // those around was, and the history says a shadow that moves,
+            // those further off tell where it came from.
+            if (came.w < 0.5 && past_sun.moving > 0.5 && follows) {
+                for (var k = 0u; k < 16u; k++) {
+                    let o = vec2<i32>(i32(k & 3u) * 2 - 3, i32(k >> 2u) * 2 - 3) * CAME_APART;
+                    let q = clamp(pixel + o, vec2<i32>(0), size - vec2<i32>(1));
+                    let r = textureLoad(sun_tex, q, 0);
+                    if (r.g > 0.5) {
+                        let met = select(vec3<f32>(0.0), textureLoad(sun_glass_now, q, 0).rgb, r.a > 0.0);
+                        let step = met - slid;
+                        haste = max(haste, sun_ray_haste(r, met, slid, across));
+                        came += vec4<f32>(step, 1.0);
+                        came_far += dot(step, step);
+                        near = min(near, unpack_penumbra(r.b));
+                    }
+                }
+            }
+            if (came.w > 0.5 && follows && near >= SHARP_PENUMBRA) {
+                let step = came.xyz / came.w;
+                let far = length(step);
+                if (far > 1e-5) {
+                    let there = history_taps_from(pixel, depth, world, dist, step, n);
+                    if (has_history(there)) {
+                        // the history of the shadow, not of the ground: it is
+                        // true for as long as the rays' steps agree
+                        followed = true;
+                        sun_back = there;
+                        past_sun = share_history(there);
+                        was = past_sun.kept.g;
+                        sun_frames = min(past_sun.kept.b + 1.0, sun_longest);
+                        haste *= clamp(sqrt(max(came_far / came.w - far * far, 0.0)) / far, 0.0, 1.0);
+                        past_sun.moving = 0.0;
+                        past_sun.sharp = 0.0;
+                    }
                 }
             }
             moving = haste > HASTE_MOVING;
@@ -2126,7 +2353,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
             // missed), as any of the history's pixels held it last frame:
             // while the view moves the shadow's own are read beside ones
             // it never touched
-            sharp = select(past.sharp > 0.0, near < SHARP_PENUMBRA, near < PENUMBRA_UNKNOWN);
+            sharp = select(past_sun.sharp > 0.0, near < SHARP_PENUMBRA, near < PENUMBRA_UNKNOWN);
             // The shadow of something that moves fast (`HASTE_MOVING`), now
             // or a frame or two ago (where it just left, no ray says so any
             // more), is no sharp one: it is not where the history holds it,
@@ -2136,8 +2363,8 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
             // rays missed. Kept as a still part's, the shadow of a walking
             // avatar trailed behind it and showed each frame's edge as a
             // streak (2026-12-03, grid report).
-            let stays = !moving && past.moving < 0.5;
-            sharp = sharp && stays;
+            let stays = !moving && !followed && past_sun.moving < 0.5;
+            sharp = sharp && stays && differs;
             var more_rays = 0u;
             var listed_more = vec2<u32>(0u);
             if (sharp && params.sun.w > 0.5) {
@@ -2171,7 +2398,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
             }
             glides = select(0.0, sun_glides(haste), near >= SHARP_PENUMBRA && near < PENUMBRA_UNKNOWN && trail());
             var within = clamp(was, lo, hi);
-            if (within != was && !moving && past.moving < 0.5) {
+            if (within != was && !moving && past_sun.moving < 0.5) {
                 // A history outside what this frame's rays found. Rays
                 // that all agree against it do not show it wrong by
                 // themselves: a shadow thinner than a pixel is met by a
@@ -2186,7 +2413,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
                 // the history comes to them at once; a thin one's stay
                 // likely, and it is kept.
                 var likely = pow(max(was, 1e-4), arrived) * pow(max(1.0 - was, 1e-4), sent - arrived);
-                let shift = nearest_tap(back) - pixel;
+                let shift = nearest_tap(sun_back) - pixel;
                 count = 0u;
                 for (var y = -SUN_RANGE; y <= SUN_RANGE; y++) {
                     for (var x = -SUN_RANGE; x <= SUN_RANGE; x++) {
@@ -2218,9 +2445,9 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
                 // whenever they agreed: bright dots along a hairline of
                 // sunlight under a parked vehicle, half of it missing and
                 // four fifths of its light, 2026-12-03, grid report.)
-                let keep = smoothstep(0.5 * SHARP_DOUBT, SHARP_DOUBT, pow(likely, 1.0 + past.run)) * (1.0 - glides);
+                let keep = smoothstep(0.5 * SHARP_DOUBT, SHARP_DOUBT, pow(likely, 1.0 + past_sun.run)) * (1.0 - glides);
                 within = mix(within, was, keep);
-                run = select(0.0, min(past.run + 1.0, RUN_MOST), keep > 0.5);
+                run = select(0.0, min(past_sun.run + 1.0, RUN_MOST), keep > 0.5);
                 held = keep > 0.0;
             }
             sun_frames = max(sun_frames * (1.0 - abs(within - was)), 1.0);
@@ -2231,7 +2458,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         }
         note_rays = 1.0 + sent;
         note |= select(0u, NOTE_HELD, held);
-        kept_moving = select(max(past.moving - 1.0, 0.0), MOVING_KEPT, moving || glides > 0.5);
+        kept_moving = select(max(past.moving - 1.0, 0.0), MOVING_KEPT, moving || followed || glides > 0.5);
         // (between pixels: the view moved)
         let most = max(max(back.weight.x, back.weight.y), max(back.weight.z, back.weight.w));
         if (!sharp) {
@@ -2257,7 +2484,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         }
         sun = mix(was, sun_now, 1.0 / sun_frames);
         sun = select(sun, round(sun), abs(sun - round(sun)) < SUN_SNAP);
-        glass = glass_history(pixel, size, history_at(prev_glass, back), glass, sun_frames);
+        glass = glass_history(pixel, size, history_at(prev_glass, sun_back), glass, sun_frames);
     } else if (params.mode.w > 0.5 && params.sun.w > 0.5 && uncovered_asked() > 0u) {
         // A place with no history in a frame that has one: what the view
         // just uncovered, behind an arm that moved on or a body the camera
@@ -2358,6 +2585,10 @@ fn lamp_range(pixel: vec2<i32>, size: vec2<i32>) -> LampRange {
     return LampRange(lo, hi, most);
 }
 
+// The light the glass's history keeps where none arrives (`glass_history`):
+// less than one ray in a still shadow's length brings.
+const GLASS_KEPT: f32 = 1.0 / 128.0;
+
 // The colour the glass gives the sun at `pixel` times its light (a stopped
 // ray's is 0, rt_shadows.wgsl), and that light (a), averaged over the
 // frames as the sun's shadow is (cs_lights_reuse, `frames` its length):
@@ -2365,9 +2596,19 @@ fn lamp_range(pixel: vec2<i32>, size: vec2<i32>) -> LampRange {
 // edge is a penumbra of colour. Both are averaged alike, so that their
 // ratio is the colour of the rays that arrived (`glass_of`). A history
 // this frame's rays around the pixel disagree with (a pane carried off)
-// comes to them at once, its length down by as much. `back` is last
+// comes to them at once, its length down by as much. A shade that falls
+// takes the light and leaves the colour, at a weight (`GLASS_KEPT`) the
+// next ray that arrives outweighs: the mask lets some of the light in there
+// for a while yet, far from any that arrives, and `glass_of` gave it none of
+// the pane's colour (flecks on the ground under a sky's shell of clouds that
+// lets a fiftieth of the light by, 2026-12-22, grid report). `back` is last
 // frame's where the surface stood (`history_at`), `now` this frame's ray.
 fn glass_history(pixel: vec2<i32>, size: vec2<i32>, back: vec4<f32>, now: vec4<f32>, frames_in: f32) -> vec4<f32> {
+    // (`AURORA_RT_AB`'s `edge` taken out: the colour goes with the light)
+    let stays = now.a <= 0.0 && back.a > 0.0 && (u32(params.tuning.w) & 64u) == 0u;
+    if (stays && back.a <= GLASS_KEPT) {
+        return back;
+    }
     var was = back;
     var frames = frames_in;
     let d = abs(was - now);
@@ -2381,7 +2622,7 @@ fn glass_history(pixel: vec2<i32>, size: vec2<i32>, back: vec4<f32>, now: vec4<f
                     continue;
                 }
                 let q = clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), size - vec2<i32>(1));
-                let v = vec4<f32>(textureLoad(sun_glass_now, q, 0).rgb, 1.0 - textureLoad(sun_tex, q, 0).g);
+                let v = vec4<f32>(sun_glass_ray(q), 1.0 - textureLoad(sun_tex, q, 0).g);
                 lo = min(lo, v);
                 hi = max(hi, v);
             }
@@ -2391,7 +2632,11 @@ fn glass_history(pixel: vec2<i32>, size: vec2<i32>, back: vec4<f32>, now: vec4<f
         frames = max(frames * (1.0 - max(max(m.r, m.g), max(m.b, m.a))), 1.0);
         was = within;
     }
-    return mix(was, now, 1.0 / frames);
+    let mean = mix(was, now, 1.0 / frames);
+    if (stays && mean.a < GLASS_KEPT) {
+        return back * (GLASS_KEPT / back.a);
+    }
+    return mean;
 }
 
 // GLASS-COLOUR-BEGIN (the test `a_shadows_soft_edge_under_glass_keeps_the_glasss_colour` runs it alone)
@@ -2433,22 +2678,27 @@ fn glass_of(pixel: vec2<i32>) -> vec3<f32> {
 }
 
 // The colour the glass gives the light nearest to `pixel`, a surface at the
-// distance `dist` that hardly any arrives at: of the first of four rings of
+// distance `dist` that hardly any arrives at: of the first of seven rings of
 // eight pixels where some does, out to where the mask's passes reach
 // (rt_shadows.rs `ATROUS_PASSES`: 2 * (1 + 2 + 4 + 8) pixels). It was white:
 // the dark half of a soft shadow's edge under a dim pane, a sky's shell of
 // clouds, took the whole of the sun's light, brighter than the ground on
 // either side of the edge and sparkling with the rays (2026-12-21, grid
-// report). White with no light in reach: the mask lets none in there.
+// report). Ground the view just uncovered has no history, and in the faint
+// part of a shadow so few of its rays arrive that all of those pixels may
+// have none of the light: white, such a pixel was a dot brighter than the
+// ground (2026-12-22, grid report). Three wider rings then find what was seen
+// before, on any surface: what dims the whole view is a sky's shell, the same
+// over all of it.
 fn glass_beside(pixel: vec2<i32>, dist: f32) -> vec3<f32> {
     // (`AURORA_RT_AB`'s `edge` taken out)
     if ((u32(params.tuning.w) & 64u) != 0u) {
         return vec3<f32>(1.0);
     }
     let size = vec2<i32>(params.screen.xy);
-    var rings = array<i32, 4>(4, 8, 16, 30);
+    var rings = array<i32, 7>(4, 8, 16, 30, 60, 120, 240);
     var sum = vec4<f32>(0.0);
-    for (var r = 0; r < 4; r++) {
+    for (var r = 0; r < 7; r++) {
         for (var k = 0; k < 9; k++) {
             let q = pixel + (vec2<i32>(k % 3, k / 3) - vec2<i32>(1)) * rings[r];
             if (k == 4 || any(q < vec2<i32>(0)) || any(q >= size)) {
@@ -2460,11 +2710,11 @@ fn glass_beside(pixel: vec2<i32>, dist: f32) -> vec3<f32> {
                 continue;
             }
             let z = textureLoad(guide_now, q, 0).z;
-            if (z > 0.0 && abs(z - dist) <= 0.25 * dist) {
+            if (z > 0.0 && (r > 3 || abs(z - dist) <= 0.25 * dist)) {
                 sum += kept;
             }
         }
-        if (sum.a > 0.05) {
+        if (sum.a > select(1e-4, 0.05, r < 3)) {
             break;
         }
     }
@@ -2489,5 +2739,10 @@ fn cs_lights_filter(@builtin(global_invocation_id) id: vec3<u32>) {
         tint = clamp(textureLoad(tint_tex, pixel, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     }
     textureStore(out_mask, pixel, vec4<f32>(max(shadow, ray.r), tint));
-    textureStore(out_glass, pixel, vec4<f32>(glass_of(pixel), 1.0));
+    // (no colour to find where the mask lets no light in: most of a shade)
+    var glass = vec3<f32>(1.0);
+    if (max(shadow, ray.r) < 1.0) {
+        glass = glass_of(pixel);
+    }
+    textureStore(out_glass, pixel, vec4<f32>(glass, 1.0));
 }

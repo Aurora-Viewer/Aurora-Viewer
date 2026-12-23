@@ -50,7 +50,10 @@
 //! translucent roof, 64 m wide, 5 m over the slab: the sun reaches the
 //! ground and the body through it only, so that the soft edges of the body's
 //! shadow must stay between the shade and the dimmed light
-//! (`solid,pane=0.95`, rt_lights.wgsl `glass_of`). `,drive=<m/s>` drives
+//! (`solid,pane=0.95`, rt_lights.wgsl `glass_of`); `,cloudy` makes it a
+//! sky's shell of clouds, high up, thick here and thin there: with
+//! AURORA_DEMO_PLANTS=hedge the ground the turning view uncovers beside
+//! the needles must show no bright dots. `,drive=<m/s>` drives
 //! the body off along the slab from frame `DRIVE_FROM`, at that speed at 60
 //! frames a second, for `DRIVE_FOR` frames: what its wheels and its shade
 //! leave on the floor behind it (`solid,round,drive=3`). The slab is then
@@ -94,6 +97,37 @@ const SLIT_SKEW: f32 = 8.0;
 /// slab (m).
 const PANE: Vec3 = Vec3::new(64.0, 64.0, 0.02);
 const PANE_AT: f32 = 5.0;
+/// `cloudy`: that roof as a sky's shell of clouds, high up, thick here and
+/// thin there.
+const CLOUDS: Vec3 = Vec3::new(256.0, 256.0, 0.02);
+const CLOUDS_AT: f32 = 40.0;
+pub const CLOUDY: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0C10);
+
+/// The clouds' texture: white, its opacity from 0.3 to 1.
+pub fn clouds() -> (Vec<u8>, u32, u32) {
+    const SIDE: u32 = 512;
+    let hash = |x: u32, y: u32| {
+        let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
+        h = (h ^ (h >> 15)).wrapping_mul(0xC2B2_AE3D);
+        ((h ^ (h >> 13)) & 0xFFFF) as f32 / 65535.0
+    };
+    let noise = |x: u32, y: u32, cell: u32| {
+        let (cx, cy, n) = (x / cell, y / cell, SIDE / cell);
+        let (fx, fy) = ((x % cell) as f32 / cell as f32, (y % cell) as f32 / cell as f32);
+        let at = |i: u32, j: u32| hash((cx + i) % n + cell * 977, (cy + j) % n);
+        let row = |j: u32| at(0, j) * (1.0 - fx) + at(1, j) * fx;
+        row(0) * (1.0 - fy) + row(1) * fy
+    };
+    let mut pixels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let n = 0.5 * noise(x, y, 32) + 0.3 * noise(x, y, 8) + 0.2 * noise(x, y, 2);
+            let opacity = (0.3 + 1.6 * n).clamp(0.3, 1.0);
+            pixels.extend([255, 255, 255, (opacity * 255.0) as u8]);
+        }
+    }
+    (pixels, SIDE, SIDE)
+}
 /// `drive`: the frame the body leaves at, and for how many it drives, or
 /// fewer at a speed that takes it to the other end of its way (m) sooner.
 const DRIVE_FROM: u64 = 700;
@@ -137,6 +171,7 @@ struct Asked {
     sheet: bool,
     lamps: bool,
     pane: Option<f32>,
+    cloudy: bool,
     drive: Option<f32>,
     weave: bool,
     watch: bool,
@@ -182,6 +217,7 @@ fn asked(value: &str) -> Option<Asked> {
             .iter()
             .find_map(|p| p.strip_prefix("pane=")?.trim().parse::<f32>().ok())
             .map(|a| a.clamp(0.05, 0.99)),
+        cloudy: rest.contains(&"cloudy"),
         drive: rest
             .iter()
             .find_map(|p| p.strip_prefix("drive=")?.trim().parse::<f32>().ok())
@@ -322,6 +358,7 @@ fn objects(along: f32, body_only: bool) -> Vec<NetEvent> {
         sheet,
         lamps,
         pane,
+        cloudy,
         drive,
         weave,
         watch: _,
@@ -506,11 +543,19 @@ fn objects(along: f32, body_only: bool) -> Vec<NetEvent> {
     let pane = pane.map(|alpha| {
         prim(
             first + (rounded.len() + lights.len()) as u32,
-            still(Vec3::new(0.0, 0.0, PANE_AT)),
+            still(Vec3::new(0.0, 0.0, if cloudy { CLOUDS_AT } else { PANE_AT })),
             rot,
-            PANE,
+            if cloudy { CLOUDS } else { PANE },
             square,
-            te([0.5, 0.5, 0.5, alpha], 0, false, 0.0),
+            {
+                let mut entry = te([0.5, 0.5, 0.5, alpha], 0, false, 0.0);
+                if cloudy {
+                    for face in &mut Arc::make_mut(&mut entry).faces {
+                        face.texture = CLOUDY;
+                    }
+                }
+                entry
+            },
             ExtraParams::default(),
             "",
         )
@@ -565,6 +610,7 @@ mod tests {
             sheet: false,
             lamps: false,
             pane: None,
+            cloudy: false,
             drive: None,
             weave: false,
             watch: false,
@@ -610,6 +656,14 @@ mod tests {
         assert_eq!(asked("solid,rounded"), Some(solid));
         assert_eq!(asked("solid, lamps"), Some(Asked { lamps: true, ..solid }));
         assert_eq!(asked("solid,pane=0.95"), Some(Asked { pane: Some(0.95), ..solid }));
+        assert_eq!(
+            asked("solid,pane=0.95,cloudy"),
+            Some(Asked {
+                pane: Some(0.95),
+                cloudy: true,
+                ..solid
+            })
+        );
         assert_eq!(asked("solid,drive=3"), Some(Asked { drive: Some(3.0), ..solid }));
         let watched = Some(Asked {
             drive: Some(3.0),

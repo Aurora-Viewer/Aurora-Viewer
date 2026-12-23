@@ -69,7 +69,19 @@ struct Params {
     mode: vec4<f32>,
 };
 
+// The view the image was traced in (rt_shadows.rs `DenoiseSeen`): from the
+// eye, a place on the ray through the first pixel (w: 1 while `AURORA_RT_AB`'s
+// `steep` is taken out, `apart`), and how far it goes for the next pixel to
+// the right and down.
+struct Seen {
+    first: vec4<f32>,
+    // (w: 1 while `AURORA_RT_AB`'s `width` is taken out, `sun_passes`)
+    right: vec4<f32>,
+    down: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(7) var<uniform> seen: Seen;
 @group(0) @binding(1) var input: texture_2d<f32>;
 @group(0) @binding(2) var guide: texture_2d<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<rgba16float, write>;
@@ -81,6 +93,10 @@ struct Params {
 // with `params.mode.x`
 @group(0) @binding(5) var input_tint: texture_2d<f32>;
 @group(0) @binding(6) var output_tint: texture_storage_2d<rgba16float, write>;
+// `cs_variance_pair` alone: the sun's rays of this frame (rt_shadows.wgsl
+// `out_tex`: g 1 where one was stopped, b the width of its shadow's penumbra
+// there, rt_sun_ray.wgsl `pack_penumbra`)
+@group(0) @binding(8) var sun_rays: texture_2d<f32>;
 
 var<workgroup> tile_noisy: atomic<u32>;
 
@@ -160,20 +176,63 @@ fn depth_slope(p: vec2<i32>, d: f32) -> f32 {
     return slope;
 }
 
-// The edge stops between the pixel (normal `n`, distance `d`, slope `slope`)
-// and one `pixels` away with guide `g`: x the normals', y the distance's.
-fn geometry_stops(n: vec3<f32>, d: f32, slope: f32, g: vec4<f32>, pixels: f32) -> vec2<f32> {
+// A pixel as the edge stops take it.
+struct Place {
+    // from the eye, and its normal
+    at: vec3<f32>,
+    n: vec3<f32>,
+    // its distance from the eye, and that one's slope (`depth_slope`)
+    d: f32,
+    slope: f32,
+    // how far off its plane a pixel of its surface may lie, for each pixel
+    // between the two (m)
+    off: f32,
+};
+
+// The place from the eye of what the pixel `p` shows at the distance `d`.
+fn place_at(p: vec2<i32>, d: f32) -> vec3<f32> {
+    return normalize(seen.first.xyz + seen.right.xyz * f32(p.x) + seen.down.xyz * f32(p.y)) * d;
+}
+
+fn place_of(p: vec2<i32>, n: vec3<f32>, d: f32) -> Place {
+    let at = place_at(p, d);
+    // half as far as it is beside, across the view, for what curves, and a
+    // tenth of how far it is along the surface, for a smooth normal is not
+    // quite its facet's
+    let wide = distance(at, place_at(p + vec2<i32>(1, 1), d)) * 0.7;
+    let facing = max(abs(dot(n, at)) / max(d, 1e-6), 0.02);
+    return Place(at, n, d, depth_slope(p, d), wide * (0.5 + 0.1 / facing));
+}
+
+// Whether what lies `off` metres off a plane is of the surface there, 1 to
+// 0, `pixels` away in the image. The distance alone does not say: ground
+// seen through a gap a pixel wide has no pixel of its own beside it, so its
+// slope is the step to what stands before it. The leaves of a bush passed
+// for the ground between them, which took their light, twenty times its own,
+// and gave it to the ground the view uncovered next to it (rt_gi.wgsl
+// `started`): bright dots on dark snow (2026-12-22, grid report).
+fn apart(own: Place, off: f32, pixels: f32) -> f32 {
+    let most = own.off * pixels + 0.002 * own.d + 1e-3;
+    return select(exp(-off * off / (most * most)), 1.0, seen.first.w > 0.5);
+}
+
+// The edge stops between the pixel `own` and the pixel `q` of guide `g`,
+// `pixels` away: x the weight of a pixel of its surface, y that of one at its
+// depth that faces another way (`alone`), and lies on a surface that meets
+// this pixel.
+fn geometry_stops(own: Place, q: vec2<i32>, g: vec4<f32>, pixels: f32) -> vec2<f32> {
     if (g.z <= 0.0) {
         return vec2<f32>(0.0);
     }
-    let w_n = pow(max(dot(n, unpack_normal(g.xy)), 0.0), NORMAL_POWER);
-    let w_z = exp(-abs(g.z - d) / (slope * pixels + 0.002 * d + 1e-3));
-    return vec2<f32>(w_n, w_z);
+    let n_q = unpack_normal(g.xy);
+    let to = place_at(q, g.z) - own.at;
+    let w_n = pow(max(dot(own.n, n_q), 0.0), NORMAL_POWER);
+    let w_z = exp(-abs(g.z - own.d) / (own.slope * pixels + 0.002 * own.d + 1e-3));
+    return vec2<f32>(w_n * apart(own, abs(dot(own.n, to)), pixels), (1.0 - w_n) * apart(own, abs(dot(n_q, to)), pixels)) * w_z;
 }
 
-fn geometry_weight(n: vec3<f32>, d: f32, slope: f32, g: vec4<f32>, pixels: f32) -> f32 {
-    let stops = geometry_stops(n, d, slope, g, pixels);
-    return stops.x * stops.y;
+fn geometry_weight(own: Place, q: vec2<i32>, g: vec4<f32>, pixels: f32) -> f32 {
+    return geometry_stops(own, q, g, pixels).x;
 }
 
 // How much a pixel lacks pixels of its own surface around, 0 to 1, from the
@@ -208,7 +267,7 @@ fn variance_at(p: vec2<i32>) -> f32 {
         // SVGF's spatial estimate: the moments of the neighbours on the
         // same surface, 7×7
         let n = unpack_normal(g.xy);
-        let slope = depth_slope(p, g.z);
+        let own = place_of(p, n, g.z);
         // x: of its surface, y: of the others at its depth (`alone`)
         var m1 = vec2<f32>(0.0);
         var m2 = vec2<f32>(0.0);
@@ -220,11 +279,10 @@ fn variance_at(p: vec2<i32>) -> f32 {
                     continue;
                 }
                 let gq = textureLoad(guide, q, 0);
-                let stops = geometry_stops(n, g.z, slope, gq, length(vec2<f32>(f32(x), f32(y))));
-                if (stops.y <= 0.0) {
+                let w = geometry_stops(own, q, gq, length(vec2<f32>(f32(x), f32(y))));
+                if (w.x + w.y <= 0.0) {
                     continue;
                 }
-                let w = vec2<f32>(stops.x, 1.0 - stops.x) * stops.y;
                 m1 += luma(textureLoad(input, q, 0).rgb) * w;
                 m2 += gq.w * w;
                 w_sum += w;
@@ -317,7 +375,7 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
     let sigma = SIGMA_LUMA * sqrt(max(v / v_w, 0.0)) + 1e-4;
     let step = i32(params.size.z);
     let n = unpack_normal(g.xy);
-    let slope = depth_slope(p, g.z);
+    let own = place_of(p, n, g.z);
     let l = luma(c.rgb);
 
     // of its surface, and of the others at its depth (`alone`); the
@@ -337,14 +395,14 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
             let gq = textureLoad(guide, q, 0);
             let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
             let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
-            let stops = geometry_stops(n, g.z, slope, gq, pixels);
-            let w = k * stops.y * exp(-abs(luma(cq.rgb) - l) / sigma) * vec2<f32>(stops.x, 1.0 - stops.x);
+            let stops = geometry_stops(own, q, gq, pixels);
+            let w = k * exp(-abs(luma(cq.rgb) - l) / sigma) * stops;
             sum += cq.rgb * w.x;
             sum_other += cq.rgb * w.y;
             variance += cq.a * vec3<f32>(w.x * w.x, w.x * w.y, w.y * w.y);
             w_sum += w;
             if (x != 0 || y != 0) {
-                friends += k * stops.x * stops.y;
+                friends += k * stops.x;
             }
         }
     }
@@ -360,6 +418,59 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
     }
     let spread = variance.x + 2.0 * lack * variance.y + lack * lack * variance.z;
     textureStore(output, p, vec4<f32>(value, spread / (weight * weight)));
+}
+
+// The à-trous passes (1 to 4; 0: none) that filter the sun's light where its
+// shadow's penumbra is `wide` pixels: as many as reach no further than the
+// penumbra goes, for one, two, three and four passes average 2, 6, 14 and 30
+// pixels each way. Beyond its own softness a shadow has no noise, only the
+// light beside it. A still shadow's edge was told from noise by its history
+// (`SHARP_PENUMBRA`), and one that moves has none to tell it: it was filtered
+// as the widest penumbra, and the light around it went over it. The shadows
+// a body casts on itself, a few pixels wide between the thighs and under the
+// chin, were gone while it moved and back once it stood (2026-12-22, grid
+// report).
+fn sun_passes(wide: f32) -> f32 {
+    if (seen.right.w > 0.5) {
+        return 4.0;
+    }
+    return dot(vec4<f32>(1.0), step(vec4<f32>(2.0, 6.0, 14.0, 30.0), vec4<f32>(wide)));
+}
+// (rt_sun_ray.wgsl's)
+const PENUMBRA_SPAN: f32 = 32.0;
+
+// The mean width of the penumbrae of the rays stopped around `p`, `reach`
+// pixels each way, every other pixel (pixels). Far more than any where none
+// was: the faint end of a wide one stops few.
+fn penumbra_about(p: vec2<i32>, reach: i32) -> f32 {
+    var sum = 0.0;
+    var count = 0.0;
+    for (var y = -reach; y <= reach; y++) {
+        for (var x = -reach; x <= reach; x++) {
+            let q = p + vec2<i32>(x, y);
+            if (((x + y) & 1) != 0 || !inside(q)) {
+                continue;
+            }
+            let ray = textureLoad(sun_rays, q, 0);
+            if (ray.g > 0.5) {
+                sum += ray.b * PENUMBRA_SPAN;
+                count += 1.0;
+            }
+        }
+    }
+    return select(1e9, sum / max(count, 1.0), count > 0.0);
+}
+
+// The pair's variances between the passes, and in their signs how many
+// passes may filter the sun's light there (`sun_passes`, 1 to 4 less one):
+// the first's the ones, the second's the twos.
+const VARIANCE_LEAST: f32 = 1e-6;
+fn pack_variances(v: vec2<f32>, passes: f32) -> vec2<f32> {
+    let few = u32(clamp(passes, 1.0, 4.0)) - 1u;
+    return select(v, -max(v, vec2<f32>(VARIANCE_LEAST)), vec2<bool>((few & 1u) != 0u, (few & 2u) != 0u));
+}
+fn passes_of(v: vec2<f32>) -> f32 {
+    return 1.0 + select(0.0, 1.0, v.x < 0.0) + select(0.0, 2.0, v.y < 0.0);
 }
 
 // The share's variance (x) and the sun's (y) at pixel `p`, written with
@@ -379,9 +490,10 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
     let sharp = c.b < 0.0;
     let sun_frames = floor(abs(c.b));
     var variance = vec2<f32>(max(g.w - c.r * c.r, 0.0), select(c.g * (1.0 - c.g), 0.0, sharp));
-    if (min(c.a, select(sun_frames, SHORT_HISTORY, sharp)) < SHORT_HISTORY) {
+    let short = min(c.a, select(sun_frames, SHORT_HISTORY, sharp)) < SHORT_HISTORY;
+    if (short) {
         let n = unpack_normal(g.xy);
-        let slope = depth_slope(p, g.z);
+        let own = place_of(p, n, g.z);
         var m1 = vec2<f32>(0.0);
         var m2 = 0.0;
         var w_sum = 0.0;
@@ -392,7 +504,7 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
                     continue;
                 }
                 let gq = textureLoad(guide, q, 0);
-                let w = geometry_weight(n, g.z, slope, gq, length(vec2<f32>(f32(x), f32(y))));
+                let w = geometry_weight(own, q, gq, length(vec2<f32>(f32(x), f32(y))));
                 if (w <= 0.0) {
                     continue;
                 }
@@ -412,7 +524,14 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
             }
         }
     }
-    textureStore(output, p, vec4<f32>(c.rg, variance));
+    var passes = 4.0;
+    if (variance.y > sun_floor(c.g)) {
+        passes = sun_passes(penumbra_about(p, select(2, 3, short && !sharp)));
+        if (passes < 1.0) {
+            variance.y = 0.0;
+        }
+    }
+    textureStore(output, p, vec4<f32>(c.rg, pack_variances(variance, passes)));
     return variance;
 }
 
@@ -491,17 +610,26 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
     }
     var v = vec2<f32>(0.0);
     var v_w = 0.0;
+    // (the fewest of those around whose sun has noise: a pixel in the light
+    // beside a narrow shadow met none of it)
+    var passes = 4.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = p + vec2<i32>(x, y);
             if (inside(q)) {
                 let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
-                v += textureLoad(input, q, 0).ba * k;
+                let vq = textureLoad(input, q, 0).ba;
+                v += abs(vq) * k;
                 v_w += k;
+                if (abs(vq.y) > VARIANCE_LEAST) {
+                    passes = min(passes, passes_of(vq));
+                }
             }
         }
     }
-    let noisy = v > vec2<f32>(noise_floor(), sun_floor(c.g)) * v_w;
+    // (this pass's step is 1, 2, 4 or 8)
+    let within = params.size.z < exp2(passes) - 0.5;
+    let noisy = v > vec2<f32>(noise_floor(), sun_floor(c.g)) * v_w & vec2<bool>(true, within);
     if (!any(noisy)) {
         store_pair(p, c, t);
         return;
@@ -509,7 +637,7 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
     let sigma = SIGMA_LUMA * sqrt(max(v / v_w, vec2<f32>(0.0))) + vec2<f32>(1e-4);
     let step = i32(params.size.z);
     let n = unpack_normal(g.xy);
-    let slope = depth_slope(p, g.z);
+    let own = place_of(p, n, g.z);
 
     var sum = vec2<f32>(0.0);
     var variance = vec2<f32>(0.0);
@@ -525,9 +653,9 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
             let gq = textureLoad(guide, q, 0);
             let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
             let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
-            let w = k * geometry_weight(n, g.z, slope, gq, pixels) * exp(-abs(cq.rg - c.rg) / sigma);
+            let w = k * geometry_weight(own, q, gq, pixels) * exp(-abs(cq.rg - c.rg) / sigma);
             sum += cq.rg * w;
-            variance += cq.ba * w * w;
+            variance += abs(cq.ba) * w * w;
             w_sum += w;
             // the colours are the share's own samples: its weights are theirs
             if (tinted && noisy.x) {
@@ -539,7 +667,7 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
     let safe = max(w_sum, vec2<f32>(1e-6));
     store_pair(
         p,
-        vec4<f32>(select(c.rg, sum / safe, filtered), select(c.ba, variance / (safe * safe), filtered)),
+        vec4<f32>(select(c.rg, sum / safe, filtered), pack_variances(select(abs(c.ba), variance / (safe * safe), filtered), passes)),
         vec4<f32>(select(t.rgb, tint / safe.x, filtered.x), t.a),
     );
 }
@@ -598,7 +726,7 @@ fn cs_atrous_shares(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workg
     }
     let step = i32(params.size.z);
     let n = unpack_normal(g.xy);
-    let slope = depth_slope(p, g.z);
+    let own = place_of(p, n, g.z);
     // the rays that passed, the rays, and the rays by their weights squared
     // (the pixel's own weigh 1)
     var passed = c.rg * c.ba;
@@ -612,7 +740,7 @@ fn cs_atrous_shares(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workg
             }
             let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
             let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
-            let near = k * geometry_weight(n, g.z, slope, textureLoad(guide, q, 0), pixels);
+            let near = k * geometry_weight(own, q, textureLoad(guide, q, 0), pixels);
             if (near <= 0.0) {
                 continue;
             }

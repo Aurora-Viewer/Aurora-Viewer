@@ -60,9 +60,9 @@ impl TurnDemo {
         })
     }
 
-    /// The yaw to add to our avatar this frame (radians).
-    pub fn tick(&mut self, frame: u64) -> f32 {
-        let now = Instant::now();
+    /// The yaw to add to our avatar this frame (radians), `now` being the
+    /// world's instant.
+    pub fn tick(&mut self, frame: u64, now: Instant) -> f32 {
         let armed = *self.armed.get_or_insert(now);
         if frame < FIRST_FRAME || now - armed < FIRST_AFTER {
             return 0.0;

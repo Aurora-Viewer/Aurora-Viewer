@@ -2,7 +2,8 @@
 // after rt_common.wgsl, rt_light.wgsl and gi.rs `bound_sample_source` (the
 // volume's uniforms, its read and its bindings at group 3). One invocation
 // per ray of the frame's update list: from the probe, nearest hit among the
-// scene's and the posed faces (SOLID: the glass is not seen yet), and what
+// scene's and the posed faces (SOLID: a ray that meets glass goes on, and the
+// glass only dims what lights its hit, rt_light.wgsl `hit_stops`), and what
 // it sends back towards the probe, shaded as the indirect light shades the
 // hits its view does not see (rt_gi.wgsl, gi_hit.wgsl `gi_hit_radiance`):
 // the sun and the lamps with their shadow rays, the face's emission, the

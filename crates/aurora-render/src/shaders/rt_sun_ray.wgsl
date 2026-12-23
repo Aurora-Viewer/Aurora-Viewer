@@ -47,6 +47,24 @@ fn shadow_haste(shift: f32, penumbra: f32, pixel: f32) -> f32 {
     return min(shift / max(max(penumbra, pixel), 1e-6), HASTE_MOST);
 }
 
+// From where what stopped the sun's last ray is to where it was last frame
+// (m, rt_common.wgsl `caster_step`): 0 for what stands, and where which way
+// it went is unknown. Set by `sun_ray`.
+var<private> sun_came: vec3<f32>;
+
+// From a point of a surface turned as `n` to where the shadow it is in was
+// on that surface last frame, `came` being what casts it's own step and
+// `dir` the way to the sun: that step, slid along the light onto the
+// surface. 0 where the light grazes it: the shadow goes too far there.
+const CAME_GRAZING: f32 = 0.05;
+fn shadow_came(came: vec3<f32>, n: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let facing = dot(dir, n);
+    if (facing < CAME_GRAZING) {
+        return vec3<f32>(0.0);
+    }
+    return came - dir * (dot(came, n) / facing);
+}
+
 // `stopped_at`: how far along the ray what stopped it stands (m), left as it
 // is where nothing did. The first face met, not the nearest
 // (`RAY_FLAG_TERMINATE_ON_FIRST_HIT`): enough to tell a shadow cast from
@@ -94,6 +112,7 @@ fn sun_ray(
     let lying = lying_on(n, dir, dist);
     lain = 0.0;
     var shadow = 0.0;
+    sun_came = vec3<f32>(0.0);
     var glass = vec3<f32>(1.0);
     if (curved) {
         turned_ray_starts();
@@ -144,7 +163,9 @@ fn sun_ray(
             shadow = 1.0;
             *stopped_at = worn.t;
         sun_ray_noted(worn, true, curved, dist);
-            *shift = max(*shift, met_shift(worn, origin + dir * worn.t));
+            let step = met_step(worn, origin + dir * worn.t);
+            *shift = max(*shift, length(step.xyz) + step.w);
+            sun_came = select(vec3<f32>(0.0), step.xyz, step.w <= 0.0);
         }
     }
     // the glass's own ray (a curved pixel, `apart`), where nothing stopped

@@ -4578,7 +4578,7 @@ To check with these scenarios:
 
 | Variable | Effect |
 |---|---|
-| `AURORA_DEMO_ANIM_LOOP=1\|arms\|sync\|sync-edit\|resync` | Animation loops, sequences, stops and synchronization after delayed loading, editing or Ctrl+S |
+| `AURORA_DEMO_ANIM_LOOP=1\|arms\|sway\|sync\|sync-edit\|resync` | Animation loops, sequences, stops and synchronization after delayed loading, editing or Ctrl+S |
 | `AURORA_DEMO_ANIM_SPEED=0.1..2` | Starting session animation speed (Advanced › Animation Speed) for every avatar and animesh; combine with `AURORA_DEMO_ANIM_LOOP` |
 | `AURORA_DEMO_PELVIS_CONSTRAINT=1` | An animation constraint carrying the avatar's body out of sight, 4 s out of 8 |
 | `AURORA_DEMO_GROUNDING=slope\|steps\|landing` | Standard standing feet on uneven support and landing recovery; append `-off` for original poses |
@@ -5148,6 +5148,9 @@ Other existing AO modes: interface, interface-group, interface-track, interface-
   forearms, nothing else: under `AURORA_DEMO_SUN=240,35` with
   `AURORA_DEMO_CAM=0.4,0.5,3.5`, only the forearms' shadow moves, and the
   shadow of the rest is as steady as a still avatar's.
+- **`AURORA_DEMO_ANIM_LOOP=sway`**: our avatar stands and sways, all of it
+  and slowly (4 s), with no seam, as most stands do: its skin moves less
+  than a pixel or two a frame, under shadows it casts on itself.
 - **`AURORA_DEMO_ANIM_LOOP=resync`**: the delayed-loading pair below, with
   the default Legacy animation clock. Frame 750 presses the bound Ctrl+S
   action to restart both residents locally. The log reports the elbow phase
@@ -6530,9 +6533,9 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
-| `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `spots` or `lamps` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
-| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,metal`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps`, `,pane=<opacity>`, `,drive=<m/s>[,weave][,watch]` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
+| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,metal`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps`, `,pane=<opacity>[,cloudy]`, `,drive=<m/s>[,weave][,watch]` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
 | `AURORA_GPU_OOM_TARGETS=<seconds>` | Video memory full for the render targets, that long after the start |
@@ -6544,6 +6547,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GPU_OOM_STILL=1` | Video memory full for the constants of a photo's later traced rounds |
 | `AURORA_GPU_OOM_BLAS=<seconds>[,<after>]` | Video memory full for the ray tracer's acceleration structures, that long, from the first one or `after` seconds |
 | `AURORA_DEMO_TURN=<degrees per second>[,<s turning>[,<s still>]]` | Fast camera turns, again and again |
+| `AURORA_DEMO_CLOCK=<ms>[,<frames>[,<last>]]` | The world on a clock of its own, the same step at every frame: two launches show the same pose at the same frame |
 
 ### Details
 
@@ -7437,6 +7441,20 @@ both open states and the selection count. Capture at frame 620.
   staging pool), the plaza's textured objects (floor, pillars, sculpture,
   avatars) stay black for about 20 s, then every texture is back in its place within the next
   30 s (`… 0 no longer held`), with no `wgpu error` in the log.
+- **`AURORA_DEMO_CLOCK=<ms>[,<frames>[,<last>]]`** (`demo_clock.rs`): each frame
+  steps the world by `<ms>` (1 to 100), however long it took: at `33.333`
+  and any frame rate, what moves goes as far from one frame to the next as
+  at 30 frames a second. The animations start again on this clock at frame
+  390 (`AURORA_DEMO_ANIM_LOOP`'s changes of sequence are left out), and two
+  launches show the same pose at the same frame. With `<frames>`, the clock
+  stops for that many frames at frame 400: frame 844 of a launch with
+  `33.333,144` shows what frame 700 shows with `33.333`, under other random
+  rays. The difference of the two pictures is the noise of the traced light
+  and nothing of the movement. Take a multiple of the anti-aliasing's jitter
+  (16 frames for TAA, 18 for DLSS and FSR in Quality: 144 for both). With
+  `<last>` the clock stops for good at that frame's instant: frame 844 of
+  `33.333,0,700` shows the pose of frame 700 standing still with its light
+  settled, what frame 700 of `33.333` should look like.
 - **`AURORA_DEMO_TURN=<degrees per second>[,<s turning>[,<s still>]]`**:
   once the loading screen is gone, our avatar and the camera behind it
   turn at that rate (180 if the value is not a number) for the first
@@ -16687,6 +16705,29 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_CAMERA=drift,800,700,60,12,680` and
     `AURORA_CAPTURE_FRAMES=780,830,900`: the walking shadow (780, 830) is
     as dark and as clear as the one of the avatar that stopped (900).
+  - `follow`: a soft shadow of the sun or the moon that moves reads its
+    history where the shadow was the frame before, so it averages as many
+    frames as a still one. Out, it reads the ground's own past over a frame
+    or two, and a walking avatar's shadow (`AURORA_DEMO_RT_WALK=1` with
+    `AURORA_RT_SUN_SOFTNESS=4`) has loose dots along its edges.
+  - `body`: a lamp's shadow counts as moving by how it goes over the surface
+    it falls on. Out, it counts by how far what casts it went in the world:
+    an avatar that moves carries its own shadows along on its skin, and each
+    of them was started again from a frame or two of rays, in patches
+    (`AURORA_DEMO_NEON_ROOM=lamps` with `AURORA_DEMO_ANIM_LOOP=1`).
+    The sun's and the moon's shadows on such a body count the same way.
+  - `width`: the smoothing of the sun's share spreads a shadow no wider than
+    its own soft edge (rt_denoise.wgsl `sun_passes`). Out, a moving shadow
+    with few frames of its own was spread up to 30 pixels: those on the skin
+    of a body that moves went, and came back when it stood
+    (`AURORA_DEMO_MESH_BODY=1`, `AURORA_DEMO_ANIM_LOOP=1`,
+    `AURORA_DEMO_SUN=215,50`: the shadow at the top of the thighs, standing
+    or not, with `AURORA_DEMO_CLOCK=33.333,0,700` for the same pose at rest).
+  - `skin`: the bounced light on a body that moves follows it
+    (rt_gi.wgsl `caught_up`): where a patch of the skin agrees that its last
+    few frames differ from the long history, the history is brought to them.
+    Out, the skin holds the light of where it had been for up to a second,
+    in patches (the same scene with `AURORA_DEMO_TOD=0` in place of the sun).
   - `point`: how far something moved, for the history of its shadow, is
     that of the point the ray met: on a body, by the joints that point
     hangs on (rt_common.wgsl `pose_step`). It was the fastest joint's of
@@ -16709,6 +16750,20 @@ What the inventory must show with these scenarios:
     `AURORA_FPS_LIMIT=60`: the ground beside the bush at frame 732, just
     after the turn, is that of frame 1000, where a fifteenth of it was too
     dark.
+  - `pane`: a pane of glass, a sky's shell of clouds too, dims the sun's and
+    the lamps' light on what a traced ray hits outside the view
+    (rt_light.wgsl `hit_stops`), as it does on what the view shows. Such a
+    hit had the whole of the light, and under a dim sky what it bounced
+    stood as bright dots on the ground the view uncovers. To see with
+    `AURORA_DEMO_PARKED=solid,pane=0.98,cloudy`,
+    `AURORA_DEMO_PLANTS=hedge,11`, `AURORA_DEMO_SUN=116,40` and
+    `AURORA_FPS_LIMIT=60`, beside the bush at frames 696 to 712.
+  - `steep`: the denoisers take a pixel for the surface of the one beside it
+    by how far off its plane it lies too (rt_denoise.wgsl `apart`). Ground seen through a gap a pixel wide
+    took the step to the leaves around it for its own slope, and them for its
+    surface: it had their light, and so had the ground the view uncovers
+    beside it, in bright dots. Same scene and frames as `pane`; with
+    `AURORA_RT_GI_DIAG=light` the gaps alone are bright before the turn.
   - `lamp`: of the hits the bounced light keeps from the frames before
     (rt_gi.wgsl `rays_for`, `counted`), one that a moving lamp lights is
     left to this frame's ray, and the pixel keeps the count of its rays.
@@ -16797,6 +16852,10 @@ What the inventory must show with these scenarios:
     sparkled. To see with `AURORA_DEMO_PARKED=solid,pane=0.95`,
     `AURORA_DEMO_POS=80,100`, `AURORA_DEMO_SUN=100,20` and
     `AURORA_RT_SUN_SOFTNESS=4`: no line round the body's shadow.
+    Where a shade has just fallen, the pane's colour also stays behind
+    when the light goes (`glass_history`, `GLASS_KEPT`): the shadow's
+    filter lets some light in there for a few frames more, and it came
+    undimmed, in flecks.
   - `fill`: a glossy pixel (a roughness of 0.1 to 0.6) that lost its
     history in a frame that has one, a face something moved away from or
     the edge a turn brings in, sends the 4 rays of a frame without any
@@ -18240,6 +18299,11 @@ What the inventory must show with these scenarios:
   and the neons plain, no light at all: the room must be black with the
   probes; with `AURORA_GI=0` it stays grey, the traced light's hits beyond
   the screen taking the open sky's hemisphere (what the probes are for).
+  `spots`: walled up with dark walls, two small panels for the neons: a
+  few small bright things light the room, the hardest case for the bounced
+  light. `lamps`: the same under 24 small lamps in three colours with six
+  boards among them, a shop's ceiling: many lamps' shadows cross on
+  everything, our avatar included.
   The bounced light along a crease: with
   `AURORA_DEMO_CAMERA=close,1010,600,40` and a capture at frame 4000, the
   edge of the pale box seen close, its top lit and its side not: the light

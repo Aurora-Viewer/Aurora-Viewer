@@ -823,6 +823,8 @@ pub struct App {
     /// Duration of the frame before the last one (s).
     prev_dt: f32,
     start: Instant,
+    /// The demo's own clock (`AURORA_DEMO_CLOCK`).
+    demo_clock: Option<crate::demo::clock::DemoClock>,
     right_drag: bool,
     /// The camera's vertical angle last sent in AgentFOV.
     sent_fov: f32,
@@ -2572,6 +2574,10 @@ impl App {
             last_frame: Instant::now(),
             prev_dt: 0.0,
             start: Instant::now(),
+            demo_clock: std::env::var_os("AURORA_DEMO")
+                .is_some()
+                .then(crate::demo::clock::DemoClock::from_env)
+                .flatten(),
             right_drag: false,
             sent_fov: crate::camera::DEFAULT_FOV,
             cursor_hold: Default::default(),
@@ -12711,7 +12717,10 @@ impl App {
             now.duration_since(self.last_frame).as_secs_f32().min(0.1)
         };
         // (the Director's offline render: one frame of its film at a time)
-        let dt = self.director_render_dt().unwrap_or(dt);
+        let dt = self
+            .director_render_dt()
+            .or_else(|| self.demo_clock.map(|c| c.dt(self.frame_count)))
+            .unwrap_or(dt);
         // the photo mode's frozen world: the camera and the interface keep
         // the frame's time, what moves in the world gets none
         let frozen = self.photo_world_frozen();
@@ -16740,7 +16749,12 @@ impl App {
                     }
                 }
             }
-            for event in crate::demo::loop_animation_events(self.frame_count) {
+            // (the demo's clock starts the loop itself, `DemoClock::restarts`)
+            let events = self
+                .demo_clock
+                .is_none()
+                .then(|| crate::demo::loop_animation_events(self.frame_count));
+            for event in events.into_iter().flatten() {
                 self.world.apply(event);
             }
         }
@@ -17770,8 +17784,12 @@ impl App {
         if let (Some(demo), Some(g)) = (&mut self.geometry_demo, &mut self.gfx) {
             demo.tick(self.frame_count, &mut g.renderer);
         }
+        if self.demo && self.demo_clock.is_some_and(|c| c.restarts(self.frame_count)) {
+            self.scene.resync_animations(world_frame);
+            log::info!("demo clock: animations restarted");
+        }
         if let Some(demo) = &mut self.turn_demo {
-            self.world.agent.yaw += demo.tick(self.frame_count);
+            self.world.agent.yaw += demo.tick(self.frame_count, world_frame);
         }
         if self.demo
             && let Some(demo) = &mut self.demo_legacy_bump

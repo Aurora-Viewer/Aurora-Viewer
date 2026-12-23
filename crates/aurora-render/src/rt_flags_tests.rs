@@ -225,9 +225,23 @@ fn scene(device: &wgpu::Device, queue: &wgpu::Queue, instances: &[(bool, bool, w
 
 /// Traces `cases` through `tlas` and reads back what each ray met.
 fn trace(device: &wgpu::Device, queue: &wgpu::Queue, tlas: &wgpu::Tlas, cases: &[Case]) -> Vec<Seen> {
+    traced(device, queue, tlas, cases, SHADER)
+        .iter()
+        .map(|r| Seen {
+            hit: r[0] & 1 == 1,
+            front: r[0] & 2 == 2,
+            at: r[1],
+            candidates: r[2],
+            custom: r[3],
+        })
+        .collect()
+}
+
+/// What `shader` (`SHADER`'s bindings) writes for each of `cases`.
+fn traced(device: &wgpu::Device, queue: &wgpu::Queue, tlas: &wgpu::Tlas, cases: &[Case], shader: &str) -> Vec<[u32; 4]> {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("rt flags shader"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(shader.into()),
     });
     use crate::pipeline_cache::CachedPipelines;
     let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
@@ -286,16 +300,7 @@ fn trace(device: &wgpu::Device, queue: &wgpu::Queue, tlas: &wgpu::Tlas, cases: &
     read.slice(..bytes).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
     device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
     let data = read.slice(..bytes).get_mapped_range().expect("mapped");
-    bytemuck::cast_slice::<u8, [u32; 4]>(&data)
-        .iter()
-        .map(|r| Seen {
-            hit: r[0] & 1 == 1,
-            front: r[0] & 2 == 2,
-            at: r[1],
-            candidates: r[2],
-            custom: r[3],
-        })
-        .collect()
+    bytemuck::cast_slice::<u8, [u32; 4]>(&data).to_vec()
 }
 
 /// The checks on one backend; `Err` names the first one that failed.
@@ -984,6 +989,174 @@ fn rt_flags_a_ray_passes_its_own_rounding_and_no_further_on_every_backend() {
     for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12, wgpu::Backends::METAL] {
         match check_own(backend) {
             Ok(report) => eprintln!("rt own rounding, {backend:?}: {report}"),
+            Err(failure) => failures.push(failure),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// `SHADER`'s bindings, and the light of a hit (rt_light.wgsl) as the
+/// probes and the reflections trace it (`hit_direct`) and as the indirect
+/// light does, with its own query (rt_gi.wgsl `gi_trace_pixel`). A case's
+/// `params`: x the indirect light's, y the sky's lighting model, z a PBR
+/// face, w the light of a lamp in the sun's place.
+fn hit_light_shader() -> String {
+    let read = |text: &str| text.replace("\r\n", "\n");
+    let common = read(include_str!("shaders/rt_common.wgsl"));
+    let light = read(include_str!("shaders/rt_light.wgsl"));
+    let gi = read(include_str!("shaders/rt_gi.wgsl"));
+    let plan = read(include_str!("shaders/rt_hit_plan.wgsl"));
+    let own = |text: &str, name: &str| crate::blend_tests::shader_function(text, name, &[]);
+    let part = |text: &str, from: &str, to: &str| {
+        let start = text.find(from).unwrap_or_else(|| panic!("{from}"));
+        text[start..start + text[start..].find(to).unwrap_or_else(|| panic!("{to}"))].to_string() + to
+    };
+    let constants = |text: &str| {
+        text.lines()
+            .filter(|l| l.starts_with("const ") && l.trim_end().ends_with(';'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let gi_loop = part(&gi, "/*HIT_LIGHT_PLAN*/", "direct = d;").replace("direct = d;", "return d;");
+    let bindings = SHADER.split("@compute").next().expect("the bindings");
+    [
+        bindings.replace("var tlas:", "var scene_tlas:"),
+        constants(&common),
+        constants(&light),
+        part(&common, "struct Surface {", "};"),
+        part(&common, "struct Hit {", "};"),
+        part(&light, "struct HitLight {", "};"),
+        part(&light, "struct Lamps {", "};"),
+        part(&light, "struct Direct {", "};"),
+        "const SHADOW_CULL: u32 = 0u;
+fn hit_of(posed: bool, custom: u32, geometry: u32, primitive: u32) -> Hit { return Hit(custom - 100u, primitive); }
+// (the scene's second face is the pane)
+fn record_vec(record: u32, word: u32) -> vec4<u32> { return vec4<u32>(select(0u, FLAG_ALPHA_BLEND, record == 1u)); }
+fn record_vecf(record: u32, word: u32) -> vec4<f32> { return vec4<f32>(1.0); }
+fn base_color(record: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> { return vec4<f32>(0.5, 0.25, 1.0, 0.9); }
+fn uv_at(record: u32, primitive: u32, bary: vec2<f32>) -> vec2<f32> { return bary; }
+fn masked_out(record: u32, uv: vec2<f32>) -> bool { return false; }
+fn hit_uses_pbr(record: u32, flags: u32) -> bool { return false; }
+fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> { return vec3<f32>(1.0); }
+fn lamp_ray(i: u32, start: vec3<f32>) -> vec4<f32> { return vec4<f32>(0.0, 0.0, 1.0, 50.0); }"
+            .to_string(),
+        own(&common, "srgb_to_linear"),
+        own(&common, "stops"),
+        own(&common, "glass_casts"),
+        own(&common, "pane_leaves"),
+        own(&light, "ll_linear_to_srgb"),
+        light[light.find("fn unblocked(").expect("unblocked")..light.find("// The diffuse light point light").expect("after it")]
+            .replace("posed_tlas", "scene_tlas"),
+        "const tex_clock: vec4<u32> = vec4<u32>(0u);".to_string(),
+        own(&light, "hit_stops"),
+        own(&light, "hit_direct")
+            .replace("/*HIT_LIGHT_PLAN*/", &plan)
+            .replace("posed_tlas", "scene_tlas"),
+        own(&light, "hit_diffuse"),
+        format!(
+            "fn gi_direct(lit: HitLight, s: Surface, hit: vec3<f32>, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> Direct {{
+    var rq: ray_query;
+    {}
+}}",
+            gi_loop.replace("/*HIT_LIGHT_PLAN*/", &plan).replace("posed_tlas", "scene_tlas")
+        ),
+        "@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = cases[id.x];
+    let lamp = c.params.w == 1u;
+    var lit: HitLight;
+    lit.light = vec4<f32>(0.0, 0.0, 1.0, select(1.0, 0.0, lamp));
+    lit.sun_color = vec4<f32>(1.0);
+    lit.sunlit = vec4<f32>(1.0, 1.0, 1.0, f32(c.params.y));
+    let s = Surface(9u, vec3<f32>(0.0, 0.0, 1.0), vec2<f32>(0.0), false);
+    let lamps = Lamps(select(0u, 1u, lamp), true, 0.5);
+    var d: Direct;
+    if (c.params.x == 1u) {
+        d = gi_direct(lit, s, c.origin.xyz, 0.01, 100.0, false, lamps);
+    } else {
+        d = hit_direct(lit, s, c.origin.xyz, 0.01, 100.0, false, lamps);
+    }
+    let light = hit_diffuse(lit, vec3<f32>(1.0), 0.0, c.params.z == 1u, s.normal, vec3<f32>(0.0, 0.0, 1.0), d,
+        vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
+    results[id.x] = bitcast<vec4<u32>>(vec4<f32>(light, 1.0));
+}"
+        .to_string(),
+    ]
+    .join("\n")
+}
+
+/// The sun and a lamp at a hit on one backend: `Err` names the first check
+/// that failed.
+///
+/// A pane of glass over a hit leaves it the share of the light it leaves the
+/// view's own pixels (rt_common.wgsl `pane_leaves`), in every lighting model.
+/// It left all of it: under a sky's shell of clouds that lets a fiftieth of
+/// the moon's light by, what bounced off a face the view does not see was
+/// fifty times what bounces off one it does, and the ground beside it had
+/// bright dots (2026-12-22, grid report).
+fn check_hit_light(backend: wgpu::Backends) -> Result<String, String> {
+    use wgpu::TlasInstanceFlags as F;
+    let (device, queue, name) = match device(backend) {
+        Ok(d) => d,
+        Err(why) => return Ok(format!("skipped: {why}")),
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let built = scene(&device, &queue, &[(false, false, F::empty()), (true, false, F::empty())], STEP);
+    // in the open, under the opaque face, under the pane, and with the pane
+    // lying on the hit's surface, where it casts nothing
+    let places = [("open", -4.0, 5.0), ("roof", 0.0, 5.0), ("pane", STEP, 5.0), ("layer", STEP, 0.03)];
+    let mut cases = Vec::new();
+    for path in 0..2 {
+        for (model, pbr) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0)] {
+            for lamp in 0..2 {
+                for (_, x, below) in places {
+                    cases.push(Case {
+                        origin: [x, -0.5, -below, 0.0],
+                        dir: [0.0; 4],
+                        params: [path, model, pbr, lamp],
+                    });
+                }
+            }
+        }
+    }
+    let came = traced(&device, &queue, &built.tlas, &cases, &hit_light_shader());
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(format!("{name}: validation error: {e}"));
+    }
+    let leaves = [0.055, 0.0325, 0.1];
+    for (at, four) in came.chunks(places.len()).enumerate() {
+        let [_, model, _, lamp] = cases[at * places.len()].params;
+        let what = format!("{name}: {:?} (indirect, model, PBR, lamp)", cases[at * places.len()].params);
+        let light = |place: usize| four[place][..3].iter().map(|v| f32::from_bits(*v)).collect::<Vec<_>>();
+        let (open, roof, pane, layer) = (light(0), light(1), light(2), light(3));
+        for k in 0..3 {
+            if open[k] <= 0.0 || roof[k] > 1e-3 * open[k] || (layer[k] - open[k]).abs() > 1e-3 * open[k] {
+                return Err(format!("{what}: open {open:?}, roof {roof:?}, layer {layer:?}"));
+            }
+            let share = pane[k] / open[k];
+            // (a classic sky tints the light before its curve, or
+            // recombines it after another, as the view's pixels do)
+            let right = if model == 1 && lamp == 0 {
+                share > 0.0 && share < 2.0 * leaves[k]
+            } else {
+                (share - leaves[k]).abs() < 1e-3
+            };
+            if !right {
+                return Err(format!("{what}: the pane leaves {share} of channel {k}, not {}", leaves[k]));
+            }
+        }
+    }
+    Ok(format!("{name}: ok, {} hits", cases.len()))
+}
+
+#[test]
+#[ignore]
+fn rt_flags_a_hit_has_the_light_a_pane_leaves_it_on_every_backend() {
+    let _gpu = crate::test_gpu::lock();
+    let mut failures = Vec::new();
+    for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12, wgpu::Backends::METAL] {
+        match check_hit_light(backend) {
+            Ok(report) => eprintln!("rt hit light, {backend:?}: {report}"),
             Err(failure) => failures.push(failure),
         }
     }

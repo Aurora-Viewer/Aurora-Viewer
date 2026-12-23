@@ -20,8 +20,10 @@
 //
 // Glass: a ray that nothing stops goes on through the blended faces (the
 // `GLASS` instances, rt_common.wgsl `glass_passes`), and what they leave of
-// the sun's red, green and blue is `out_glass`: 1 where it meets none, 0
-// where the ray was stopped. Its ray goes to another point of the sun's
+// the sun's red, green and blue is `out_glass`: 1 where it meets none. The
+// texel of a ray that was stopped holds no colour but where its shadow came
+// from since last frame (rt_sun_ray.wgsl `shadow_came`), for a soft shadow
+// whose history is to move with it (rt_lights.wgsl `followed`). Its ray goes to another point of the sun's
 // disc each frame, as the shadow's: the lights' passes average it as they
 // do the shadow (rt_lights.wgsl `glass_history`), over the rays that
 // arrived, into the frame's binding 31 (common.wgsl `sun_glass`).
@@ -133,7 +135,10 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let across = pixel_width(pixel, depth);
     let penumbra = penumbra_pixels(far, params.soft.x, across);
     let wide = pack_penumbra(penumbra);
-    textureStore(out_glass, pixel, vec4<f32>(sun.rgb, ray_noted(counted, sun, contact)));
+    // (a stopped ray has no colour: where its shadow came from instead,
+    // rt_lights.wgsl `sun_glass_ray`, `followed`)
+    let came = select(vec3<f32>(0.0), shadow_came(sun_came, n, dir), soft);
+    textureStore(out_glass, pixel, vec4<f32>(select(sun.rgb, came, shadow > 0.5), ray_noted(counted, sun, contact)));
     textureStore(
         out_tex,
         pixel,

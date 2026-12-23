@@ -1106,7 +1106,7 @@ fn image_back(
         return false;
     }
     let expected = length(ray) * dot(here - moved, face) / slope;
-    *back = Back(at, expected, 0.02 + 0.03 * expected, false);
+    *back = Back(at, expected, 0.02 + 0.03 * expected, false, false);
     // One per metre more in the image's nearness moves its place by this
     // much of what the surface's own place is off by, the least where the
     // image is nearest the face.

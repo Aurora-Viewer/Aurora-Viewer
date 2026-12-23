@@ -782,6 +782,9 @@ impl App {
         if let Some(hold) = self.director_render_hold(now) {
             return Some(hold);
         }
+        if let Some(clock) = self.demo_clock {
+            return Some(clock.hold(self.frame_count, self.start));
+        }
         let clock = self.start.elapsed().as_secs_f32();
         let frozen = self.photo_freeze_world(now, clock);
         let Some(job) = self.snapshots.job.as_mut() else {

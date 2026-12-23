@@ -120,6 +120,9 @@ pub mod chatlog;
 /// The classifieds of the profile scenarios, ours kept for the run.
 #[path = "demo_classifieds.rs"]
 pub mod classifieds;
+/// The world on a clock of its own (AURORA_DEMO_CLOCK).
+#[path = "demo_clock.rs"]
+pub mod clock;
 /// AURORA_DEMO_CLOUDS: volumetric clouds under a fixed sky.
 #[path = "demo_clouds.rs"]
 pub mod clouds;
@@ -10607,6 +10610,7 @@ pub fn local_texture_mips(id: &Uuid) -> bool {
         || *id == TEX_PROJECTED
         || *id == TEX_FOLIAGE
         || *id == hud::TEX_MASK_PANEL
+        || *id == parked::CLOUDY
         || plants::is_texture(id)
         || neon_room::is_normal_map(id)
 }
@@ -10838,6 +10842,40 @@ pub fn loop_animation() -> aurora_assets::Animation {
                     .map(|time| RotKey {
                         time,
                         rotation: Quat::from_rotation_z(amplitude * (std::f32::consts::TAU * time).sin()),
+                    })
+                    .collect(),
+                pos_keys: Vec::new(),
+            });
+        }
+        return anim;
+    }
+    if std::env::var("AURORA_DEMO_ANIM_LOOP").is_ok_and(|v| v == "sway") {
+        // a body that stands and sways, as most stands do: slow, all of it,
+        // with no seam
+        anim.duration = 4.0;
+        anim.loop_out = 4.0;
+        for (name, axis, amplitude, turns) in [
+            ("mTorso", Vec3::X, 0.05f32, 1.0f32),
+            ("mChest", Vec3::Y, 0.03, 2.0),
+            ("mHead", Vec3::Z, 0.08, 1.0),
+            ("mShoulderLeft", Vec3::X, 0.08, 1.0),
+            ("mShoulderRight", Vec3::X, 0.08, 1.0),
+            ("mElbowLeft", Vec3::Z, 0.15, 1.0),
+            ("mElbowRight", Vec3::Z, -0.15, 1.0),
+            ("mHipLeft", Vec3::Y, 0.05, 1.0),
+            ("mHipRight", Vec3::Y, -0.05, 1.0),
+        ] {
+            let rest = anim.joints.iter().find(|j| j.joint_name == name).and_then(|j| j.rot_keys.first());
+            let rest = rest.map_or(Quat::IDENTITY, |k| k.rotation);
+            anim.joints.retain(|joint| joint.joint_name != name);
+            anim.joints.push(JointMotion {
+                joint_name: name.into(),
+                priority: -1,
+                rot_keys: (0..=64)
+                    .map(|k| k as f32 / 64.0)
+                    .map(|t| RotKey {
+                        time: t * 4.0,
+                        rotation: rest * Quat::from_axis_angle(axis, amplitude * (std::f32::consts::TAU * turns * t).sin()),
                     })
                     .collect(),
                 pos_keys: Vec::new(),
@@ -11269,6 +11307,9 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     }
     if let Some(texture) = mirror::texture(id) {
         return Some(texture);
+    }
+    if *id == parked::CLOUDY {
+        return Some(parked::clouds());
     }
     if *id == hud::TEX_MASK_PANEL {
         return Some(hud::mask_cutoff_texture());

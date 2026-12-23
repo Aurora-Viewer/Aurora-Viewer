@@ -3278,8 +3278,20 @@ const PART_WAKE: u32 = 256;
 /// `lamp`: a kept hit whose light a lamp's move changed goes without the
 /// rays it stood for (rt_gi.wgsl `rays_for`).
 const PART_LAMP: u32 = 512;
-const PARTS_DEFAULT: u32 =
-    PART_STILL | PART_FACING | PART_TWIN | PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP;
+/// `skin`: the long history of a surface that moves catches up with its
+/// light (rt_gi.wgsl `caught_up`).
+const PART_SKIN: u32 = 1024;
+const PARTS_DEFAULT: u32 = PART_STILL
+    | PART_FACING
+    | PART_TWIN
+    | PART_CREASE
+    | PART_STRETCH
+    | PART_TURN
+    | PART_SETTLE
+    | PART_START
+    | PART_WAKE
+    | PART_LAMP
+    | PART_SKIN;
 
 /// What `AURORA_RT_AB` names (`ab_of`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3310,6 +3322,12 @@ struct Ab {
     normal: bool,
     /// `layer`: the shadow of a pane of glass near the surface it shades.
     layer: bool,
+    /// `pane`: the glass between a traced hit and the sun or a lamp.
+    pane: bool,
+    /// `steep`: what the denoisers take for a pixel's own surface.
+    steep: bool,
+    /// `width`: the sun's shadows filtered no wider than their penumbra.
+    width: bool,
     /// `lying`: a blended layer lying on the surface behind it, in the
     /// lighting depth.
     lying: bool,
@@ -3347,6 +3365,10 @@ struct Ab {
     edge: bool,
     contact: bool,
     trail: bool,
+    follow: bool,
+    /// `body`: a lamp's shadow judged by how it moves over the surface it
+    /// falls on.
+    body: bool,
     /// `fill`: a glossy pixel that lost its history sends a first frame's
     /// rays.
     fill: bool,
@@ -3380,6 +3402,9 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         gap: false,
         normal: false,
         layer: false,
+        pane: false,
+        steep: false,
+        width: false,
         lying: false,
         strands: false,
         hair: false,
@@ -3396,6 +3421,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         edge: false,
         contact: false,
         trail: false,
+        follow: false,
+        body: false,
         card: false,
         point: false,
         fill: false,
@@ -3419,6 +3446,9 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "gap" => ab.gap = true,
             "normal" => ab.normal = true,
             "layer" => ab.layer = true,
+            "pane" => ab.pane = true,
+            "steep" => ab.steep = true,
+            "width" => ab.width = true,
             "lying" => ab.lying = true,
             "strands" => ab.strands = true,
             "hair" => ab.hair = true,
@@ -3434,6 +3464,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "edge" => ab.edge = true,
             "contact" => ab.contact = true,
             "trail" => ab.trail = true,
+            "follow" => ab.follow = true,
+            "body" => ab.body = true,
             "card" => ab.card = true,
             "point" => ab.point = true,
             "fill" => ab.fill = true,
@@ -3451,6 +3483,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "start" => ab.parts |= PART_START,
             "wake" => ab.parts |= PART_WAKE,
             "lamp" => ab.parts |= PART_LAMP,
+            "skin" => ab.parts |= PART_SKIN,
             _ => return Err(name),
         }
     }
@@ -3606,6 +3639,20 @@ fn ab_trail_off() -> bool {
     ab_out().is_some_and(|ab| ab.trail)
 }
 
+/// Whether `follow` is taken out this frame: the history of a soft shadow that
+/// moves is then the ground's and not the shadow's own, as before
+/// (rt_lights.wgsl `history_taps_from`).
+fn ab_follow_off() -> bool {
+    ab_out().is_some_and(|ab| ab.follow)
+}
+
+/// Whether `body` is taken out this frame: a lamp's shadow on a body that
+/// casts it then counts as going as fast as the body does, as before
+/// (rt_lights.wgsl `shadow_shift`).
+fn ab_body_off() -> bool {
+    ab_out().is_some_and(|ab| ab.body)
+}
+
 /// Whether `point` is taken out this frame: the shadow of a posed body then
 /// counts as going as fast as the body's fastest joint wherever it is from,
 /// as before (rt_common.wgsl `caster_shift`).
@@ -3728,6 +3775,26 @@ fn ab_normal_off() -> bool {
 /// `layer_passes`).
 fn ab_layer_off() -> bool {
     ab_out().is_some_and(|ab| ab.layer)
+}
+
+/// Whether `steep` is taken out this frame: the denoisers take the
+/// pixels beside one for its surface by their distance and their normal
+/// alone, as they did (rt_denoise.wgsl `apart`).
+fn ab_steep_off() -> bool {
+    ab_out().is_some_and(|ab| ab.steep)
+}
+
+/// Whether `width` is taken out this frame: a shadow of the sun that moves is
+/// filtered as the widest penumbra (rt_denoise.wgsl `sun_passes`).
+fn ab_width_off() -> bool {
+    ab_out().is_some_and(|ab| ab.width)
+}
+
+/// Whether `pane` is taken out this frame: the sun and the lamps then light
+/// a traced hit through a pane of glass as if it were not there, as they did
+/// (rt_light.wgsl `hit_stops`).
+fn ab_pane_off() -> bool {
+    ab_out().is_some_and(|ab| ab.pane)
 }
 
 /// Whether `strands` is taken out this frame: the lamps' shadows on
@@ -4040,8 +4107,9 @@ const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The lamps' and the sun's means over a pixel's last few frames, twelve
 /// bits each in the one float (`LightTargets::fast`).
 const LIGHT_FAST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-/// The mean luminance of a pixel's last few frames (`GiTargets::fast`).
-const GI_FAST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// The mean luminance of a pixel's last few frames, and of all its history
+/// averages (`GiTargets::fast`).
+const GI_FAST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 pub(crate) struct GiReceivers<'a> {
     pub depth: &'a wgpu::TextureView,
     pub opaque_depth: &'a wgpu::TextureView,
@@ -4104,6 +4172,41 @@ struct DenoiseU {
     mode: [f32; 4],
 }
 
+/// The view a denoised image was traced in (must match `Seen` in
+/// rt_denoise.wgsl), which places its pixels: from the eye, a place on the
+/// first pixel's ray (w: 1 while `AURORA_RT_AB`'s `steep` is taken out), and
+/// how far it goes for the next pixel to the right (w: 1 while `width` is) and
+/// down. The places at
+/// one depth of a perspective are a plane's, so the three say them all.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct DenoiseSeen {
+    first: [f32; 4],
+    right: [f32; 4],
+    down: [f32; 4],
+}
+
+impl DenoiseSeen {
+    /// `size`: the image's, one pixel of it one traced.
+    fn new(clip_from_world: glam::Mat4, eye: glam::Vec3, size: (u32, u32)) -> Self {
+        // (without its jitter: a surface is the same half a pixel further)
+        let back = clip_from_eye(clip_from_world, eye, glam::Vec2::ZERO, glam::DVec3::ZERO).inverse();
+        let at = |x: f64, y: f64| {
+            let place = glam::DVec2::new(x / f64::from(size.0) * 2.0 - 1.0, 1.0 - y / f64::from(size.1) * 2.0);
+            back.project_point3(place.extend(0.5))
+        };
+        let first = at(0.5, 0.5);
+        DenoiseSeen {
+            first: first.as_vec3().extend(if ab_steep_off() { 1.0 } else { 0.0 }).to_array(),
+            right: (at(1.5, 0.5) - first)
+                .as_vec3()
+                .extend(if ab_width_off() { 1.0 } else { 0.0 })
+                .to_array(),
+            down: (at(0.5, 1.5) - first).as_vec3().extend(0.0).to_array(),
+        }
+    }
+}
+
 /// The denoiser of a traced pass's history (shaders/rt_denoise.wgsl):
 /// SVGF's variance, then its à-trous wavelet.
 struct Denoise {
@@ -4114,6 +4217,8 @@ struct Denoise {
     atrous: wgpu::ComputePipeline,
     /// The variance pass's constants, then each à-trous pass's.
     params: Vec<wgpu::Buffer>,
+    /// The frame's view ([`DenoiseSeen`]), which every pass reads.
+    seen: wgpu::Buffer,
     /// Which 8×8 tiles have any variance (rt_denoise.wgsl `tiles`).
     tiles: Option<wgpu::Buffer>,
     /// The size they were made for, and whether for a tint.
@@ -6387,17 +6492,18 @@ impl RtShadows {
         if ab_lift() == Some(false) {
             late = [0.0, 0.0];
         }
-        // `AURORA_RT_AB`'s `own`, `facet`, `normal`, `layer` and `fold`
-        // taken out, in the five low bits of the last word (a distance in
+        // `AURORA_RT_AB`'s `own`, `facet`, `normal`, `layer`, `fold` and
+        // `pane` taken out, in the six low bits of the last word (a distance in
         // metres, which they do not move)
         let words = [
             late[0].to_bits(),
-            (late[1].to_bits() & !31)
+            (late[1].to_bits() & !63)
                 | u32::from(ab_own_off())
                 | (u32::from(ab_facet_off()) << 1)
                 | (u32::from(ab_normal_off()) << 2)
                 | (u32::from(ab_layer_off()) << 3)
-                | (u32::from(ab_fold_off()) << 4),
+                | (u32::from(ab_fold_off()) << 4)
+                | (u32::from(ab_pane_off()) << 5),
         ];
         queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
@@ -7934,8 +8040,16 @@ impl Denoise {
             storage_texture_entry(3, DENOISE_FORMAT),
             storage_entry(4, false),
         ];
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            ..uniform_entry::<DenoiseSeen>()
+        });
         if pair {
-            entries.extend([texture_entry(5, unfiltered), storage_texture_entry(6, SHARE_FORMAT)]);
+            entries.extend([
+                texture_entry(5, unfiltered),
+                storage_texture_entry(6, SHARE_FORMAT),
+                texture_entry(8, unfiltered),
+            ]);
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(label),
@@ -7956,21 +8070,22 @@ impl Denoise {
                 cache: None,
             })
         };
-        let params = (0..=passes)
-            .map(|_| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size: std::mem::size_of::<DenoiseU>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
+        let uniform = |size: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             })
-            .collect();
+        };
+        let params = (0..=passes).map(|_| uniform(std::mem::size_of::<DenoiseU>())).collect();
+        let seen = uniform(std::mem::size_of::<DenoiseSeen>());
         Denoise {
             variance: variance.map(&pipeline),
             atrous: pipeline(atrous),
             layout,
             params,
+            seen,
             tiles: None,
             params_for: None,
             floor,
@@ -7979,8 +8094,8 @@ impl Denoise {
         }
     }
 
-    /// The passes' constants for images of `size`, written before the
-    /// denoiser's compute pass begins (`encode`). `first` is the frame
+    /// The passes' constants for images of `size` traced in the view `seen`,
+    /// written before the denoiser's compute pass begins (`encode`). `first` is the frame
     /// number of an instance that keeps its first à-trous pass as the next
     /// frame's history: what is kept is rounded by a chance that changes
     /// with it (rt_denoise.wgsl `dithered`), at each round of a photo too.
@@ -7991,10 +8106,12 @@ impl Denoise {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         size: (u32, u32),
+        seen: &DenoiseSeen,
         tinted: bool,
         first: Option<u32>,
         round: Round,
     ) {
+        put(device, queue, encoder, &self.seen, bytemuck::bytes_of(seen), round);
         if self.params_for != Some((size.0, size.1, tinted)) {
             for (k, buffer) in self.params.iter().enumerate() {
                 let step = if k == 0 { 0 } else { 1u32 << (k - 1) };
@@ -8039,7 +8156,8 @@ impl Denoise {
     /// (`prepare` was given its frame number).
     /// A pair's `tint` is its history, its two images and whether it is
     /// kept (one pixel each otherwise, bound and left alone): the second
-    /// image returned holds its result.
+    /// image returned holds its result. Then the rays the pair's second
+    /// number is the history of (rt_denoise.wgsl `sun_rays`).
     /// The shares have no variance pass: `history` is `ping[0]`, the image
     /// that pass would have written, and their passes go on from it.
     fn encode<'a>(
@@ -8051,9 +8169,9 @@ impl Denoise {
         guide: &wgpu::TextureView,
         ping: &'a [wgpu::TextureView; 2],
         first: Option<&'a wgpu::TextureView>,
-        tint: Option<(&'a wgpu::TextureView, &'a [wgpu::TextureView; 2], bool)>,
+        tint: Option<(&'a wgpu::TextureView, &'a [wgpu::TextureView; 2], bool, &wgpu::TextureView)>,
     ) -> (&'a wgpu::TextureView, Option<&'a wgpu::TextureView>) {
-        let mut input_tint = tint.map(|(history, _, _)| history);
+        let mut input_tint = tint.map(|(history, ..)| history);
         // Ray Reconstruction denoises the traced passes itself (`set_raw`);
         // an instance that keeps its first pass as next frame's history
         // (`first`) runs that pass alone, or that history would never be
@@ -8092,9 +8210,13 @@ impl Denoise {
                     binding: 4,
                     resource: tiles.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: self.seen.as_entire_binding(),
+                },
             ];
-            if let (Some((_, images, _)), Some(read)) = (tint, input_tint) {
-                entries.extend([view(5, read), view(6, &images[k % 2])]);
+            if let (Some((_, images, _, rays)), Some(read)) = (tint, input_tint) {
+                entries.extend([view(5, read), view(6, &images[k % 2]), view(8, rays)]);
                 // (the variance pass leaves the tint where it is)
                 if k > 0 {
                     input_tint = Some(&images[k % 2]);
@@ -8973,12 +9095,16 @@ impl RtShadows {
                     // more for a moving surface's few frames, `ab_calm_off`;
                     // 64 more for a soft edge's white glass, `ab_edge_off`;
                     // 128 more for a moving soft shadow's still frames,
-                    // `ab_trail_off`)
+                    // `ab_trail_off`; 256 more for a moving shadow's history,
+                    // `ab_follow_off`; 512 more for a body's own shadows,
+                    // `ab_body_off`)
                     uncovered as f32
                         + if old_place { 16.0 } else { 0.0 }
                         + if ab_calm_off() { 32.0 } else { 0.0 }
                         + if ab_edge_off() { 64.0 } else { 0.0 }
-                        + if ab_trail_off() { 128.0 } else { 0.0 },
+                        + if ab_trail_off() { 128.0 } else { 0.0 }
+                        + if ab_follow_off() { 256.0 } else { 0.0 }
+                        + if ab_body_off() { 512.0 } else { 0.0 },
                 ]
             },
             sun: self.sun.light,
@@ -9230,7 +9356,8 @@ impl RtShadows {
             l.sun_pass.mark_end(encoder, list.is_some());
         }
         l.denoise.passes = LampQuality::of(tuning).denoise as usize;
-        l.denoise.prepare(device, queue, encoder, t.size, tinted, None, round);
+        let seen = DenoiseSeen::new(clip_from_world, camera, t.size);
+        l.denoise.prepare(device, queue, encoder, t.size, &seen, tinted, None, round);
         let (denoised, denoised_tint) = {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt lights denoise"),
@@ -9248,7 +9375,7 @@ impl RtShadows {
                 &lt.guide[write],
                 &lt.ping,
                 None,
-                Some((&lt.tint[write], &lt.tint_ping, tinted)),
+                Some((&lt.tint[write], &lt.tint_ping, tinted, &lt.sun)),
             )
         };
         let filter_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -9645,7 +9772,9 @@ impl RtShadows {
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
         }
-        g.denoise.prepare(device, queue, encoder, gt.half, false, Some(g.frame), round);
+        let seen = DenoiseSeen::new(light.clip_from_world, light.camera, gt.half);
+        g.denoise
+            .prepare(device, queue, encoder, gt.half, &seen, false, Some(g.frame), round);
         let denoised = {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt gi denoise"),
@@ -9669,7 +9798,7 @@ impl RtShadows {
                 .0
         };
         // (its tiles, which the sky pass marks, are made here)
-        g.shares.prepare(device, queue, encoder, gt.half, false, None, round);
+        g.shares.prepare(device, queue, encoder, gt.half, &seen, false, None, round);
         let sky_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt gi sky"),
             layout: &g.sky_layout,
@@ -10141,8 +10270,9 @@ impl RtShadows {
             pass.set_bind_group(3, gi_group, &[]);
             pass.dispatch_workgroups(rt.half.0.div_ceil(8), rt.half.1.div_ceil(8), 1);
         }
+        let seen = DenoiseSeen::new(light.clip_from_world, light.camera, rt.half);
         r.denoise
-            .prepare(device, queue, encoder, rt.half, false, Some(r.frame), Round::Live);
+            .prepare(device, queue, encoder, rt.half, &seen, false, Some(r.frame), Round::Live);
         let denoised = {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt reflections denoise"),
@@ -10814,6 +10944,7 @@ mod tests {
             ("PART_START", PART_START),
             ("PART_WAKE", PART_WAKE),
             ("PART_LAMP", PART_LAMP),
+            ("PART_SKIN", PART_SKIN),
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
@@ -10826,7 +10957,8 @@ mod tests {
             | PART_SETTLE
             | PART_START
             | PART_WAKE
-            | PART_LAMP;
+            | PART_LAMP
+            | PART_SKIN;
         assert_eq!(gi_parts_of(0, true), launch);
         assert_eq!(gi_parts_of(0, false), launch);
         fn parts(names: &str) -> Result<u32, &str> {
@@ -10844,6 +10976,7 @@ mod tests {
             ("start", PART_START),
             ("wake", PART_WAKE),
             ("lamp", PART_LAMP),
+            ("skin", PART_SKIN),
         ] {
             assert_eq!(parts(name), Ok(part), "{name}");
             assert_eq!(gi_parts_of(part, true), launch, "{name}");
@@ -10851,12 +10984,12 @@ mod tests {
         }
         assert_eq!(
             parts("glow").map(|named| gi_parts_of(named, false)),
-            Ok(PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP)
+            Ok(PART_CREASE | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP | PART_SKIN)
         );
         assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
         assert_eq!(
             parts("twin + crease").map(|named| gi_parts_of(named, false)),
-            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP)
+            Ok(PART_STILL | PART_FACING | PART_STRETCH | PART_TURN | PART_SETTLE | PART_START | PART_WAKE | PART_LAMP | PART_SKIN)
         );
         // (the shadows' own names switch none of them)
         assert_eq!(parts("both+turned+own+lift"), Ok(0));
@@ -11083,9 +11216,9 @@ mod tests {
         let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
         assert!(gi.contains("const PART_SETTLE: u32 = 64u;"));
         assert!(gi.contains("@group(0) @binding(31) var prev_fast: texture_2d<f32>;"));
-        assert!(gi.contains("@group(0) @binding(32) var out_fast: texture_storage_2d<r32float, write>;"));
-        assert!(gi.contains("        if (back.moving && part(PART_SETTLE)) {"));
-        assert!(gi.contains("            most = settled_frames(slow, fast, sigma, params.half.w, short);"));
+        assert!(gi.contains("@group(0) @binding(32) var out_fast: texture_storage_2d<rg32float, write>;"));
+        assert!(gi.contains("        if ((back.moving || part(PART_SKIN)) && part(PART_SETTLE)) {"));
+        assert!(gi.contains("                most = settled_frames(slow, fast, sigma, params.half.w, short);"));
         // the glossy reflections
         let reflect = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
         assert!(reflect.contains("@group(0) @binding(31) var prev_fast: texture_2d<f32>;"));
@@ -11094,6 +11227,40 @@ mod tests {
         assert_eq!(PART_SETTLE, 64);
         assert_eq!(PARTS_DEFAULT & PART_SETTLE, PART_SETTLE);
         assert_eq!(ab_of("settle").map(|ab| ab.parts), Ok(PART_SETTLE));
+    }
+
+    /// The long history of a surface that moves is brought to its last few
+    /// frames where a patch of the surface agrees that its light changed
+    /// (rt_gi.wgsl `caught_up`).
+    #[test]
+    fn a_moving_surfaces_light_catches_up_where_a_patch_of_it_changed() {
+        // rt_gi.wgsl `caught_up`, the patch's means over `count` pixels
+        fn up(fast: f32, slow: f32, sigma: f32, count: f32) -> f32 {
+            let noise = sigma / (0.5 * count).max(1.0).sqrt() + 0.04 * slow + 1e-5;
+            let t = (((fast - slow).abs() / noise - 1.0) / 1.5).clamp(0.0, 1.0);
+            let sure = t * t * (3.0 - 2.0 * t);
+            1.0 + ((fast / slow.max(1e-6)).clamp(0.25, 4.0) - 1.0) * sure
+        }
+        // a fifth darker: within one pixel's noise, some of it over the patch
+        assert_eq!(up(0.40, 0.50, 0.10, 1.0), 1.0);
+        let some = up(0.40, 0.50, 0.10, 13.0);
+        assert!(0.8 < some && some < 1.0, "{some}");
+        // two fifths: sure over the patch
+        assert!((up(0.30, 0.50, 0.10, 13.0) - 0.6).abs() < 1e-6);
+        // the same light: nothing to catch up with
+        assert_eq!(up(0.51, 0.50, 0.10, 13.0), 1.0);
+        // no further than four times, and black stays a number
+        assert_eq!(up(9.0, 0.50, 0.10, 13.0), 4.0);
+        assert!(up(0.0, 0.0, 0.0, 13.0).is_finite());
+
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi.contains("    let noise = sigma / sqrt(max(0.5 * count, 1.0)) + 0.04 * slow / count + 1e-5;"));
+        assert!(gi.contains("    let sure = smoothstep(1.0, 2.5, abs(fast - slow) / count / noise);"));
+        assert!(gi.contains("    return mix(1.0, clamp(fast / max(slow, 1e-6), 0.25, 4.0), sure);"));
+        // a body that sways less than half a pixel's jitter reads its own
+        // history too
+        let history = include_str!("shaders/rt_history.wgsl").replace("\r\n", "\n");
+        assert!(history.contains("        } else if (distance(at, still) > SURFACE_STANDS + motion_coarse(dist)) {"));
     }
 
     /// The sun's further rays go in whichever pass the GPU's clock finds the
@@ -11611,6 +11778,8 @@ mod tests {
         );
         assert_eq!(ab_of("fold").map(|ab| (ab.fold, ab.layer)), Ok((true, false)));
         assert_eq!(ab_of("fold+layer").map(|ab| (ab.fold, ab.layer)), Ok((true, true)));
+        assert_eq!(ab_of("pane").map(|ab| (ab.pane, ab.layer)), Ok((true, false)));
+        assert_eq!(ab_of("steep").map(|ab| (ab.steep, ab.gap)), Ok((true, false)));
     }
 
     /// rt_view.wgsl's normal and ray start (`normal_at`, `ray_origin`) at a
@@ -12616,6 +12785,9 @@ fn rule(v: vec4<f32>) -> f32 {{
             gap: false,
             normal: false,
             layer: false,
+            pane: false,
+            steep: false,
+            width: false,
             lying: false,
             strands: false,
             hair: false,
@@ -12632,6 +12804,8 @@ fn rule(v: vec4<f32>) -> f32 {{
             edge: false,
             contact: false,
             trail: false,
+            follow: false,
+            body: false,
             card: false,
             point: false,
             fill: false,
@@ -12679,8 +12853,9 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("motion"), Ok(Ab { motion: true, ..none }));
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
+        assert_eq!(ab_of("width"), Ok(Ab { width: true, ..none }));
         assert_eq!(
-            ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle+start+wake+lamp,8"),
+            ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle+start+wake+lamp+skin,8"),
             Ok(Ab {
                 height: true,
                 new: true,
@@ -12694,6 +12869,9 @@ fn rule(v: vec4<f32>) -> f32 {{
                 gap: false,
                 normal: false,
                 layer: false,
+                pane: false,
+                steep: false,
+                width: false,
                 lying: false,
                 strands: false,
                 hair: false,
@@ -12710,6 +12888,8 @@ fn rule(v: vec4<f32>) -> f32 {{
                 edge: false,
                 contact: false,
                 trail: false,
+                follow: false,
+                body: false,
                 card: false,
                 point: false,
                 fill: false,
@@ -13362,6 +13542,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             "skin_of",
             "motion_row",
             "pose_step",
+            "caster_step",
             "caster_shift",
         ]
         .map(function)
@@ -15558,7 +15739,10 @@ fn rule(v: vec4<f32>) -> f32 {{
         // kept under Ray Reconstruction as GI's own filter is
         assert!(shares.kept_under_rr.is_some_and(|keep| std::ptr::eq(keep, &KEEP_GI)));
         let mut encoder = device.create_command_encoder(&Default::default());
-        shares.prepare(&device, &queue, &mut encoder, (w, h), false, None, Round::Live);
+        let clip = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1)
+            * glam::camera::rh::view::look_at_mat4(glam::Vec3::Z, glam::Vec3::ZERO, glam::Vec3::Y);
+        let seen = DenoiseSeen::new(clip, glam::Vec3::Z, (w, h));
+        shares.prepare(&device, &queue, &mut encoder, (w, h), &seen, false, None, Round::Live);
         queue.write_buffer(shares.tiles.as_ref().expect("tiles"), 0, bytemuck::cast_slice(&marks));
         let result = {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -15629,6 +15813,166 @@ fn rule(v: vec4<f32>) -> f32 {{
             }
         }
         assert!(pooled[(20 * w + 130) as usize][2] > 10.0 * rays as f32);
+    }
+
+    /// The ground seen in the gaps of a bush keeps its own light (rt_denoise.wgsl
+    /// `apart`), with the indirect light's denoiser on a GPU. A dark floor
+    /// seen slantwise and, over its left half, leaves 0.4 m above it, twenty
+    /// times as lit, with a hole a pixel wide in every fifth of each row and
+    /// column. All that is beside such a pixel is a leaf: the step to them
+    /// passed for the floor's own slope, they for its surface, and the
+    /// floor there took their light. As the view turned, the ground it
+    /// uncovered started from those pixels, and had bright dots (2026-12-22,
+    /// grid report). The open floor beside it, up to 40 m away and as steep
+    /// as it is there, still loses its grain.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_ground_in_a_gap_keeps_its_own_light() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+        let (w, h) = (640u32, 400u32);
+        let extent = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let eye = glam::Vec3::new(120.0, 80.0, 23.0);
+        let clip_from_world = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1)
+            * glam::camera::rh::view::look_at_mat4(eye, eye + glam::Vec3::new(5.0, 0.0, -2.6), glam::Vec3::Z);
+        let seen = DenoiseSeen::new(clip_from_world, eye, (w, h));
+        let [first, right, down] = [seen.first, seen.right, seen.down].map(|v| glam::Vec4::from_array(v).truncate());
+        // how far the plane `below` the eye is, seen by a pixel
+        let away = |x: u32, y: u32, below: f32| {
+            let dir = (first + right * x as f32 + down * y as f32).normalize();
+            below / -dir.z
+        };
+        let (floor, leaf) = (0.05f32, 1.0f32);
+        let gap = |x: u32, y: u32| x % 5 == 2 && y % 5 == 2;
+        let mut state = 0x9e37_79b9u32;
+        let mut chance = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as f32 / u32::MAX as f32
+        };
+        let (mut light, mut guide) = (Vec::new(), Vec::new());
+        for y in 0..h {
+            for x in 0..w {
+                let leaves = x < w / 2 && !gap(x, y);
+                // a leaf leans, as the ones of a bush do
+                let n = if leaves {
+                    glam::Vec3::new(-0.5, 0.2, 0.9).normalize()
+                } else {
+                    glam::Vec3::Z
+                };
+                let mean = if leaves { leaf } else { floor };
+                let l = mean * (0.5 + chance());
+                light.push([l, l, l, 16.0]);
+                // (the octahedron's place of a normal that points up)
+                let packed = n / (n.x.abs() + n.y.abs() + n.z.abs());
+                // (as noisy as a gap's few rays are)
+                guide.push([packed.x, packed.y, away(x, y, if leaves { 2.6 } else { 3.0 }), l * l + 0.1]);
+            }
+        }
+        let texture = |format: wgpu::TextureFormat, texels: Option<&[[f32; 4]]>| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("test gaps"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | if texels.is_some() {
+                        wgpu::TextureUsages::COPY_DST
+                    } else {
+                        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC
+                    },
+                view_formats: &[],
+            });
+            if let Some(texels) = texels {
+                queue.write_texture(
+                    texture.as_image_copy(),
+                    bytemuck::cast_slice(texels),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w * 16),
+                        rows_per_image: Some(h),
+                    },
+                    extent,
+                );
+            }
+            texture
+        };
+        let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+        let history = view(&texture(wgpu::TextureFormat::Rgba32Float, Some(&light)));
+        let guide = view(&texture(wgpu::TextureFormat::Rgba32Float, Some(&guide)));
+        let images = [texture(DENOISE_FORMAT, None), texture(DENOISE_FORMAT, None)];
+        let ping = [view(&images[0]), view(&images[1])];
+        let mut denoise = Denoise::new(&device, "test gaps", GI_NOISE_FLOOR, false);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        denoise.prepare(&device, &queue, &mut encoder, (w, h), &seen, false, None, Round::Live);
+        let result = {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let (image, _) = denoise.encode(&device, &mut pass, (w, h), &history, &guide, &ping, None, None);
+            usize::from(std::ptr::eq(image, &ping[1]))
+        };
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: crate::readback::readback_size(u64::from(w * 8 * h)),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            images[result].as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 8),
+                    rows_per_image: Some(h),
+                },
+            },
+            extent,
+        );
+        queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        // (the light is a positive 16-bit float)
+        let came: Vec<f32> = buffer.slice(..).get_mapped_range().expect("mapped")[..(w * 8 * h) as usize]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|texel| {
+                let bits = u16::from_le_bytes([texel[0], texel[1]]);
+                (1.0 + f32::from(bits & 0x3ff) / 1024.0) * 2f32.powi(i32::from(bits >> 10) - 15)
+            })
+            .collect();
+        // the mean over the floor's light, and the grain as a part of it
+        let of = |kept: &dyn Fn(u32, u32) -> bool| -> (f32, f32) {
+            let all: Vec<f32> = (0..w * h)
+                .filter(|i| kept(i % w, i / w) && away(i % w, i / w, 3.0) < 40.0)
+                .map(|i| came[i as usize] / floor)
+                .collect();
+            let mean = all.iter().sum::<f32>() / all.len() as f32;
+            let spread = all.iter().map(|l| (l - mean) * (l - mean)).sum::<f32>() / all.len() as f32;
+            (mean, spread.sqrt() / mean)
+        };
+        // (further off, a pixel of this image is as wide as the leaves are high
+        // over the floor within a few of them)
+        let gaps = of(&|x, y| x < w / 2 - 40 && gap(x, y) && away(x, y, 3.0) < 15.0);
+        let near = of(&|x, y| x > w / 2 + 40 && y >= h / 2);
+        let far = of(&|x, y| x > w / 2 + 40 && y < h / 2);
+        eprintln!("gaps {gaps:?}, open floor near {near:?}, far {far:?}");
+        assert!((gaps.0 - 1.0).abs() < 0.15, "{gaps:?}");
+        // (the rays' own grain is 0.29, and 0.017 and 0.073 were left of it)
+        for (open, grain) in [(near, 0.018), (far, 0.075)] {
+            assert!((open.0 - 1.0).abs() < 0.03 && open.1 < grain, "{open:?}");
+        }
     }
 
     #[test]
@@ -15933,22 +16277,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
-    /// The colour of the sunlight that came through glass, in the dark half
-    /// of a shadow's soft edge, on a GPU (rt_lights.wgsl `glass_of`): the
-    /// filtered mask still lets light in up to 30 pixels past the last pixel
-    /// a ray arrived at, and that light came through the same glass as the
-    /// light beside it. White there, it drew a bright line along every soft
-    /// shadow under a dim pane (2026-12-21, grid report).
-    #[test]
-    #[ignore = "requires a GPU"]
-    fn a_shadows_soft_edge_under_glass_keeps_the_glasss_colour() {
+    /// What rt_lights.wgsl's `glass_of` gives each pixel of a `w` x `h` view
+    /// whose glass history is `kept`, on a floor 5 m away; nothing without a
+    /// GPU.
+    fn glass_seen(w: u32, h: u32, kept: &[[f32; 4]]) -> Option<Vec<[f32; 4]>> {
         use crate::pipeline_cache::CachedPipelines;
         use wgpu::util::DeviceExt;
         let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
         let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
         let text = |source: &str, from: &str, to: &str| -> String {
@@ -15957,24 +16294,21 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             source[start..start + end].to_owned()
         };
         let source = format!(
-            "{}{}{}",
+            "struct Params {{ screen: vec4<f32>, tuning: vec4<f32> }};\nconst params: Params = Params(vec4<f32>({w}.0, {h}.0, 0.0, 0.0), vec4<f32>(0.0));\n{}{}{}",
             r#"
-struct Params { screen: vec4<f32>, tuning: vec4<f32> };
-const params: Params = Params(vec4<f32>(96.0, 8.0, 0.0, 0.0), vec4<f32>(0.0));
 @group(0) @binding(0) var guide_now: texture_2d<f32>;
 @group(0) @binding(1) var glass_kept: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read_write> written: array<vec4<f32>>;
 
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    written[id.x] = vec4<f32>(glass_of(vec2<i32>(i32(id.x), 4)), 1.0);
+    written[id.y * u32(params.screen.x) + id.x] = vec4<f32>(glass_of(vec2<i32>(id.xy)), 1.0);
 }
 "#,
             text(&lights, "fn unpack_normal(", "\n}\n") + "\n}\n",
             text(&lights, "// GLASS-COLOUR-BEGIN", "// GLASS-COLOUR-END"),
         );
-        let (w, h) = (96u32, 8u32);
-        let texture = |texels: Vec<[f32; 4]>| {
+        let texture = |texels: &[[f32; 4]]| {
             device
                 .create_texture_with_data(
                     &queue,
@@ -15993,25 +16327,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                         view_formats: &[],
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,
-                    bytemuck::cast_slice(&texels),
+                    bytemuck::cast_slice(texels),
                 )
                 .create_view(&Default::default())
         };
-        // a floor 5 m away under a pane that leaves a twentieth of the
-        // light, blue more than red: in full shade up to pixel 47, then an
-        // edge of 16 pixels up to the open
-        let pane = [0.03f32, 0.05, 0.08];
-        let share = |x: u32| ((x as f32 - 47.0) / 16.0).clamp(0.0, 1.0);
-        let guide = texture(vec![[0.0, 0.0, 5.0, 0.0]; (w * h) as usize]);
-        let kept = texture(
-            (0..w * h)
-                .map(|i| {
-                    let s = share(i % w);
-                    [pane[0] * s, pane[1] * s, pane[2] * s, s]
-                })
-                .collect(),
-        );
-        let bytes = u64::from(w * 16);
+        let guide = texture(&vec![[0.0, 0.0, 5.0, 0.0]; (w * h) as usize]);
+        let kept = texture(kept);
+        let bytes = u64::from(w * h * 16);
         let written = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test glass written"),
             size: bytes,
@@ -16051,7 +16373,244 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind, &[]);
-            pass.dispatch_workgroups(w, 1, 1);
+            pass.dispatch_workgroups(w, h, 1);
+        }
+        encoder.copy_buffer_to_buffer(&written, 0, &read, 0, bytes);
+        queue.submit([encoder.finish()]);
+        read.slice(..bytes).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let data = read.slice(..bytes).get_mapped_range().expect("mapped");
+        Some(bytemuck::cast_slice(&data).to_vec())
+    }
+
+    /// The colour of the sunlight that came through glass, in the dark half
+    /// of a shadow's soft edge, on a GPU (rt_lights.wgsl `glass_of`): the
+    /// filtered mask still lets light in up to 30 pixels past the last pixel
+    /// a ray arrived at, and that light came through the same glass as the
+    /// light beside it. White there, it drew a bright line along every soft
+    /// shadow under a dim pane (2026-12-21, grid report).
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_shadows_soft_edge_under_glass_keeps_the_glasss_colour() {
+        // under a pane that leaves a twentieth of the light, blue more than
+        // red: in full shade up to pixel 47, then an edge of 16 pixels up to
+        // the open
+        let (w, h) = (96u32, 8u32);
+        let pane = [0.03f32, 0.05, 0.08];
+        let share = |x: u32| ((x as f32 - 47.0) / 16.0).clamp(0.0, 1.0);
+        let kept: Vec<[f32; 4]> = (0..w * h)
+            .map(|i| {
+                let s = share(i % w);
+                [pane[0] * s, pane[1] * s, pane[2] * s, s]
+            })
+            .collect();
+        let Some(got) = glass_seen(w, h, &kept) else {
+            return;
+        };
+        // (the mask's passes reach 2 x (1 + 2 + 4 + 8) pixels)
+        let reach = 2 * ((1usize << ATROUS_PASSES) - 1);
+        assert_eq!(ab_of("edge").map(|ab| ab.edge), Ok(true));
+        assert!(include_str!("shaders/rt_lights.wgsl").contains(&format!("(4, 8, 16, {reach}")));
+        for (x, seen) in got[4 * w as usize..][..w as usize].iter().enumerate().skip(48 - reach) {
+            for (c, leaves) in pane.iter().enumerate() {
+                assert!((seen[c] - leaves).abs() < 0.005, "pixel {x}: {seen:?} for {pane:?}");
+            }
+        }
+    }
+
+    /// Ground the view has just uncovered, in the faint part of a soft
+    /// shadow under a dim pane: one ray in a hundred arrives there and no
+    /// pixel has a history, so that the pixels looked at around one often
+    /// all have none of the light. The pane's colour then comes from further
+    /// off, where the ground was seen before: white, those pixels were dots
+    /// brighter than the ground (2026-12-22, grid report).
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn ground_just_uncovered_under_glass_keeps_the_glasss_colour() {
+        let (w, h) = (256u32, 256u32);
+        let pane = [0.03f32, 0.05, 0.08];
+        let kept: Vec<[f32; 4]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let (dx, dy) = (x as f32 - 128.0, y as f32 - 128.0);
+                let s = if dx * dx + dy * dy > 55.0 * 55.0 {
+                    1.0 / 128.0
+                } else {
+                    let mut ray = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
+                    ray = (ray ^ (ray >> 15)).wrapping_mul(0xC2B2_AE3D);
+                    if (ray ^ (ray >> 13)) % 100 == 0 { 1.0 } else { 0.0 }
+                };
+                [pane[0] * s, pane[1] * s, pane[2] * s, s]
+            })
+            .collect();
+        let Some(got) = glass_seen(w, h, &kept) else {
+            return;
+        };
+        let off = got.iter().filter(|seen| (0..3).any(|c| (seen[c] - pane[c]).abs() > 0.005)).count();
+        assert_eq!(off, 0, "of {} pixels, that many are not the pane's colour", got.len());
+    }
+
+    /// Where a shadow was on the ground last frame (rt_sun_ray.wgsl
+    /// `shadow_came`): the point the light then drew of what casts it, on
+    /// ground that slopes as on level ground, however it moved. The history
+    /// of the sun's soft shadow is read there (rt_lights.wgsl `followed`):
+    /// read where the ground stands, an avatar that danced had a shadow that
+    /// smeared or an edge of loose dots (2026-12-22, grid report).
+    #[test]
+    fn a_moving_shadows_history_is_where_the_shadow_was() {
+        use glam::Vec3;
+        let rays = include_str!("shaders/rt_sun_ray.wgsl").replace("\r\n", "\n");
+        let text = |from: &str, to: &str| -> String {
+            let start = rays.find(from).unwrap_or_else(|| panic!("{from}"));
+            let end = rays[start..].find(to).unwrap_or_else(|| panic!("{to}"));
+            rays[start..start + end].to_owned() + to
+        };
+        let vec3 = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
+        // (the ground's normal, the way to the sun, how what casts moved)
+        for (n, to_sun, moved) in [
+            (Vec3::Z, Vec3::new(0.3, 0.2, 0.5), Vec3::new(0.05, 0.0, 0.0)),
+            (Vec3::Z, Vec3::new(0.9, -0.3, 0.25), Vec3::new(0.01, -0.03, 0.04)),
+            (Vec3::new(0.3, 0.1, 0.9), Vec3::new(-0.4, 0.6, 0.5), Vec3::new(-0.02, 0.05, -0.03)),
+            (Vec3::X, Vec3::new(0.7, 0.1, 0.6), Vec3::new(0.0, 0.02, 0.06)),
+        ] {
+            let (n, dir) = (n.normalize(), to_sun.normalize());
+            let source = format!(
+                "{}{}fn rule(v: vec4<f32>) -> f32 {{\n    return shadow_came({}, {}, {})[u32(v.x)];\n}}",
+                text("const CAME_GRAZING", ";\n"),
+                text("fn shadow_came(", "\n}\n"),
+                vec3(-moved),
+                vec3(n),
+                vec3(dir),
+            );
+            let Some(got) = crate::blend_tests::evaluate(&source, &[0.0, 1.0, 2.0].map(|k| [k, 0.0, 0.0, 0.0])) else {
+                return;
+            };
+            // what casts stands 3 m up the light from the ground's point 0
+            let was = dir * 3.0 - moved;
+            let drawn = was - dir * (was.dot(n) / dir.dot(n));
+            let came = Vec3::from_slice(&got);
+            assert!(came.distance(drawn) < 1e-4, "{n} {dir} {moved}: {came} for {drawn}");
+        }
+    }
+
+    /// A shade that falls on ground lit through a dim pane: this frame's
+    /// rays are all stopped there, the mask still lets some of the light in
+    /// for a few frames, and the pane's colour must go with it, however far
+    /// the nearest light is. White, it showed as flecks brighter than the
+    /// ground (2026-12-22, grid report).
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_shade_that_falls_keeps_the_glasss_colour() {
+        use crate::pipeline_cache::CachedPipelines;
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let text = |from: &str, to: &str| -> String {
+            let start = lights.find(from).unwrap_or_else(|| panic!("{from}"));
+            let end = lights[start..].find(to).unwrap_or_else(|| panic!("{to}"));
+            lights[start..start + end].to_owned() + to
+        };
+        let source = format!(
+            "{}{}{}{}",
+            r#"
+struct Params { screen: vec4<f32>, tuning: vec4<f32> };
+const params: Params = Params(vec4<f32>(8.0, 8.0, 0.0, 0.0), vec4<f32>(0.0));
+@group(0) @binding(0) var sun_glass_now: texture_2d<f32>;
+@group(0) @binding(1) var sun_tex: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> written: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn main() {
+    let pane = vec4<f32>(0.03, 0.02, 0.01, 1.0);
+    let stopped = vec4<f32>(0.0);
+    var kept = pane;
+    for (var i = 0; i < 200; i++) {
+        kept = glass_history(vec2<i32>(4, 4), vec2<i32>(8, 8), kept, stopped, 32.0);
+        written[i] = kept;
+    }
+    // light through another pane, then its shade
+    let other = vec4<f32>(0.0, 0.04, 0.08, 1.0);
+    for (var i = 200; i < 260; i++) {
+        kept = glass_history(vec2<i32>(4, 4), vec2<i32>(8, 8), kept, select(stopped, other, i < 240), 4.0);
+        written[i] = kept;
+    }
+}
+"#,
+            text("const SUN_RANGE", ";\n"),
+            text("const GLASS_KEPT", ";\n"),
+            text("fn sun_glass_ray(", "\n}\n") + &text("fn glass_history(", "\n}\n"),
+        );
+        let texture = |texel: [f32; 4]| {
+            device
+                .create_texture_with_data(
+                    &queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("test shade"),
+                        size: wgpu::Extent3d {
+                            width: 8,
+                            height: 8,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba32Float,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    },
+                    wgpu::util::TextureDataOrder::LayerMajor,
+                    bytemuck::cast_slice(&[texel; 64]),
+                )
+                .create_view(&Default::default())
+        };
+        // every ray of the frame stopped: no colour, all shadow
+        let (rays, shadow) = (texture([0.0; 4]), texture([1.0; 4]));
+        let bytes = 260 * 16u64;
+        let written = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test shade written"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test shade read"),
+            size: crate::readback::readback_size(bytes),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test shade"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("test shade"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test shade"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                entry(0, wgpu::BindingResource::TextureView(&rays)),
+                entry(1, wgpu::BindingResource::TextureView(&shadow)),
+                entry(2, written.as_entire_binding()),
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&written, 0, &read, 0, bytes);
         queue.submit([encoder.finish()]);
@@ -16059,14 +16618,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         let data = read.slice(..bytes).get_mapped_range().expect("mapped");
         let got: &[[f32; 4]] = bytemuck::cast_slice(&data);
-        // (the mask's passes reach 2 x (1 + 2 + 4 + 8) pixels)
-        let reach = 2 * ((1usize << ATROUS_PASSES) - 1);
-        assert_eq!(ab_of("edge").map(|ab| ab.edge), Ok(true));
-        assert!(lights.contains(&format!("array<i32, 4>(4, 8, 16, {reach});")));
-        for (x, seen) in got.iter().enumerate().skip(48 - reach) {
-            for (c, leaves) in pane.iter().enumerate() {
-                assert!((seen[c] - leaves).abs() < 0.005, "pixel {x}: {seen:?} for {pane:?}");
-            }
+        let colour = |kept: [f32; 4]| [0, 1, 2].map(|c| kept[c] / kept[3].max(1e-9));
+        let near = |kept: [f32; 4], pane: [f32; 3]| kept[3] > 0.0 && (0..3).all(|c| (colour(kept)[c] - pane[c]).abs() < 0.002);
+        // (the shade's first frame, and long after)
+        for i in [0, 1, 40, 199] {
+            assert!(near(got[i], [0.03, 0.02, 0.01]), "frame {i}: {:?}", got[i]);
+            assert!(got[i][3] < 0.05, "no light is left in frame {i}: {:?}", got[i]);
+        }
+        // the light that comes next has its own colour at once, and so has
+        // its shade
+        for i in [203, 239, 259] {
+            assert!(near(got[i], [0.0, 0.04, 0.08]), "frame {i}: {:?}", got[i]);
         }
     }
 
@@ -16285,7 +16847,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             "word |= MID_MOVING | (u32(clamp(ceil(most), 1.0, 15.0)) << MID_FRAMES);",
             "f32((m.x >> MID_FRAMES) & 15u)",
             // the shadow goes further than what casts it
-            "*shift = max(*shift, moved * span / max(span - t, 0.05));",
+            "*shift = max(*shift, shadow_shift(came, span / max(span - t, 0.05), rode, origin - params.camera.xyz));",
             "frames = min(frames, lamp_most);",
         ] {
             assert!(lights.contains(line), "{line}");
@@ -16335,13 +16897,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             "const SUN_BEHIND: f32 = 0.25;",
             "    return max(SUN_BEHIND / max(haste, 1e-6), 1.0);",
             "    return smoothstep(1.0 / HISTORY_SUN, 2.0 / HISTORY_SUN, haste);",
-            "let keep = smoothstep(0.5 * SHARP_DOUBT, SHARP_DOUBT, pow(likely, 1.0 + past.run)) * (1.0 - glides);",
-            "kept_moving = select(max(past.moving - 1.0, 0.0), MOVING_KEPT, moving || glides > 0.5);",
+            "let keep = smoothstep(0.5 * SHARP_DOUBT, SHARP_DOUBT, pow(likely, 1.0 + past_sun.run)) * (1.0 - glides);",
+            "kept_moving = select(max(past.moving - 1.0, 0.0), MOVING_KEPT, moving || followed || glides > 0.5);",
+            "const CAME_APART: i32 = 3;",
+            "let follows = follow() && (!back.moving || rides);",
+            "if (differs || (follows && (past.moving > 0.5 || rides || shadow_moves_by(pixel, size)))) {",
+            "let o = vec2<i32>(i32(k & 3u) * 2 - 3, i32(k >> 2u) * 2 - 3) * CAME_APART;",
+            "haste *= clamp(sqrt(max(came_far / came.w - far * far, 0.0)) / far, 0.0, 1.0);",
             "glides = select(0.0, sun_glides(haste), near >= SHARP_PENUMBRA && near < PENUMBRA_UNKNOWN && trail());",
         ] {
             assert!(lights.contains(line), "{line}");
         }
         assert_eq!(ab_of("trail").map(|ab| ab.trail), Ok(true));
+        assert_eq!(ab_of("follow").map(|ab| ab.follow), Ok(true));
+        assert_eq!(ab_of("body").map(|ab| ab.body), Ok(true));
         assert_eq!(ab_of("card").map(|ab| ab.card), Ok(true));
         assert_eq!(ab_of("point").map(|ab| ab.point), Ok(true));
         assert_eq!(ab_of("level").map(|ab| ab.level), Ok(true));
@@ -16353,15 +16922,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // A shadow 40 cm wide with a penumbra of 18 cm goes over a patch of
         // floor, 4 mm a pixel, at 2.25 cm a frame, the view behind it moving
         // by a part of a pixel: the light the history holds in the full
-        // shadow and where it has been, on average.
-        const W: usize = 260;
+        // shadow and where it has been, on average, and how far from the
+        // truth it is within the penumbra, the grain that shows as dots.
+        const W: usize = 420;
         const H: usize = 16;
-        let sweep = |new: bool| -> (f32, f32) {
+        let sweep = |new: bool, follow: bool| -> (f32, f32, f32) {
             const WIDE: f32 = 0.4;
             const SOFT: f32 = 0.18;
             const WALK: f32 = 0.0225;
             const VIEW: f32 = 0.4;
-            let at = |x: usize| x as f32 * 0.004;
+            let at = |x: usize| x as f32 * 0.004 - 0.64;
+            let truth = |x: f32, centre: f32| (((x - centre).abs() - 0.5 * WIDE) / SOFT + 0.5).clamp(0.0, 1.0);
             let mut seed = 7u32;
             let mut random = move || {
                 seed = seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
@@ -16369,24 +16940,30 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             };
             // (the light, its frames, the run it was held for, the frames
             // left to a shadow that moves)
-            let mut past = vec![(1.0f32, 32.0f32, 0.0f32, 0.0f32); W * H];
-            let (mut inside, mut behind) = ((0.0, 0.0), (0.0, 0.0));
             let mut centre = -0.5 * (WIDE + SOFT);
+            // it stood until now
+            let mut past: Vec<_> = (0..W * H).map(|i| (truth(at(i % W), centre), 32.0f32, 0.0f32, 0.0f32)).collect();
+            let (mut inside, mut behind, mut grain) = ((0.0, 0.0), (0.0, 0.0), (0.0f32, 0.0));
+            // (one way, then the other: read between pixels, and no drift)
+            let mut view = VIEW;
             while centre < 0.65 {
                 centre += WALK;
+                view = -view;
                 let lit: Vec<f32> = (0..W * H)
                     .map(|i| f32::from(random() < ((at(i % W) - centre).abs() - 0.5 * WIDE) / SOFT + 0.5))
                     .collect();
+                let before = |past: &[(f32, f32, f32, f32)], i: usize, back: f32| {
+                    let x = ((i % W) as f32 - back).clamp(0.0, (W - 1) as f32);
+                    let row = i - i % W;
+                    let (a, b) = (past[row + x.floor() as usize], past[row + x.ceil() as usize]);
+                    let mix = |a: f32, b: f32| a + (b - a) * x.fract();
+                    (mix(a.0, b.0), mix(a.1, b.1).floor(), mix(a.2, b.2), a.3.max(b.3))
+                };
+                let last = past;
+                past = (0..W * H).map(|i| before(&last, i, view)).collect();
                 past = (0..W * H)
                     .map(|i| {
-                        let (a, b) = (past[i], past[if i % W > 0 { i - 1 } else { i }]);
-                        let mix = |a: f32, b: f32| a + (b - a) * VIEW;
-                        (mix(a.0, b.0), mix(a.1, b.1).floor(), mix(a.2, b.2), a.3.max(b.3))
-                    })
-                    .collect();
-                past = (0..W * H)
-                    .map(|i| {
-                        let (was, frames, run, moving) = past[i];
+                        let (mut was, mut frames, mut run, mut moving) = past[i];
                         let now = lit[i];
                         let around: Vec<usize> = (-2i32..=2)
                             .flat_map(|y| (-2i32..=2).map(move |x| (x, y)))
@@ -16397,25 +16974,57 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                                 y as usize * W + x as usize
                             })
                             .collect();
-                        let mut frames = (frames + 1.0).min(32.0);
-                        if (was - now).abs() <= 0.002 {
-                            return (was + (now - was) / frames, frames, 0.0, (moving - 1.0).max(0.0));
-                        }
+                        let left = moving;
+                        frames = (frames + 1.0).min(32.0);
                         let lo = around.iter().map(|&q| lit[q]).fold(1.0, f32::min);
                         let hi = around.iter().map(|&q| lit[q]).fold(0.0, f32::max);
-                        let haste = if lo < 0.5 { WALK / SOFT } else { 0.0 };
+                        let mut haste = if lo < 0.5 { WALK / SOFT } else { 0.0 };
+                        let further = || {
+                            (0..16).any(|k| {
+                                let x = ((i % W) as i32 + (k % 4 * 2 - 3) * 3).clamp(0, W as i32 - 1);
+                                let y = ((i / W) as i32 + (k / 4 * 2 - 3) * 3).clamp(0, H as i32 - 1);
+                                lit[y as usize * W + x as usize] < 0.5
+                            })
+                        };
+                        let moves_by = || {
+                            [(-2, -2), (2, -2), (-2, 2), (2, 2)].iter().any(|&(x, y)| {
+                                let x = ((i % W) as i32 + x).clamp(0, W as i32 - 1);
+                                let y = ((i / W) as i32 + y).clamp(0, H as i32 - 1);
+                                lit[y as usize * W + x as usize] < 0.5
+                            })
+                        };
+                        let asks = (was - now).abs() > 0.002 || moving > 0.5 || moves_by();
+                        let followed = follow && asks && (lo < 0.5 || (moving > 0.5 && further()));
+                        if followed {
+                            // (every ray that is stopped tells the same step)
+                            (was, frames, run, _) = before(&last, i, view + WALK / 0.004);
+                            frames = (frames + 1.0).min(32.0);
+                            (haste, moving) = (0.0, 0.0);
+                        }
+                        if (was - now).abs() <= 0.002 {
+                            let moving = if followed { 2.0 } else { (left - 1.0).max(0.0) };
+                            return (was + (now - was) / frames, frames, 0.0, moving);
+                        }
                         let glides = if new { step(1.0 / 32.0, 2.0 / 32.0, haste) } else { 0.0 };
                         let mut within = was.clamp(lo, hi);
                         let (mut held, mut longer) = (false, 0.0);
                         if within != was && moving < 0.5 {
-                            let likely = around.iter().map(|&q| 1.0 - (lit[q] - past[q].0).abs()).product::<f32>();
+                            // (where the history was read, the shadow's own if followed)
+                            let held_at = |q: usize| {
+                                if followed {
+                                    before(&last, q, view + WALK / 0.004).0
+                                } else {
+                                    past[q].0
+                                }
+                            };
+                            let likely = around.iter().map(|&q| 1.0 - (lit[q] - held_at(q)).abs()).product::<f32>();
                             let keep = step(0.5e-6, 1e-6, likely.powf(1.0 + run)) * (1.0 - glides);
                             within += (was - within) * keep;
                             held = keep > 0.0;
                             longer = if keep > 0.5 { (run + 1.0).min(29.0) } else { 0.0 };
                         }
                         frames = (frames * (1.0 - (within - was).abs())).max(1.0);
-                        let moving = if glides > 0.5 { 2.0 } else { (moving - 1.0).max(0.0) };
+                        let moving = if followed || glides > 0.5 { 2.0 } else { (left - 1.0).max(0.0) };
                         if haste > 0.0 && held {
                             frames = frames.min((1.0 / haste).max(1.0));
                         } else if haste > 0.0 && new {
@@ -16431,14 +17040,26 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     } else if x > 0.3 && (x - centre).abs() < 0.5 * (WIDE - SOFT) {
                         inside = (inside.0 + pixel.0, inside.1 + 1.0);
                     }
+                    let truth = truth(x, centre);
+                    if x > 0.3 && x < 0.9 && truth > 0.0 && truth < 1.0 {
+                        grain = (grain.0 + (pixel.0 - truth).powi(2), grain.1 + 1.0);
+                    }
                 }
             }
-            (inside.0 / inside.1, behind.0 / behind.1)
+            (inside.0 / inside.1, behind.0 / behind.1, (grain.0 / grain.1).sqrt())
         };
-        let (inside, behind) = sweep(true);
+        let (inside, behind, grain) = sweep(true, true);
         assert!(inside < 0.02 && behind > 0.98, "{inside} in the shadow, {behind} behind it");
+        // read where the ground was, over the few frames it is true for
+        // there, the history held its rays' grain (2026-12-22, grid report)
+        let (_, _, loose) = sweep(true, false);
+        println!("grain {grain}, {loose} without following");
+        assert!(
+            grain < 0.1 && loose > 2.0 * grain,
+            "{grain} off the truth, {loose} without following"
+        );
         // (what it was)
-        let (inside, behind) = sweep(false);
+        let (inside, behind, _) = sweep(false, false);
         assert!(inside > 0.05 && behind < 0.9, "{inside} in the shadow, {behind} behind it");
         // an avatar that stands and breathes: a still shadow's history
         assert_eq!(step(1.0 / 32.0, 2.0 / 32.0, 0.0005 / 0.04), 0.0);

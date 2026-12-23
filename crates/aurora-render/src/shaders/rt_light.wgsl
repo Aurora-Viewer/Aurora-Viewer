@@ -228,6 +228,28 @@ fn unblocked(origin: vec3<f32>, dir: vec3<f32>, reach: f32, posed: bool) -> bool
     return rayQueryGetCommittedIntersection(&rp).kind == RAY_QUERY_INTERSECTION_NONE;
 }
 
+// `unblocked` for the ray of a hit's light, from a surface facing `n`:
+// `left` takes what the panes of glass on its way leave (`hit_stops`).
+fn reaches(origin: vec3<f32>, dir: vec3<f32>, reach: f32, posed: bool, n: vec3<f32>, left: ptr<function, vec3<f32>>) -> bool {
+    let ray = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | SHADOW_CULL, SOLID | GLASS, 0.0, reach, origin, dir);
+    var rq: ray_query;
+    rayQueryInitialize(&rq, scene_tlas, ray);
+    while (rayQueryProceed(&rq)) {
+        if (hit_stops(rayQueryGetCandidateIntersection(&rq), false, dir, n, left)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    if (posed && rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE) {
+        rayQueryInitialize(&rq, posed_tlas, ray);
+        while (rayQueryProceed(&rq)) {
+            if (hit_stops(rayQueryGetCandidateIntersection(&rq), true, dir, n, left)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+    }
+    return rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE;
+}
+
 // The diffuse light point light `i` gives a face at `p` turned to `n`,
 // unshadowed, before its base colour: common.wgsl's, over pi on a PBR face
 // (`shade_pbr`) and over 3.25 on a legacy one (`ll_local_diffuse`). None
@@ -272,10 +294,41 @@ struct Direct {
     nl: f32,
     // 1 where the sun's shadow ray met nothing, 0 in a shadow
     free: f32,
+    // what the panes of glass on that ray's way leave of its light
+    glass: vec3<f32>,
     // the point lights' light, over pi on a PBR face and over 3.25 on a
     // legacy one (`lamp_light`), their shadows in it
     lamps: vec3<f32>,
 };
+
+// How high over a hit's surface a pane of glass still lies on it (m), and
+// casts nothing there: rt_view.wgsl `lying_on` of a pixel close by.
+const HIT_LAYER: f32 = 0.06;
+
+// Whether candidate `c` stops the ray `dir` from a hit's surface facing `n`
+// to a light: `stops`, but for a pane of glass (the `GLASS` instances), which
+// multiplies `left` by what it leaves of the light, as it does for the view's
+// own pixels (rt_sun_ray.wgsl `sun_meets`, rt_lights.wgsl `lamp_meets`). These
+// rays met no glass: under a sky's shell of clouds that lets a fiftieth of
+// the moon's light by, a face the view does not see was lit by all of it, and
+// what it bounced stood as bright dots on the ground beside it (2026-12-22,
+// grid report). The pane rides along with what stops the ray: no second ray.
+fn hit_stops(c: RayIntersection, posed: bool, dir: vec3<f32>, n: vec3<f32>, left: ptr<function, vec3<f32>>) -> bool {
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return false;
+    }
+    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    let flags = record_vec(h.record, RECORD_FLAGS).x;
+    if ((flags & FLAG_ALPHA_BLEND) != 0u) {
+        // (`AURORA_RT_AB`'s `pane` taken out, rt_shadows.rs `ab_pane_off`:
+        // the glass is not seen)
+        if (c.t * dot(n, dir) > HIT_LAYER && (tex_clock.w & 32u) == 0u) {
+            *left *= pane_leaves(h.record, uv_at(h.record, h.primitive, c.barycentrics));
+        }
+        return false;
+    }
+    return (flags & FLAG_ALPHA_MASK) == 0u || !masked_out(h.record, uv_at(h.record, h.primitive, c.barycentrics));
+}
 
 // `Direct` at a hit: the sun with a shadow ray (`offset` off the surface),
 // and the point lights (`lamps`), with shadow rays where the view traces
@@ -283,11 +336,13 @@ struct Direct {
 fn hit_direct(lit: HitLight, s: Surface, hit: vec3<f32>, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> Direct {
     /*HIT_LIGHT_PLAN*/
     for (var k = 0u; k < rays; k++) {
-        if (to[k].w <= 0.0 || unblocked(start, to[k].xyz, to[k].w, posed)) {
+        left = vec3<f32>(1.0);
+        if (to[k].w <= 0.0 || reaches(start, to[k].xyz, to[k].w, posed, s.normal, &left)) {
             if (k == 0u && sun) {
                 d.free = 1.0;
+                d.glass = left;
             } else {
-                d.lamps += brings[k];
+                d.lamps += brings[k] * left;
             }
         }
     }
@@ -319,8 +374,8 @@ fn ll_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 // lighting as common.wgsl has it: `ll_classic_sun_ambient` for a legacy
 // face, `ll_classic_pbr`'s diffuse for a PBR one, with softenLightF's
 // final scale and multiPointLightF's (`ll_final_scale`, `ll_local_scale`).
-// Not here: the ambient occlusion and the sun through a tinted pane, which
-// are the view's.
+// The sun through a tinted pane (`d.glass`) as theirs (`sun_glass`). Not here:
+// the ambient occlusion, which is the view's.
 fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
                ambient: vec3<f32>, open: f32, around: vec3<f32>) -> vec3<f32> {
     let model = lit.sunlit.w;
@@ -328,9 +383,9 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
     let lifted = d.free + (1.0 - d.free) * lit.more.y;
     if (model < 0.5) {
         if (pbr) {
-            return base * (1.0 - metallic) * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + around);
+            return base * (1.0 - metallic) * (ambient + lit.sun_color.rgb * d.glass * (d.nl * lifted / PI) + d.lamps + around);
         }
-        return base * (ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + around);
+        return base * (ambient + lit.sun_color.rgb * d.glass * (d.nl * lifted / 3.0) + d.lamps + around);
     }
     let classic = model < 1.5;
     let final_scale = select(1.0, 1.1, classic);
@@ -348,21 +403,21 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
         let irr = srgb_to_linear(amblit * (open * 0.9));
         let sun_light = srgb_to_linear(ll_linear_to_srgb(vec3<f32>(sun)) * lit.sunlit.rgb * (1.35 * 0.7));
-        let final_sun = clamp(sun_light * (vec3<f32>(1.0) - fresnel) * color * lifted, vec3<f32>(0.0), vec3<f32>(10.0));
+        let final_sun = clamp(sun_light * (vec3<f32>(1.0) - fresnel) * color * d.glass * lifted, vec3<f32>(0.0), vec3<f32>(10.0));
         let col = srgb_to_linear(ll_linear_to_srgb(irr * color) + ll_linear_to_srgb(final_sun) * 1.1) + color * around;
         // (`lamp_light` is over pi: pbrCalcPointLightOrSpotLight's diffuse)
         return col * final_scale + color * d.lamps * local_scale;
     }
     var light: vec3<f32>;
     if (classic) {
-        light = srgb_to_linear(amblit * (open * 0.9) + ll_linear_to_srgb(vec3<f32>(sun)) * lit.sunlit.rgb * (1.35 * 0.7));
+        light = srgb_to_linear(amblit * (open * 0.9) + ll_linear_to_srgb(vec3<f32>(sun)) * lit.sunlit.rgb * d.glass * (1.35 * 0.7));
     } else {
         // linear mode: grey sky ambient, linear sunlight, plain lambert
         var sky = srgb_to_linear(amblit);
         if (lit.amblit.w < 0.5) {
             sky = vec3<f32>(dot(sky, LUMA));
         }
-        light = sky * open + srgb_to_linear(lit.sunlit.rgb) * (d.nl * lifted);
+        light = sky * open + srgb_to_linear(lit.sunlit.rgb) * d.glass * (d.nl * lifted);
     }
     return base * ((light + around) * final_scale + d.lamps * local_scale);
 }

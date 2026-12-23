@@ -18,9 +18,15 @@ struct Back {
     // far from it the history may be and still be the same surface
     expected: f32,
     tolerance: f32,
-    // the surface moved on its own
+    // the surface moved on its own, further than half a pixel's jitter
     moving: bool,
+    // or at all: a body that sways, a pixel a frame or less
+    rides: bool,
 };
+
+// What the motion and the view's own move may differ by on a surface that
+// stands (pixels).
+const SURFACE_STANDS: f32 = 0.05;
 
 // A clip-space place of last frame as its screen's pixel (full resolution),
 // or negative off it.
@@ -71,7 +77,7 @@ fn motion_coarse(dist: f32) -> f32 {
 // frame's screen (`prev_pixel_through`).
 fn back_from(pixel: vec2<i32>, still: vec2<f32>, world: vec3<f32>, dist: f32) -> Back {
     let expected = distance(world, params.prev_camera.xyz);
-    var b = Back(still, expected, 0.02 + 0.03 * expected, false);
+    var b = Back(still, expected, 0.02 + 0.03 * expected, false, false);
     let m = textureLoad(motion_tex, pixel, 0).zw;
     // (camera.w 2: a photo's round, nothing moved since the one before)
     if (params.camera.w < 1.5 && any(m != vec2<f32>(0.0))) {
@@ -87,6 +93,15 @@ fn back_from(pixel: vec2<i32>, still: vec2<f32>, world: vec3<f32>, dist: f32) ->
             // take the eye's own move
             b.expected = dist;
             b.tolerance = 0.05 + 0.03 * dist + distance(params.camera.xyz, params.prev_camera.xyz);
+            b.rides = true;
+        } else if (distance(at, still) > SURFACE_STANDS + motion_coarse(dist)) {
+            // A slower one's history is where it was all the same. Read
+            // where the camera's move alone puts it, a pixel beside at each
+            // frame, the light slid over the skin for as many frames as the
+            // history holds: patches on a body that sways (2026-12-22, grid
+            // report).
+            b.at = at;
+            b.rides = true;
         }
     }
     return b;
@@ -114,7 +129,7 @@ fn settled_frames(slow: f32, fast: f32, sigma: f32, long: f32, short: f32) -> f3
 fn back_of(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> Back {
     let still = prev_pixel(world);
     let expected = distance(world, params.prev_camera.xyz);
-    var b = Back(still, expected, 0.02 + 0.03 * expected, false);
+    var b = Back(still, expected, 0.02 + 0.03 * expected, false, false);
     let m = textureLoad(motion_tex, pixel, 0).zw;
     if (params.camera.w < 1.5 && any(m != vec2<f32>(0.0))) {
         let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw - m;

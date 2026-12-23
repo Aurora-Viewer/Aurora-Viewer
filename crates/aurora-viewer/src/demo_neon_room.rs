@@ -19,6 +19,12 @@
 //! walled up and the neons plain, no light at all: the traced light must
 //! leave the room black (no light the bounces make up).
 //!
+//! `spots`: walled up, its walls dark and two small bright panels its only
+//! light: a bounced ray seldom meets one, the hardest case for the traced
+//! light's noise on what moves. `lamps`: the same room as a shop, with
+//! `LAMPS` small lamps under its roof and boards that hide them from each
+//! other's floor: each bounced ray is lit by one of them, drawn by chance.
+//!
 //! AURORA_DEMO_GLITTER=1 adds, in any of them, what sparkled under the
 //! ray-traced reflections in a resident's dark room: four polished panels
 //! with a fine grain normal map on the south wall, three thin polished rods
@@ -96,6 +102,10 @@ pub enum Variant {
     Closed,
     /// `dark`: the doorway walled up, the neons plain.
     Dark,
+    /// `spots`: walled up, dark walls, two small panels for the neons.
+    Spots,
+    /// `lamps`: `Spots` with many small lamps and boards between them.
+    Lamps,
 }
 
 impl Variant {
@@ -104,6 +114,8 @@ impl Variant {
             "1" => Some(Self::Open),
             "closed" => Some(Self::Closed),
             "dark" => Some(Self::Dark),
+            "spots" => Some(Self::Spots),
+            "lamps" => Some(Self::Lamps),
             _ => None,
         }
     }
@@ -169,8 +181,12 @@ fn glitter() -> bool {
 
 /// Local ids the room takes.
 pub fn count() -> u32 {
-    COUNT + if glitter() { GLITTER_COUNT } else { 0 }
+    COUNT + if glitter() { GLITTER_COUNT } else { 0 } + if variant() == Some(Variant::Lamps) { LAMPS + BOARDS } else { 0 }
 }
+
+/// The lamps and the boards of `lamps`.
+const LAMPS: u32 = 24;
+const BOARDS: u32 = 6;
 
 /// The room's floor level: a metre over the ground at its center, clear of
 /// the ground's slope under its east end (the plaza is far: the ground is
@@ -465,8 +481,9 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
     let boxp = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
     let sphere = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
     let cylinder = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0);
-    let white = [0.78, 0.76, 0.72, 1.0];
-    let red = [0.75, 0.12, 0.1, 1.0];
+    let spots = matches!(variant, Variant::Spots | Variant::Lamps);
+    let white = if spots { [0.2, 0.19, 0.18, 1.0] } else { [0.78, 0.76, 0.72, 1.0] };
+    let red = if spots { [0.2, 0.04, 0.03, 1.0] } else { [0.75, 0.12, 0.1, 1.0] };
     let (hl, hw) = (LENGTH * 0.5, WIDTH * 0.5);
     let wall_east = hl - (hl - DOOR.1) * 0.5;
     let wall_west = (DOOR.0 - hl) * 0.5;
@@ -550,14 +567,20 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
             "",
         )
     };
-    objects.push(neon(id, at(hl - 0.15, 0.0, 2.6), Vec3::new(0.06, 5.0, 0.2), boxp, NEON[0]));
-    objects.push(neon(
-        id + 1,
-        at(hl - 0.5, hw - 0.5, 0.85),
-        Vec3::new(0.12, 0.12, 1.6),
-        cylinder,
-        NEON[1],
-    ));
+    let (strip, tube) = if spots {
+        // (one before the avatar, one at its right)
+        (
+            (at(hl - 0.15, 0.8, 1.7), Vec3::new(0.06, 0.4, 0.3), boxp),
+            (at(-0.6, -hw + 0.15, 1.6), Vec3::new(0.3, 0.06, 0.3), boxp),
+        )
+    } else {
+        (
+            (at(hl - 0.15, 0.0, 2.6), Vec3::new(0.06, 5.0, 0.2), boxp),
+            (at(hl - 0.5, hw - 0.5, 0.85), Vec3::new(0.12, 0.12, 1.6), cylinder),
+        )
+    };
+    objects.push(neon(id, strip.0, strip.1, strip.2, NEON[0]));
+    objects.push(neon(id + 1, tube.0, tube.1, tube.2, NEON[1]));
     id += 2;
     // the room's probe, an invisible box filling it
     objects.push(prim(
@@ -578,7 +601,7 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
         "",
     ));
     id += 1;
-    // `closed` and `dark`: the doorway walled up, in the wall's plane
+    // all but the open room: the doorway walled up, in the wall's plane
     if variant != Variant::Open {
         objects.push(prim(
             id,
@@ -591,7 +614,40 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
             "",
         ));
     }
+    if variant == Variant::Lamps {
+        objects.extend(shop(id + 1));
+    }
     objects
+}
+
+/// The shop's lamps, four rows of six in three colours, then its boards.
+fn shop(first: u32) -> Vec<ObjectUpdate> {
+    let boxp = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let colors = [[1.0, 0.75, 0.5, 1.0], [0.6, 0.75, 1.0, 1.0], [1.0, 0.45, 0.7, 1.0]];
+    let lamps = (0..LAMPS).map(|k| {
+        let (x, y) = ((k % 6) as f32 * 1.5 - 3.75, (k / 6) as f32 * 1.7 - 2.55);
+        let color = colors[k as usize % colors.len()];
+        let extra = ExtraParams {
+            light: Some(aurora_prim::LightParams {
+                color,
+                radius: 4.0,
+                cutoff: 0.0,
+                falloff: 1.0,
+            }),
+            ..Default::default()
+        };
+        (at(x, y, HEIGHT - 0.3), Vec3::splat(0.08), te(color, 0, true, 0.0), extra)
+    });
+    let boards = (0..BOARDS).map(|k| {
+        let (x, y) = ((k % 3) as f32 * 2.6 - 2.6, if k < 3 { -1.7 } else { 1.7 });
+        let color = te([0.3, 0.28, 0.26, 1.0], 0, false, 0.0);
+        (at(x, y, 1.9), Vec3::new(1.4, 0.5, 0.05), color, ExtraParams::default())
+    });
+    lamps
+        .chain(boards)
+        .enumerate()
+        .map(|(k, (pos, size, face, extra))| prim(first + k as u32, pos, Quat::IDENTITY, size, boxp, face, extra, ""))
+        .collect()
 }
 
 #[cfg(test)]
@@ -600,7 +656,7 @@ mod tests {
 
     #[test]
     fn neon_room_starts_inside_facing_the_strip() {
-        for variant in [Variant::Open, Variant::Closed, Variant::Dark] {
+        for variant in [Variant::Open, Variant::Closed, Variant::Dark, Variant::Spots] {
             let objects = objects_of(1, variant);
             // the walled-up doorway takes the last id
             assert_eq!(objects.len() as u32, COUNT - u32::from(variant == Variant::Open));
@@ -611,6 +667,14 @@ mod tests {
             assert_eq!(emissive, if variant == Variant::Dark { 0 } else { 2 });
         }
         assert_eq!(Variant::parse(" closed "), Some(Variant::Closed));
+        assert_eq!(Variant::parse("spots"), Some(Variant::Spots));
+        // the shop: its ids go on from the room's, its lamps under the roof
+        let shop = objects_of(1, Variant::Lamps);
+        assert_eq!(shop.len() as u32, COUNT + LAMPS + BOARDS);
+        assert!(shop.iter().enumerate().all(|(k, o)| o.local_id == 1 + k as u32));
+        let lamps: Vec<_> = shop.iter().filter(|o| o.extra.light.is_some()).collect();
+        assert_eq!(lamps.len() as u32, LAMPS);
+        assert!(lamps.iter().all(|o| o.position.z < floor() + HEIGHT - 0.1));
         assert_eq!(Variant::parse("0"), None);
         let (pos, look) = start();
         let (hl, hw) = (LENGTH * 0.5, WIDTH * 0.5);

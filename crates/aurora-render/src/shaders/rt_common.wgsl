@@ -392,6 +392,13 @@ fn pose_step(flags: vec4<u32>, v: u32) -> vec3<f32> {
 // hide it (2026-12-22, grid report). Its live morphs (a lip, an eyelid) are
 // left out, as they are from the motion vectors.
 fn caster_shift(custom: u32, geometry: u32, primitive: u32, bary: vec2<f32>, at: vec3<f32>) -> f32 {
+    let step = caster_step(custom, geometry, primitive, bary, at);
+    return length(step.xyz) + step.w;
+}
+
+// The same as a step: from where that point is to where it was last frame
+// (xyz, m), and how much further it may have gone, which way unknown (w).
+fn caster_step(custom: u32, geometry: u32, primitive: u32, bary: vec2<f32>, at: vec3<f32>) -> vec4<f32> {
     let base = custom - MOTION_WORDS;
     let p = vec4<f32>(at, 1.0);
     var came = vec3<f32>(dot(motion_row(base), p), dot(motion_row(base + 4u), p), dot(motion_row(base + 8u), p));
@@ -405,15 +412,15 @@ fn caster_shift(custom: u32, geometry: u32, primitive: u32, bary: vec2<f32>, at:
             let corner = select(select(2u, 1u, bary.x >= bary.y), 0u, far >= max(bary.x, bary.y));
             let face = cull_face(record);
             let v = u32(max(face.base_vertex, 0)) + index_at(face.first_index + primitive * 3u + corner);
-            return length(came + pose_step(flags, v));
+            return vec4<f32>(came + pose_step(flags, v), 0.0);
         }
     }
-    return length(came) + abs(pace);
+    return vec4<f32>(came, abs(pace));
 }
 
-// `caster_shift` of what a ray met at `at`.
-fn met_shift(met: RayIntersection, at: vec3<f32>) -> f32 {
-    return caster_shift(met.instance_custom_data, met.geometry_index, met.primitive_index, met.barycentrics, at);
+// `caster_step` of what a ray met at `at`.
+fn met_step(met: RayIntersection, at: vec3<f32>) -> vec4<f32> {
+    return caster_step(met.instance_custom_data, met.geometry_index, met.primitive_index, met.barycentrics, at);
 }
 
 fn motion_row(w: u32) -> vec4<f32> {

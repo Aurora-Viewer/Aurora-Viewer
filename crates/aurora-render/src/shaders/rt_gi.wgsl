@@ -201,6 +201,9 @@ const PART_WAKE: u32 = 256u;
 // `lamp`: a kept hit whose light a lamp's move changed goes without the rays
 // it stood for (`rays_for`).
 const PART_LAMP: u32 = 512u;
+// The long history of a surface that moves is brought to its last few frames
+// where a patch of the surface agrees that its light changed (`caught_up`).
+const PART_SKIN: u32 = 1024u;
 // The frames that light counts for: at the scale of the settled light beside
 // the pixel, and with none beside it to tell the scale.
 const START_FRAMES: f32 = 8.0;
@@ -340,10 +343,11 @@ const WEIGHT_MAX: f32 = 1.0e4;
 // `cs_atrous` at a step of one pixel): rgb
 @group(0) @binding(13) var prev_fed: texture_2d<f32>;
 // The mean luminance of each pixel's last `HISTORY_MOVING` frames' light
-// (in r), beside the history: what `settled_frames` holds a moving
-// surface's long history against. A still pixel stores its history's.
+// (in r) and of all it averages (in g), beside the history: what
+// `settled_frames` and `caught_up` hold a moving surface's long history
+// against.
 @group(0) @binding(31) var prev_fast: texture_2d<f32>;
-@group(0) @binding(32) var out_fast: texture_storage_2d<r32float, write>;
+@group(0) @binding(32) var out_fast: texture_storage_2d<rg32float, write>;
 // this frame's picks, as `cs_gi` left them (cs_gi_sky reads the hits' too,
 // for `ray_missed`)
 @group(0) @binding(18) var hit_tex: texture_2d<f32>;
@@ -689,6 +693,8 @@ struct Kept {
     // the mean luminance of its last few frames (`prev_fast`), read only on
     // a surface that moves
     fast: f32,
+    // and of all of them, neither ever smoothed (`caught_up`)
+    long: f32,
     // the history came from the leaves around (`kept`'s last resort)
     loose: bool,
 };
@@ -742,11 +748,11 @@ fn spread(world: vec3<f32>, n: vec3<f32>, back: Back) -> f32 {
 // the view moves: the neighbours' of the same face serve then, where
 // starting again leaves one ray's noise.
 fn kept(back: Back, n: vec3<f32>) -> Kept {
-    var k = Kept(vec3<f32>(0.0), 0.0, 0.0, 0.0, false);
+    var k = Kept(vec3<f32>(0.0), 0.0, 0.0, 0.0, 0.0, false);
     if (params.mode.w < 0.5 || back.at.x < 0.0) {
         return k;
     }
-    let moving = back.moving && part(PART_SETTLE);
+    let means = (back.moving || part(PART_SKIN)) && part(PART_SETTLE);
     // a half resolution pixel is the first of its 2×2
     let c = (back.at - vec2<f32>(0.5)) * params.grid.y;
     let corner = vec2<i32>(floor(c));
@@ -762,8 +768,10 @@ fn kept(back: Back, n: vec3<f32>) -> Kept {
         k.color += textureLoad(prev_fed, corner + o, 0).rgb * w;
         k.count += textureLoad(prev_color, corner + o, 0).a * w;
         k.moment += g.w * w;
-        if (moving) {
-            k.fast += textureLoad(prev_fast, corner + o, 0).r * w;
+        if (means) {
+            let m = textureLoad(prev_fast, corner + o, 0).rg * w;
+            k.fast += m.x;
+            k.long += m.y;
         }
         weight += w;
     }
@@ -779,8 +787,10 @@ fn kept(back: Back, n: vec3<f32>) -> Kept {
                 k.color += textureLoad(prev_fed, q, 0).rgb;
                 k.count += textureLoad(prev_color, q, 0).a;
                 k.moment += g.w;
-                if (moving) {
-                    k.fast += textureLoad(prev_fast, q, 0).r;
+                if (means) {
+                    let m = textureLoad(prev_fast, q, 0).rg;
+                    k.fast += m.x;
+                    k.long += m.y;
                 }
                 weight += 1.0;
             }
@@ -810,8 +820,10 @@ fn kept(back: Back, n: vec3<f32>) -> Kept {
                     k.color += textureLoad(prev_fed, q, 0).rgb;
                     k.count += textureLoad(prev_color, q, 0).a;
                     k.moment += was.w;
-                    if (moving) {
-                        k.fast += textureLoad(prev_fast, q, 0).r;
+                    if (means) {
+                        let m = textureLoad(prev_fast, q, 0).rg;
+                        k.fast += m.x;
+                        k.long += m.y;
                     }
                     weight += 1.0;
                 }
@@ -824,12 +836,54 @@ fn kept(back: Back, n: vec3<f32>) -> Kept {
         k.count /= weight;
         k.moment /= weight;
         k.fast /= weight;
+        k.long /= weight;
     }
     if (loose) {
         k.count = min(k.count, LOOSE_FRAMES);
     }
     k.loose = loose && weight > 0.0;
     return k;
+}
+
+// What the long history of a surface that moves (`past`) must be multiplied by
+// to catch up with its light: the mean of its last few frames over the long
+// history's, both of a patch of the surface around where it was. A body's
+// light changes as it moves, by a little at each frame, and one pixel's few
+// frames are too noisy to tell (`settled_frames`): the history held for up
+// to a second the light of where a leg had been, in patches that cleared
+// only once it stood, and fewer frames for all of it showed each one's rays
+// instead (2026-12-22, grid report). Over the patch the noise of the few is
+// that of the many, and what is left between the two is the change alone. 1
+// where it is within that noise (`sigma`, one pixel's).
+//
+// Both means are kept beside the history and never smoothed with it: the
+// smoothed history of a dark skin beside a bright one holds some of the
+// bright one's light, at rest too, and brought to the few frames' it lost
+// that as it moved.
+const PATCH_TAPS: u32 = 12u;
+fn caught_up(past: Kept, back: Back, n: vec3<f32>, sigma: f32) -> f32 {
+    let centre = vec2<i32>(round((back.at - vec2<f32>(0.5)) * params.grid.y));
+    var fast = past.fast;
+    var slow = past.long;
+    var count = 1.0;
+    var g = vec4<f32>(0.0);
+    for (var k = 0u; k < PATCH_TAPS; k++) {
+        // a ring of four, then one of eight
+        let turn = select(f32(k) * 1.5708, f32(k - 4u) * 0.7854 + 0.3927, k >= 4u);
+        let q = centre + vec2<i32>(round(vec2<f32>(cos(turn), sin(turn)) * select(2.0, 5.0, k >= 4u)));
+        if (!held(q, back, n, &g)) {
+            continue;
+        }
+        let means = textureLoad(prev_fast, q, 0).rg;
+        fast += means.x;
+        slow += means.y;
+        count += 1.0;
+    }
+    // (neighbours share picks: half as many that are chance's own; and a
+    // twenty-fifth is no change)
+    let noise = sigma / sqrt(max(0.5 * count, 1.0)) + 0.04 * slow / count + 1e-5;
+    let sure = smoothstep(1.0, 2.5, abs(fast - slow) / count / noise);
+    return mix(1.0, clamp(fast / max(slow, 1e-6), 0.25, 4.0), sure);
 }
 
 // The light of last frame's half resolution pixels around where the
@@ -1124,7 +1178,7 @@ fn gi_normal(s: GiSurface, pixel: vec2<i32>, flat: vec3<f32>) -> vec3<f32> {
 fn gi_back(s: GiSurface, pixel: vec2<i32>, dist: f32) -> Back {
     if (s.layer.z > 0.0) {
         let expected = distance(s.world, params.prev_camera.xyz);
-        return Back(prev_pixel(s.world), expected, 0.02 + 0.03 * expected, false);
+        return Back(prev_pixel(s.world), expected, 0.02 + 0.03 * expected, false, false);
     }
     // (`AURORA_RT_AB`'s `height` taken out)
     if (params.jitter_back.w > 0.5) {
@@ -1386,9 +1440,10 @@ fn gi_trace_pixel(id: vec3<u32>) {
                         /*HIT_LIGHT_PLAN*/
                         for (var k = 0u; k < rays; k++) {
                             var blocked = false;
+                            left = vec3<f32>(1.0);
                             if (!(to[k].w <= 0.0)) {
                                 let test = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | SHADOW_CULL,
-                                    SOLID, 0.0, to[k].w, start, to[k].xyz);
+                                    SOLID | GLASS, 0.0, to[k].w, start, to[k].xyz);
                                 for (var level = 0u; level < 1u + u32(posed); level++) {
                                     let on_avatar = level == 1u;
                                     if (on_avatar) {
@@ -1397,7 +1452,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                                         rayQueryInitialize(&rq, scene_tlas, test);
                                     }
                                     while (rayQueryProceed(&rq)) {
-                                        if (stops(rayQueryGetCandidateIntersection(&rq), on_avatar, to[k].xyz)) {
+                                        if (hit_stops(rayQueryGetCandidateIntersection(&rq), on_avatar, to[k].xyz, s.normal, &left)) {
                                             rayQueryConfirmIntersection(&rq);
                                         }
                                     }
@@ -1410,8 +1465,9 @@ fn gi_trace_pixel(id: vec3<u32>) {
                             if (!blocked) {
                                 if (k == 0u && sun) {
                                     d.free = 1.0;
+                                    d.glass = left;
                                 } else {
-                                    d.lamps += brings[k];
+                                    d.lamps += brings[k] * left;
                                 }
                             }
                         }
@@ -1674,7 +1730,7 @@ fn sees(origin: vec3<f32>, dist: f32, hit: vec3<f32>) -> bool {
 // (5.5 ms against 2.8, 2026-12-21), for however few pixels: one of them
 // keeps its whole group waiting.
 fn started(hp: vec2<i32>, world: vec3<f32>, flat: vec3<f32>, n: vec3<f32>, dist: f32) -> Kept {
-    var k = Kept(vec3<f32>(0.0), 0.0, 0.0, 0.0, false);
+    var k = Kept(vec3<f32>(0.0), 0.0, 0.0, 0.0, 0.0, false);
     gi_probe_rays = diag() != DIAG_NO_PROBE_RAYS;
     let here = gi_read(world, n, params.camera.xyz - world, 0.0);
     if (here.weight <= 0.5) {
@@ -1728,6 +1784,7 @@ fn started(hp: vec2<i32>, world: vec3<f32>, flat: vec3<f32>, n: vec3<f32>, dist:
         }
     }
     k.fast = luma(k.color);
+    k.long = k.fast;
     k.moment = k.fast * k.fast;
     return k;
 }
@@ -1896,24 +1953,35 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     var color = sample;
     let rays = select(1.0, f32(RESET_RAYS), params.mode.w < 0.5);
     var count = min(rays, params.half.w);
-    // the mean luminance of the last few frames (`out_fast`): the history's
-    // own on a still surface
+    // the mean luminance of the last few frames and of all (`out_fast`)
     var fast = -1.0;
+    var long = -1.0;
     if (past.count > 0.0) {
         // (a moving surface's few frames, never more than `half.w`: that is
         // AURORA_RT_RAW's cap of one, rt_shadows.rs `history_cap`, and
         // otherwise at least 32, above HISTORY_MOVING)
         var most = min(select(params.half.w, HISTORY_MOVING, back.moving), params.half.w);
-        if (back.moving && part(PART_SETTLE)) {
+        if ((back.moving || part(PART_SKIN)) && part(PART_SETTLE)) {
             // its last few frames against a still surface's history of it
             let short = min(HISTORY_MOVING, params.half.w);
             let few = min(past.count + 1.0, short);
+            if (part(PART_SKIN) && back.rides && past.count > short) {
+                let held_to = max(past.moment - luma(past.color) * luma(past.color), 0.0);
+                let up = caught_up(past, back, n, sqrt(held_to / short));
+                past.color *= up;
+                past.long *= up;
+                past.moment *= up * up;
+            }
             fast = mix(past.fast, luma(sample), 1.0 / few);
-            let long = min(past.count + 1.0, params.half.w);
-            let slow = mix(luma(past.color), luma(sample), 1.0 / long);
-            let spread_of = max(mix(past.moment, moment, 1.0 / long) - slow * slow, 0.0);
-            let sigma = sqrt(spread_of / few);
-            most = settled_frames(slow, fast, sigma, params.half.w, short);
+            // (a slower one keeps its frames: `caught_up` follows its light)
+            if (back.moving) {
+                let frames = min(past.count + 1.0, params.half.w);
+                let held_as = select(luma(past.color), past.long, part(PART_SKIN));
+                let slow = mix(held_as, luma(sample), 1.0 / frames);
+                let spread_of = max(mix(past.moment, moment, 1.0 / frames) - slow * slow, 0.0);
+                let sigma = sqrt(spread_of / few);
+                most = settled_frames(slow, fast, sigma, params.half.w, short);
+            }
         }
         most = 1.0 / lamps_fresh(world, 1.0 / most);
         if (!back.moving && part(PART_WAKE)) {
@@ -1925,9 +1993,13 @@ fn cs_gi_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         count = min(past.count + 1.0, most);
         color = mix(past.color, sample, 1.0 / count);
         moment = mix(past.moment, moment, 1.0 / count);
+        if (part(PART_SKIN)) {
+            long = mix(past.long, luma(sample), 1.0 / count);
+        }
     }
     let toss = vec3<f32>(chance(id.xy, u32(params.mode.z), 30u), chance(id.xy, u32(params.mode.z), 31u).x);
-    textureStore(out_fast, hp, vec4<f32>(select(luma(color), fast, fast >= 0.0), 0.0, 0.0, 0.0));
+    let means = select(vec2<f32>(luma(color)), vec2<f32>(fast, long), vec2<f32>(fast, long) >= vec2<f32>(0.0));
+    textureStore(out_fast, hp, vec4<f32>(means, 0.0, 0.0));
     textureStore(out_color, hp, vec4<f32>(dithered(color, toss), count));
     textureStore(out_guide, hp, vec4<f32>(pack_normal(n), dist, moment));
 }
