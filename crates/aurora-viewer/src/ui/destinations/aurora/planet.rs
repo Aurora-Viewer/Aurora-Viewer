@@ -22,7 +22,7 @@
 //! only while the planet is drawn, and is kept per grid in the cache folder
 //! for the next start.
 
-use super::{Category, DestinationGuide, Place, guide, rating_ok, teleport};
+use super::{Category, Place, guide, teleport};
 use crate::place_search::planet::{self, CELL, Heat, Land, MAP_H, MAP_W, Spread, TILE_LEVEL, TILE_SPAN, TILES, View};
 use crate::theme::Palette;
 use crate::ui::{place_card, widgets};
@@ -93,6 +93,9 @@ pub struct PlanetUi {
     started: Option<Instant>,
     /// The globe still has to turn to the picked place once it is found.
     autofocus: bool,
+    /// "Show on Earth" was just asked: turn to the first listed place the
+    /// map knows.
+    turn_to_list: bool,
 }
 
 impl Default for PlanetUi {
@@ -124,6 +127,7 @@ impl Default for PlanetUi {
             building: None,
             started: None,
             autofocus: true,
+            turn_to_list: false,
         }
     }
 }
@@ -390,8 +394,11 @@ impl PlanetUi {
                 self.land.mark_region(gx, gy);
             }
         }
-        // the picked place's region, once (the map keeps it a minute)
-        if let Some(region) = self.lookup.take() {
+        // the picked place's region, once (the map keeps it a minute); not one
+        // the map already holds, picked before the planet first read it
+        if let Some(region) = self.lookup.take()
+            && !self.regions.contains_key(&region.trim().to_lowercase())
+        {
             map.want_named_region(&region);
         }
         // the land from the level-8 tiles, a few each frame
@@ -442,14 +449,14 @@ impl PlanetUi {
 
     /// The part of the grid spread over the globe: around the land and the
     /// places found, made again when either grows.
-    fn update_spread(&mut self, guide: &DestinationGuide) {
+    fn update_spread(&mut self, categories: &[Category]) {
         let key = (self.land.count(), self.regions.len());
         if key == self.spread_key {
             return;
         }
         self.spread_key = key;
         let mut points = self.land.squares();
-        points.extend(places(&guide.categories).into_iter().filter_map(|p| self.grid_of(p)));
+        points.extend(places(categories).into_iter().filter_map(|p| self.grid_of(p)));
         let spread = Spread::around(points);
         if spread != self.spread {
             self.spread = spread;
@@ -461,27 +468,29 @@ impl PlanetUi {
         Some((gx as f64 + place.pos.x as f64 / 256.0, gy as f64 + place.pos.y as f64 / 256.0))
     }
 
-    /// Pick a place and turn the globe to it; a place whose region is not
-    /// known yet has it looked up (once: the user's own pick), and the
-    /// globe turns once it is found.
+    /// Pick a place: the globe turns to it at its next draw, on the spread
+    /// of then. A place whose region is not known has it looked up (once:
+    /// the user's own pick), and the globe turns once it is found.
     pub fn pick(&mut self, place: &Place) {
+        self.turn_to_list = false;
         self.selected = Some(place.slug.clone());
-        match self.grid_of(place) {
-            Some((gx, gy)) => {
-                let (lat, lon) = self.spread.lat_lon(gx, gy);
-                self.view.focus(lat, lon);
-            }
-            None => {
-                if !place.region.trim().is_empty() {
-                    self.lookup = Some(place.region.clone());
-                }
-                self.autofocus = true;
-            }
+        self.autofocus = true;
+        if self.grid_of(place).is_none() && !place.region.trim().is_empty() {
+            self.lookup = Some(place.region.clone());
         }
     }
 
+    /// "Show on Earth": the listed places are drawn (destinations and
+    /// events), and the globe turns to the first one the map knows.
+    pub fn reveal(&mut self) {
+        self.show_destinations = true;
+        self.show_events = true;
+        self.selected = None;
+        self.turn_to_list = true;
+    }
+
     /// The layer pills and the count of the places on the map.
-    pub fn layers(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &DestinationGuide, on: [bool; 3]) {
+    pub fn layers(&mut self, ui: &mut egui::Ui, p: &Palette, list: &[&Place]) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if widgets::filter_pill(
@@ -501,12 +510,10 @@ impl PlanetUi {
             if widgets::filter_pill(ui, p, "users", aurora_i18n::tr!("planet-crowds"), self.show_crowds).clicked() {
                 self.show_crowds = !self.show_crowds;
             }
-            let all = places(&guide.categories);
-            let shown: Vec<&&Place> = all.iter().filter(|pl| rating_ok(pl.rating, on)).collect();
-            let known = shown.iter().filter(|pl| self.grid_of(pl).is_some()).count();
+            let known = list.iter().filter(|pl| self.grid_of(pl).is_some()).count();
             ui.add_space(6.0);
             ui.label(
-                RichText::new(aurora_i18n::tr!("planet-on-map", known = known as i64, total = shown.len() as i64))
+                RichText::new(aurora_i18n::tr!("planet-on-map", known = known as i64, total = list.len() as i64))
                     .size(11.5)
                     .color(p.muted),
             );
@@ -515,7 +522,7 @@ impl PlanetUi {
 
     /// The map for the shader, made again (off the frame) when the land,
     /// the spread or the places' people changed.
-    fn update_map(&mut self, guide: &DestinationGuide, on: [bool; 3]) {
+    fn update_map(&mut self, list: &[&Place]) {
         use std::hash::{Hash, Hasher};
         if let Some(rx) = &self.building
             && let Ok((key, rgba)) = rx.try_recv()
@@ -530,16 +537,9 @@ impl PlanetUi {
             ));
         }
         let spread = self.spread;
-        let all = places(&guide.categories);
-        let busiest = all
+        let busiest = list.iter().map(|p| p.population).max().unwrap_or(0);
+        let heat: Vec<Heat> = list
             .iter()
-            .filter(|p| rating_ok(p.rating, on))
-            .map(|p| p.population)
-            .max()
-            .unwrap_or(0);
-        let heat: Vec<Heat> = all
-            .iter()
-            .filter(|p| rating_ok(p.rating, on))
             .filter_map(|p| {
                 let (gx, gy) = self.grid_of(p)?;
                 let (lat, lon) = spread.lat_lon(gx, gy);
@@ -577,10 +577,10 @@ impl PlanetUi {
         &mut self,
         ui: &mut egui::Ui,
         p: &Palette,
-        guide: &DestinationGuide,
+        categories: &[Category],
+        list: &[&Place],
         rect: Rect,
         globe_area: Rect,
-        on: [bool; 3],
         sky: bool,
     ) {
         let now = Instant::now();
@@ -615,13 +615,20 @@ impl PlanetUi {
                 self.view.wheel(scroll as f64);
             }
         }
-        self.update_spread(guide);
+        self.update_spread(categories);
+        // "Show on Earth": the first listed place the map knows, in front
+        if self.turn_to_list
+            && !self.regions.is_empty()
+            && let Some((place, (gx, gy))) = list.iter().find_map(|pl| self.grid_of(pl).map(|at| (pl, at)))
+        {
+            self.turn_to_list = false;
+            self.selected = Some(place.slug.clone());
+            let (lat, lon) = self.spread.lat_lon(gx, gy);
+            self.view.focus(lat, lon);
+        }
         // the first time, turn to the picked place once its region is known
         if self.autofocus
-            && let Some(place) = self
-                .selected
-                .as_deref()
-                .and_then(|s| places(&guide.categories).into_iter().find(|pl| pl.slug == s))
+            && let Some(place) = self.selected.as_deref().and_then(|s| list.iter().find(|pl| pl.slug == s))
             && let Some((gx, gy)) = self.grid_of(place)
         {
             self.autofocus = false;
@@ -629,7 +636,7 @@ impl PlanetUi {
             self.view.focus(lat, lon);
         }
         let moving = self.view.tick(dt, still);
-        self.update_map(guide, on);
+        self.update_map(list);
         let spread = self.spread;
         let view = self.view;
         let c = globe_area.center();
@@ -748,15 +755,14 @@ impl PlanetUi {
         // the places: a hot core in layers of glow, rings spreading from the
         // busy ones, side by side when one region holds several
         self.marks.clear();
-        let event_slugs = events(&guide.categories);
-        let all = places(&guide.categories);
-        let busiest = all.iter().map(|p| p.population).max().unwrap_or(1);
+        let event_slugs = events(categories);
+        let busiest = list.iter().map(|p| p.population).max().unwrap_or(1);
         let mut chosen_at = None;
         let mut hovered_at = None;
         let mut in_region: HashMap<String, u32> = HashMap::new();
-        for place in &all {
+        for &place in list {
             let event = event_slugs.contains(place.slug.as_str());
-            if (event && !self.show_events) || (!event && !self.show_destinations) || !rating_ok(place.rating, on) {
+            if (event && !self.show_events) || (!event && !self.show_destinations) {
                 continue;
             }
             let Some((gx, gy)) = self.grid_of(place) else { continue };
@@ -830,10 +836,9 @@ impl PlanetUi {
                 .min_by(|a, b| a.0.distance(at).total_cmp(&b.0.distance(at)))
                 .map(|(_, _, slug)| slug.clone());
             if let Some(slug) = hit
-                && let Some(place) = all.iter().find(|pl| pl.slug == slug)
+                && let Some(place) = list.iter().find(|pl| pl.slug == slug)
             {
-                let place = (*place).clone();
-                self.pick(&place);
+                self.pick(place);
             }
         }
         if hover.is_some_and(|h| self.marks.iter().any(|(pt, reach, _)| pt.distance(h) < *reach)) {
@@ -854,23 +859,25 @@ impl PlanetUi {
         }
     }
 
-    /// The side: the picked place, then the busiest ones, then where it all
-    /// comes from.
-    pub fn side(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, on: [bool; 3]) -> Option<PlanetAction> {
+    /// The side: the picked place, then the busiest ones (or, under
+    /// `heading`, the whole list asked for), then where it all comes from.
+    pub fn side(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        list: &[&Place],
+        pictures: &mut guide::Pictures,
+        heading: Option<&str>,
+    ) -> Option<PlanetAction> {
         let mut action = None;
         let width = ui.available_width();
-        let all: Vec<Place> = places(&guide.categories)
-            .into_iter()
-            .filter(|pl| rating_ok(pl.rating, on))
-            .cloned()
-            .collect();
-        if self.selected.is_none()
-            && let Some(first) = all.first()
+        if !self.selected.as_deref().is_some_and(|s| list.iter().any(|pl| pl.slug == s))
+            && let Some(first) = list.first()
         {
             self.selected = Some(first.slug.clone());
         }
-        if let Some(place) = self.selected.as_deref().and_then(|s| all.iter().find(|pl| pl.slug == s)) {
-            let tex = place.card.as_deref().and_then(|u| guide.pictures.texture(u, guide::CARD_SIDE));
+        if let Some(place) = self.selected.as_deref().and_then(|s| list.iter().copied().find(|pl| pl.slug == s)) {
+            let tex = place.card.as_deref().and_then(|u| pictures.texture(u, guide::CARD_SIDE));
             let (rect, _) = ui.allocate_exact_size(Vec2::new(width, (width * 0.55).round()), Sense::hover());
             place_card::picture(ui, p, tex.as_ref(), rect, 30.0);
             ui.add_space(8.0);
@@ -940,17 +947,24 @@ impl PlanetUi {
             }
         }
         ui.add_space(10.0);
-        crate::ui::menu::heading(ui, p, aurora_i18n::tr!("planet-busiest"));
+        let (title, rows) = match heading {
+            Some(title) => (title, list.len()),
+            None => (aurora_i18n::tr!("planet-busiest"), BUSIEST),
+        };
+        crate::ui::menu::heading(ui, p, title);
         let mut picked = None;
-        for place in all.iter().take(BUSIEST) {
-            let on_it = self.selected.as_deref() == Some(place.slug.as_str());
-            let count = aurora_i18n::tr!("place-search-people", count = place.population as i64);
-            if crate::ui::menu::suggestion_row(ui, p, "map-pin-filled", &place.name, &count, on_it).clicked() {
-                picked = Some(place.clone());
+        // the names keep to the card: a long one is cut, whole on hover
+        crate::ui::menu::fixed_width(ui, width, |ui| {
+            for &place in list.iter().take(rows) {
+                let on_it = self.selected.as_deref() == Some(place.slug.as_str());
+                let count = aurora_i18n::tr!("place-search-people", count = place.population as i64);
+                if crate::ui::menu::suggestion_row(ui, p, "map-pin-filled", &place.name, &count, on_it).clicked() {
+                    picked = Some(place);
+                }
             }
-        }
+        });
         if let Some(place) = picked {
-            self.pick(&place);
+            self.pick(place);
         }
         ui.add_space(10.0);
         ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("planet-note")).size(11.0).color(p.muted_dim)).wrap());
@@ -1036,6 +1050,20 @@ mod tests {
         ui.serve(&mut map, &mut tiles, None, access);
         let asked = map.take_commands();
         assert!(matches!(asked.as_slice(), [aurora_net::NetCommand::MapNameRequest { name }] if name == "faraway"));
+        // picked from a list before the planet read the map: nothing asked
+        // for a region the map holds
+        let mut fresh = PlanetUi {
+            land_read: true,
+            tiles_done: ui.tiles.len(),
+            last_paint: Some(Instant::now()),
+            ..PlanetUi::default()
+        };
+        fresh.pick(&Place {
+            region: "Calm".into(),
+            ..place
+        });
+        fresh.serve(&mut map, &mut tiles, None, access);
+        assert!(map.take_commands().is_empty());
     }
 
     #[test]

@@ -172,3 +172,38 @@ fn a_landmark_waits_for_the_places_region() {
     assert!(!here(&env(Some("Elsewhere")), place));
     assert!(!here(&env(None), place));
 }
+
+#[test]
+fn the_planet_shows_the_list_it_was_asked_for() {
+    let g = demo_guide(ADULT);
+    let mut visited = HashSet::new();
+    let mut state = AuroraState::default();
+    let key = key(&g, "nature", [true, true, false], ADULT);
+    let cache = build(&g.categories, key, "", &visited);
+    let listed = |list: Vec<&Place>| list.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    // "Show on Earth": the category's places, in its order
+    state.planet_list = true;
+    assert_eq!(listed(state.planet_places(&g.categories, &cache)), names(&g, &cache));
+    // the Planet entry: every place of the guide once, within the ratings
+    state.planet_list = false;
+    let all = state.planet_places(&g.categories, &cache);
+    let slugs: HashSet<&str> = all.iter().map(|p| p.slug.as_str()).collect();
+    assert_eq!(slugs.len(), all.len(), "each place once");
+    assert!(all.len() > cache.items.len());
+    assert!(all.iter().all(|p| p.rating < 42));
+    // the toolbar's filters: visited places and the crowd
+    let first = all[0].region.to_lowercase();
+    visited.insert(first.clone());
+    state.visited.1 = visited.clone();
+    let mut hidden = key;
+    hidden.hide_visited = true;
+    let cache = build(&g.categories, hidden, "", &visited);
+    let rest = state.planet_places(&g.categories, &cache);
+    assert!(!rest.is_empty() && rest.iter().all(|p| p.region.to_lowercase() != first));
+    state.people = People::Busy;
+    assert!(state.planet_places(&g.categories, &cache).iter().all(|p| p.population >= BUSY));
+    // a search: its results, however the planet was opened
+    let cache = build(&g.categories, key, "lantern", &visited);
+    assert!(!cache.items.is_empty());
+    assert_eq!(listed(state.planet_places(&g.categories, &cache)), names(&g, &cache));
+}

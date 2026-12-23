@@ -5,7 +5,7 @@
 // See NOTICE.md.
 
 //! Demo of the one place search without a grid or a network:
-//! `AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet|quick` serves the
+//! `AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet|earth|quick` serves the
 //! made-up Destination Guide of `AURORA_DEMO_DESTINATIONS` (its pictures
 //! drawn here), puts the guide's regions on the world map (at made-up grid
 //! squares, a few with people), gives the planet made-up continents, and
@@ -45,6 +45,8 @@ pub enum Mode {
     Discover,
     Place,
     Planet,
+    /// A category's places on the planet ("Show on Earth").
+    Earth,
     Quick,
     /// Search on Destinations with a sentence read by the themes.
     Theme,
@@ -66,6 +68,7 @@ fn parse(value: &str) -> Option<Mode> {
         "discover" => Some(Mode::Discover),
         "place" => Some(Mode::Place),
         "planet" => Some(Mode::Planet),
+        "earth" => Some(Mode::Earth),
         "quick" => Some(Mode::Quick),
         "theme" => Some(Mode::Theme),
         "all" => Some(Mode::All),
@@ -81,7 +84,7 @@ pub fn typed(mode: Mode) -> &'static str {
         Mode::Find => "moonfall",
         Mode::Discover => "neonvale",
         Mode::Place => "lantrn isle",
-        Mode::Planet => "",
+        Mode::Planet | Mode::Earth => "",
         Mode::Quick => "amberhld",
         Mode::Theme => "ruhiger japanischer Garten",
         Mode::All => "lantern",

@@ -9120,19 +9120,21 @@ impl App {
             }
             // Search's Destinations chip opens on the guide and its text:
             // the planet and the preview are set after it
-            Mode::Discover | Mode::Place | Mode::Planet if self.unified_search() => {
+            Mode::Discover | Mode::Place | Mode::Planet | Mode::Earth if self.unified_search() => {
                 self.destinations_ui.demo_wide = Some(true);
                 self.open_search_destinations(typed(mode));
                 if mode == Mode::Planet {
                     self.destinations_ui.aurora.show_planet();
                 }
+                self.destinations_ui.aurora.demo_earth = mode == Mode::Earth;
                 self.destinations_ui.aurora.demo_open = mode == Mode::Place;
             }
-            Mode::Discover | Mode::Place | Mode::Planet => {
+            Mode::Discover | Mode::Place | Mode::Planet | Mode::Earth => {
                 self.panels.destinations = true;
                 self.destinations_ui.demo_wide = Some(true);
                 match mode {
                     Mode::Planet => self.destinations_ui.aurora.show_planet(),
+                    Mode::Earth => self.destinations_ui.aurora.demo_earth = true,
                     _ => self.destinations_ui.aurora.discover(typed(mode)),
                 }
                 self.destinations_ui.aurora.demo_open = mode == Mode::Place;

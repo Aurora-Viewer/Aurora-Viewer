@@ -216,9 +216,15 @@ pub struct AuroraState {
     people_line: (u32, &'static str, String),
     /// The demo opens a row (the first one visited) once the guide came.
     pub demo_open: bool,
+    /// The demo opens a category and shows it on the planet.
+    pub demo_earth: bool,
     /// The guide's places, or the planet.
     pub page: Page,
     pub planet: planet::PlanetUi,
+    /// The planet was opened with "Show on Earth": it shows the places
+    /// listed (the category's, or the search's); else every place of the
+    /// guide. The toolbar's filters apply to both.
+    planet_list: bool,
     /// Discover's hits of the other sources for the search: (index
     /// revision, text, hits).
     discover: Option<(u64, String, crate::place_search::Results)>,
@@ -265,8 +271,10 @@ impl Default for AuroraState {
             footer: (None, Load::Idle, "", String::new()),
             people_line: (u32::MAX, "", String::new()),
             demo_open: false,
+            demo_earth: false,
             page: Page::Guide,
             planet: planet::PlanetUi::default(),
+            planet_list: false,
             discover: None,
             embedded: false,
             people: People::Any,
@@ -661,9 +669,56 @@ impl AuroraState {
         self.body(ui, p, guide, env)
     }
 
-    /// Opens on the planet (the demo).
+    /// Opens on the planet with every place of the guide.
     pub fn show_planet(&mut self) {
         self.page = Page::Planet;
+        self.planet_list = false;
+    }
+
+    /// "Show on Earth": the planet, with the places listed.
+    pub fn show_on_earth(&mut self) {
+        self.page = Page::Planet;
+        self.planet_list = true;
+        self.planet.reveal();
+    }
+
+    /// The places the planet shows, each once: the list asked for with
+    /// "Show on Earth" (or a search's results), else every place of the
+    /// guide passing the toolbar's filters, the busiest first.
+    fn planet_places<'a>(&self, categories: &'a [Category], cache: &Cache) -> Vec<&'a Place> {
+        if self.planet_list || !cache.filter.trim().is_empty() {
+            return cache.items.iter().map(|i| &categories[i.cat].places[i.idx]).collect();
+        }
+        let key = cache.key;
+        let visited = &self.visited.1;
+        let mut seen = HashSet::new();
+        let mut out: Vec<&Place> = categories
+            .iter()
+            .flat_map(|c| c.places.iter())
+            .filter(|p| {
+                rating_ok(p.rating, key.ratings)
+                    && !(key.hide_visited && visited.contains(&p.region.to_lowercase()))
+                    && self.people.keeps(p.population)
+                    && seen.insert(p.slug.as_str())
+            })
+            .collect();
+        out.sort_by(|a, b| b.population.cmp(&a.population).then_with(|| a.name.cmp(&b.name)));
+        out
+    }
+
+    /// "Show on Earth": the places listed, on the planet.
+    fn earth_pill(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let pill = widgets::filter_pill(ui, p, "world-filled", aurora_i18n::tr!("destinations-show-on-earth"), false);
+        if pill.on_hover_text(aurora_i18n::tr!("destinations-show-on-earth-tip")).clicked() {
+            self.show_on_earth();
+        }
+    }
+
+    /// On the planet with a list: back to its cards.
+    fn back_to_list(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if self.planet_list && widgets::icon_button(ui, p, "arrow-left", aurora_i18n::tr!("common-back"), true) {
+            self.page = Page::Guide;
+        }
     }
 
     /// The window's body, in a floater whose body reaches its edges.
@@ -727,6 +782,14 @@ impl AuroraState {
             let mut cache = build_with(categories, key, &self.filter, &self.visited.1, self.people, near);
             cache.extra = extra;
             self.cache = Some(cache);
+        }
+        // AURORA_DEMO_PLACE_SEARCH=earth: a category, then "Show on Earth"
+        if self.demo_earth
+            && let Some(nature) = categories.iter().position(|c| c.key == "nature")
+        {
+            self.demo_earth = false;
+            self.select_category(categories, nature);
+            self.show_on_earth();
         }
         if self.demo_open
             && let Some(cache) = &self.cache
@@ -827,14 +890,14 @@ impl AuroraState {
         widgets::chip_row(ui, "destinations-chips", |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let mut chosen = None;
-            let on_planet = self.page == Page::Planet;
+            let on_planet = self.page == Page::Planet && !self.planet_list;
             let chip = widgets::filter_pill(ui, p, "world-filled", aurora_i18n::tr!("planet-title"), on_planet);
             if on_planet {
                 chosen = Some((egui::Id::unique("planet"), chip.rect));
             }
             planet_chip = chip.clicked();
             for &ci in &cache.shown {
-                let on = ci == cache.key.category && self.page == Page::Guide;
+                let on = ci == cache.key.category && (self.page == Page::Guide || self.planet_list);
                 let chip = widgets::filter_pill(ui, p, "", &cache.labels[ci], on);
                 if on {
                     chosen = Some((egui::Id::unique(ci), chip.rect));
@@ -860,21 +923,27 @@ impl AuroraState {
         });
         ui.add_space(4.0);
         if planet_chip {
-            self.page = if self.page == Page::Planet { Page::Guide } else { Page::Planet };
+            if self.page == Page::Planet && !self.planet_list {
+                self.page = Page::Guide;
+            } else {
+                self.show_planet();
+            }
         }
         if self.page == Page::Planet {
-            let on = cache.key.ratings;
-            self.planet.layers(ui, p, guide, on);
+            self.back_to_list(ui, p);
+            let list = self.planet_places(&guide.categories, &cache);
+            let heading = (self.planet_list || !cache.filter.trim().is_empty()).then_some(cache.count_line.as_str());
+            self.planet.layers(ui, p, &list);
             ui.add_space(6.0);
             let side = ui.available_width();
             let (rect, _) = ui.allocate_exact_size(Vec2::new(side, side.min(ui.available_height() * 0.6)), Sense::hover());
-            self.planet.globe(ui, p, guide, rect, rect, on, true);
+            self.planet.globe(ui, p, &guide.categories, &list, rect, rect, true);
             ui.add_space(6.0);
             let mut details = None;
             crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("destinations-planet-side")
                 .auto_shrink([false, false])
-                .show(ui, |ui| details = self.planet.side(ui, p, guide, on));
+                .show(ui, |ui| details = self.planet.side(ui, p, &list, &mut guide.pictures, heading));
             if let Some(planet::PlanetAction::Details(slug)) = details {
                 self.details_of(&guide.categories, slug);
             }
@@ -885,7 +954,12 @@ impl AuroraState {
             self.cache = Some(cache);
             return;
         }
-        small_label(ui, &cache.count_line, 11.5, p.muted_dim);
+        ui.horizontal(|ui| {
+            small_label(ui, &cache.count_line, 11.5, p.muted_dim);
+            if !cache.items.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.earth_pill(ui, p));
+            }
+        });
         ui.add_space(4.0);
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("destinations-compact")
@@ -1015,6 +1089,7 @@ impl AuroraState {
         let categories = &guide.categories;
         let pictures = &mut guide.pictures;
         let mut toggle = None;
+        let mut earth = None;
         for item in &cache.items {
             let place = &categories[item.cat].places[item.idx];
             let opened = self.opened.as_deref() == Some(place.slug.as_str());
@@ -1051,9 +1126,13 @@ impl AuroraState {
             } else if resp.clicked() {
                 toggle = Some(item);
             }
-            if opened {
-                details(ui, p, place, item, env, action);
+            if opened && details(ui, p, place, item, env, action) {
+                earth = Some(place);
             }
+        }
+        if let Some(place) = earth {
+            self.show_on_earth();
+            self.planet.pick(place);
         }
         if let Some(item) = toggle {
             let slug = &categories[item.cat].places[item.idx].slug;
@@ -1144,7 +1223,7 @@ impl AuroraState {
         let (mut pick, planet_row) = self.rail_rows(&mut r, p, guide, &cache);
 
         if planet_row {
-            self.page = Page::Planet;
+            self.show_planet();
         }
         if let Some(ci) = pick {
             self.page = Page::Guide;
@@ -1165,11 +1244,17 @@ impl AuroraState {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         c.set_clip_rect(centre);
-        c.label(
-            RichText::new(&cache.count_line)
-                .font(FontId::new(14.0, crate::ui::fonts::semibold(c.ctx())))
-                .color(p.ink),
-        );
+        c.horizontal(|ui| {
+            ui.label(
+                RichText::new(&cache.count_line)
+                    .font(FontId::new(14.0, crate::ui::fonts::semibold(ui.ctx())))
+                    .color(p.ink),
+            );
+            // the places listed, on the planet
+            if !cache.items.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.earth_pill(ui, p));
+            }
+        });
         c.add_space(8.0);
         self.discover_block(
             &mut c,
@@ -1225,13 +1310,13 @@ impl AuroraState {
                     } else {
                         ("map-pin-filled", p.muted)
                     };
-                    let on = ci == cache.key.category && self.filter.trim().is_empty() && self.page == Page::Guide;
+                    let on = ci == cache.key.category && self.filter.trim().is_empty() && (self.page == Page::Guide || self.planet_list);
                     if widgets::rail_row(ui, p, icon, tint, &cache.labels[ci], Some(cache.counts[ci]), on, 0).clicked() {
                         pick = Some(ci);
                     }
                 }
                 ui.add_space(8.0);
-                let on = self.page == Page::Planet;
+                let on = self.page == Page::Planet && !self.planet_list;
                 if widgets::rail_row(ui, p, "world-filled", p.violet_light, aurora_i18n::tr!("planet-title"), None, on, 0).clicked() {
                     planet_row = true;
                 }
@@ -1244,7 +1329,8 @@ impl AuroraState {
     /// cards floating over it (the author's mockup, 2026-12-03).
     fn wide_planet(&mut self, ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, cache: &Cache, body: Rect) {
         const MARGIN: f32 = 14.0;
-        let on = cache.key.ratings;
+        let list = self.planet_places(&guide.categories, cache);
+        let heading = (self.planet_list || !cache.filter.trim().is_empty()).then_some(cache.count_line.as_str());
         let left = Rect::from_min_size(
             body.min + Vec2::splat(MARGIN),
             Vec2::new(RAIL_W + 16.0, body.height() - 2.0 * MARGIN),
@@ -1258,7 +1344,7 @@ impl AuroraState {
             Pos2::new(right.left() - MARGIN, body.bottom() - 52.0),
         );
         // the sky and the planet, first: everything floats over them
-        self.planet.globe(ui, p, guide, body, globe_area, on, true);
+        self.planet.globe(ui, p, &guide.categories, &list, body, globe_area, true);
         // the layers and the count, over the top of the globe
         let mut top = ui.new_child(
             egui::UiBuilder::new()
@@ -1268,7 +1354,8 @@ impl AuroraState {
                 ))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        self.planet.layers(&mut top, p, guide, on);
+        self.back_to_list(&mut top, p);
+        self.planet.layers(&mut top, p, &list);
         // the cards
         planet::glass_card(ui, p, left);
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(left.shrink2(Vec2::new(8.0, 10.0))));
@@ -1281,12 +1368,12 @@ impl AuroraState {
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("destinations-planet-side")
             .auto_shrink([false, false])
-            .show(&mut v, |ui| details = self.planet.side(ui, p, guide, on));
+            .show(&mut v, |ui| details = self.planet.side(ui, p, &list, &mut guide.pictures, heading));
         if let Some(planet::PlanetAction::Details(slug)) = details {
             self.details_of(&guide.categories, slug);
         }
         if planet_row {
-            self.page = Page::Planet;
+            self.show_planet();
         }
         if let Some(ci) = pick {
             self.page = Page::Guide;
@@ -1364,11 +1451,22 @@ impl AuroraState {
         ui.add_space(4.0);
         let half = Vec2::new(((width - 6.0) / 2.0).floor(), 30.0);
         let here_ok = here(env, place);
+        let mut earth = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if widgets::action_button(ui, p, "map", aurora_i18n::tr!("common-show-on-map"), ActionKind::Flat, half).clicked() {
                 show_on_map(ui.ctx(), place);
             }
+            let label = aurora_i18n::tr!("destinations-show-on-earth");
+            earth = widgets::action_button(ui, p, "world-filled", label, ActionKind::Flat, half).clicked();
+        });
+        if earth {
+            // the planet with the places listed, this one picked
+            self.show_on_earth();
+            self.planet.pick(place);
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             let lm = widgets::action_button_if(
                 ui,
                 p,
@@ -1382,9 +1480,6 @@ impl AuroraState {
             if lm.clicked() {
                 *action = Some(Action::Landmark { favorite: false });
             }
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
             let fav = widgets::action_button_if(
                 ui,
                 p,
@@ -1398,10 +1493,11 @@ impl AuroraState {
             if fav.clicked() {
                 *action = Some(Action::Landmark { favorite: true });
             }
-            if widgets::action_button(ui, p, "link-filled", aurora_i18n::tr!("common-copy-slurl"), ActionKind::Flat, half).clicked() {
-                copy_slurl(ui.ctx(), place);
-            }
         });
+        let link = aurora_i18n::tr!("common-copy-slurl");
+        if widgets::action_button(ui, p, "link-filled", link, ActionKind::Flat, Vec2::new(width, 30.0)).clicked() {
+            copy_slurl(ui.ctx(), place);
+        }
         ui.add_space(4.0);
         if ui
             .add(egui::Link::new(
@@ -1593,8 +1689,10 @@ fn card(
 }
 
 /// A row opened in place: its description, where it is, and its actions.
-fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env, action: &mut Option<Action>) {
+/// The opened row of the narrow window; true when "Show on Earth" was asked.
+fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env, action: &mut Option<Action>) -> bool {
     let ctx = ui.ctx().clone();
+    let mut earth = false;
     egui::Frame::NONE
         .inner_margin(egui::Margin {
             left: 10,
@@ -1612,7 +1710,7 @@ fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let side = 30.0;
-                let tp_w = (ui.available_width() - 4.0 * (side + 6.0)).max(90.0);
+                let tp_w = (ui.available_width() - 5.0 * (side + 6.0)).max(90.0);
                 if widgets::action_button(
                     ui,
                     p,
@@ -1630,6 +1728,12 @@ fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env
                     .clicked()
                 {
                     show_on_map(&ctx, place);
+                }
+                if widgets::action_button(ui, p, "world-filled", "", ActionKind::Flat, Vec2::splat(side))
+                    .on_hover_text(aurora_i18n::tr!("destinations-show-on-earth"))
+                    .clicked()
+                {
+                    earth = true;
                 }
                 let lm = widgets::action_button_if(ui, p, "bookmark-filled", "", ActionKind::Flat, Vec2::splat(side), here_ok)
                     .on_hover_text(aurora_i18n::tr!("ui-places-create-landmark"))
@@ -1655,6 +1759,7 @@ fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env
                 });
             });
         });
+    earth
 }
 
 pub mod planet;

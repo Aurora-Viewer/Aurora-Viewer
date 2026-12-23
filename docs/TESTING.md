@@ -8661,7 +8661,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WEB_BROWSER=<page>` | Toolbar web browser window open at start on this page |
 | `AURORA_DEMO_AVATAR_WELCOME=<page>\|sl` | Avatar Welcome Pack window open at start on this page (`sl`: the Second Life page) |
 | `AURORA_DEMO_DESTINATIONS=compact\|wide\|legacy\|empty\|<page>\|sl` | Destinations window open at start: Aurora's window on a made-up guide, the Legacy web window, or a web page (`sl`: the Second Life guide) |
-| `AURORA_DEMO_PLACE_SEARCH=bar\|menu\|typo\|find\|all\|discover\|theme\|place\|planet\|quick` | The one place search (MCD Next): the place menu's sections, a typo, Discover, a place, the planet or Ctrl+J, on the made-up guide and regions |
+| `AURORA_DEMO_PLACE_SEARCH=bar\|menu\|typo\|find\|all\|discover\|theme\|place\|planet\|earth\|quick` | The one place search (MCD Next): the place menu's sections, a typo, Discover, a place, the planet or Ctrl+J, on the made-up guide and regions |
 | `AURORA_DEMO_MARKETPLACE_LISTINGS=<mode>` | Marketplace listings window open on a simulated SLM server |
 | `AURORA_DEMO_BAN=1\|group\|list\|pass[:<metres>]` | Ban lines: the wall of a parcel that refuses the avatar, for each reason, from the ground or in flight, and that parcel on the mini-map |
 | `AURORA_DEMO_RESTRICTED=1` | Parcel that forbids everything |
@@ -13743,7 +13743,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   place ("No place with these filters."). `legacy`: the Legacy style for
   this run, the guide's web page (below). When the window closes, the log
   says how many pictures it let go (`destination guide: window closed`).
-- **`AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet|quick`**: the
+- **`AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet|earth|quick`**: the
   one place search ported from MCD Next (`place_search.rs`,
   `ui/place_search.rs`, `demo_place_search.rs`), on the made-up guide of
   `AURORA_DEMO_DESTINATIONS` (no network), its regions put on the world map
@@ -13765,7 +13765,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   on a glowing place picks it and turns to it; Destinations, Events and Live
   crowds pills; Busiest right now; Show on map opens the world map on the
   picked place). The grid lies on the ball with the world map globe's
-  projection (`AURORA_DEMO_MAP=globe` shows that one). `quick`: the quick place search
+  projection (`AURORA_DEMO_MAP=globe` shows that one). `earth`: a
+  category (Nature & Beaches), then "Show on Earth": the planet with that
+  list only (all of it beside the globe, the category still marked); the
+  button is also over every list, on a previewed place and on an opened
+  row. `quick`: the quick place search
   (World › Quick place search, Ctrl+J) with "amberhld" typed. `all`: Search on "All" with "lantern": the places first. `theme`: Search on
   Destinations with "ruhiger japanischer Garten" (Saiko Gardens). Check in each:
   ↑ / ↓ choose a row, Enter or a click goes (a teleport, a landmark, the
