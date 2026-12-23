@@ -28,6 +28,8 @@ struct Window {
     open: bool,
     /// Closed, and no longer drawn at all (a profile left out of its list).
     gone: bool,
+    /// Open, and held off screen by its own rule (`floater_held`).
+    held: bool,
     size: Vec2,
     /// The floater's least size and its content's height, when not the
     /// defaults (a line of text).
@@ -61,6 +63,10 @@ impl Fixture {
                 },
                 |ui| {
                     for w in self.windows.iter_mut().filter(|w| !w.gone) {
+                        if w.held {
+                            floater_held(ui.ctx(), &w.id);
+                            continue;
+                        }
                         let mut floater = Floater::new(&w.id, &w.id, egui::pos2(100.0, 80.0), w.size)
                             .cascade(w.group)
                             .silent();
@@ -99,6 +105,7 @@ impl Fixture {
             group,
             open: true,
             gone: false,
+            held: false,
             size,
             least,
             content,
@@ -443,6 +450,7 @@ fn cascade_reopened_texture_opens_at_group_place_not_old_area() {
         group: CascadeGroup::Texture,
         open: true,
         gone: false,
+        held: false,
         size: egui::vec2(300.0, 250.0),
         least: None,
         content: 0.0,
@@ -771,6 +779,63 @@ fn a_window_outside_reset_with_the_interface_hidden_takes_it_afterwards() {
         if !closed {
             same(f.rect(back).min.to_vec2(), egui::vec2(100.0, 80.0));
         }
+    }
+}
+
+/// The same with the interface shown and the window held by its own rule (a
+/// profile RLVa hides): its reset waits for the restriction to lift.
+#[test]
+fn a_window_outside_reset_while_it_is_held_takes_it_afterwards() {
+    let size = egui::vec2(300.0, 250.0);
+    let group = CascadeGroup::Person { classic: false };
+    let mut f = Fixture::default();
+    let first = f.open(group, size);
+    f.move_to(first, egui::pos2(240.0, 180.0));
+    let back = f.push(group, size, None, 0.0);
+    let id = Id::unique(&f.windows[back].id);
+    crate::outside::want(&f.ctx, id, true);
+    f.settle();
+    assert!(!cascade::known(&f.ctx, id), "drawn outside only");
+    reset_window(&f.ctx, &f.windows[back].id);
+    f.windows[back].held = true;
+    f.settle();
+    assert!(crate::outside::wanted(&f.ctx, id));
+    f.windows[back].held = false;
+    f.settle();
+    assert!(!crate::outside::wanted(&f.ctx, id));
+    same(f.rect(back).min.to_vec2(), egui::vec2(100.0, 80.0));
+}
+
+/// A window closed before it took its own reset forgets it, even when it is
+/// opened again at the next frame, its group still knowing its place: closed
+/// by its button, or by its toolbar's while the interface is hidden.
+#[test]
+fn a_window_closed_and_opened_at_once_forgets_its_own_reset() {
+    let size = egui::vec2(300.0, 250.0);
+    for interface_hidden in [false, true] {
+        let mut f = Fixture::default();
+        let first = f.open(CascadeGroup::Notecard, size);
+        let closed = f.open(CascadeGroup::Notecard, size);
+        f.move_to(first, egui::pos2(240.0, 180.0));
+        let place = f.rect(closed);
+        if interface_hidden {
+            hide_windows(&f.ctx, true, HideKeep::None);
+            f.settle();
+        }
+        reset_window(&f.ctx, &f.windows[closed].id);
+        if interface_hidden {
+            close_floater(&f.ctx, &f.windows[closed].id);
+        } else {
+            f.windows[closed].open = false;
+        }
+        f.frames(1);
+        assert!(!f.windows[closed].open);
+        f.windows[closed].open = true;
+        if interface_hidden {
+            hide_windows(&f.ctx, false, HideKeep::None);
+        }
+        f.settle();
+        assert_eq!(f.rect(closed), place, "interface hidden: {interface_hidden}");
     }
 }
 

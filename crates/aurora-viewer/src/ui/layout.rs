@@ -328,6 +328,12 @@ pub(crate) fn hold_reset(ctx: &egui::Context, id: Id) {
     });
 }
 
+/// The window `id` closed: its own reset, not taken, goes with it, however
+/// soon it opens again.
+pub(crate) fn drop_reset(ctx: &egui::Context, id: Id) {
+    windows(ctx, |w| w.live.reset_one.remove(&id.value()));
+}
+
 /// `take_reset` would answer true for `id`, without taking it: a window
 /// outside the viewer's comes back inside before it takes its default
 /// place.

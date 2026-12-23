@@ -1304,10 +1304,12 @@ impl<'a> Floater<'a> {
                 *open = false;
             }
             if self.cascade.is_some() {
-                cascade::hidden(ctx, egui::Id::unique(self.id));
-                // (its group may not know it: one outside the viewer's since
-                // the session started, whose reset waits for the interface)
-                super::layout::hold_reset(ctx, window_id);
+                if *open {
+                    floater_held(ctx, self.id);
+                } else {
+                    cascade::hidden(ctx, window_id);
+                    super::layout::drop_reset(ctx, window_id);
+                }
             }
             // still open: no close sound, nor an open one when it comes back
             if !self.silent {
@@ -1319,6 +1321,7 @@ impl<'a> Floater<'a> {
             crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
+                super::layout::drop_reset(ctx, window_id);
             }
             return;
         }
@@ -3535,12 +3538,16 @@ fn apply_floater_front(ctx: &egui::Context, layer: egui::LayerId) {
     }
 }
 
-/// The open floater `id` is not drawn this frame for a reason of its own
-/// (an RLVa restriction hides it): its cascade group keeps its place, as
-/// for a hidden interface, so it comes back where it was rather than one
-/// step past its group's last window.
+/// The open floater `id` is not drawn this frame: the interface is hidden,
+/// or for a reason of its own (an RLVa restriction hides it). Its cascade
+/// group keeps its place, so it comes back where it was rather than one step
+/// past its group's last window; and its own reset waits for it, which the
+/// group may not tell: it does not know a window outside the viewer's since
+/// the session started.
 pub fn floater_held(ctx: &egui::Context, id: &str) {
-    cascade::hidden(ctx, egui::Id::unique(id));
+    let window_id = egui::Id::unique(id);
+    cascade::hidden(ctx, window_id);
+    super::layout::hold_reset(ctx, window_id);
 }
 
 /// Is the floater `id` reduced to its title bar?
