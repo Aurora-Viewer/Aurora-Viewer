@@ -86,6 +86,12 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
     pub fn image_let_go(&mut self) {
         self.configured = false;
     }
+    /// The renderer configured the window with its own mode (the vsync
+    /// setting changed, a new size): the mirror configures it again at its
+    /// next present.
+    pub fn window_reconfigured(&mut self) {
+        self.configured = false;
+    }
     /// The mode the window presents in while the mirror draws it: the
     /// unpaced one chosen in `new`, or Fifo when the surface offers no other.
     pub fn present_mode(&self) -> wgpu::PresentMode {

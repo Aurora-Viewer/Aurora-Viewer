@@ -331,16 +331,17 @@ pub struct IslandsLook {
 /// The frame rate the frames are held to, for the frame rate's colour: the
 /// FPS limit when it is on, or the screen's rate under vsync when that is
 /// lower (FIRE-14482, LLStatusBar::refresh, indra/newview/llstatusbar.cpp).
-/// None when nothing holds them (#5982). Only the two settings count, as in
-/// Firestorm: the background cap, `--fps-limit`, another viewer in front and
-/// gaming mode slow the frames without changing the colour's target.
-pub fn fps_target(cap: bool, limit: u32, vsync: bool, screen_hz: f32) -> Option<f32> {
+/// None when nothing holds them (#5982). Aurora adds the rate power saving
+/// lowers the frames to (`power`, its own limits of Preferences › Graphics,
+/// `power_saving::lowering`), which Firestorm has no setting for. Nothing
+/// else counts, as in Firestorm: the background cap, `--fps-limit`, another
+/// viewer in front and gaming mode slow the frames without changing the
+/// colour's target.
+pub fn fps_target(cap: bool, limit: u32, vsync: bool, screen_hz: f32, power: Option<u32>) -> Option<f32> {
     let limit = (cap && limit > 0).then_some(limit as f32);
     let screen = (vsync && screen_hz.is_finite() && screen_hz > 0.0).then_some(screen_hz);
-    match (limit, screen) {
-        (Some(l), Some(s)) => Some(l.min(s)),
-        (l, s) => l.or(s),
-    }
+    let power = power.map(|fps| fps as f32);
+    [limit, screen, power].into_iter().flatten().reduce(f32::min)
 }
 
 pub struct StatusInfo<'a> {

@@ -13133,6 +13133,13 @@ impl Backend {
         if self.fg_presenter_left.is_some() {
             return;
         }
+        // a headset is on and the window is its mirror's: the mirror puts
+        // its own mode back at its next present, so that the mode reported
+        // (`Mirror::present_mode`) stays the window's
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if let Some(world) = &mut self.xr_world {
+            world.mirror.window_reconfigured();
+        }
         if self.first_configuration.configured() {
             crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         } else {

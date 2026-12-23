@@ -1467,13 +1467,20 @@ pub(crate) mod tests {
     fn the_frame_rate_is_teal_once_it_reaches_the_rate_it_is_held_to() {
         let theme = crate::theme::Theme::default();
         let p = theme.palette();
-        let target = |cap, limit, vsync, hz| super::super::fps_target(cap, limit, vsync, hz);
+        let target = |cap, limit, vsync, hz| super::super::fps_target(cap, limit, vsync, hz, None);
         assert_eq!(target(true, 30, false, 144.0), Some(30.0));
         assert_eq!(target(true, 120, true, 60.0), Some(60.0), "vsync under the limit holds the frames");
         assert_eq!(target(true, 30, true, 60.0), Some(30.0));
         assert_eq!(target(false, 30, true, 75.0), Some(75.0));
         assert_eq!(target(false, 30, true, 0.0), None, "the screen's rate not known");
         assert_eq!(target(false, 30, false, 60.0), None);
+        // Low Power Mode at 30: teal there, and the user's rate once it ends
+        let powered = |cap, limit, vsync, hz| super::super::fps_target(cap, limit, vsync, hz, Some(30));
+        assert_eq!(powered(true, 120, false, 144.0), Some(30.0), "under the user's limit");
+        assert_eq!(powered(false, 120, true, 60.0), Some(30.0), "under the screen's rate");
+        assert_eq!(powered(false, 120, false, 60.0), Some(30.0), "nothing else holds the frames");
+        assert_eq!(powered(true, 20, false, 144.0), Some(20.0), "a lower limit of the user's stays");
+        assert_eq!(target(true, 120, false, 144.0), Some(120.0));
         for (fps, held, color) in [
             (30.0, Some(30.0), p.teal),
             (29.2, Some(30.0), p.teal),
