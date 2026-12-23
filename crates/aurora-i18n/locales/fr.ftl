@@ -1915,8 +1915,8 @@ friend-exit-title = { $count ->
    *[other] { $count } demandes d'amitié attendent
     }
 friend-exit-body-kept = { $count ->
-    [one] Ce résident vous a proposé son amitié et attend votre réponse. Si vous partez maintenant, la demande reviendra à votre prochaine connexion sur cet ordinateur.
-   *[other] Ces résidents vous ont proposé leur amitié et attendent votre réponse. Si vous partez maintenant, les demandes reviendront à votre prochaine connexion sur cet ordinateur.
+    [one] Ce résident vous a proposé son amitié et attend votre réponse. Si vous partez maintenant, la demande reviendra à votre prochaine connexion sur cet ordinateur, dans les 30 jours suivant son envoi.
+   *[other] Ces résidents vous ont proposé leur amitié et attendent votre réponse. Si vous partez maintenant, les demandes reviendront à votre prochaine connexion sur cet ordinateur, dans les 30 jours suivant leur envoi.
     }
 friend-exit-answer = Répondre maintenant
 friend-exit-quit-anyway = Quitter quand même
@@ -4184,7 +4184,7 @@ ui-friend-prompt-wants = vous propose son amitié
 ui-friend-prompt-note = Vous pourrez voir quand l'autre est en ligne.
 ui-friend-prompt-later = Plus tard
 ui-friend-prompt-later-tip = Garder la demande dans votre conversation avec cette personne et sous la cloche, pour y répondre plus tard
-ui-friend-prompt-later-note-kept = « Plus tard » la garde dans votre conversation avec cette personne et sous la cloche. Si vous vous déconnectez avant, elle reviendra à votre prochaine connexion.
+ui-friend-prompt-later-note-kept = « Plus tard » la garde dans votre conversation avec cette personne et sous la cloche. Si vous vous déconnectez avant, elle reviendra à votre prochaine connexion sur cet ordinateur, dans les 30 jours.
 ui-friend-prompt-more = { $count ->
     [one] Une autre offre d'amitié attend
    *[other] { $count } autres offres d'amitié attendent

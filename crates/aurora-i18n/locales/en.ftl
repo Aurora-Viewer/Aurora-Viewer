@@ -1909,8 +1909,8 @@ friend-exit-title = { $count ->
    *[other] { $count } friend requests are waiting
     }
 friend-exit-body-kept = { $count ->
-    [one] This resident offered you friendship and has no answer yet. If you leave now, the request comes back the next time you log in on this computer.
-   *[other] These residents offered you friendship and have no answer yet. If you leave now, the requests come back the next time you log in on this computer.
+    [one] This resident offered you friendship and has no answer yet. If you leave now, the request comes back the next time you log in on this computer, within 30 days of it being sent.
+   *[other] These residents offered you friendship and have no answer yet. If you leave now, the requests come back the next time you log in on this computer, within 30 days of being sent.
     }
 friend-exit-answer = Answer now
 friend-exit-quit-anyway = Quit anyway
@@ -4178,7 +4178,7 @@ ui-friend-prompt-wants = wants to be your friend
 ui-friend-prompt-note = You will be able to see each other’s online status.
 ui-friend-prompt-later = Later
 ui-friend-prompt-later-tip = Keep the request in your conversation with them and under the bell, to answer later
-ui-friend-prompt-later-note-kept = Later keeps it in your conversation with them and under the bell. If you log out first, it comes back at your next login.
+ui-friend-prompt-later-note-kept = Later keeps it in your conversation with them and under the bell. If you log out first, it comes back at your next login on this computer, within 30 days.
 ui-friend-prompt-more = { $count ->
     [one] One more friendship offer is waiting
    *[other] { $count } more friendship offers are waiting

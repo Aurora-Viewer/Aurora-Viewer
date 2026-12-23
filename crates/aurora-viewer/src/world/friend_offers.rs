@@ -85,6 +85,13 @@ pub struct Offer {
     pub sent: u32,
     /// Shown again from the last session ([`FILE`]).
     pub carried: bool,
+    /// The body the server keeps, when an Omnifilter rule changed the one
+    /// shown: what its Chat Service row pairs with (#4891).
+    pub raw: Option<String>,
+    /// When it was received online, on the Chat Service capture's clock
+    /// (`direct_history::grid_now`); 0 for an offer sent while we were
+    /// offline, whose capture uses `sent`.
+    pub received: u32,
 }
 
 /// An offer kept from one session to the next ([`FILE`]).
@@ -99,6 +106,12 @@ pub struct Kept {
     pub tx: Uuid,
     #[serde(default)]
     pub sent: u32,
+    /// [`Offer::raw`].
+    #[serde(default)]
+    pub raw: Option<String>,
+    /// [`Offer::received`].
+    #[serde(default)]
+    pub received: u32,
 }
 
 fn unix_now() -> u64 {
@@ -142,7 +155,8 @@ pub fn save(path: &Path, kept: Vec<Kept>) {
                 if let Some(dir) = path.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
-                std::fs::write(&path, bytes)
+                // a failed write leaves the last complete file
+                crate::atomic_file::write(&path, &bytes)
             })
         };
         if let Err(e) = result {
@@ -160,12 +174,12 @@ pub struct FriendOffers {
     next: u64,
     /// Kept by the last session, shown again once in the world.
     pub carried: Vec<Kept>,
-    /// The offer being shown is one of `carried`.
-    carrying: bool,
+    /// The offer of `carried` being shown again.
+    carrying: Option<Kept>,
 }
 
 impl FriendOffers {
-    fn push(&mut self, im: &InstantMessage, notification: u64, carried: bool) -> u64 {
+    fn push(&mut self, im: &InstantMessage, notification: u64, carried: bool, raw: Option<String>, received: u32) -> u64 {
         self.next += 1;
         let sent = if im.timestamp != 0 {
             im.timestamp
@@ -184,6 +198,8 @@ impl FriendOffers {
             tx: im.session_id,
             sent,
             carried,
+            raw,
+            received,
         });
         if self.list.len() > MAX_OFFERS
             && let Some(i) = self.list.iter().position(|v| v.answer != Answer::Pending)
@@ -203,8 +219,19 @@ impl World {
     /// card in the conversation with the resident, opened if needed and
     /// counted as unread (spawnIMSession, addNotifPanelToIM).
     pub(super) fn on_friend_offer_card(&mut self, im: &InstantMessage, title: String, notification: u64) {
-        let carried = std::mem::take(&mut self.friend_offers.carrying);
-        let offer = self.friend_offers.push(im, notification, carried);
+        let again = self.friend_offers.carrying.take();
+        // what its Chat Service row pairs with: kept from the first receipt
+        // for an offer shown again
+        let (raw, received) = match &again {
+            Some(k) => (k.raw.clone(), k.received),
+            None => (
+                self.chat_service.unfiltered_body.clone(),
+                if im.offline { 0 } else { super::direct_history::grid_now() },
+            ),
+        };
+        let offer = self
+            .friend_offers
+            .push(im, notification, again.is_some(), raw.clone(), received);
         let text = if im.message.trim().is_empty() {
             title
         } else {
@@ -223,7 +250,8 @@ impl World {
         }
         // the service keeps the offer: its copy pairs with the card, so the
         // offer shows once (#4891)
-        self.direct_offer_received(im, ChatKind::FriendOffer(offer));
+        let first_receipt = (again.is_some() && received != 0).then_some((raw, received));
+        self.direct_offer_received_at(im, ChatKind::FriendOffer(offer), first_receipt);
         let capture = self.direct_offer_kept(im.from_agent_id, ChatKind::FriendOffer(offer));
         if let Some(v) = self.friend_offers.list.iter_mut().find(|v| v.id == offer) {
             v.capture = capture;
@@ -313,11 +341,12 @@ impl World {
         }
         let me = self.agent_id;
         for k in std::mem::take(&mut self.friend_offers.carried) {
-            if self.friend_offer_waits_from(k.from) {
+            // answered meanwhile in another viewer, or offered again
+            if self.friend_offer_waits_from(k.from) || self.social.is_friend(&k.from) {
                 continue;
             }
             log::info!("friendship offer kept from the last session shown again");
-            self.friend_offers.carrying = true;
+            self.friend_offers.carrying = Some(k.clone());
             self.on_im(InstantMessage {
                 from_agent_id: k.from,
                 from_name: k.name,
@@ -330,7 +359,7 @@ impl World {
                 binary_bucket: Vec::new(),
                 timestamp: k.sent,
             });
-            self.friend_offers.carrying = false;
+            self.friend_offers.carrying = None;
             // answered with its transaction, as the live offer it was
             // (module comment), not through the offline capability
             let entry = self
@@ -359,7 +388,7 @@ impl World {
     /// still waits from the same resident: the same offer delivered again
     /// (the server's offline copy), shown once.
     pub(super) fn friend_offer_shown_already(&self, im: &InstantMessage) -> bool {
-        !self.friend_offers.carrying
+        self.friend_offers.carrying.is_none()
             && self
                 .friend_offers
                 .list
@@ -369,6 +398,8 @@ impl World {
 
     /// The offers still waiting as the session ends, to show again at the
     /// next login ([`FILE`]).
+    /// The offers of the last session not shown again yet (a loading
+    /// cancelled before the world) stay kept too.
     pub fn kept_friend_offers(&self) -> Vec<Kept> {
         self.friend_offers
             .list
@@ -380,7 +411,10 @@ impl World {
                 message: v.message.clone(),
                 tx: v.tx,
                 sent: v.sent,
+                raw: v.raw.clone(),
+                received: v.received,
             })
+            .chain(self.friend_offers.carried.iter().cloned())
             .collect()
     }
 
@@ -564,6 +598,47 @@ mod tests {
         assert_eq!(w.friend_offers.get(id).expect("kept").answer, Answer::Gone);
     }
 
+    /// A loading cancelled before the world: the offers of the last session,
+    /// not shown again yet, are kept for the next login, not dropped.
+    #[test]
+    fn a_cancelled_loading_keeps_the_offers_not_shown_yet() {
+        let mut w = world();
+        let k = Kept {
+            from: JIN,
+            name: "Jin Ichibara".into(),
+            message: String::new(),
+            tx: Uuid::from_u128(0x10),
+            sent: u32::try_from(unix_now()).expect("time"),
+            raw: Some("raw body".into()),
+            received: 1234,
+        };
+        w.friend_offers.carried = vec![k.clone()];
+        assert_eq!(w.kept_friend_offers(), vec![k.clone()]);
+        // shown again: kept once, with what its service row pairs with
+        w.record_notification_history();
+        assert_eq!(w.kept_friend_offers(), vec![k]);
+    }
+
+    /// An offer from a resident who is a friend by now (answered in another
+    /// viewer) is not shown again.
+    #[test]
+    fn a_kept_offer_from_a_friend_now_is_not_shown_again() {
+        let mut w = world();
+        w.social.form_friendship(JIN);
+        w.friend_offers.carried = vec![Kept {
+            from: JIN,
+            name: "Jin Ichibara".into(),
+            message: String::new(),
+            tx: Uuid::from_u128(0x10),
+            sent: u32::try_from(unix_now()).expect("time"),
+            raw: None,
+            received: 0,
+        }];
+        w.record_notification_history();
+        assert!(w.waiting_friend_offers().is_empty());
+        assert!(w.kept_friend_offers().is_empty());
+    }
+
     /// The offers still waiting at logout are written to the account's
     /// file and read back at the next login; an answered one is not kept,
     /// one older than 30 days is dropped, and none waiting removes the file.
@@ -613,6 +688,8 @@ mod tests {
             message: "Would you be my friend?".into(),
             tx: Uuid::from_u128(0x10),
             sent,
+            raw: None,
+            received: 0,
         }];
         w.record_notification_history();
         assert!(w.friend_offers.carried.is_empty());

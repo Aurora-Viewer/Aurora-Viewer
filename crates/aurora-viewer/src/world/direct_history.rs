@@ -228,7 +228,7 @@ impl Env for WorldEnv<'_> {
 /// stamps a live message's capture and recording with, so that it lands
 /// in the service row's window whatever the computer's clock says (#4233:
 /// 133 s behind, every message shown again from the service).
-fn grid_now() -> u32 {
+pub(super) fn grid_now() -> u32 {
     unix_secs(crate::ui::bars::clock::grid_time(SystemTime::now()))
 }
 
@@ -1144,18 +1144,41 @@ impl World {
     /// has nothing to pair with: its row then shows as a history line,
     /// worded as an offer (`chat_service::offers`).
     pub(super) fn direct_offer_received(&mut self, im: &aurora_net::InstantMessage, card: ChatKind) {
+        self.direct_offer_received_at(im, card, None);
+    }
+
+    /// [`World::direct_offer_received`]; `again`: an offer received online
+    /// in an earlier session and shown again from the file of kept offers
+    /// (`friend_offers.rs`), with the raw body the server keeps (none when
+    /// no Omnifilter rule changed it) and its first receipt time, so that
+    /// its service row still pairs with the card as it did then.
+    pub(super) fn direct_offer_received_at(
+        &mut self,
+        im: &aurora_net::InstantMessage,
+        card: ChatKind,
+        again: Option<(Option<String>, u32)>,
+    ) {
         let from = im.from_agent_id;
+        let unfiltered = self.chat_service.unfiltered_body.take();
         if !self.is_direct(&from) {
             return;
         }
         let Some(line) = self.newest_line(from, |l| l.kind == card) else {
             return;
         };
-        // the body the server keeps, not an Omnifilter rule's replacement
-        let raw = self.chat_service.unfiltered_body.take().unwrap_or_else(|| im.message.clone());
-        let context = incoming_context(im.offline.then_some(raw.as_str()), !im.offline);
-        let mut timestamp = if im.offline { im.timestamp } else { 0 };
         let now = grid_now();
+        let (raw, context, mut timestamp) = match again {
+            Some((raw, received)) => {
+                let raw = raw.unwrap_or_else(|| im.message.clone());
+                (raw, incoming_context(None, true), received)
+            }
+            None => {
+                // the body the server keeps, not an Omnifilter rule's replacement
+                let raw = unfiltered.unwrap_or_else(|| im.message.clone());
+                let context = incoming_context(im.offline.then_some(raw.as_str()), !im.offline);
+                (raw, context, if im.offline { im.timestamp } else { 0 })
+            }
+        };
         let context = capture_live_message(&raw, &mut timestamp, &context, now);
         let offer = OfferCopy {
             from_id: from,
