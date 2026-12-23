@@ -6,6 +6,7 @@
 //   newview/llpanelgrouproles.cpp, newview/roles_constants.h
 //     Copyright (C) 2010-2019, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, ban list filter)
 //   [Firestorm] newview/skins/default/xui/en/panel_group_roles.xml
 //     no copyright line in its header: the sources' authors
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -526,7 +527,7 @@ fn roles(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Gro
     );
     l.set_clip_rect(left.intersect(ui.clip_rect()));
     let note_h = if list.len() >= MAX_ROLES { 18.0 } else { 0.0 };
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_role_list")
         .max_height((left.height() - 40.0 - note_h).max(42.0))
         .auto_shrink([false, true])
@@ -637,7 +638,7 @@ fn roles(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Gro
     let is_owner_role = role.id == owner_role && !owner_role.is_nil();
     let props = v.can(powers::ROLE_PROPERTIES);
     let actions_ok = v.can(powers::ROLE_CHANGE_ACTIONS) && !is_owner_role;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_role")
         .max_height((right.height() - 40.0).max(80.0))
         .auto_shrink([false, false])
@@ -918,7 +919,7 @@ fn identity(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
     let info = st.admin.identity.get_or_insert_with(|| saved.clone());
     let ident = v.can(powers::GROUP_CHANGE_IDENTITY);
     let options = v.can(powers::MEMBER_OPTIONS);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_identity")
         .max_height((ui.available_height() - 40.0).max(80.0))
         .auto_shrink([false, false])
@@ -1154,7 +1155,7 @@ fn abilities_section(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &V
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     l.set_clip_rect(left.intersect(ui.clip_rect()));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_abilities")
         .auto_shrink([false, false])
         .show(&mut l, |ui| {
@@ -1266,7 +1267,7 @@ fn abilities_section(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &V
     members.sort_by_cached_key(|m| crate::natural_order::key(&m.1));
     let title = aurora_i18n::tr!("ui-group-admin-members-with", count = members.len() as i64);
     view::card(&mut r, p, "users", p.muted_dim, &title, None, |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("group_admin_ability_members")
             .max_height(260.0)
             .show(ui, |ui| {
@@ -1464,7 +1465,7 @@ fn bans(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Grou
     // the rows are drawn
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_admin_bans")
         .max_height((ui.available_height() - 40.0).max(60.0))
         .auto_shrink([false, false])

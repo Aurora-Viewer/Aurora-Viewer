@@ -170,7 +170,7 @@ pub(super) fn show(
         row,
         closable,
     );
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("people-sheet-scroll", id))
         .auto_shrink([false, false])
         .show(&mut child(ui, rest, ("people-sheet-body", id)), |ui| {

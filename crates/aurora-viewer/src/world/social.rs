@@ -1,14 +1,18 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fschathistory.cpp, newview/fsfloaterim.cpp, newview/fsfloaterim.h,
-//   newview/llavataractions.cpp, newview/llavataractions.h,
-//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   newview/llagent.cpp, newview/llavataractions.cpp,
+//   newview/llavataractions.h, llmessage/llavatarname.cpp,
+//   llmessage/llavatarname.h,
 //   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
 //   newview/llcallingcard.cpp, newview/llfloaterimnearbychathandler.cpp,
 //   newview/llfloaterimnearbychathandler.h, newview/llimview.cpp,
 //   llinventory/lluserrelations.cpp, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, offline IM conversations) and
+//     Tonya Souther (FS:TS, online notices in chat) after a patch by Peyton
+//     Menges
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -326,6 +330,18 @@ impl Social {
     pub fn can_map_friend(&self, id: Uuid) -> bool {
         self.friends
             .any_entry(&id, |f| f.online && f.rights_has & rights::MAP_LOCATION != 0)
+    }
+
+    /// LLAgent::isGrantedProxy (indra/newview/llagent.cpp): `owner` is a
+    /// friend who lets us modify their objects (LLCollectProxyBuddies,
+    /// llcallingcard.cpp: the rights received, never those we grant), so
+    /// LLAgent::allowOperation lets us act as them on their items.
+    pub fn grants_modify(&self, owner: Uuid) -> bool {
+        !owner.is_nil()
+            && self
+                .friends
+                .iter()
+                .any(|f| f.id == owner && f.rights_has & rights::MODIFY_OBJECTS != 0)
     }
 
     /// LLAvatarTracker::formFriendship: a new friend sees the other online
