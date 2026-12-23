@@ -25,7 +25,9 @@ instead of asking for a whole log.
    yours "Me". That is every avatar of the regions loaded, and also a
    friend, an IM or group chat partner, a blocked resident or someone met
    earlier, even when they are not in the scene: a copy is meant for a
-   public issue.
+   public issue. A name shorter than three characters stays, and so can a
+   resident only seen in a group's member list: read the copy before
+   pasting it.
    Asset ids (textures, materials, meshes, animations) are written in full
    only for the assets your inventory holds with copy, modify and transfer
    permissions, the built-in ones and your local textures. Any other reads
