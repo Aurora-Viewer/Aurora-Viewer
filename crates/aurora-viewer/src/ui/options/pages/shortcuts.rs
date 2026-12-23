@@ -51,7 +51,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
     for (section, actions) in shown {
         cx.group(section, |cx| {
             if actions.iter().any(|(action, _)| *action == Action::CommandSearch) {
-                cx.toggle(aurora_i18n::tr!("command-search-enable"), "", &field!(command_search));
+                cx.toggle(aurora_i18n::tr!("command-search-enable"), aurora_i18n::tr!("command-search-enable-hint"), &field!(command_search));
             }
             if actions.iter().any(|(action, _)| *action == Action::HudDrag) {
                 cx.note(aurora_i18n::tr!("hud-local-scale-help"));

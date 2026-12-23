@@ -18395,5 +18395,6 @@ import-li-reason-physics = Set by physics: its collision shape is heavy to simul
 import-li-levels-head = Where the download weight comes from
 command-search-title = Command Search
 command-search-enable = Enable Command Search
+command-search-enable-hint = Its shortcut opens Command Search. A Command Search button placed on a toolbar still opens it when this is off.
 ui-options-opacity-command-search-override = Override Command Search’s opacity
 ui-options-opacity-command-search-override-hint = Off, Command Search follows the Menus slider. On, the slider below sets its opacity alone.

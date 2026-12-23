@@ -1640,19 +1640,44 @@ pub(crate) mod tests {
         assert!(action.is_none());
     }
 
-    #[test]
-    fn command_search_enter_runs_the_lit_place_after_the_list_changed() {
-        use crate::ui::command_search::{Action, CommandSearch, Sources};
-        use crate::world::landmarks::SavedPlace;
-        let place = |name: &str, n: u128| SavedPlace {
+    fn saved(name: &str, n: u128) -> crate::world::landmarks::SavedPlace {
+        crate::world::landmarks::SavedPlace {
             name: name.into(),
             asset: uuid::Uuid::from_u128(n),
             favorite: true,
             folders: String::new(),
-        };
-        let zulu = [place("Beach Zulu", 2)];
+        }
+    }
+
+    #[test]
+    fn command_search_enter_runs_the_lit_place_after_the_list_changed() {
+        use crate::ui::command_search::Action;
         // a landmark arrives before the lit one, under the same query
-        let both = [place("Beach Alpha", 1), place("Beach Zulu", 2)];
+        let result = enter_after_list_change(&[saved("Beach Zulu", 2)], &[saved("Beach Alpha", 1), saved("Beach Zulu", 2)]);
+        assert_eq!(
+            result,
+            Some(Action::Teleport {
+                asset: uuid::Uuid::from_u128(2),
+                name: "Beach Zulu".into()
+            })
+        );
+    }
+
+    #[test]
+    fn command_search_enter_runs_nothing_when_the_lit_place_left_for_a_namesake() {
+        // two landmarks of the same name in the same folder: the lit one is
+        // deleted before Enter, which must not teleport to the other one
+        let result = enter_after_list_change(&[saved("Beach", 1), saved("Beach", 2)], &[saved("Beach", 2)]);
+        assert_eq!(result, None);
+    }
+
+    /// "beach" typed with `before` listed, the first result lit, the list
+    /// replaced by `after`, then Enter: what the palette runs.
+    fn enter_after_list_change(
+        before: &[crate::world::landmarks::SavedPlace],
+        after: &[crate::world::landmarks::SavedPlace],
+    ) -> Option<crate::ui::command_search::Action> {
+        use crate::ui::command_search::{CommandSearch, Sources};
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
         let mut panels = Panels::from_settings(&crate::settings::Settings::default());
@@ -1668,11 +1693,11 @@ pub(crate) mod tests {
         };
         let mut result = None;
         for (events, places) in [
-            (vec![], &zulu[..]),
-            (vec![egui::Event::Text("beach".into())], &zulu[..]),
-            (vec![], &zulu[..]),
-            (vec![], &both[..]),
-            (vec![enter], &both[..]),
+            (vec![], before),
+            (vec![egui::Event::Text("beach".into())], before),
+            (vec![], before),
+            (vec![], after),
+            (vec![enter], after),
         ] {
             let sources = Sources {
                 places,
@@ -1693,13 +1718,7 @@ pub(crate) mod tests {
                 }
             }));
         }
-        assert_eq!(
-            result,
-            Some(Action::Teleport {
-                asset: uuid::Uuid::from_u128(2),
-                name: "Beach Zulu".into()
-            })
-        );
+        result
     }
 
     fn search_and_enter(
@@ -1744,9 +1763,11 @@ pub(crate) mod tests {
                 vec![],
                 vec![],
                 vec![text(&query[..last])],
-                vec![text(&query[last..]), enter.clone()],
+                vec![text(&query[last..]), enter],
                 vec![],
-                vec![enter],
+                // no second Enter: only the one typed with the last letter
+                // may have run the row
+                vec![],
             ]
         } else {
             [vec![], vec![], vec![text(query)], vec![], vec![enter.clone()], vec![enter]]

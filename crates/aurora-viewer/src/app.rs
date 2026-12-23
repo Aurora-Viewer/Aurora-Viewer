@@ -29319,6 +29319,16 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if self.command_search.is_open() && self.command_search_input(code, ke, mods) {
+                        // the Escape that dismissed the palette is not also the
+                        // window's below it on the next frame (the shape
+                        // editor would close, or ask to)
+                        if pressed
+                            && code == KeyCode::Escape
+                            && !self.command_search.is_open()
+                            && let Some(g) = self.gfx.as_mut()
+                        {
+                            g.egui_state.egui_input_mut().events.truncate(first_event);
+                        }
                         return;
                     }
                     // The animation editor owns its accelerators before the

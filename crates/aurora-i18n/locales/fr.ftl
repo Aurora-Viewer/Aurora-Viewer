@@ -18410,5 +18410,6 @@ import-li-reason-physics = Fixé par la physique : sa forme de collision est lou
 import-li-levels-head = D’où vient le poids du téléchargement
 command-search-title = Recherche de commandes
 command-search-enable = Activer la recherche de commandes
+command-search-enable-hint = Son raccourci ouvre la recherche de commandes. Un bouton Recherche de commandes placé sur une barre d’outils l’ouvre encore quand ceci est désactivé.
 ui-options-opacity-command-search-override = Remplacer l’opacité de la recherche de commandes
 ui-options-opacity-command-search-override-hint = Désactivé, la recherche de commandes suit le curseur Menus. Activé, le curseur ci-dessous règle son opacité à part.

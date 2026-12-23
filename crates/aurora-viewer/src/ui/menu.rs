@@ -1783,6 +1783,10 @@ struct Filter {
     selected: Selected,
     /// The rows drawn so far, by what they are.
     keys: Vec<RowKey>,
+    /// How many rows drawn so far had each path, label and identity.
+    repeats: std::collections::HashMap<RowKey, usize>,
+    /// The identity of the rows being drawn (`row_identity`).
+    identity: Option<String>,
     /// The row found for `selected` this frame.
     found: Option<usize>,
     pointed: Option<usize>,
@@ -1792,12 +1796,14 @@ struct Filter {
     scroll: bool,
 }
 
-/// What a selectable row is: its sub-menus, its label, and how many rows
-/// before it had the same ones.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// What a selectable row is: its sub-menus, its label, what it stands for
+/// when its label may be shared (a landmark's asset, `row_identity`), and
+/// how many rows before it had the same ones.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct RowKey {
     path: Vec<String>,
     label: String,
+    identity: Option<String>,
     repeat: usize,
 }
 
@@ -1827,12 +1833,15 @@ fn keyboard_row(label: &str) -> Option<KeyRow> {
         if f.prefer_exact && f.exact.is_none() && query_words(label) == f.words {
             f.exact = Some(index);
         }
-        let repeat = f.keys.iter().filter(|k| k.label == label && k.path == f.path).count();
-        let key = RowKey {
+        let mut key = RowKey {
             path: f.path.clone(),
             label: label.to_owned(),
-            repeat,
+            identity: f.identity.clone(),
+            repeat: 0,
         };
+        let seen = f.repeats.entry(key.clone()).or_insert(0);
+        key.repeat = *seen;
+        *seen += 1;
         let selected = f.found.is_none()
             && match &f.selected {
                 Selected::At(at) => index == *at,
@@ -1899,6 +1908,17 @@ thread_local! {
 /// separators and its titles are not drawn.
 pub(crate) fn filtering() -> bool {
     FILTER.with_borrow(Option::is_some)
+}
+
+/// The rows `body` draws stand for `identity` (a landmark's or a preset's
+/// asset): the selection follows that, so Enter never runs another place
+/// of the same name and folder in its stead.
+pub(crate) fn row_identity(identity: &str, body: impl FnOnce()) {
+    let before = FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.identity.replace(identity.to_owned())));
+    body();
+    if let Some(before) = before {
+        FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.identity = before));
+    }
 }
 
 pub(crate) fn search_path(label: &str, body: impl FnOnce()) {
@@ -2073,6 +2093,8 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         selectable: 0,
         selected,
         keys: Vec::new(),
+        repeats: Default::default(),
+        identity: None,
         found: None,
         pointed: None,
         prefer_exact,

@@ -1981,7 +1981,8 @@ when unfocused") is ignored during a screenshot.
   field. An explicitly saved disabled choice is preserved.
   The toolbar command `command_search` (Toolbar buttons window, "Command
   Search") opens the palette without a keyboard; a click on it while the
-  palette is open only closes it. The palette does not open while the
+  palette is open only closes it, and so does a key given to that button.
+  "Enable Command Search" turns the shortcut off, not the button. The palette does not open while the
   interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
   The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
   gives it its own opacity for the run (Preferences › Appearance › Skin,

@@ -18097,5 +18097,6 @@ import-li-reason-physics = 物理の重さで決まっています：衝突形�
 import-li-levels-head = ダウンロードの重さの内訳
 command-search-title = コマンド検索
 command-search-enable = コマンド検索を有効にする
+command-search-enable-hint = ショートカットでコマンド検索を開きます。オフでも、ツールバーに置いたコマンド検索ボタンからは開けます。
 ui-options-opacity-command-search-override = コマンド検索の不透明度を上書きする
 ui-options-opacity-command-search-override-hint = オフのとき、コマンド検索は「メニュー」のスライダーに従います。オンのとき、下のスライダーでコマンド検索だけの不透明度を設定します。

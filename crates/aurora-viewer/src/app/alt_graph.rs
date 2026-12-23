@@ -100,14 +100,14 @@ impl App {
             return None;
         }
         let bound = match key.physical_key {
-            winit::keyboard::PhysicalKey::Code(code) => self
-                .settings
-                .keybinds
-                .triggered(
-                    &crate::keybinds::Input::key(crate::keybinds::binding_code(code, &key.logical_key)),
-                    self.key_mods(key),
-                )
-                .is_some(),
+            winit::keyboard::PhysicalKey::Code(code) => {
+                let input = crate::keybinds::Input::key(crate::keybinds::binding_code(code, &key.logical_key));
+                let mods = self.key_mods(key);
+                let keys = &self.settings.keybinds;
+                // Command Search is left out of `triggered` (it has its own
+                // dispatch), but a Ctrl+Alt key given to it is a shortcut too
+                keys.triggered(&input, mods).is_some() || (self.settings.command_search && keys.command_search_key(input, mods))
+            }
             _ => false,
         };
         let base = key.key_without_modifiers();

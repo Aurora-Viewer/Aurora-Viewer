@@ -40,6 +40,7 @@ impl App {
         if matches!(self.screen, Screen::World) && self.windows_drawn() && !self.viewfinder_on() && !self.camera.mouselook() {
             self.command_search.toggle(&self.egui_ctx);
             self.down.clear();
+            self.check_temp_run();
             self.egui_ctx.request_repaint();
         }
     }
@@ -65,8 +66,16 @@ impl App {
         let pressed = event.state == ElementState::Pressed;
         let requested =
             pressed && !event.repeat && !self.altgr_text_input(event) && self.settings.keybinds.command_search_key(input.clone(), mods);
+        // a key given to the toolbar's Command Search button closes the
+        // palette it opened, as the palette's own key does
+        let button_key = open
+            && pressed
+            && !event.repeat
+            && self
+                .toolbar_shortcut(&input, mods)
+                .is_some_and(|keys| keys.contains(&crate::ui::toolbar::shortcuts::block_key("command_search")));
         if open || (requested && self.command_search_can_open(code, event, mods)) {
-            if requested {
+            if requested || button_key {
                 self.command_search.toggle(&self.egui_ctx);
                 self.down.clear();
                 self.check_temp_run();

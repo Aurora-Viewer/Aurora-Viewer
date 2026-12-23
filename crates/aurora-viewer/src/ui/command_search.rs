@@ -187,9 +187,11 @@ fn environments(ui: &mut egui::Ui, p: &Palette, catalog: &crate::world::env_sele
     ] {
         menu::submenu(ui, p, icon, label, true, |ui| {
             for choice in catalog.list(kind) {
-                if menu::item(ui, p, icon, &choice.name) {
-                    *action = Some(Action::Environment(super::environment::EnvAction::Pick(kind, choice.asset)));
-                }
+                menu::row_identity(&choice.asset.to_string(), || {
+                    if menu::item(ui, p, icon, &choice.name) {
+                        *action = Some(Action::Environment(super::environment::EnvAction::Pick(kind, choice.asset)));
+                    }
+                });
             }
         });
     }
@@ -222,12 +224,14 @@ fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &
             let matching = || sources.places.iter().filter(|place| place.favorite == favorite);
             for place in matching() {
                 menu::search_path(&place.folders, || {
-                    if menu::item_detail_if(ui, p, icon, &place.name, &place.folders, sources.can_teleport) {
-                        *action = Some(Action::Teleport {
-                            asset: place.asset,
-                            name: place.name.clone(),
-                        });
-                    }
+                    menu::row_identity(&place.asset.to_string(), || {
+                        if menu::item_detail_if(ui, p, icon, &place.name, &place.folders, sources.can_teleport) {
+                            *action = Some(Action::Teleport {
+                                asset: place.asset,
+                                name: place.name.clone(),
+                            });
+                        }
+                    });
                 });
             }
             if !sources.can_show_map {
@@ -236,9 +240,11 @@ fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &
             menu::submenu(ui, p, "map", tr!("common-show-on-map"), true, |ui| {
                 for place in matching() {
                     menu::search_path(&place.folders, || {
-                        if menu::item_detail(ui, p, "map", &place.name, &place.folders) {
-                            *action = Some(Action::ShowOnMap(place.asset));
-                        }
+                        menu::row_identity(&place.asset.to_string(), || {
+                            if menu::item_detail(ui, p, "map", &place.name, &place.folders) {
+                                *action = Some(Action::ShowOnMap(place.asset));
+                            }
+                        });
                     });
                 }
             });
