@@ -1,6 +1,7 @@
 //! Shared mesh sections. Keep expanded levels available to other variants
 //! while parsing, keyed by an immutable range in the same live HTTP reply.
 
+use std::any::Any;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -9,17 +10,25 @@ use super::{AssetError, zlib};
 const MAX_SCRATCH: usize = 5 << 19; // 2.5 MiB
 const SKIN_LIMIT: usize = 512 << 10;
 const SLOTS: usize = 4;
-static LEVELS: Mutex<Vec<Buffer>> = Mutex::new(Vec::new());
-static SKINS: Mutex<Vec<Buffer>> = Mutex::new(Vec::new());
+static LEVELS: Mutex<Vec<Buffer<AnyPart>>> = Mutex::new(Vec::new());
+static SKINS: Mutex<Vec<Buffer<AnyPart>>> = Mutex::new(Vec::new());
+
+/// A live HTTP reply, in whatever memory its holder keeps it: its bytes
+/// never change.
+pub trait MeshPart: AsRef<[u8]> + Send + Sync + 'static {}
+impl<P: AsRef<[u8]> + Send + Sync + 'static> MeshPart for P {}
+
+/// Only its address tells one from another.
+type AnyPart = dyn Any + Send + Sync;
 
 /// A weak reference prevents address reuse without keeping the compressed
 /// bytes alive. Even Arc::make_mut detaches it.
-struct Section {
-    part: Weak<Vec<u8>>,
+struct Section<P: ?Sized> {
+    part: Weak<P>,
     range: Range<usize>,
 }
 
-impl Section {
+impl<P: ?Sized> Section<P> {
     fn matches(&self, other: &Self) -> bool {
         self.part.ptr_eq(&other.part) && self.range == other.range
     }
@@ -30,15 +39,15 @@ enum Lease {
     Scratch(Arc<Vec<u8>>),
 }
 
-struct Buffer {
-    section: Option<Section>,
+struct Buffer<P: ?Sized> {
+    section: Option<Section<P>>,
     bytes: Arc<Vec<u8>>,
 }
 
-impl Buffer {
+impl<P: ?Sized> Buffer<P> {
     /// Promote a hit and share its bytes. On a miss, recycle expired
     /// entries first, then the least recently used level when full.
-    fn take(pool: &mut Vec<Self>, key: Option<&Section>) -> Lease {
+    fn take(pool: &mut Vec<Self>, key: Option<&Section<P>>) -> Lease {
         if let Some(key) = key
             && let Some(i) = pool.iter().position(|b| b.section.as_ref().is_some_and(|s| s.matches(key)))
         {
@@ -72,20 +81,20 @@ pub(super) fn with_skin<T>(input: &[u8], read: impl FnOnce(&[u8]) -> T) -> Resul
     use_buffer(&SKINS, SKIN_LIMIT, input, None, read)
 }
 
-pub(super) fn from_part<T>(part: &Arc<Vec<u8>>, range: Range<usize>, read: impl FnOnce(&[u8]) -> T) -> Result<T, AssetError> {
-    let input = part.get(range.clone()).ok_or(AssetError::Truncated("compressed mesh section"))?;
-    let key = Section {
-        part: Arc::downgrade(part),
-        range,
-    };
+pub(super) fn from_part<P: MeshPart, T>(part: &Arc<P>, range: Range<usize>, read: impl FnOnce(&[u8]) -> T) -> Result<T, AssetError> {
+    let input = P::as_ref(part)
+        .get(range.clone())
+        .ok_or(AssetError::Truncated("compressed mesh section"))?;
+    let part: Weak<P> = Arc::downgrade(part);
+    let key = Section::<AnyPart> { part, range };
     use_buffer(&LEVELS, MAX_SCRATCH, input, Some(key), read)
 }
 
-fn use_buffer<T>(
-    pool: &Mutex<Vec<Buffer>>,
+fn use_buffer<P: ?Sized, T>(
+    pool: &Mutex<Vec<Buffer<P>>>,
     limit: usize,
     input: &[u8],
-    key: Option<Section>,
+    key: Option<Section<P>>,
     read: impl FnOnce(&[u8]) -> T,
 ) -> Result<T, AssetError> {
     let lease = pool.try_lock().map(|mut slots| Buffer::take(&mut slots, key.as_ref()));

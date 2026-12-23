@@ -66,7 +66,8 @@ pub fn collect() {
 /// own part of the memory the process has committed, whether it is in use or
 /// kept free for the next allocation. The rest comes from outside this
 /// allocator: the graphics driver, the libraries, the threads' stacks,
-/// mapped files; how much each has is not measured. How much of the
+/// mapped files, large mesh parts (`scene/mesh_bytes/block.rs`); how much
+/// each has is not measured. How much of the
 /// allocator's part is in use is not known: mimalloc counts that only in a
 /// build that slows every allocation down.
 ///

@@ -200,7 +200,10 @@ pub fn decode_mesh_lod(section: &[u8]) -> Result<Vec<MeshFace>, AssetError> {
 /// Decode a level in a shared reply. When the same level is needed again
 /// for a generated variant, its expanded bytes may still be available.
 /// The range is relative to the beginning of the reply.
-pub fn decode_mesh_lod_part(part: &std::sync::Arc<Vec<u8>>, range: std::ops::Range<usize>) -> Result<Vec<MeshFace>, AssetError> {
+pub fn decode_mesh_lod_part<P: inflate::MeshPart>(
+    part: &std::sync::Arc<P>,
+    range: std::ops::Range<usize>,
+) -> Result<Vec<MeshFace>, AssetError> {
     inflate::from_part(part, range, parse_lod)?
 }
 
@@ -211,8 +214,8 @@ fn parse_lod(raw: &[u8]) -> Result<Vec<MeshFace>, AssetError> {
 /// Decode small original levels face by face, reusing their attribute storage.
 /// A larger section needs the complete list for workers. In either case the
 /// shared reply is inflated once. Discard partial results on a parse error.
-pub fn decode_mesh_lod_each(
-    part: &std::sync::Arc<Vec<u8>>,
+pub fn decode_mesh_lod_each<P: inflate::MeshPart>(
+    part: &std::sync::Arc<P>,
     range: std::ops::Range<usize>,
     most: usize,
     each: &mut dyn FnMut(&MeshFace),

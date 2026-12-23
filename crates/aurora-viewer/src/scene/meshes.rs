@@ -1969,9 +1969,7 @@ impl MeshStreamer {
                         // (a failed read is a cache miss: the mesh is downloaded)
                         jobs.spawn_or(
                             move || {
-                                let bytes = path
-                                    .and_then(|path| crate::cache::read_touch(path).ok())
-                                    .and_then(MeshBytes::decode);
+                                let bytes = path.and_then(|path| MeshBytes::read(&path));
                                 crate::deep_profile::mesh_cache_read(bytes.is_some());
                                 let timer = crate::deep_profile::timer();
                                 let arrival = bytes.map(|bytes| Box::new(arrival(bytes, header, want_skin)));
@@ -2273,7 +2271,7 @@ impl MeshStreamer {
                         let bytes = if stranger {
                             MeshBytes::default()
                         } else if whole && (header.is_none() || end.is_some()) {
-                            MeshBytes::whole(Arc::new(data))
+                            MeshBytes::whole_reply(data)
                         } else {
                             MeshBytes::downloaded(offset, data, prefix)
                         };
@@ -2528,7 +2526,7 @@ impl MeshStreamer {
                 e.face_count = Some((lod, count));
             }
             for (start, part) in a.bytes.into_parts() {
-                e.bytes.add(start, part);
+                e.bytes.add_block(start, part);
             }
         }
         if let Some(h) = a.header {
