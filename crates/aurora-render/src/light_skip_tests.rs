@@ -53,12 +53,10 @@ const PI: f32 = 3.14159265359;
     }
     source += "
 fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
-    var walk: LightWalk;
-    walk.held[0] = 1u;
-    walk.projectors[0] = 2u;
-    walk.word = 0u;
-    return walk;
+    return LightWalk(1u, 0u, 1u, 0xffffffffu, vec3<u32>(0u));
 }
+fn light_word(k: u32, cell: vec3<u32>, flip: u32) -> u32 { return select(2u, 1u, flip != 0u); }
+fn projector_words() -> u32 { return 1u; }
 fn local_share(frag: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 fn shared_light(i: i32, share: vec3<f32>) -> Light {
     return Light(vec4<f32>(1.0, 2.0, 3.0, 10.0), vec4<f32>(3.0, 2.0, 1.0, 0.5));

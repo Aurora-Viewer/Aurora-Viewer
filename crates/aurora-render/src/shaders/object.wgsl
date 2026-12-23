@@ -2909,13 +2909,7 @@ fn legacy_may_glare(rec: DrawRecord, m: Material, world_pos: vec3<f32>, frag: ve
     if (m.legacy_spec.a <= 0.0) {
         return false;
     }
-    var lights = light_walk(world_pos, frag);
-    for (var k = 0u; k < LIGHT_WORDS; k++) {
-        if ((lights.held[k] | lights.projectors[k]) != 0u) {
-            return true;
-        }
-    }
-    return false;
+    return any_light(world_pos, frag);
 }
 
 // calcPointLightOrSpotLight's glare (materialF.glsl) from the highlight of
