@@ -79,14 +79,14 @@ fn a_held_line_stays_until_it_is_unsaid() {
     vf.busy("Saving", 19.0);
     assert_eq!(until(&vf).map(|(text, _)| text), Some(refusal.to_owned()));
     // the dialog closed: the line goes at once, and a progress shows again
-    vf.unsay(refusal, 20.0);
+    vf.unsay(refusal, None, 20.0);
     assert!(vf.message.is_none());
     vf.busy("Saving", 20.0);
     assert_eq!(until(&vf).map(|(text, _)| text), Some("Saving".to_owned()));
     // a line said since is neither held nor removed
     vf.say("Photo saved", false, 21.0);
     vf.hold(refusal, 21.1);
-    vf.unsay(refusal, 21.2);
+    vf.unsay(refusal, None, 21.2);
     assert_eq!(until(&vf), Some(("Photo saved".to_owned(), 23.6)));
 }
 
@@ -122,27 +122,58 @@ fn a_refusal_gives_back_the_line_it_covered() {
     vf.say_refusal(refusal, 11.0);
     vf.say_refusal(refusal, 11.5);
     vf.say_refusal(other, 12.0);
-    vf.unsay(refusal, 13.0);
+    vf.unsay(refusal, None, 13.0);
     assert_eq!(line(&vf).map(|l| l.0), Some(other.to_owned()), "the other refusal is still said");
-    vf.unsay(other, 14.0);
+    vf.unsay(other, None, 14.0);
     assert_eq!(line(&vf), Some((warning.to_owned(), true, 16.6)));
     vf.busy("Uploading", 15.0);
     assert_eq!(line(&vf).map(|l| l.0), Some(warning.to_owned()), "read before the progress");
     // its time over before the refusal: read already, it does not come back
     vf.say_refusal(refusal, 17.0);
-    vf.unsay(refusal, 18.0);
+    vf.unsay(refusal, None, 18.0);
     assert_eq!(line(&vf), None);
     // an outcome under a refusal, then with none said
     vf.say_refusal(refusal, 20.0);
     vf.say_outcome("LUT imported", false, 21.0);
     assert_eq!(line(&vf).map(|l| l.0), Some(refusal.to_owned()));
-    vf.unsay(refusal, 22.0);
+    vf.unsay(refusal, None, 22.0);
     assert_eq!(line(&vf), Some(("LUT imported".to_owned(), false, 24.6)));
     vf.say_outcome("LUT not imported", true, 23.0);
     assert_eq!(line(&vf), Some(("LUT not imported".to_owned(), true, 25.6)));
     // a line said over the refusal stays, and what was covered is forgotten
     vf.say_refusal(refusal, 24.0);
     vf.say("Photo saved", false, 25.0);
-    vf.unsay(refusal, 25.1);
+    vf.unsay(refusal, None, 25.1);
     assert_eq!(line(&vf), Some(("Photo saved".to_owned(), false, 27.6)));
+    // the one said last ending first: the other still holds, then what they
+    // covered comes back
+    vf.say_refusal(other, 26.0);
+    vf.say_refusal(refusal, 26.5);
+    vf.unsay(refusal, Some(other), 27.0);
+    assert_eq!(line(&vf).map(|l| l.0), Some(other.to_owned()));
+    vf.unsay(other, None, 28.0);
+    assert_eq!(line(&vf), Some(("Photo saved".to_owned(), false, 30.6)));
+}
+
+/// A notice shown for a time of its own comes back too, as long as that time
+/// is not over; a progress does not, and still replaces such a notice at once.
+#[test]
+fn a_refusal_gives_back_a_notice_but_no_progress() {
+    let (notice, refusal) = ("Quality lowered", "A file window is open");
+    let line = |vf: &Viewfinder| vf.message.clone().map(|l| l.0);
+    let mut vf = Viewfinder::default();
+    vf.note(notice, 10.0, 4.0);
+    vf.say_refusal(refusal, 13.0);
+    vf.unsay(refusal, None, 15.0);
+    assert_eq!(line(&vf), Some(notice.to_owned()));
+    vf.note(notice, 20.0, 4.0);
+    vf.say_refusal(refusal, 24.5);
+    vf.unsay(refusal, None, 25.0);
+    assert_eq!(line(&vf), None, "read already");
+    vf.note(notice, 30.0, 4.0);
+    vf.busy("Saving", 30.1);
+    assert_eq!(line(&vf), Some("Saving".to_owned()));
+    vf.say_refusal(refusal, 30.2);
+    vf.unsay(refusal, None, 31.0);
+    assert_eq!(line(&vf), None, "written again by itself while it lasts");
 }

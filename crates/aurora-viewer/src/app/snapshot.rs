@@ -415,6 +415,12 @@ fn refusals_ending(refusals: Vec<Refusal>, open: Option<&str>, read: bool) -> (V
     })
 }
 
+/// The refusal still said to `asker` once another one ends: the last of
+/// those `kept`.
+fn refusal_left(kept: &[Refusal], asker: Asker) -> Option<&str> {
+    kept.iter().rev().find(|(to, _, _)| *to == asker).map(|(_, text, _)| text.as_str())
+}
+
 /// The message line shows a notice (`Snapshots::notice`), not a result: it
 /// offers no Show in inventory, View or Open of an earlier photo. A result
 /// said since replaces the text, and its action comes back.
@@ -879,11 +885,15 @@ impl Snapshots {
         }
     }
 
-    /// The refusal is over: the line says again what it covered, unless it
-    /// says something else since (a result, an error).
-    fn unrefuse(&mut self, refusal: &str) {
+    /// The refusal is over: the line says the one that still holds (`next`),
+    /// if any, or again what they covered; nothing changes when it says
+    /// something else since (a result, an error).
+    fn unrefuse(&mut self, refusal: &str, next: Option<&str>) {
         if self.message.as_ref().is_some_and(|(text, _)| text == refusal) {
-            (self.message, self.notice) = self.covered.take().unwrap_or_default();
+            match next {
+                Some(next) => self.say_refusal(next.to_owned()),
+                None => (self.message, self.notice) = self.covered.take().unwrap_or_default(),
+            }
         }
     }
 
@@ -2190,22 +2200,24 @@ impl App {
     /// The refusals naming a dialog that is not `open` any more go, and with
     /// `read`, the LUT import's "still being read"; each from the looks
     /// editor's note or the Photo window's line only while it still says
-    /// it, so that a result or an error said since stays; what it covered
-    /// there comes back.
+    /// it, so that a result or an error said since stays; the refusal that
+    /// still holds there is said in its place, or what they covered comes
+    /// back.
     fn photo_refusals_end(&mut self, open: Option<&str>, read: bool) {
         let (ended, kept) = refusals_ending(std::mem::take(&mut self.snapshots.refusals), open, read);
-        self.snapshots.refusals = kept;
         for (asker, text, _) in ended {
+            let next = refusal_left(&kept, asker);
             match asker {
                 Asker::Photo => {
                     let now = self.egui_ctx.input(|i| i.time);
-                    self.snapshots.vf.unsay(&text, now);
-                    self.snapshots.unrefuse(&text);
+                    self.snapshots.vf.unsay(&text, next, now);
+                    self.snapshots.unrefuse(&text, next);
                 }
-                Asker::Director => self.director.looks.unrefuse(&text),
-                Asker::World => self.snapshots.world_ui.looks.unrefuse(&text),
+                Asker::Director => self.director.looks.unrefuse(&text, next),
+                Asker::World => self.snapshots.world_ui.looks.unrefuse(&text, next),
             }
         }
+        self.snapshots.refusals = kept;
     }
 
     /// The Photo window's refusals still said stay on the viewfinder's line
@@ -3344,7 +3356,7 @@ LUT_3D_SIZE {n}
                 // the photo quality lowered for the video memory: said once
                 let now = ctx.input(|i| i.time);
                 let line = aurora_i18n::tr!("photo-quality-capped").to_owned();
-                self.snapshots.vf.message = Some((line, false, now + 4.0));
+                self.snapshots.vf.note(line, now, 4.0);
             }
             let message = self.snapshots.message.clone();
             let last_saved = self.snapshots.last_saved.clone();
@@ -4712,7 +4724,7 @@ mod tests {
         // nothing said before: the line is empty again
         let mut s = Snapshots::default();
         s.say_refusal(refusal.clone());
-        s.unrefuse(&refusal);
+        s.unrefuse(&refusal, None);
         assert_eq!(s.message, None);
         // a post's result, covered twice (two clicks, then the tables read)
         s.say("Posted to the profile feed".to_owned(), false);
@@ -4721,22 +4733,22 @@ mod tests {
         s.say_refusal(refusal.clone());
         s.say_refusal("Still reading".to_owned());
         assert!(notice(&s), "no View under a refusal");
-        s.unrefuse(&refusal);
+        s.unrefuse(&refusal, None);
         assert!(notice(&s), "the line says the other refusal");
-        s.unrefuse("Still reading");
+        s.unrefuse("Still reading", None);
         assert_eq!(s.message, posted, "the result is back");
         assert!(s.message_profile && !notice(&s), "with its View");
         // an import's notice covered stays a notice: no View under it
         s.notice = Some("LUT imported".to_owned());
         s.say("LUT imported".to_owned(), false);
         s.say_refusal(refusal.clone());
-        s.unrefuse(&refusal);
+        s.unrefuse(&refusal, None);
         assert_eq!(s.message, Some(("LUT imported".to_owned(), false)));
         assert!(notice(&s));
         // a line said since stays, and what was covered is forgotten
         s.say_refusal(refusal.clone());
         s.say("Photo saved".to_owned(), false);
-        s.unrefuse(&refusal);
+        s.unrefuse(&refusal, None);
         assert_eq!(s.message, Some(("Photo saved".to_owned(), false)));
         assert!(s.covered.is_none());
         // an import's outcome waits under a refusal still said, in place of
@@ -4744,17 +4756,26 @@ mod tests {
         s.say_refusal(refusal.clone());
         s.say_outcome("LUT imported".to_owned(), false);
         assert_eq!(s.message, Some((refusal.clone(), false)), "the refusal is still said");
-        s.unrefuse(&refusal);
+        s.unrefuse(&refusal, None);
         assert_eq!(s.message, Some(("LUT imported".to_owned(), false)));
         assert!(notice(&s), "no View under an import");
         s.say_outcome("LUT not imported".to_owned(), true);
         assert_eq!(s.message, Some(("LUT not imported".to_owned(), true)));
         assert!(notice(&s), "said under a photo's progress too");
+        // the one said last ending first: the other still holds, and what
+        // they covered comes back after it
+        s.say_refusal("Still reading".to_owned());
+        s.say_refusal(refusal.clone());
+        s.unrefuse(&refusal, Some("Still reading"));
+        assert_eq!(s.message, Some(("Still reading".to_owned(), false)));
+        assert!(notice(&s));
+        s.unrefuse("Still reading", None);
+        assert_eq!(s.message, Some(("LUT not imported".to_owned(), true)));
         // a new photo's empty line forgets it too
         s.say_refusal(refusal.clone());
         s.empty_line();
         s.say_refusal(refusal.clone());
-        s.unrefuse(&refusal);
+        s.unrefuse(&refusal, None);
         assert_eq!(s.message, None);
     }
 
@@ -4773,6 +4794,18 @@ mod tests {
         }
         assert_eq!(refusals_ending(both(), Some("Import LUTs"), false), (Vec::new(), both()));
         assert_eq!(refusals_ending(both(), None, true), (both(), Vec::new()));
+    }
+
+    /// The dialog closed while the tables are still read: the window told of
+    /// both hears of the reading again, another window's refusal is not its.
+    #[test]
+    fn a_refusal_that_still_holds_follows_the_one_that_ended() {
+        let dialog = (Asker::Director, "Import LUTs is open".to_owned(), Until::Closed("Import LUTs"));
+        let reading = (Asker::Director, "Still reading".to_owned(), Until::Read);
+        let (ended, kept) = refusals_ending(vec![reading, dialog.clone()], None, false);
+        assert_eq!(ended, vec![dialog]);
+        assert_eq!(refusal_left(&kept, Asker::Director), Some("Still reading"));
+        assert_eq!(refusal_left(&kept, Asker::Photo), None);
     }
 
     /// The tables read while a Save as asked since is open: "still being

@@ -95,6 +95,8 @@ pub struct Viewfinder {
     /// Until when the line said last (`say`) keeps the top over a work in
     /// progress (`busy`).
     said_until: f64,
+    /// The line says a work in progress (`busy`).
+    progress: bool,
     /// The refusal on the line (`say_refusal`), and what comes back once it
     /// ends: the line it covered, or an outcome that came meanwhile
     /// (`say_outcome`). Out of date once the line says something else.
@@ -543,6 +545,14 @@ impl Viewfinder {
         let until = now + 2.6;
         self.message = Some((text.into(), error, until));
         self.said_until = until;
+        self.progress = false;
+    }
+
+    /// A notice shown for a time of its own, which a work in progress
+    /// replaces at once (unlike `say`).
+    pub fn note(&mut self, text: impl Into<String>, now: f64, seconds: f64) {
+        self.message = Some((text.into(), false, now + seconds));
+        self.progress = false;
     }
 
     /// A refusal on the line, held while what it tells of lasts (`hold`).
@@ -550,7 +560,7 @@ impl Viewfinder {
     /// back with it (`unsay`); a refusal over another keeps what the first
     /// one covered (as `Snapshots::say_refusal`).
     pub fn say_refusal(&mut self, text: &str, now: f64) {
-        let shown = now < self.said_until;
+        let shown = !self.progress && self.message.as_ref().is_some_and(|(_, _, until)| now < *until);
         let line = match self.under_refusal() {
             Some(line) => line.take(),
             // (a work in progress is written again by itself)
@@ -586,6 +596,7 @@ impl Viewfinder {
     pub fn busy(&mut self, text: &str, now: f64) {
         if now >= self.said_until {
             self.message = Some((text.to_owned(), false, now + 0.3));
+            self.progress = true;
         }
     }
 
@@ -611,16 +622,22 @@ impl Viewfinder {
         self.message.as_ref()
     }
 
-    /// The line `text` goes now, if the line still says it (`hold` ended);
-    /// what a refusal covered comes back, with its whole time to be read.
-    pub fn unsay(&mut self, text: &str, now: f64) {
-        if self.message.as_ref().is_some_and(|(said, _, _)| said == text) {
-            let line = self.under_refusal().and_then(Option::take);
-            self.message = None;
-            self.said_until = now;
-            if let Some((text, error)) = line {
-                self.say(text, error, now);
-            }
+    /// The line `text` goes now, if the line still says it (`hold` ended):
+    /// the refusal that still holds (`next`) takes its place, if any, or
+    /// what they covered comes back, with its whole time to be read.
+    pub fn unsay(&mut self, text: &str, next: Option<&str>, now: f64) {
+        if self.message.as_ref().is_none_or(|(said, _, _)| said != text) {
+            return;
+        }
+        if let Some(next) = next {
+            self.say_refusal(next, now);
+            return;
+        }
+        let line = self.under_refusal().and_then(Option::take);
+        self.message = None;
+        self.said_until = now;
+        if let Some((text, error)) = line {
+            self.say(text, error, now);
         }
     }
 
@@ -705,7 +722,7 @@ impl Viewfinder {
         // just hidden: say how it comes back, a little longer than a
         // setting's message
         if !shows && self.shown_display != Some(display) {
-            self.message = Some((aurora_i18n::tr!("photo-vf-hidden-how").to_owned(), false, f.now + 4.5));
+            self.note(aurora_i18n::tr!("photo-vf-hidden-how"), f.now, 4.5);
         }
         self.shown_display = Some(display);
         if pad {

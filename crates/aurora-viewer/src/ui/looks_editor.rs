@@ -342,11 +342,15 @@ impl LooksUi {
         self.covered.get_or_insert(before);
     }
 
-    /// The refusal is over: the note says again what it covered, unless it
-    /// says another refusal since.
-    pub fn unrefuse(&mut self, refusal: &str) {
+    /// The refusal is over: the note says the one that still holds (`next`),
+    /// if any, or again what they covered, unless it says another refusal
+    /// since.
+    pub fn unrefuse(&mut self, refusal: &str, next: Option<&str>) {
         if self.note.as_deref() == Some(refusal) {
-            self.note = self.covered.take().flatten();
+            match next {
+                Some(next) => self.say_refusal(next.to_owned()),
+                None => self.note = self.covered.take().flatten(),
+            }
         }
     }
 
@@ -1811,32 +1815,33 @@ mod tests {
         let mut ui = LooksUi::default();
         // nothing said before: no note again
         ui.say_refusal(busy.to_owned());
-        ui.unrefuse(busy);
+        ui.unrefuse(busy, None);
         assert_eq!(ui.note, None);
         // covered by two refusals, one said twice, the first ending first
         ui.say("LUT not imported".to_owned());
         ui.say_refusal(busy.to_owned());
         ui.say_refusal(busy.to_owned());
         ui.say_refusal(reading.to_owned());
-        ui.unrefuse(busy);
+        ui.unrefuse(busy, None);
         assert_eq!(ui.note.as_deref(), Some(reading), "the note says the other refusal");
-        ui.unrefuse(reading);
+        ui.unrefuse(reading, None);
         assert_eq!(ui.note.as_deref(), Some("LUT not imported"), "the outcome is back");
-        // the one shown ending first
-        ui.say_refusal(busy.to_owned());
+        // the one shown ending first: the other still holds, and is said
         ui.say_refusal(reading.to_owned());
-        ui.unrefuse(reading);
-        ui.unrefuse(busy);
+        ui.say_refusal(busy.to_owned());
+        ui.unrefuse(busy, Some(reading));
+        assert_eq!(ui.note.as_deref(), Some(reading));
+        ui.unrefuse(reading, None);
         assert_eq!(ui.note.as_deref(), Some("LUT not imported"));
         // an outcome said meanwhile leaves the refusal, comes after it, and
         // is what the next refusal covers
         ui.say_refusal(busy.to_owned());
         ui.say("LUT imported".to_owned());
         assert_eq!(ui.note.as_deref(), Some(busy), "the refusal is still said");
-        ui.unrefuse(busy);
+        ui.unrefuse(busy, None);
         assert_eq!(ui.note.as_deref(), Some("LUT imported"));
         ui.say_refusal(busy.to_owned());
-        ui.unrefuse(busy);
+        ui.unrefuse(busy, None);
         assert_eq!(ui.note.as_deref(), Some("LUT imported"));
     }
 
