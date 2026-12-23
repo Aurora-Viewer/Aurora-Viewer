@@ -393,15 +393,6 @@ fn open_dialog(photo: Option<&'static str>, pano: Option<&'static str>, lut: Opt
     photo.or(pano).or(lut)
 }
 
-/// The refusal said in a looks editor's note goes with its dialog too, but
-/// only while the note still says it: an import's result or error said
-/// there since stays.
-fn clear_note(note: &mut Option<String>, refusal: &str) {
-    if note.as_deref() == Some(refusal) {
-        *note = None;
-    }
-}
-
 /// How long a refusal is said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Until {
@@ -487,8 +478,9 @@ pub(super) struct Snapshots {
     /// it was said in and what ends it (`Until`): the dialog it names
     /// closed, or for "the tables chosen are still being read"
     /// (`photo-lut-importing`) the reading over, whatever other dialog is
-    /// open then. Each goes only where its window still says it (`unrefuse`,
-    /// `clear_note`), so that a result or an error said since stays. The
+    /// open then. Each goes only where its window still says it
+    /// (`unrefuse`, `LooksUi::unrefuse`), so that a result or an error said
+    /// since stays, and what it covered comes back. The
     /// viewfinder's line is held as long (`photo_refusals_hold`): its own
     /// time is too short to read behind the dialog that came to the front.
     refusals: Vec<Refusal>,
@@ -2145,10 +2137,11 @@ impl App {
         if !self.snapshots.refusals.contains(&refusal) {
             self.snapshots.refusals.push(refusal);
         }
-        if asker == Asker::Photo && !self.viewfinder_on() {
-            self.snapshots.say_refusal(text);
-        } else {
-            self.photo_say_to(asker, text, false);
+        match asker {
+            Asker::Photo if self.viewfinder_on() => self.photo_say_to(asker, text, false),
+            Asker::Photo => self.snapshots.say_refusal(text),
+            Asker::Director => self.director.looks.say_refusal(text),
+            Asker::World => self.snapshots.world_ui.looks.say_refusal(text),
         }
     }
 
@@ -2171,7 +2164,8 @@ impl App {
     /// The refusals naming a dialog that is not `open` any more go, and with
     /// `read`, the LUT import's "still being read"; each from the looks
     /// editor's note or the Photo window's line only while it still says
-    /// it, so that a result or an error said since stays.
+    /// it, so that a result or an error said since stays; what it covered
+    /// there comes back.
     fn photo_refusals_end(&mut self, open: Option<&str>, read: bool) {
         let (ended, kept) = refusals_ending(std::mem::take(&mut self.snapshots.refusals), open, read);
         self.snapshots.refusals = kept;
@@ -2182,8 +2176,8 @@ impl App {
                     self.snapshots.vf.unsay(&text, now);
                     self.snapshots.unrefuse(&text);
                 }
-                Asker::Director => clear_note(&mut self.director.looks.note, &text),
-                Asker::World => clear_note(&mut self.snapshots.world_ui.looks.note, &text),
+                Asker::Director => self.director.looks.unrefuse(&text),
+                Asker::World => self.snapshots.world_ui.looks.unrefuse(&text),
             }
         }
     }
@@ -2216,8 +2210,8 @@ impl App {
                 self.snapshots.notice = Some(text.clone());
                 self.snapshots.say(text, error);
             }
-            Asker::Director => self.director.looks.note = Some(text),
-            Asker::World => self.snapshots.world_ui.looks.note = Some(text),
+            Asker::Director => self.director.looks.say(text),
+            Asker::World => self.snapshots.world_ui.looks.say(text),
         }
     }
 
@@ -4727,14 +4721,6 @@ mod tests {
         s.say_refusal(refusal.clone());
         s.unrefuse(&refusal);
         assert_eq!(s.message, None);
-        // a looks editor's note: the refusal goes, an import's error stays
-        let mut note = Some(refusal.clone());
-        clear_note(&mut note, &refusal);
-        assert_eq!(note, None);
-        let failed = Some("LUT not imported".to_owned());
-        let mut note = failed.clone();
-        clear_note(&mut note, &refusal);
-        assert_eq!(note, failed, "an import's outcome said since stays");
     }
 
     /// The LUT picker closed, its tables still being read: the refusal

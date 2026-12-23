@@ -120,9 +120,13 @@ struct Carried(String);
 #[derive(Debug, Default)]
 pub struct LooksUi {
     pub tab: Tab,
-    /// Why the last import did not open (another file dialog is open),
-    /// said under the import until that dialog closes (`app::snapshot`).
-    pub note: Option<String>,
+    /// The last import's outcome, or why one did not open (another file
+    /// dialog is open), said under the import until that dialog closes
+    /// (`say`, `say_refusal`, `unrefuse`).
+    note: Option<String>,
+    /// The note from before the refusal it says now: it comes back when the
+    /// refusal ends. None once anything else is said.
+    covered: Option<Option<String>>,
     pub query: String,
     /// Aurora's section shown alone (None: all of them).
     pub section: Option<AuroraSection>,
@@ -320,6 +324,28 @@ fn family(id: &str) -> String {
 }
 
 impl LooksUi {
+    /// An import's outcome, said under the import. It stays.
+    pub fn say(&mut self, text: String) {
+        self.note = Some(text);
+        self.covered = None;
+    }
+
+    /// A refusal said there for a time. The outcome it covers is set aside,
+    /// not lost; a refusal over another keeps what the first one covered (as
+    /// `Snapshots::say_refusal`).
+    pub fn say_refusal(&mut self, text: String) {
+        let before = self.note.replace(text);
+        self.covered.get_or_insert(before);
+    }
+
+    /// The refusal is over: the note says again what it covered, unless it
+    /// says something else since (another refusal, an import's outcome).
+    pub fn unrefuse(&mut self, refusal: &str) {
+        if self.note.as_deref() == Some(refusal) {
+            self.note = self.covered.take().flatten();
+        }
+    }
+
     /// Opens a look's cards to their settings (AURORA_DEMO_PHOTO_LOOK).
     pub fn open_card(&mut self, id: &str) {
         self.open.insert(id.to_owned());
@@ -1772,6 +1798,41 @@ fn knob_row(ui: &mut egui::Ui, p: &Palette, knob: &Knob, values: &mut [f32], id:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal said over an import's outcome gives it back once it ends;
+    /// an outcome said since stays, and what was covered is forgotten.
+    #[test]
+    fn a_refusal_gives_back_the_outcome_it_covered() {
+        let (busy, reading) = ("A file window is already open", "Still reading");
+        let mut ui = LooksUi::default();
+        // nothing said before: no note again
+        ui.say_refusal(busy.to_owned());
+        ui.unrefuse(busy);
+        assert_eq!(ui.note, None);
+        // covered by two refusals, one said twice, the first ending first
+        ui.say("LUT not imported".to_owned());
+        ui.say_refusal(busy.to_owned());
+        ui.say_refusal(busy.to_owned());
+        ui.say_refusal(reading.to_owned());
+        ui.unrefuse(busy);
+        assert_eq!(ui.note.as_deref(), Some(reading), "the note says the other refusal");
+        ui.unrefuse(reading);
+        assert_eq!(ui.note.as_deref(), Some("LUT not imported"), "the outcome is back");
+        // the one shown ending first
+        ui.say_refusal(busy.to_owned());
+        ui.say_refusal(reading.to_owned());
+        ui.unrefuse(reading);
+        ui.unrefuse(busy);
+        assert_eq!(ui.note.as_deref(), Some("LUT not imported"));
+        // an outcome said since stays, and is what the next refusal covers
+        ui.say_refusal(busy.to_owned());
+        ui.say("LUT imported".to_owned());
+        ui.unrefuse(busy);
+        assert_eq!(ui.note.as_deref(), Some("LUT imported"));
+        ui.say_refusal(busy.to_owned());
+        ui.unrefuse(busy);
+        assert_eq!(ui.note.as_deref(), Some("LUT imported"));
+    }
 
     #[test]
     fn copies_of_a_look_have_their_own_keys() {
