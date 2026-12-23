@@ -263,17 +263,23 @@ pub fn group(cx: &mut Cx) {
 /// fences a program left) has none. The setting stays declared when the row
 /// is off, so the search, the reset and the coverage test still see it.
 ///
-/// The anchors this viewer installed at startup stay listed while it trusts
-/// them, whatever the setting holds since (`still_in_use`): removed here,
-/// they serve until the viewer closes, and a settings file that could not
-/// be read after the install leaves the setting empty while they serve. The
-/// row then says whether the next start installs them again (`NextStart`).
+/// The anchors this viewer installed at startup stay in the row until it
+/// closes, whatever the setting holds since (`in_use_row`): removed here,
+/// they serve until then, and a settings file that could not be read after
+/// the install leaves the setting empty while they serve. Also once none is
+/// within its dates: new connections refuse it then, but a connection it
+/// secured earlier stays in the pool, so the row says so instead of going.
+/// The row then says whether the next start installs them again
+/// (`NextStart`).
 fn extra_anchors(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     let listed = !cx.s.proxy.extra_ca_pem.trim().is_empty() && worth_a_row(described(&mut cx.st.proxy.extra_ca, &cx.s.proxy.extra_ca_pem));
-    let in_use = still_in_use(aurora_net::installed_extra_anchors(), &cx.s.proxy.extra_ca_pem)
-        .filter(|installed| !described(&mut cx.st.proxy.extra_ca_in_use, installed).anchors.is_empty());
+    let in_use = in_use_row(
+        &mut cx.st.proxy.extra_ca_in_use,
+        aurora_net::installed_extra_anchors(),
+        &cx.s.proxy.extra_ca_pem,
+    );
     if !listed && in_use.is_none() {
         cx.track(&field!(proxy.extra_ca_pem));
         return;
@@ -313,7 +319,19 @@ fn extra_anchors(cx: &mut Cx) {
                         ui.add_space(4.0);
                     }
                     ui.label(RichText::new(tr!("ui-options-proxy-extra-ca-in-use")).size(11.5).color(p.warn));
-                    anchor_lines(ui, &p, described(&mut st.proxy.extra_ca_in_use, installed));
+                    let found = described(&mut st.proxy.extra_ca_in_use, installed);
+                    anchor_lines(ui, &p, found);
+                    // the lines list the anchors within their dates only
+                    if found.refused_entries() > 0 {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(tr!("ui-options-proxy-extra-ca-in-use-lapsed"))
+                                    .size(11.5)
+                                    .color(p.warn),
+                            )
+                            .wrap(),
+                        );
+                    }
                     let next = NextStart::of(s.save_blocked, s.extra_ca_saved());
                     let color = if next == NextStart::Gone { p.muted } else { p.warn };
                     ui.add(egui::Label::new(RichText::new(next.text()).size(11.5).color(color)).wrap());
@@ -358,11 +376,21 @@ fn still_in_use<'a>(installed: &'a str, value: &str) -> Option<&'a str> {
     (!installed.is_empty() && installed != value).then_some(installed)
 }
 
+/// [`still_in_use`], for a value with something to show: an anchor, or an
+/// entry that cannot be used now. Not only while an anchor is within its
+/// dates: one that has left them is such an entry, and the connections it
+/// secured before are not closed.
+fn in_use_row<'a>(slot: &mut Option<(String, ExtraAnchors)>, installed: &'a str, value: &str) -> Option<&'a str> {
+    still_in_use(installed, value).filter(|installed| worth_a_row(described(slot, installed)))
+}
+
 /// Whether the next start installs again the anchors still in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NextStart {
     /// settings.json holds the setting as it is here, without them
-    /// (`Settings::extra_ca_saved`).
+    /// (`Settings::extra_ca_saved`). The file is shared and written whole:
+    /// the text says that another viewer running with them writes them back
+    /// when it saves.
     Gone,
     /// The file does not hold it yet: no save since the change (Preferences
     /// save when they close), or a write refused or still under way.
@@ -673,6 +701,24 @@ AAAA
         assert_eq!(still_in_use(installed, "# another value\n"), Some(installed));
         // this process installed nothing: the row of an empty setting is off
         assert_eq!(aurora_net::installed_extra_anchors(), "");
+    }
+
+    #[test]
+    fn extra_ca_installed_row_stays_once_no_anchor_is_within_its_dates() {
+        // An anchor outside its dates is described as an entry that cannot
+        // be used, with no anchor left (aurora-net's tests): the row of the
+        // value installed stays on such an entry alone, as here
+        let lapsed = "not a certificate";
+        let found = aurora_net::describe_extra_anchors(lapsed);
+        assert!(found.anchors.is_empty() && found.refused_entries() > 0);
+        let mut slot = None;
+        assert_eq!(in_use_row(&mut slot, lapsed, ""), Some(lapsed));
+        // nothing to show (comment lines alone): no row
+        assert_eq!(in_use_row(&mut slot, "# nothing\n", ""), None);
+        // the setting still is the value installed: listed once, by the setting
+        assert_eq!(in_use_row(&mut slot, lapsed, lapsed), None);
+        let text = aurora_i18n::tr!("ui-options-proxy-extra-ca-in-use-lapsed");
+        assert!(!text.is_empty() && !text.starts_with("ui-options"));
     }
 
     #[test]

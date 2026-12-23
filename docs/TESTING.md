@@ -10533,11 +10533,14 @@ Viewer's upload window.
     have none, so it does not show there. When the anchors this viewer
     installed at startup are no longer the setting's (removed with Remove
     all, or a settings file that could not be read after the install), the
-    row stays and lists them as installed and trusted until the viewer
-    closes, and says whether they come back at the next start: removed and
-    saved, a removal the settings file does not hold yet (Preferences save
-    when they close; a refused write is tried again), or a session that
-    saves no settings. The anchors serve the simulator's
+    row stays and lists them as installed and in use until the viewer
+    closes, also once none is within its dates (new connections refuse it,
+    a connection it secured earlier is not closed), and says whether they
+    come back at the next start: removed and saved, a removal the settings
+    file does not hold yet (Preferences save when they close; a refused
+    write is tried again), or a session that saves no settings. A saved
+    removal is undone by another viewer still running with them: the
+    settings file is shared and written whole. The anchors serve the simulator's
     capability traffic only (capabilities, voice provisioning and
     signalling, event queue, assets, the LSL bridge, release notes), for the
     exact host name; the map tiles, the OpenID cookie and the media type

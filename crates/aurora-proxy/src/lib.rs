@@ -126,7 +126,10 @@ pub struct ProxySettings {
     /// `install_extra_anchors`), never failing it. A companion program writes
     /// it while the viewer is closed: the viewer rewrites the whole
     /// settings.json when it saves (`Settings::save`), so a change made while
-    /// it runs is lost, and applies only at the next start anyway. Empty.
+    /// it runs is lost, and applies only at the next start anyway. The same
+    /// goes between viewers: every viewer of the PC shares the file, so one
+    /// still running with the value writes it back at its next save after
+    /// another removed it (the Preferences say so). Empty.
     pub extra_ca_pem: String,
 }
 
