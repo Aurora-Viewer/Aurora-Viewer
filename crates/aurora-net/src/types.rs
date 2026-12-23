@@ -1694,12 +1694,21 @@ pub enum NetEvent {
         parcel: std::sync::Arc<ParcelInfo>,
     },
     /// A bake reassembled from the simulator's UDP image packets
-    /// (`ImageData` / `ImagePacket`). `None`: `ImageNotInDatabase`.
+    /// (`ImageData` / `ImagePacket`). `None`: `ImageNotInDatabase`, or
+    /// packets that never added up to the size announced, given up after a
+    /// few tries.
     HostImage {
         id: Uuid,
         region: u64,
         generation: u64,
         bytes: Option<Vec<u8>>,
+    },
+    /// A bake answered `None` above whose region is on another circuit now:
+    /// that one may have it.
+    HostImageReopened {
+        id: Uuid,
+        region: u64,
+        generation: u64,
     },
 }
 

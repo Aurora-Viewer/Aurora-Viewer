@@ -2830,7 +2830,8 @@ impl TextureStreamer {
             entry.epoch = next_asset_epoch(&mut self.asset_epoch);
             entry
         });
-        if let Some(at) = gone_until {
+        // (an asset server's 404 says nothing of what a simulator has)
+        if let Some(at) = gone_until.filter(|_| !matches!(e.source, TexSource::Host { .. })) {
             restore_gone(&mut self.unavailable, id, e, at, Instant::now());
         }
         e.urgent = own_bake(&self.own_bakes, self.own_agent, &e.source);
@@ -4109,9 +4110,15 @@ impl TextureStreamer {
                 e.update_priority(true, now);
             }
             // (still on its way: there is somewhere to download it from, or
-            // what is held of it has more to give)
-            let reachable =
-                can_fetch || e.fetching || e.decoding || !e.data.is_empty() || e.cache_state < 2 || legacy_bump_entries.contains_key(id);
+            // what is held of it has more to give; a bake comes from its own
+            // service or its simulator, never through ViewerAsset)
+            let reachable = can_fetch
+                || e.source.is_bake()
+                || e.fetching
+                || e.decoding
+                || !e.data.is_empty()
+                || e.cache_state < 2
+                || legacy_bump_entries.contains_key(id);
             // (the avatars' bakes too, from the bake service or their
             // simulator: dropped with the rest in gaming mode or paused
             // behind, a photo taken then waits for them, #4155; the same
@@ -4318,6 +4325,21 @@ impl TextureStreamer {
         send.then_some(wants)
     }
 
+    /// A bake its simulator did not have (`note_host_image`), whose region
+    /// is on another circuit now: asked again there.
+    pub fn reopen_host_image(&mut self, id: Uuid, region: u64, generation: u64) {
+        let Some(e) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let asked = matches!(&e.source, TexSource::Host { region: current, .. } if *current == region);
+        if !asked || e.host_generation != generation || !e.gone {
+            return;
+        }
+        e.clear_failures();
+        e.host_retry = true;
+        Self::settle(&mut self.todo, &mut self.counts, id, e);
+    }
+
     /// Bytes of a host bake, or `None` when the simulator does not have it.
     /// Missing is sticky: no ten-minute retry (that retry is the HTTP 404
     /// path). The bytes take the same decode path as a finished HTTP body.
@@ -4346,6 +4368,9 @@ impl TextureStreamer {
                 log::info!("texture {id} host bake missing: the simulator does not have it, or its packets never added up");
             }
             Some(bytes) => {
+                // (the failure of a decode of what the cache held is not
+                // this file's)
+                e.source_changed();
                 e.data = Arc::new(bytes);
                 e.complete = true;
                 e.gone = false;
@@ -9105,6 +9130,15 @@ mod tests {
         photo.can_fetch = true;
         photo.recompute_wants();
         assert_eq!(photo.pending_in_view(), 2);
+        // neither comes through ViewerAsset: they count without it, even
+        // with nothing held of them yet
+        photo.can_fetch = false;
+        for e in photo.entries.values_mut() {
+            e.decoded = None;
+            e.cache_state = 2;
+        }
+        photo.recompute_wants();
+        assert_eq!(photo.pending_in_view(), 2);
     }
 
     #[test]
@@ -11736,6 +11770,64 @@ mod tests {
         assert!(s.acquire_known(id, &moved).is_some());
         let e = &s.entries[&id];
         assert!(!e.gone && e.source == moved);
+    }
+
+    /// The region is on another circuit: what the first one did not have is
+    /// asked again, once, and only for the want it answered.
+    #[test]
+    fn a_missing_host_bake_is_reopened_for_its_own_want_only() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(0x2865);
+        let missing = Entry {
+            source: host(0xB2),
+            host_generation: 4,
+            gone: true,
+            failures: 1,
+            refs: 1,
+            ..entry(None, 100.0)
+        };
+        s.entries.insert(id, missing);
+        s.reopen_host_image(id, 43, 4);
+        s.reopen_host_image(id, 42, 3);
+        assert!(s.entries[&id].gone, "another region's, or an older want's");
+        s.reopen_host_image(id, 42, 4);
+        let e = &s.entries[&id];
+        assert!(!e.gone && e.failures == 0 && e.host_retry);
+    }
+
+    /// The whole file arrived while a part of it, read from the cache, was
+    /// decoding: that decode's failure does not hold the file back.
+    #[test]
+    fn a_host_bake_is_not_delayed_by_the_failure_of_an_older_decode() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(0x2866);
+        let partial = Entry {
+            source: host(0xB2),
+            decoding: true,
+            data: Arc::new(vec![1; 10]),
+            refs: 1,
+            ..entry(None, 100.0)
+        };
+        s.entries.insert(id, partial);
+        s.decodes = 1;
+        s.note_host_image(id, 42, 0, Some(vec![2; 20]));
+        s.on_job(JobResult::TextureFailed { id, rejection: None });
+        let e = &s.entries[&id];
+        assert!(e.complete && e.failures == 0 && e.retry_at.is_none());
+    }
+
+    /// An asset server's 404 kept from an evicted entry does not mark the
+    /// same bake missing at its simulator.
+    #[test]
+    fn a_new_host_bake_does_not_take_an_evicted_404() {
+        for (source, gone) in [(TexSource::Asset, true), (host(0xB2), false)] {
+            let mut s = TextureStreamer::new(PathBuf::new());
+            let id = Uuid::from_u128(0x2867);
+            s.evicted_gone.insert(id, Instant::now() + Duration::from_secs(600));
+            s.acquire_in(&mut Slots::default(), id, source);
+            assert_eq!(s.entries[&id].gone, gone);
+            assert!(s.evicted_gone.is_empty());
+        }
     }
 
     /// A bake still in flight follows its avatar to another simulator with

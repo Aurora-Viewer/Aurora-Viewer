@@ -5685,16 +5685,16 @@ impl Session<'_> {
     fn flush_host_images(&mut self, now: Instant) {
         // a region without a circuit keeps its requests due: they leave when
         // it connects, not 10 s later (LLMessageSystem drops a send to an
-        // unknown host, and the Legacy Viewer waits for its next pass)
+        // unknown host, and Firestorm waits for its next pass)
         let mut images = std::mem::take(&mut self.images);
-        let batches = images.take_outbound(now, |region| self.sim_for_handle(region));
+        let batches = images.take_outbound(now, |region| self.sim_for_handle(region), |addr| self.sims.contains_key(&addr));
+        for (id, region, generation) in images.take_reopened() {
+            emit(self.sh, NetEvent::HostImageReopened { id, region, generation });
+        }
         self.images = images;
         for batch in batches {
-            let Some(addr) = self.sim_for_handle(batch.region) else {
-                continue;
-            };
             let message = crate::image_udp::request_message(self.agent_id(), self.session_id(), &batch.items);
-            self.send_semi(addr, &message);
+            self.send_semi(batch.to, &message);
         }
     }
 

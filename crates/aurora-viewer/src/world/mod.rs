@@ -1217,6 +1217,8 @@ pub struct World {
     /// Host bakes reassembled by the session, drained by the frame
     /// (`TexSource::Host`). `None` means the simulator does not have the image.
     host_images: Vec<(Uuid, u64, u64, Option<Vec<u8>>)>,
+    /// Missing ones to ask again: another circuit has their region.
+    host_images_reopened: Vec<(Uuid, u64, u64)>,
 }
 
 /// Lines kept in memory for one conversation (the nearby chat is one). The
@@ -1640,6 +1642,7 @@ impl World {
             reopen_ims: Vec::new(),
             cache_dir: None,
             host_images: Vec::new(),
+            host_images_reopened: Vec::new(),
         }
     }
 
@@ -3810,6 +3813,12 @@ impl World {
         std::mem::take(&mut self.host_images)
     }
 
+    /// Missing bakes whose region is on another circuit now (image, region,
+    /// generation of the want): read after `take_host_images`.
+    pub fn take_reopened_host_images(&mut self) -> Vec<(Uuid, u64, u64)> {
+        std::mem::take(&mut self.host_images_reopened)
+    }
+
     /// Apply one network event. Returns events the app layer must handle.
     pub fn apply(&mut self, ev: NetEvent) -> Option<NetEvent> {
         self.received = None;
@@ -5875,6 +5884,10 @@ impl World {
                 bytes,
             } => {
                 self.host_images.push((id, region, generation, bytes));
+                None
+            }
+            NetEvent::HostImageReopened { id, region, generation } => {
+                self.host_images_reopened.push((id, region, generation));
                 None
             }
             other => Some(other),
