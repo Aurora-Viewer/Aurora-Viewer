@@ -276,19 +276,21 @@ pub(super) fn wear_shows(
 /// change of them (another outfit worn meanwhile) means its portrait would
 /// show something else. Links added to the outfit's own items are its wear
 /// still arriving (an attachment is linked once it is worn,
-/// `defer_attachment_links`): they join the record.
+/// `defer_attachment_links`): they join the record. A link that is not the
+/// outfit's (something it kept on) may go, and leaves the record: nothing of
+/// the outfit changed, and it coming back is a change like any other.
 fn old_style_worn(record: &mut Option<(Uuid, Vec<Uuid>)>, outfit: Uuid, wearables: &[Uuid], targets: Vec<Uuid>, done: bool) -> bool {
     if !done {
         return false;
     }
     match record {
         Some((id, recorded)) if *id == outfit => {
-            let grown = recorded.iter().all(|t| targets.binary_search(t).is_ok())
+            let same = recorded.iter().all(|t| targets.binary_search(t).is_ok() || !wearables.contains(t))
                 && targets.iter().all(|t| recorded.binary_search(t).is_ok() || wearables.contains(t));
-            if grown {
+            if same {
                 *recorded = targets;
             }
-            grown
+            same
         }
         _ if wearables.iter().any(|w| targets.binary_search(w).is_ok()) => {
             *record = Some((outfit, targets));
@@ -692,12 +694,7 @@ impl App {
         let new = match state {
             State::Waiting => {
                 let inv = &self.world.inventory;
-                if !inv
-                    .folders
-                    .get(&outfit)
-                    .is_some_and(|f| !f.library && f.info.type_default == model::FT_OUTFIT)
-                    && !crate::world::outfit_folders::old_style_outfit(inv, outfit)
-                {
+                if !crate::world::outfit_folders::takes_picture(inv, outfit) {
                     Some(State::Skipped(window::Skip::Gone))
                 } else if !self.world.rlva_wear_locks().folder_allows(outfit, true) {
                     Some(State::Skipped(window::Skip::Locked))
@@ -1381,6 +1378,10 @@ mod tests {
             true
         ));
         assert!(!old_style_worn(&mut record, outfit, &items, vec![id(9), shirt, hat], true));
+        // something it had kept on taken off: still worn, and only as it is
+        // now (that coming back on is a change)
+        assert!(old_style_worn(&mut record, outfit, &items, vec![shirt, pants, hat], true));
+        assert!(!old_style_worn(&mut record, outfit, &items, vec![id(9), shirt, pants, hat], true));
     }
 
     #[test]

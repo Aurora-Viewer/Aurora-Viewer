@@ -52,6 +52,8 @@ pub const MAX_LEVELS: usize = 24;
 
 /// LLFolderType::FT_NONE, the type of a plain folder.
 const FT_NONE: i32 = -1;
+/// LLFolderType::FT_TRASH.
+const FT_TRASH: i32 = 14;
 
 /// A row of the outfit tree: a group or an outfit, `depth` groups below My
 /// Outfits (0 for what My Outfits holds itself).
@@ -93,6 +95,22 @@ fn old_style(inv: &Inventory, id: Uuid) -> bool {
 /// outfit folders, whose links it replaces (its items are the originals).
 pub fn old_style_outfit(inv: &Inventory, id: Uuid) -> bool {
     old_style(inv, id) && in_my_outfits(inv, id)
+}
+
+/// Our own outfit, which its picture, favorite and name may change
+/// (LLOutfitContextMenu's "folder" rules, `gallery::MenuRules::folder`): an
+/// outfit folder, or an old-style outfit My Outfits lists.
+pub fn own_outfit(inv: &Inventory, id: Uuid) -> bool {
+    inv.folders.get(&id).is_some_and(|f| f.info.type_default == FT_OUTFIT && !f.library) || old_style_outfit(inv, id)
+}
+
+/// Our own outfit still, out of the Trash: a photo taken for it, encoded or
+/// waiting for its turn meanwhile, is saved there (or paid for, the HD
+/// picture) only then. An old-style outfit left with three items or moved
+/// out of My Outfits is a plain folder like any other.
+pub fn takes_picture(inv: &Inventory, id: Uuid) -> bool {
+    let trash = system_folder(inv, FT_TRASH);
+    own_outfit(inv, id) && !actions::ancestors(inv, id).any(|a| Some(a) == trash)
 }
 
 /// A plain folder of our own that is not an old-style outfit (`old_style`).
@@ -1094,6 +1112,36 @@ mod tests {
         let root = inv.root;
         inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").info.parent = root;
         assert!(!old_style_outfit(&inv, DEMO_OLD_STYLE));
+    }
+
+    /// A photo on its way is saved only in what is still an outfit of ours:
+    /// not in an old-style outfit left with three items or moved out of My
+    /// Outfits, nor in any outfit deleted meanwhile.
+    #[test]
+    fn a_photo_on_its_way_is_not_saved_in_what_is_no_outfit_any_more() {
+        let mut inv = demo();
+        seed_demo_old_style(&mut inv, id(1));
+        let trash = system_folder(&inv, FT_TRASH).expect("Trash");
+        let (my, root) = (my_outfits(&inv).expect("My Outfits"), inv.root);
+        let typed = *folders(&inv)
+            .iter()
+            .find(|f| inv.folders[f].info.type_default == FT_OUTFIT)
+            .expect("an outfit folder");
+        assert!(takes_picture(&inv, DEMO_OLD_STYLE) && takes_picture(&inv, typed));
+        // a group of outfits, and a folder that is gone, never do
+        assert!(!takes_picture(&inv, id(740)) && !takes_picture(&inv, id(0xdead)));
+        // an item left it: a plain folder, still writable
+        let kept = inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").items.split_off(3);
+        assert!(actions::mutable(&inv, DEMO_OLD_STYLE) && !takes_picture(&inv, DEMO_OLD_STYLE));
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").items.extend(kept);
+        // moved out of My Outfits
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").info.parent = root;
+        assert!(actions::mutable(&inv, DEMO_OLD_STYLE) && !takes_picture(&inv, DEMO_OLD_STYLE));
+        inv.folders.get_mut(&DEMO_OLD_STYLE).expect("old style").info.parent = my;
+        assert!(takes_picture(&inv, DEMO_OLD_STYLE));
+        // deleted, still an outfit folder of ours in the Trash
+        inv.folders.get_mut(&typed).expect("outfit").info.parent = trash;
+        assert!(own_outfit(&inv, typed) && !takes_picture(&inv, typed));
     }
 
     #[test]

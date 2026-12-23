@@ -188,12 +188,7 @@ fn filter_label(world: &World, filter: Filter) -> String {
 /// Our own outfit, which its picture, favorite and name may change
 /// (LLOutfitContextMenu's "folder" rules, `gallery::MenuRules::folder`).
 fn own_outfit(world: &World, id: Uuid) -> bool {
-    world
-        .inventory
-        .folders
-        .get(&id)
-        .is_some_and(|f| !f.library && f.info.type_default == model::FT_OUTFIT)
-        || crate::world::outfit_folders::old_style_outfit(&world.inventory, id)
+    crate::world::outfit_folders::own_outfit(&world.inventory, id)
 }
 
 /// The showcase in `height` points of the window, in place of the list.
