@@ -1912,6 +1912,19 @@ pub(super) fn detail_distance(eye: Vec3, second: Option<&SecondView>, c: Vec3, r
     }
 }
 
+/// `detail_distance` of what an avatar at `at` wears. The second camera
+/// also counts when it sees the body as posed (`ObjGpu::posed_sphere`):
+/// a mesh's joint positions can carry the head out of the sphere around the
+/// avatar's root (#6900). The distance stays the root's, as for the main
+/// camera (LLVOVolume::calcLOD).
+fn worn_distance(eye: Vec3, second: Option<&SecondView>, at: Vec3, posed: Option<(Vec3, f32)>) -> f32 {
+    let d = detail_distance(eye, second, at, sync_plan::AVATAR_LOD_RADIUS);
+    match (second, posed) {
+        (Some(s), Some((c, r))) if sphere_inside(&s.planes, c, r) => d.min(at.distance(s.eye) * s.lod_scale),
+        _ => d,
+    }
+}
+
 /// The sphere is on the inner side of every plane.
 #[inline]
 fn sphere_inside(planes: &[Vec4; 6], c: Vec3, r: f32) -> bool {
@@ -4949,6 +4962,9 @@ impl Scene {
             .sets
             .lod
             .advance(view.eye, second, self.lod_factor, self.fov_y, self.tree_lod_factor);
+        if let Some(s) = &view.second {
+            self.sets.lod.enter(&s.planes);
+        }
         self.check_focus_band(world, view.eye, view.second.as_ref(), now);
         if events {
             self.note_hud_changes(world);
@@ -5483,8 +5499,8 @@ impl Scene {
             }
         }
         self.anchors.placed(world, idx, m.anchor);
-        if let Some((radius, distance)) = m.lod {
-            self.watch_lod(world, idx, m.anchor.is_some(), radius, distance);
+        if let Some(metrics) = m.lod {
+            self.watch_lod(world, idx, m.anchor.is_some(), metrics);
         }
         if m.clear_flags
             && let Some(o) = world.objects.get_mut_untracked(idx)
@@ -5499,7 +5515,10 @@ impl Scene {
     /// turn (sync_sets.rs); the others when the camera has travelled far
     /// enough to change their level (lod_watch.rs). An object whose turn
     /// came before that keeps the wait it has.
-    fn watch_lod(&mut self, world: &World, idx: usize, anchored: bool, radius: f32, distance: f32) {
+    fn watch_lod(&mut self, world: &World, idx: usize, anchored: bool, metrics: sync_plan::LodFrame) {
+        let (radius, distance) = (metrics.radius, metrics.level_distance);
+        // (also for one that keeps its wait: its level was chosen again)
+        self.sets.lod.note_outside(idx, metrics.outside);
         if anchored || self.sets.follows_motion(idx) {
             self.sets.lod.forget(idx);
         } else if !(self.sets.only_checked(idx) && self.sets.lod.is_watched(idx)) {
@@ -5765,7 +5784,7 @@ impl Scene {
                 .level_for(idx, o, lod_radius, lod_dist),
         );
         // (whatever comes of this sync; what the GPU places leaves below)
-        self.watch_lod(world, idx, false, lod_radius, lod_dist);
+        self.watch_lod(world, idx, false, metrics);
         let Some(o) = world.objects.get(idx) else {
             return;
         };
@@ -5811,7 +5830,8 @@ impl Scene {
                 && Self::skeleton_owner(world, idx).is_some_and(|(_, i)| i == owner)
                 && let Some((at, _, _)) = Self::object_transform(world, owner, now, 0)
             {
-                let d = detail_distance(view.eye, view.second.as_ref(), at, sync_plan::AVATAR_LOD_RADIUS);
+                let posed = self.gpu.get(owner).and_then(|g| g.posed_sphere);
+                let d = worn_distance(view.eye, view.second.as_ref(), at, posed);
                 probe(sync_plan::LodFrame::worn(d, false))
             } else {
                 0
@@ -10364,6 +10384,22 @@ mod tests {
         assert_eq!(v.pixel_size(behind, 0.2), alone.pixel_size(behind, 0.2));
         // still listed as seen by either view
         assert!(v.sphere_visible(head, 0.2));
+    }
+
+    #[test]
+    fn the_second_camera_counts_for_a_body_posed_far_from_its_root() {
+        let v = far_main_with_close_second();
+        let second = v.second.as_ref();
+        // the root behind the second camera, its head carried before it
+        let root = Vec3::new(-6.0, 0.0, 1.6);
+        let posed = Some((Vec3::new(-2.5, 0.0, 1.6), 4.0));
+        let main = root.distance(v.eye);
+        assert_eq!(worn_distance(v.eye, second, root, None), main);
+        let s = v.second.unwrap();
+        assert_eq!(worn_distance(v.eye, second, root, posed), root.distance(s.eye) * s.lod_scale);
+        // a posed body out of its view too, and no second camera
+        assert_eq!(worn_distance(v.eye, second, root, Some((root, 1.0))), main);
+        assert_eq!(worn_distance(v.eye, None, root, posed), main);
     }
 
     #[test]

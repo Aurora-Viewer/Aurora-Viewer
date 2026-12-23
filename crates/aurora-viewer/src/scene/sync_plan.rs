@@ -107,9 +107,9 @@ pub(super) struct MoveSync {
     pub(super) changed: bool,
     /// Updated (`needs_records`): the flag is cleared once applied.
     pub(super) clear_flags: bool,
-    /// (radius, distance) its detail level was checked with (a HUD
-    /// attachment: no size, it never changes level); None when it was not.
-    pub(super) lod: Option<(f32, f32)>,
+    /// What its detail level was checked with (a HUD attachment: no size,
+    /// it never changes level); None when it was not.
+    pub(super) lod: Option<LodFrame>,
 }
 
 /// Model matrix and culling bounds of an object on its bound geometry.
@@ -298,6 +298,9 @@ pub(super) struct LodFrame {
     pub radius: f32,
     pub level_distance: f32,
     pub worn_at: Option<f32>,
+    /// The sphere the second camera was asked about, when it did not see
+    /// it: the level is chosen again once it does (`LodWatch::enter`).
+    pub outside: Option<(Vec3, f32)>,
 }
 
 impl LodFrame {
@@ -306,6 +309,7 @@ impl LodFrame {
             radius,
             level_distance: distance,
             worn_at: None,
+            outside: None,
         }
     }
 
@@ -314,6 +318,8 @@ impl LodFrame {
             radius: AVATAR_LOD_RADIUS,
             level_distance: super::geometry_budget::outfit_distance(distance, focused),
             worn_at: Some(distance),
+            // (its parts are checked in turn: sync_sets.rs)
+            outside: None,
         }
     }
 
@@ -398,8 +404,17 @@ impl SyncCtx<'_> {
     pub(super) fn lod_frame(&self, idx: usize, o: &Object, pos: Vec3) -> LodFrame {
         let world = self.world;
         let distance = |c: Vec3, r: f32| super::detail_distance(self.eye, self.second.as_ref(), c, r);
+        // (`c`, `r`: the sphere `distance` was asked about)
+        let object = |radius: f32, distance: f32, c: Vec3, r: f32| LodFrame {
+            outside: self
+                .second
+                .as_ref()
+                .filter(|s| !super::sphere_inside(&s.planes, c, r))
+                .map(|_| (c, r)),
+            ..LodFrame::object(radius, distance)
+        };
         if let Some(radius) = super::plants::tree_lod_radius(o) {
-            return LodFrame::object(radius, distance(pos, radius));
+            return object(radius, distance(pos, radius), pos, radius);
         }
         if o.visual_volume().is_mesh() {
             // Resolve the wearer even for a rigid accessory, a mesh whose
@@ -420,17 +435,18 @@ impl SyncCtx<'_> {
                     && let Some(b) = self.anim_boxes.get(&owner_id)
                 {
                     let (radius, centre) = b.lod_sphere();
-                    return LodFrame::object(radius, detail_distance(distance(centre, radius)));
+                    return object(radius, detail_distance(distance(centre, radius)), centre, radius);
                 }
                 // avatars: diagonal of the animated extents
                 if ow.is_avatar() {
-                    return LodFrame::worn(distance(op, AVATAR_LOD_RADIUS), focused);
+                    let posed = self.gpu.get(owner).and_then(|g| g.posed_sphere);
+                    return LodFrame::worn(super::worn_distance(self.eye, self.second.as_ref(), op, posed), focused);
                 }
                 let radius = (ow.visual_scale_at(self.now).length() * 0.5).max(0.5);
-                return LodFrame::object(radius, detail_distance(distance(op, radius)));
+                return object(radius, detail_distance(distance(op, radius)), op, radius);
             }
             let radius = (o.visual_scale_at(self.now) * 0.5).length();
-            return LodFrame::object(radius, detail_distance(distance(pos, radius)));
+            return object(radius, detail_distance(distance(pos, radius)), pos, radius);
         }
         // (the second camera's view is tested on the prim's enclosing
         // sphere: the biased radius leaves out a cylinder's height, and a
@@ -438,7 +454,8 @@ impl SyncCtx<'_> {
         // camera's level)
         let scale = o.visual_scale_at(self.now);
         let radius = (lod_scale_bias(&o.visual_volume()) * scale).length();
-        LodFrame::object(radius, distance(pos, radius.max((scale * 0.5).length())))
+        let bound = radius.max((scale * 0.5).length());
+        object(radius, distance(pos, bound), pos, bound)
     }
 
     /// The detail level of object `idx` at this size and distance
@@ -767,7 +784,7 @@ impl SyncCtx<'_> {
             posed_rest: p.posed_rest,
             changed,
             clear_flags: o.render.needs_records,
-            lod: Some((metrics.radius, metrics.level_distance)),
+            lod: Some(metrics),
         })
     }
 
@@ -875,7 +892,8 @@ impl Scene {
     /// `lod_frame` picks the levels of its outfit by: its position, not where
     /// an animation draws its body. The second camera counts for what it sees.
     pub(super) fn check_seen_worn_band(&mut self, owner: usize, eye: Vec3, second: Option<&super::SecondView>) {
-        let distance = super::detail_distance(eye, second, self.gpu[owner].center, AVATAR_LOD_RADIUS);
+        let avatar = &self.gpu[owner];
+        let distance = super::worn_distance(eye, second, avatar.center, avatar.posed_sphere);
         self.check_worn_band(owner, distance);
     }
 
@@ -887,7 +905,8 @@ impl Scene {
             && let Some(owner) = self.impostors.focus
             && let Some((pos, _, _)) = Self::object_transform(world, owner, now, 0)
         {
-            self.check_worn_band(owner, super::detail_distance(eye, second, pos, AVATAR_LOD_RADIUS));
+            let posed = self.gpu.get(owner).and_then(|g| g.posed_sphere);
+            self.check_worn_band(owner, super::worn_distance(eye, second, pos, posed));
         }
     }
 
