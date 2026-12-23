@@ -2,6 +2,11 @@ use super::*;
 use crate::graphics_presets::{Preset, saved};
 use serde_json::json;
 
+thread_local! {
+    /// How many times the settings were read into a document.
+    pub(super) static DOCUMENTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// What the file would hold, read back as at the next launch.
 fn next_launch(s: &Settings) -> Settings {
     serde_json::from_value(serde_json::to_value(s.to_saved()).expect("saved")).expect("read back")
@@ -505,4 +510,86 @@ fn a_launch_without_variables_only_runs_the_overrides() {
         assert_eq!(next_launch(&s).antialiasing, 1, "as written");
     }
     assert!(matches!(mine().own(), std::borrow::Cow::Borrowed(_)));
+}
+
+/// Preferences asks for the profile's mark every frame.
+#[test]
+fn the_mark_of_a_profile_is_worked_out_again_only_after_a_change() {
+    let mut s = mine();
+    s.graphics_saved.insert("Mine".into(), saved::Saved::capture(&s));
+    s.graphics_saved_active = Some("Mine".into());
+    s.hold_over(variables);
+    let frames = |s: &Settings| {
+        let modified = saved::modified(s);
+        let before = DOCUMENTS.get();
+        for _ in 0..3 {
+            assert_eq!(saved::modified(s), modified);
+        }
+        assert_eq!(DOCUMENTS.get(), before, "nothing changed since");
+        modified
+    };
+    assert!(!frames(&s));
+    s.local_light_count = 20;
+    assert!(frames(&s), "changed by hand");
+    s.local_light_count = 48;
+    assert!(!frames(&s), "and back");
+    // the variable's very values, chosen: the live ones stay as they are
+    s.local_light_count = 4;
+    s.choose(|s| (s.shadows, s.shadow_quality) = (false, 0));
+    assert!(frames(&s));
+    let mut own = mine();
+    (own.shadows, own.shadow_quality, own.local_light_count) = (false, 0, 4);
+    assert!(s.own_profile() == saved::Saved::capture(&own));
+    assert!(saved::save_selected(&mut s) && !frames(&s), "Save");
+    s.graphics_saved.get_mut("Mine").unwrap().quality.antialiasing = 1;
+    assert!(frames(&s), "another profile under the name");
+}
+
+/// Chosen while the page is open, where nothing drawn with changes.
+#[test]
+fn the_mark_of_a_profile_follows_a_choice_of_the_variables_very_value() {
+    let mut s = mine();
+    s.graphics_saved.insert("Mine".into(), saved::Saved::capture(&s));
+    s.graphics_saved_active = Some("Mine".into());
+    s.hold_over(variables);
+    assert!(!saved::modified(&s));
+    s.choose(|s| (s.shadows, s.shadow_quality) = (false, 0));
+    assert!(saved::modified(&s));
+}
+
+/// `AURORA_NOVSYNC` once more after a graphics card recovery, with a change
+/// by hand not saved yet.
+#[test]
+fn a_change_on_a_demos_profile_stays_by_hand_when_the_variables_come_again() {
+    let mut s = mine();
+    s.hold_over(|s| {
+        saved::demo(s);
+        (s.shadows, s.shadow_quality) = (false, 0);
+    });
+    let name = s.graphics_saved_active.clone().expect("the demo's");
+    let mut photo = s.graphics_saved[&name].clone();
+    s.draw_distance += 32.0;
+    photo.quality.draw_distance += 32.0;
+    s.hold_over(|s| s.vsync = !s.vsync);
+    assert!(saved::modified(&s) && s.own_profile() == photo, "the shadows still the profile's");
+    assert!(saved::save_selected(&mut s) && !saved::modified(&s));
+    assert!(s.graphics_saved[&name] == photo);
+    // a demo's profile the user selects is theirs
+    let other = s.graphics_saved.keys().find(|other| **other != name).cloned().expect("another");
+    assert!(saved::select(&mut s, &other));
+    s.draw_distance += 32.0;
+    s.hold_over(|s| s.vsync = !s.vsync);
+    assert!(saved::modified(&s) && s.own_profile() == saved::Saved::capture(&s));
+}
+
+/// Working it out copies the settings, and with them what is held: never
+/// while that is locked.
+#[test]
+fn the_mark_of_a_demos_profile_never_waits_for_itself() {
+    let mut s = mine();
+    s.hold_over(saved::demo);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(saved::modified(&s)));
+    let modified = rx.recv_timeout(std::time::Duration::from_secs(60));
+    assert_eq!(modified, Ok(false), "no answer: locked twice");
 }

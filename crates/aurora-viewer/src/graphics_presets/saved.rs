@@ -44,7 +44,7 @@ macro_rules! quality_fields {
             }
 
             #[allow(clippy::clone_on_copy)]
-            fn write(&self, s: &mut Settings) {
+            pub(crate) fn write(&self, s: &mut Settings) {
                 self.quality.write(s);
                 $(s.$field = self.$field.clone();)+
             }
@@ -124,28 +124,17 @@ pub fn select(s: &mut Settings, name: &str) -> bool {
     true
 }
 
-/// What Save writes to the selected profile: the user's own values, or the
-/// live ones for a profile the demo made and selected (`demo`), whose values
-/// they are.
-fn for_selected(s: &Settings) -> Saved {
-    let own = s.own();
-    if own.graphics_saved_active == s.graphics_saved_active {
-        Saved::capture(&own)
-    } else {
-        Saved::capture(s)
-    }
-}
-
-/// Whether the selected profile holds other values than Save would write.
+/// Whether the selected profile holds other values than Save would write
+/// (`Settings::own_profile`).
 pub fn modified(s: &Settings) -> bool {
-    selected(s).is_some_and(|name| s.graphics_saved[name] != for_selected(s))
+    selected(s).is_some_and(|name| s.graphics_saved[name] != s.own_profile())
 }
 
 pub fn save_selected(s: &mut Settings) -> bool {
     let Some(name) = selected(s).map(str::to_owned) else {
         return false;
     };
-    let saved = for_selected(s);
+    let saved = s.own_profile();
     s.graphics_saved.insert(name, saved);
     true
 }
@@ -185,6 +174,36 @@ mod tests {
         s.draw_distance += 32.0;
         assert!(modified(&s));
         assert!(save_selected(&mut s) && !modified(&s), "Save clears it");
+    }
+
+    /// `AURORA_DEMO_BARS=profiles` beside `AURORA_SHADOWS=0`, whatever the
+    /// user's own shadows are.
+    #[test]
+    fn graphics_saved_demo_profile_never_takes_another_variables_value() {
+        for user in [0, 1, 2] {
+            let mut s = Settings {
+                shadows: user > 0,
+                shadow_quality: user,
+                ..Settings::default()
+            };
+            s.hold_over(|s| {
+                demo(s);
+                (s.shadows, s.shadow_quality) = (false, 0);
+            });
+            let name = "My photo profile";
+            let mut photo = s.graphics_saved[name].clone();
+            assert!(photo.shadows && photo.quality.shadow_quality > 0);
+            assert!(!modified(&s), "nothing changed by hand, user {user}");
+            s.draw_distance += 32.0;
+            photo.quality.draw_distance += 32.0;
+            assert!(modified(&s) && save_selected(&mut s));
+            assert!(s.graphics_saved[name] == photo, "the draw distance alone, user {user}");
+            assert!(s.to_saved().graphics_saved[name] == photo, "in the file too, user {user}");
+            assert!(!modified(&s));
+            (s.shadows, s.shadow_quality) = (true, 3);
+            assert!(modified(&s) && save_selected(&mut s) && !modified(&s));
+            assert_eq!(s.graphics_saved[name].quality.shadow_quality, 3, "chosen by hand, user {user}");
+        }
     }
 
     #[test]

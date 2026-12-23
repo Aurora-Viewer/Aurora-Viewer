@@ -13,6 +13,7 @@
 //! alone.
 
 use super::Settings;
+use crate::graphics_presets::saved::{self, Saved};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -33,6 +34,12 @@ const LINKED: [(&str, &str, bool); 5] = [
 /// A setting in the document: the keys down to it.
 type Path = Vec<String>;
 
+/// What was held, and the document of the settings then.
+type Before = (BTreeMap<Path, Held>, Value);
+
+/// The saved graphics profile selected.
+const PROFILE: &str = "graphics_saved_active";
+
 /// One setting a variable changed; `None` where the document has none (an
 /// entry of a map).
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +53,34 @@ struct Held {
 pub struct TestHold {
     // (a save has the settings shared, and learns there what the user changed)
     held: Mutex<BTreeMap<Path, Held>>,
+    /// The last answer of [`Settings::own_profile`], asked every frame while
+    /// Preferences shows it; none once a setting held is let go of.
+    profile: Mutex<Option<(ProfileFrom, Saved)>>,
+}
+
+/// All that [`Settings::own_profile`] is worked out from, beside what is held.
+#[derive(Debug, PartialEq)]
+struct ProfileFrom {
+    live: Saved,
+    // (`live` shows the user's where Autotune holds these two)
+    drawn: (f32, u32),
+    photo: Option<crate::snapshot::quality::Held>,
+    steps: Option<super::draw_stepping::Stepping>,
+    tuned: Option<super::autotune::Hold>,
+    selected: Option<(String, Saved)>,
+}
+
+impl ProfileFrom {
+    fn read(s: &Settings) -> Self {
+        Self {
+            live: Saved::read(s),
+            drawn: (s.draw_distance, s.max_avatars),
+            photo: s.photo_held.clone(),
+            steps: s.draw_stepping,
+            tuned: s.autotune_hold,
+            selected: saved::selected(s).map(|name| (name.to_owned(), s.graphics_saved[name].clone())),
+        }
+    }
 }
 
 impl Clone for TestHold {
@@ -54,6 +89,7 @@ impl Clone for TestHold {
     fn clone(&self) -> Self {
         Self {
             held: Mutex::new(self.lock().clone()),
+            profile: Mutex::default(),
         }
     }
 }
@@ -62,6 +98,8 @@ impl Clone for TestHold {
 /// photo's quality, the draw distance steps, Autotune): none of it is a
 /// change by hand.
 fn document(s: &Settings) -> Option<Value> {
+    #[cfg(test)]
+    tests::DOCUMENTS.set(tests::DOCUMENTS.get() + 1);
     serde_json::to_value(at_rest(s))
         .map_err(|e| log::warn!("test variables: the settings cannot be read ({e})"))
         .ok()
@@ -139,6 +177,10 @@ impl TestHold {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn last_profile(&self) -> MutexGuard<'_, Option<(ProfileFrom, Saved)>> {
+        self.profile.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// What the variables changed from `user` to `applied`; `None`: nothing.
     fn between(user: &Value, applied: &Value) -> Option<Self> {
         let mut held = BTreeMap::new();
@@ -151,13 +193,44 @@ impl TestHold {
                 held.insert(path, Held { user, applied });
             }
         }
-        (!held.is_empty()).then(|| Self { held: Mutex::new(held) })
+        (!held.is_empty()).then(|| Self {
+            held: Mutex::new(held),
+            profile: Mutex::default(),
+        })
+    }
+
+    /// Marks the profile the variables selected in `s` as theirs, the demo's
+    /// (`saved::demo`), and watches each setting where another variable gave
+    /// another value than the profile's: also one that is the user's own.
+    /// `before`: what was held already and the settings as they were, where
+    /// the variables are applied again; what was changed by hand until then
+    /// stays the user's.
+    fn watch_profile(&self, s: &Settings, user: &Value, applied: &Value, before: Option<&Before>) {
+        let Some(name) = saved::selected(s) else { return };
+        let theirs = [vec![PROFILE.to_owned()], vec!["graphics_saved".to_owned(), name.to_owned()]];
+        let given = |path: &Path| before.is_none_or(|(held, live)| held.contains_key(path) || at(live, path) != at(applied, path));
+        if !given(&theirs[0]) || theirs.iter().all(|path| at(user, path) == at(applied, path)) {
+            return;
+        }
+        let Some(profile) = with_profile(s, name) else { return };
+        let mut watched = BTreeMap::new();
+        differences(&profile, applied, &mut Vec::new(), &mut watched);
+        let mut held = self.lock();
+        for path in watched.into_keys().filter(given).chain([vec![PROFILE.to_owned()]]) {
+            let (user, applied) = (at(user, &path).cloned(), at(applied, &path).cloned());
+            held.entry(path).or_insert(Held { user, applied });
+        }
     }
 
     /// Lets go of what the user changed since, `live` being the settings as
     /// they are.
     fn learn(&self, live: &Value) {
-        release(&mut self.lock(), live, |path, h| at(live, path) != h.applied.as_ref());
+        let mut held = self.lock();
+        let before = held.len();
+        release(&mut held, live, |path, h| at(live, path) != h.applied.as_ref());
+        if held.len() != before {
+            *self.last_profile() = None;
+        }
     }
 
     /// The user's values put in `live`, the document of the settings as they
@@ -183,6 +256,7 @@ impl TestHold {
         for (path, h) in held.iter_mut() {
             h.applied = at(&bounded, path).cloned();
         }
+        *self.last_profile() = None;
     }
 
     /// The user's values put in `copy`, a copy of the live settings about to
@@ -209,6 +283,34 @@ impl TestHold {
         own.test_hold = None;
         Some(own)
     }
+
+    /// [`Settings::own_profile`], worked out.
+    fn profile(&self, s: &Settings) -> Option<Saved> {
+        let mut own = document(s)?;
+        self.learn(&own);
+        let demos = self.lock().contains_key([PROFILE.to_owned()].as_slice());
+        // (before the lock below: it copies the settings, and with them this)
+        let demo = match saved::selected(s) {
+            Some(name) if demos => Some(with_profile(s, name)?),
+            _ => None,
+        };
+        let held = self.lock();
+        for (path, h) in held.iter() {
+            let value = demo.as_ref().map_or(h.user.as_ref(), |demo| at(demo, path));
+            put(&mut own, path, value.cloned());
+        }
+        serde_json::from_value(own)
+            .map_err(|e| log::warn!("test variables: the user's graphics cannot be given back ({e})"))
+            .ok()
+            .map(|own| Saved::capture(&own))
+    }
+}
+
+/// The document of `s` with the values of its saved profile `name`.
+fn with_profile(s: &Settings, name: &str) -> Option<Value> {
+    let mut s = at_rest(s).into_owned();
+    s.graphics_saved.get(name).cloned()?.write(&mut s);
+    document(&s)
 }
 
 /// Whether this launch was given any variable of the viewer: without one
@@ -232,17 +334,23 @@ impl Settings {
 
     /// `for_this_launch`, whatever variables there are.
     pub(crate) fn hold_over(&mut self, overrides: impl FnOnce(&mut Settings)) {
+        let mut before = None;
         let user = document(self).map(|mut user| {
             // (asked again, for a new profile's level: what is held already
             // is not the user's)
             if let Some(hold) = &self.test_hold {
+                let live = user.clone();
                 hold.give_back(&mut user);
+                before = Some((hold.lock().clone(), live));
             }
             user
         });
         overrides(self);
         if let (Some(user), Some(applied)) = (user, document(self)) {
             self.test_hold = TestHold::between(&user, &applied);
+            if let Some(hold) = &self.test_hold {
+                hold.watch_profile(self, &user, &applied, before.as_ref());
+            }
         }
     }
 
@@ -262,6 +370,7 @@ impl Settings {
         choice(self);
         if let (Some((before, after)), Some(live)) = (own, document(self)) {
             release(&mut hold.lock(), &live, |path, _| at(&before, path) != at(&after, path));
+            *hold.last_profile() = None;
         }
         self.test_hold = Some(hold);
     }
@@ -275,6 +384,25 @@ impl Settings {
         } else {
             Cow::Borrowed(self)
         }
+    }
+
+    /// What Save writes to the graphics profile selected: the live values,
+    /// but where a test variable still holds one, the user's own; in a
+    /// profile the demo made and selected, the one that profile has. Worked
+    /// out again only once something it depends on changed.
+    pub(crate) fn own_profile(&self) -> Saved {
+        let Some(hold) = &self.test_hold else {
+            return Saved::capture(self);
+        };
+        let from = ProfileFrom::read(self);
+        if let Some((last, saved)) = &*hold.last_profile()
+            && *last == from
+        {
+            return saved.clone();
+        }
+        let saved = hold.profile(self).unwrap_or_else(|| Saved::capture(self));
+        *hold.last_profile() = Some((from, saved.clone()));
+        saved
     }
 }
 
