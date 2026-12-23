@@ -4235,6 +4235,19 @@ ui-options-gift-moment-sent = Show effect when sending gifts
 ui-options-gift-moment-sent-hint = A light moves from your avatar to the recipient, and back when they accept. Only you can see it.
 ui-options-gift-moment-light = Light nearby objects
 ui-options-gift-moment-light-hint = The effect also lights avatars and objects around it. Only you can see it. Requires local lights.
+ui-teleport-moment-invites = { $name } invites you to
+ui-teleport-moment-place = Their location
+ui-teleport-moment-region = Region
+ui-teleport-moment-there = There now
+ui-teleport-moment-people = { $count ->
+    [one] { $count } person
+   *[other] { $count } people
+}
+ui-teleport-moment-welcome = Welcome to
+ui-teleport-moment-near = { $name } is { $distance } m away
+ui-options-teleport-offers = Teleport offers
+ui-options-teleport-moment = Show teleport offers in the center of the screen
+ui-options-teleport-moment-hint = Teleport offers from other residents appear in the center of the screen, with a picture of the place, instead of as a toast.
 ui-options-region-message-prompt = Region messages in the middle of the screen
 ui-options-region-message-prompt-hint = Show a card you close with OK instead of a toast; the message is still written in nearby chat.
 ui-region-message-prompt-sent = sent a message to the region

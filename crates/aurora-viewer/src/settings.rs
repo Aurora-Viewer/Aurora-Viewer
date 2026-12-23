@@ -1541,6 +1541,12 @@ pub struct Settings {
     /// A light goes from us to who we give something to, and comes back
     /// when they keep it, on this screen only (on).
     pub gift_moment_sent: bool,
+    /// A resident's teleport offer opens in the middle of the view, with a
+    /// picture of the place, instead of a toast (`ui::teleport_moment`; on,
+    /// an Aurora addition: off gives back the toast of TeleportOffered).
+    pub teleport_moment: bool,
+    /// Its light falls on the world around us (on).
+    pub teleport_moment_light: bool,
     /// Toast of an IM or conference message out of sight (EnableIMChatPopups, on).
     pub toast_im: bool,
     /// Toast of a group chat message (EnableGroupChatPopups, off).
@@ -3271,6 +3277,8 @@ impl Default for Settings {
             gift_moment_colours: true,
             gift_moment_light: true,
             gift_moment_sent: true,
+            teleport_moment: true,
+            teleport_moment_light: true,
             toast_im: true,
             toast_group_im: false,
             ims_in_notification_center: false,

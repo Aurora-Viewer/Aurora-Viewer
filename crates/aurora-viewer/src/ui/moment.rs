@@ -3,10 +3,24 @@
 //! words without a panel, and the light on the buttons' borders. The light
 //! itself is `aurora_render::ui_moment`. An Aurora addition.
 
+use super::icons::Icons;
 use super::widgets::{self, ActionKind};
 use crate::theme::Palette;
-use egui::{Color32, FontId, Pos2, Rect, Vec2, vec2};
+use crate::world::World;
+use crate::world::names::NameScope;
+use egui::{Align2, Color32, FontId, Pos2, Rect, Vec2, pos2, vec2};
 use std::sync::Arc;
+use uuid::Uuid;
+
+/// Half the line, in points.
+pub(crate) const HALF_LINE: f32 = 306.0;
+/// How far above the line a picture stands.
+pub(crate) const GAP: f32 = 13.0;
+pub(crate) const BUTTON: Vec2 = vec2(106.0, 34.0);
+/// Nothing is answered this long after what the buttons answer changed.
+pub(crate) const SETTLE: f64 = 0.55;
+/// Farther than this from us (m), a resident is not looked for in the view.
+pub(crate) const NEAR: f32 = 48.0;
 
 /// Seconds: the spark gathers at the giver, then flies.
 pub(crate) const GATHER: f64 = 0.43;
@@ -95,6 +109,122 @@ pub(crate) fn button(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, lab
         widgets::action_button(ui, p, icon, label, kind, rect.size())
     })
     .inner
+}
+
+/// Accept, "Later" and decline, centred under the words; the one pressed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn answers(
+    ui: &mut egui::Ui,
+    over: &egui::Painter,
+    p: &Palette,
+    top: Pos2,
+    accept: (&str, &str),
+    tones: [Color32; 2],
+    shown: f32,
+    now: f64,
+    still: bool,
+) -> Option<usize> {
+    let all = [
+        (accept.0, accept.1, ActionKind::Primary),
+        ("clock-filled", aurora_i18n::tr!("ui-friend-prompt-later"), ActionKind::Flat),
+        ("x", aurora_i18n::tr!("ui-notifications-decline"), ActionKind::Flat),
+    ];
+    let widths = all.map(|(icon, label, _)| BUTTON.x.max(widgets::action_button_fit(ui, icon, label)));
+    let mut left = top.x - (widths.iter().sum::<f32>() + 16.0) * 0.5;
+    let mut painter = over.clone();
+    painter.multiply_opacity(shown);
+    let mut pressed = None;
+    for (i, (icon, label, kind)) in all.into_iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(left, top.y), vec2(widths[i], BUTTON.y));
+        left += widths[i] + 8.0;
+        let mut resp = button(ui, p, rect, icon, label, kind, shown);
+        rim(&painter, ui, rect, p, i == 0, tones, now, still);
+        if i == 1 {
+            resp = resp.on_hover_text(aurora_i18n::tr!("ui-friend-prompt-later-hint"));
+        }
+        if resp.clicked() {
+            pressed = Some(i);
+        }
+    }
+    pressed
+}
+
+/// Who it comes from, in small capitals centred on `middle`, their picture
+/// before them. Returns where the words are.
+pub(crate) fn who(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    p: &Palette,
+    face: Option<&egui::TextureHandle>,
+    text: &str,
+    middle: Pos2,
+) -> Rect {
+    let caps = spaced(ui, &text.to_uppercase(), 11.5, p.ink);
+    let lead = if face.is_some() { 32.0 } else { 0.0 };
+    let left = middle.x - (caps.size().x + lead) * 0.5;
+    if let Some(face) = face {
+        let disc = Rect::from_center_size(pos2(left + 12.0, middle.y), Vec2::splat(24.0));
+        painter.add(
+            egui::epaint::RectShape::filled(disc, 12.0, widgets::PICTURE_TINT)
+                .with_texture(face.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))),
+        );
+        painter.circle_stroke(disc.center(), 12.5, egui::Stroke::new(1.0, p.ink.gamma_multiply(0.45)));
+    }
+    let rect = Rect::from_min_size(pos2(left + lead, middle.y - caps.size().y * 0.5), caps.size());
+    painter.galley(rect.min, caps, p.ink);
+    rect
+}
+
+/// A detail standing on the line beside the picture, on the left (`side`
+/// -1) or on the right (1) of `foot`.
+pub(crate) fn aside(ui: &egui::Ui, painter: &egui::Painter, p: &Palette, side: f32, title: &str, text: &str, foot: Pos2) {
+    let align = if side < 0.0 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
+    let at = foot - vec2(0.0, 14.0);
+    let text = painter.layout_no_wrap(text.to_owned(), semibold(ui, 15.0), p.ink);
+    let caps = spaced(ui, &title.to_uppercase(), 10.5, p.ink);
+    let whole = align.anchor_size(at, vec2(text.size().x.max(caps.size().x), text.size().y + caps.size().y + 3.0));
+    // the northern lights are at their brightest here: a shade under the
+    // words, which stops at the line
+    painter
+        .with_clip_rect(Rect::everything_above(foot.y - 1.0).intersect(painter.clip_rect()))
+        .add(soft_shade(whole.expand2(vec2(72.0, 52.0)), p.navy));
+    for (galley, y) in [(caps, whole.top()), (text, whole.bottom())] {
+        let size = galley.size();
+        let x = if side < 0.0 { whole.right() - size.x } else { whole.left() };
+        let at = pos2(x, if y == whole.top() { y } else { y - size.y });
+        painter.galley_with_override_text_color(at + vec2(0.0, 1.0), galley.clone(), p.navy);
+        painter.galley(at, galley, p.ink);
+    }
+}
+
+/// What stands for a picture there is none of: `icon`, lit from above.
+pub(crate) fn lit_icon(painter: &egui::Painter, p: &Palette, icons: &Icons, icon: &str, rect: Rect) {
+    let Some(icon) = icons.get(icon) else {
+        return;
+    };
+    let (top, bottom) = (p.violet_light.lerp_to_gamma(p.on_accent, 0.55), p.violet_light);
+    let mut mesh = egui::Mesh::with_texture(icon.id());
+    for (corner, uv, color) in [
+        (rect.left_top(), pos2(0.0, 0.0), top),
+        (rect.right_top(), pos2(1.0, 0.0), top),
+        (rect.right_bottom(), pos2(1.0, 1.0), bottom),
+        (rect.left_bottom(), pos2(0.0, 1.0), bottom),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex { pos: corner, uv, color });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+}
+
+/// The name of who gives or invites; it is asked for until it is known.
+pub(crate) fn known_name(world: &World, id: &Uuid) -> String {
+    let shown = world.social.display_name_in(NameScope::Roster, id);
+    if shown != "…" {
+        return shown;
+    }
+    world.social.avatar_names.want(id);
+    world.person_name_in(NameScope::Roster, id).unwrap_or(shown)
 }
 
 pub(crate) fn semibold(ui: &egui::Ui, size: f32) -> FontId {

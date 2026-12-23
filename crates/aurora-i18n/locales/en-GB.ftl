@@ -938,3 +938,5 @@ ui-options-gift-moment = Show gifts in the centre of the screen
 ui-options-gift-moment-hint = Gifts from other residents appear in the centre of the screen instead of as a toast.
 ui-options-gift-moment-colors = Match item colours
 ui-options-gift-moment-colors-hint = The effect uses the colours of the item’s picture.
+ui-options-teleport-moment = Show teleport offers in the centre of the screen
+ui-options-teleport-moment-hint = Teleport offers from other residents appear in the centre of the screen, with a picture of the place, instead of as a toast.

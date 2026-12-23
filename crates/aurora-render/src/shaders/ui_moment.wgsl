@@ -20,9 +20,10 @@ struct Locals {
     // how far down the shade is at its deepest, its strength, how much of
     // the gift's colours, the light on the picture's edge
     shade: vec4<f32>,
+    // (its last: half the height of the picture)
     first: vec4<f32>,
     second: vec4<f32>,
-    // the picture: middle, half its side, its radius (points)
+    // the picture: middle, half its width, its radius (points)
     picture: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> l: Locals;
@@ -179,9 +180,10 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
     }
     // the light that goes round the picture
     if l.shade.w > 0.001 {
-        let q = abs(px - l.picture.xy) - vec2<f32>(l.picture.z - l.picture.w);
+        let half = vec2<f32>(l.picture.z, l.first.w);
+        let q = abs(px - l.picture.xy) - half + l.picture.w;
         let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - l.picture.w;
-        let away = px - l.picture.xy;
+        let away = (px - l.picture.xy) / half;
         let turn = atan2(away.y, away.x) - time * 0.55;
         let lobe = pow(max(cos(turn), 0.0), 3.0) + 0.55 * pow(max(-cos(turn), 0.0), 5.0);
         let tone = aurora(0.5 + 0.5 * sin(turn));

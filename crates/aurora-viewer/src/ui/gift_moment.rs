@@ -34,22 +34,13 @@ mod tint;
 /// Side of the picture in the middle, and of those that wait beside it.
 const PIC: f32 = 136.0;
 const SMALL: f32 = 56.0;
-/// How far above the line a picture stands.
-const GAP: f32 = 13.0;
 /// Radius of a picture's corners.
 const CORNER: f32 = 4.0;
-/// Half the line, in points.
-const HALF_LINE: f32 = 306.0;
 /// The gifts shown waiting beside the one in the middle; "+2" says the rest.
 const SHOWN: usize = 4;
-const BUTTON: Vec2 = vec2(106.0, 34.0);
 
-/// Nothing is answered this long after what the buttons answer changed.
-const SETTLE: f64 = 0.55;
 /// "In your inventory" stays this long.
 const KEPT: f64 = 7.0;
-/// Farther than this from us (m), a giver is not looked for in the view.
-const NEAR: f32 = 48.0;
 
 type Colours = [[f32; 3]; 2];
 
@@ -249,6 +240,11 @@ impl GiftMomentUi {
 
     pub fn press(&mut self, button: Press) {
         self.press = Some(button);
+    }
+
+    /// Whether it has the middle of the view.
+    pub fn staged(&self) -> bool {
+        self.stage.is_some()
     }
 
     /// Whether anything of it is on screen.
@@ -654,23 +650,8 @@ impl GiftMomentUi {
             return;
         }
         // no picture, or not here yet: a gift, lit from above
-        let Some(icon) = icons.get("gift-filled") else {
-            return;
-        };
         let rect = Rect::from_center_size(rect.center() + vec2(0.0, rect.height() * 0.08), rect.size() * 0.8);
-        let (top, bottom) = (p.violet_light.lerp_to_gamma(p.on_accent, 0.55), p.violet_light);
-        let mut mesh = egui::Mesh::with_texture(icon.id());
-        for (corner, uv, color) in [
-            (rect.left_top(), pos2(0.0, 0.0), top),
-            (rect.right_top(), pos2(1.0, 0.0), top),
-            (rect.right_bottom(), pos2(1.0, 1.0), bottom),
-            (rect.left_bottom(), pos2(0.0, 1.0), bottom),
-        ] {
-            mesh.vertices.push(egui::epaint::Vertex { pos: corner, uv, color });
-        }
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        painter.add(mesh);
+        lit_icon(painter, p, icons, "gift-filled", rect);
     }
 
     /// Who made it and what we can do with it, on either side of the
@@ -694,23 +675,7 @@ impl GiftMomentUi {
             let Some(text) = text.as_ref().filter(|_| side < 0.0 || self.beside.is_empty()) else {
                 continue;
             };
-            let align = if side < 0.0 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
-            let at = pos2(line.x + side * away, line.y - 14.0);
-            let text = painter.layout_no_wrap(text.clone(), semibold(ui, 15.0), p.ink);
-            let caps = spaced(ui, &title.to_uppercase(), 10.5, p.ink);
-            let whole = align.anchor_size(at, vec2(text.size().x.max(caps.size().x), text.size().y + caps.size().y + 3.0));
-            // the northern lights are at their brightest here: a shade under
-            // the words, which stops at the line
-            painter
-                .with_clip_rect(Rect::everything_above(line.y - 1.0).intersect(over.clip_rect()))
-                .add(soft_shade(whole.expand2(vec2(72.0, 52.0)), p.navy));
-            for (galley, y) in [(caps, whole.top()), (text, whole.bottom())] {
-                let size = galley.size();
-                let x = if side < 0.0 { whole.right() - size.x } else { whole.left() };
-                let at = pos2(x, if y == whole.top() { y } else { y - size.y });
-                painter.galley_with_override_text_color(at + vec2(0.0, 1.0), galley.clone(), p.navy);
-                painter.galley(at, galley, p.ink);
-            }
+            aside(ui, &painter, p, side, title, text, pos2(line.x + side * away, line.y));
         }
     }
 
@@ -821,25 +786,11 @@ impl GiftMomentUi {
             aurora_i18n::tr!("ui-gift-moment-from", name = gift.giver.clone())
         };
         let a = appear(0.35);
-        let caps = spaced(ui, &from.to_uppercase(), 11.5, p.ink);
         let face = gift.named.then(|| env.pics.get(&gift.from)).flatten();
         if gift.named {
             self.wanted_pics.insert(gift.from);
         }
-        let lead = if face.is_some() { 32.0 } else { 0.0 };
-        let x = line.x - (caps.size().x + lead) * 0.5;
-        let y = line.y + 27.0 + (1.0 - a) * 8.0;
-        let painter = faded(a);
-        if let Some(face) = face {
-            let disc = Rect::from_center_size(pos2(x + 12.0, y), Vec2::splat(24.0));
-            painter.add(
-                egui::epaint::RectShape::filled(disc, 12.0, widgets::PICTURE_TINT)
-                    .with_texture(face.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))),
-            );
-            painter.circle_stroke(disc.center(), 12.5, egui::Stroke::new(1.0, p.ink.gamma_multiply(0.45)));
-        }
-        let name_rect = Rect::from_min_size(pos2(x + lead, y - caps.size().y * 0.5), caps.size());
-        painter.galley(name_rect.min, caps, p.ink);
+        let name_rect = who(ui, &faded(a), p, face, &from, pos2(line.x, line.y + 27.0 + (1.0 - a) * 8.0));
         if gift.named {
             let link = ui
                 .interact(name_rect.expand(4.0), ui.scope_id().with("giver"), egui::Sense::click())
@@ -860,28 +811,8 @@ impl GiftMomentUi {
         // the answers
         let a = appear(0.7);
         let row = bottom + 16.0 + (1.0 - a) * 10.0;
-        let all = [
-            ("check", aurora_i18n::tr!("ui-notifications-accept"), ActionKind::Primary),
-            ("clock-filled", aurora_i18n::tr!("ui-friend-prompt-later"), ActionKind::Flat),
-            ("x", aurora_i18n::tr!("ui-notifications-decline"), ActionKind::Flat),
-        ];
-        let widths = all.map(|(icon, label, _)| BUTTON.x.max(widgets::action_button_fit(ui, icon, label)));
-        let mut left = line.x - (widths.iter().sum::<f32>() + 16.0) * 0.5;
-        let mut pressed = None;
-        for (i, (icon, label, kind)) in all.into_iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(left, row), vec2(widths[i], BUTTON.y));
-            left += widths[i] + 8.0;
-            let resp = button(ui, p, rect, icon, label, kind, a);
-            rim(&faded(a), ui, rect, p, i == 0, tones, now, still);
-            let resp = if i == 1 {
-                resp.on_hover_text(aurora_i18n::tr!("ui-friend-prompt-later-hint"))
-            } else {
-                resp
-            };
-            if resp.clicked() && now >= self.settled {
-                pressed = Some(i);
-            }
-        }
+        let accept = ("check", aurora_i18n::tr!("ui-notifications-accept"));
+        let mut pressed = answers(ui, over, p, pos2(line.x, row), accept, tones, a, now, still).filter(|_| now >= self.settled);
         let mut every = false;
         match self.press.take() {
             Some(Press::Accept) => pressed = Some(0),
@@ -1054,13 +985,7 @@ pub fn gifts(world: &World, ids: &[u64]) -> Vec<Gift> {
             let offer = world.inventory_offers.list.iter().find(|o| o.notification == *id)?;
             let named = offer.named && world.notifications.names_resident(*id);
             let giver = if named {
-                let shown = world.social.display_name_in(NameScope::Roster, &from);
-                if shown == "…" {
-                    world.social.avatar_names.want(&from);
-                    world.person_name_in(NameScope::Roster, &from).unwrap_or(shown)
-                } else {
-                    shown
-                }
+                known_name(world, &from)
             } else {
                 world.rlva_anonymous(from).display_name.clone()
             };

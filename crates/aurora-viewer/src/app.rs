@@ -385,6 +385,7 @@ mod stream_list;
 mod suggest_demo;
 mod task_notecards;
 mod teleport_lookup;
+mod teleport_moment;
 mod teleport_screen;
 mod texture_library;
 mod texture_refresh;
@@ -518,9 +519,22 @@ struct TpOverlay {
     leaving: Option<ui::loading::BannerText>,
     /// When the region may show and how the bar finishes.
     mode: teleport_screen::Mode,
+    /// Its own backdrop and the seconds before it shows, from the offer
+    /// accepted in the middle of the view (`ui::teleport_moment`).
+    picture: Option<egui::TextureHandle>,
+    wait: f32,
 }
 
 impl TpOverlay {
+    /// How much of it shows as it comes: a quick fade.
+    fn fade_in(&self) -> f32 {
+        if self.loading_end {
+            1.0
+        } else {
+            ((self.start.elapsed().as_secs_f32() - self.wait) / 0.25).clamp(0.0, 1.0)
+        }
+    }
+
     fn new(dest: String, loading_end: bool) -> TpOverlay {
         TpOverlay {
             start: Instant::now(),
@@ -535,6 +549,8 @@ impl TpOverlay {
             } else {
                 teleport_screen::Mode::for_next_teleport()
             },
+            picture: None,
+            wait: 0.0,
         }
     }
 }
@@ -1323,6 +1339,7 @@ pub struct App {
     friend_prompt: ui::friend_prompt::FriendPromptUi,
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
     gift_moment: ui::gift_moment::GiftMomentUi,
+    teleport_moment: ui::teleport_moment::TeleportMomentUi,
     /// The region restart alert (app/region_restart.rs).
     region_restart: region_restart::State,
     /// Taskbar flashes and system notifications (app/attention.rs).
@@ -2849,6 +2866,7 @@ impl App {
             friend_prompt: Default::default(),
             region_message_prompt: Default::default(),
             gift_moment: Default::default(),
+            teleport_moment: Default::default(),
             region_restart: Default::default(),
             attention: Default::default(),
             reconnect_place: None,
@@ -3401,6 +3419,7 @@ impl App {
                 {
                     log::info!("demo color ObjectImage: prim={local_id}");
                 }
+                NetCommand::AcceptLure { .. } if self.demo_teleport_offer_accepted() => return,
                 NetCommand::TeleportTo { handle, position, look_at } => {
                     if Some(*handle) == self.world.main_region {
                         self.demo_unseat_on_teleport();
@@ -4533,6 +4552,7 @@ impl App {
         self.world.reset();
         self.notif_ui.session_ended();
         self.gift_moment.session_ended();
+        self.teleport_moment.session_ended();
         self.power_saving.session_ended();
         // the next session's network starts with the neighbours allowed
         self.neighbours_refused = false;
@@ -10612,6 +10632,7 @@ impl App {
         }
         self.was_teleporting = false;
         self.tp_dest = None;
+        self.teleport_moment.stay();
         log::info!(
             "teleport cancel: teleporting {}, position {:.1?}",
             self.world.teleporting,
@@ -10624,7 +10645,12 @@ impl App {
             self.want_scene_capture = true;
         }
         let dest = self.tp_dest.take().unwrap_or_default();
-        self.tp_overlay = Some(TpOverlay::new(dest, false));
+        let mut overlay = TpOverlay::new(dest, false);
+        if let Some(through) = self.teleport_moment.through() {
+            overlay.wait = through.wait;
+            overlay.picture = through.picture.and_then(|id| self.ui_images.get(&id).cloned());
+        }
+        self.tp_overlay = Some(overlay);
         self.was_teleporting = true;
     }
 
@@ -11673,6 +11699,7 @@ impl App {
         wanted.extend(self.contacts_people_ui.wanted_pics.drain());
         wanted.extend(self.notif_ui.wanted_pics.drain());
         wanted.extend(self.gift_moment.wanted_pics.drain());
+        wanted.extend(self.teleport_moment.wanted_pics.drain());
         wanted.extend(self.land_ui.wanted_pics.drain());
         wanted.extend(self.region_ui.wanted_pics.drain());
         wanted.extend(self.money_tracker_ui.wanted_pics.drain());
@@ -11745,6 +11772,7 @@ impl App {
         images.extend(self.chat_ui.wanted_images.drain());
         images.extend(self.notif_ui.wanted_images.drain());
         images.extend(self.gift_moment.wanted_images.drain());
+        images.extend(self.teleport_moment.wanted_images.drain());
         images.extend(self.pay_ui.wanted_images.drain());
         images.extend(self.people_ui.wanted_images.drain());
         images.extend(self.contacts_people_ui.wanted_images.drain());
@@ -14995,7 +15023,7 @@ impl App {
         } else {
             (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
         };
-        let (lights, spot_shadows) = self.with_gift_light(lights, spot_shadows);
+        let (lights, spot_shadows) = self.with_moment_light(lights, spot_shadows);
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.fitted_probe_slots(self.settings.probe_count.clamp(8, 256));
@@ -16953,6 +16981,7 @@ impl App {
             }
         }
         self.demo_gift();
+        self.demo_teleport_offer();
         if self.demo && crate::demo::region_message::enabled() {
             for event in crate::demo::region_message::events(self.frame_count) {
                 if let Some(e) = self.world.apply(event) {
@@ -21843,6 +21872,8 @@ impl App {
                 crate::frame_profile::font_atlas(&ctx);
                 self.gift_moment
                     .see(|id| ui::contact_markers::chest_on_screen(&self.world, &self.scene, &id, projector, self.camera.position));
+                self.teleport_moment
+                    .see(|id| ui::contact_markers::chest_on_screen(&self.world, &self.scene, &id, projector, self.camera.position));
                 ui::contact_markers::draw(
                     &ctx,
                     &p,
@@ -24192,13 +24223,12 @@ impl App {
                         .friend_prompt
                         .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
                 }
-                // a resident's gift there too, once nothing else has the middle
-                let gift_answers = self.show_gift_moment(
-                    &ctx,
-                    &p,
-                    prompt_allowed && region_shown.is_none() && prompt_action.is_none(),
-                    friend_shown,
-                );
+                // a teleport offer, then a resident's gift there too, once
+                // nothing else has the middle
+                let middle = prompt_allowed && region_shown.is_none() && prompt_action.is_none();
+                let mut moment_answers = self.show_teleport_moment(&ctx, &p, middle, friend_shown);
+                let taken = friend_shown || self.teleport_moment.staged();
+                moment_answers.extend(self.show_gift_moment(&ctx, &p, middle, taken));
                 let restart = self.restart_bell_info(&p);
                 // AURORA_DEMO_PRESENCE: a place for this run only
                 let presence_at = crate::demo::presence::position()
@@ -24272,7 +24302,7 @@ impl App {
                 for ask in asks {
                     self.on_notification_ask(&ctx, ask);
                 }
-                answers.extend(gift_answers);
+                answers.extend(moment_answers);
                 match prompt_action {
                     Some(ui::friend_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
                     Some(ui::friend_prompt::PromptAction::Profile(id)) => {
@@ -24315,7 +24345,7 @@ impl App {
                     let (cmds, url) = self.world.respond_notification(id, r);
                     for c in cmds {
                         if matches!(c, NetCommand::AcceptLure { .. }) {
-                            self.request_user_teleport(c, String::new(), false);
+                            self.accept_teleport_offer(id, c);
                         } else {
                             self.send(c);
                         }
@@ -25151,13 +25181,8 @@ impl App {
                 let mut tp_cancel_pressed = false;
                 if let Some(o) = self.tp_overlay.as_mut() {
                     // quick fade in, fade out at the end
-                    let fade_in = if o.loading_end {
-                        1.0
-                    } else {
-                        o.start.elapsed().as_secs_f32() / 0.25
-                    };
                     let fade_out = o.end.map_or(1.0, |e| 1.0 - e.elapsed().as_secs_f32() / ui::loading::FADE_SECONDS);
-                    let alpha = fade_in.min(fade_out).clamp(0.0, 1.0);
+                    let alpha = o.fade_in().min(fade_out).clamp(0.0, 1.0);
                     let title = if o.loading_end {
                         aurora_i18n::tr!("common-loading-world")
                     } else {
@@ -25192,11 +25217,12 @@ impl App {
                         && o.end.is_none()
                         && self.world.teleporting
                         && self.world.tp_cancel.offered(self.settings.always_show_tp_cancel);
+                    let place = o.picture.clone().map(ui::backdrop::Backdrop::of);
                     tp_cancel_pressed = ui::loading::teleport_overlay(
                         &ctx,
                         &p,
                         self.logo.as_ref(),
-                        self.settings.loading_backdrop.then_some(&self.backdrop),
+                        place.as_ref().or(self.settings.loading_backdrop.then_some(&self.backdrop)),
                         title,
                         &text.name,
                         &text.stage,

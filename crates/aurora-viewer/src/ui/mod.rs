@@ -186,6 +186,7 @@ pub mod staff;
 pub mod stand_fly;
 pub mod stream_title;
 pub mod surface_opacity;
+pub mod teleport_moment;
 pub(crate) mod text_menu;
 pub mod texture_library;
 pub mod texture_picker;

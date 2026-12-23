@@ -100,7 +100,7 @@ struct Locals {
 impl Locals {
     fn new(m: &Moment, pixels_per_point: f32) -> Locals {
         let [from, to, bend] = m.flight;
-        let colour = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
+        let half = m.picture.size() * 0.5;
         Locals {
             scale: [pixels_per_point, m.unit.max(1.0), m.time, 1.0],
             centre: [m.centre.x, m.centre.y, m.pointer.x, m.pointer.y],
@@ -108,9 +108,9 @@ impl Locals {
             bend: [bend.x, bend.y, m.travel, m.spark],
             stage: [m.rise, m.split, m.fade, m.half_line.max(0.01)],
             shade: [m.shade_reach.max(0.01), m.shade, m.coloured, m.edge],
-            first: colour(m.colours[0]),
-            second: colour(m.colours[1]),
-            picture: [m.picture.center().x, m.picture.center().y, m.picture.width() * 0.5, m.radius],
+            first: [m.colours[0][0], m.colours[0][1], m.colours[0][2], half.y],
+            second: [m.colours[1][0], m.colours[1][1], m.colours[1][2], 0.0],
+            picture: [m.picture.center().x, m.picture.center().y, half.x, m.radius],
         }
     }
 }

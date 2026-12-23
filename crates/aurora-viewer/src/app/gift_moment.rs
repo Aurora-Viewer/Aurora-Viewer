@@ -41,21 +41,9 @@ impl App {
             bell: self.notif_ui.bell,
         };
         let actions = self.gift_moment.show(ctx, p, &self.skin.icons, &shown, allowed, &env);
-        // each goes down our body, then over the world; under every window
-        let waves = self.gift_moment.waves(env.colours);
-        if !waves.is_empty()
-            && self.settings.gift_moment_light
-            && let Some(at) = crate::ui::context::avatar_position(&self.world, &env.me)
-        {
-            let up = (self.scene.name_tag_anchor(&env.me, at).z - at.z - 0.15).clamp(0.4, 2.5);
-            let pulse = aurora_render::ui_pulse::Pulse {
-                feet: at - Vec3::Z * up,
-                height: up * 2.0,
-                strength: 0.62,
-                waves,
-            };
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            aurora_render::ui_pulse::paint(&painter, ctx.content_rect(), pulse);
+        if self.settings.gift_moment_light {
+            let waves = self.gift_moment.waves(env.colours);
+            self.paint_pulse(ctx, waves);
         }
         let mut answers = Vec::new();
         for action in actions {
@@ -73,20 +61,45 @@ impl App {
         answers
     }
 
-    /// The frame's lights with the ones of the moment: past us as the camera
+    /// The pulses of a moment: each goes down our body, then over the world;
+    /// under every window.
+    pub(super) fn paint_pulse(&self, ctx: &egui::Context, waves: Vec<aurora_render::ui_pulse::Wave>) {
+        let me = self.world.agent_id;
+        if waves.is_empty() {
+            return;
+        }
+        let Some(at) = crate::ui::context::avatar_position(&self.world, &me) else {
+            return;
+        };
+        let up = (self.scene.name_tag_anchor(&me, at).z - at.z - 0.15).clamp(0.4, 2.5);
+        let pulse = aurora_render::ui_pulse::Pulse {
+            feet: at - Vec3::Z * up,
+            height: up * 2.0,
+            strength: 0.62,
+            waves,
+        };
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        aurora_render::ui_pulse::paint(&painter, ctx.content_rect(), pulse);
+    }
+
+    /// The frame's lights with the ones of the moments: past us as the camera
     /// sees us, so that it edges our avatar without washing it out, and at
     /// the resident a spark leaves or reaches. None while local lights are
-    /// off or the option is.
-    pub(super) fn with_gift_light(
+    /// off or the moment's option is.
+    pub(super) fn with_moment_light(
         &self,
         mut lights: Vec<PointLight>,
         mut shadows: [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS],
     ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS]) {
         let plain = self.demo && crate::demo::gift::mode().as_deref() == Some("plain-light");
-        if !self.settings.gift_moment_light || plain || self.settings.local_light_count == 0 {
+        if self.settings.local_light_count == 0 {
             return (lights, shadows);
         }
-        for light in self.gift_moment.world_lights() {
+        let gift = self.settings.gift_moment_light && !plain;
+        let teleport = self.settings.teleport_moment_light;
+        let gift = gift.then(|| self.gift_moment.world_lights());
+        let teleport = teleport.then(|| self.teleport_moment.world_lights());
+        for light in gift.into_iter().chain(teleport).flatten() {
             let id = light.around.unwrap_or(self.world.agent_id);
             let Some(at) = crate::ui::context::avatar_position(&self.world, &id) else {
                 continue;

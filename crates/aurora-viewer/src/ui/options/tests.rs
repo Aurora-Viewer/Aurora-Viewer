@@ -425,6 +425,8 @@ const BEFORE: &[&str] = &[
     "gift_moment_colours",
     "gift_moment_light",
     "gift_moment_sent",
+    "teleport_moment",
+    "teleport_moment_light",
     // Controls
     "mouse_sensitivity",
     "invert_mouse",

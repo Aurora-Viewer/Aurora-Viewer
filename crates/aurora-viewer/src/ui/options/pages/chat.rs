@@ -1148,6 +1148,22 @@ fn notifications(cx: &mut Cx) {
             &field!(gift_moment_light),
         );
     });
+    // the teleport offers of residents (`ui::teleport_moment`)
+    cx.group(tr!("ui-options-teleport-offers"), |cx| {
+        cx.toggle(
+            tr!("ui-options-teleport-moment"),
+            tr!("ui-options-teleport-moment-hint"),
+            &field!(teleport_moment),
+        );
+        let off = !cx.s.teleport_moment;
+        cx.subs(off, |cx| {
+            cx.toggle(
+                tr!("ui-options-gift-moment-light"),
+                tr!("ui-options-gift-moment-light-hint"),
+                &field!(teleport_moment_light),
+            );
+        });
+    });
     // ScriptDialogLimitations, the Legacy Viewer's User Interface › 2D
     // Overlay › "Script Dialogs per Object" (panel_preferences_UI.xml)
     cx.group(tr!("ui-options-script-dialogs"), |cx| {
