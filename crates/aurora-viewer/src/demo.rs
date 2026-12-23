@@ -7382,8 +7382,11 @@ pub fn events() -> Vec<NetEvent> {
     // the start position (AURORA_DEMO_POS="x,y", else 132,126) toward the
     // plaza centre, along the start view's ray, fixed ids 98500..
     // (clear of the OIT column's 98100.. range): a
-    // press/search ray down the stack meets every torus's box, so each
-    // trace tests every torus's triangles — or, through their
+    // press/search ray down the stack meets the near tori's boxes (the
+    // driver aims at a point on the front torus's tube, so the ray
+    // drifts off the stack axis and the trailing tori fall outside it;
+    // the counters show ~38 faces at the default start), so each trace
+    // tests those tori's triangles — or, through their
     // hierarchies, walks them. Each torus carries a slightly
     // different profile hollow, so no two share a geometry key or a
     // hierarchy: like a many-object mesh build, every
@@ -7393,12 +7396,10 @@ pub fn events() -> Vec<NetEvent> {
     // logged with its elapsed time and triangle/hierarchy counters.
     if std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() {
         let (sx, sy) = foot_traces_start();
-        let to_plaza = glam::Vec2::new(140.0 - sx, 130.0 - sy);
-        let dir = if to_plaza.length_squared() > 1.0 {
-            to_plaza.normalize()
-        } else {
-            glam::Vec2::X
-        };
+        // (along the fixed start view, like the other start-view fixtures:
+        // towards the plaza centre only coincides with it at the default
+        // start, and elsewhere the stack would lie behind the view)
+        let dir = glam::Vec2::new(0.8, 0.4).normalize();
         let z = base_floor(sx, sy) + 3.0;
         for layer in 0..160u32 {
             let color = if layer % 2 == 0 {

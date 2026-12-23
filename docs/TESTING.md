@@ -7622,7 +7622,7 @@ both open states and the selection count. Capture at frame 620.
   centre, along the start view's ray, ids 98500..98659; the front torus
   is 98500. Each torus has its own geometry (a slightly different
   profile hollow per layer), so none shares a hierarchy with another:
-  a press ray down the stack traces every torus on its own. With
+  a press ray down the stack traces the near tori on their own (the driver aims at the front torus's tube, so trailing tori fall outside the ray; the counters show ~38 faces at the default start). With
   `AURORA_DEMO_BUILD=select-traces` the script makes real Edit presses
   over the front torus, each with a drag start and a release, in
   rounds: a saturated cold press (pick build admission paused, so
