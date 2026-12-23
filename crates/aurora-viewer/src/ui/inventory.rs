@@ -1949,6 +1949,12 @@ impl InventoryUi {
         if self.single_folder.is_some() || self.tab == 0 && layout.is_some_and(|layout| layout != aurora::Layout::Compact) {
             return (self.browse, false);
         }
+        // the only selected row Ctrl-clicked away leaves `selected` set:
+        // nothing is selected, so the root
+        if self.selection.is_empty() {
+            return (root, true);
+        }
+
         let parent = self.selected.and_then(|id| {
             if inv.folders.contains_key(&id) {
                 Some(id)
@@ -1968,12 +1974,6 @@ impl InventoryUi {
     fn top_folder_target(&self, inv: &Inventory, root: Uuid, target: (Uuid, bool)) -> Option<Uuid> {
         let (to, in_all) = target;
         if root != inv.root || !in_all || to == root || self.pending.is_some() || !rules::destination(inv, root) {
-            return None;
-        }
-
-        // the only selected row Ctrl-clicked away leaves `selected` set:
-        // nothing is selected, so no root entry
-        if self.selection.is_empty() {
             return None;
         }
 

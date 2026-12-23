@@ -1235,9 +1235,11 @@ mod tests {
         assert_eq!(st.top_folder_target(&inv, inv.root, chosen), Some(inv.root));
 
         // the only selected row Ctrl-clicked away: nothing is selected, so
-        // no root entry beside New folder
+        // New folder goes to the root, without a second entry for it
         st.selection.clear();
-        assert_eq!(st.top_folder_target(&inv, inv.root, chosen), None);
+        let unselected = st.new_folder_target(&inv, inv.root, Some(Layout::Compact));
+        assert_eq!(unselected, (inv.root, true));
+        assert_eq!(st.top_folder_target(&inv, inv.root, unselected), None);
         st.selection.insert(Uuid::from_u128(3));
 
         // the explorer creates in the folder it shows: no second entry
