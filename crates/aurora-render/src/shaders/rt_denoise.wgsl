@@ -77,6 +77,7 @@ struct Seen {
     first: vec4<f32>,
     // (w: 1 while `AURORA_RT_AB`'s `width` is taken out, `sun_passes`)
     right: vec4<f32>,
+    // (w: 1 while `few` is, `sun_own`, and 2 more while `lone` is, `lone`)
     down: vec4<f32>,
 };
 
@@ -89,8 +90,9 @@ struct Seen {
 // `cs_atrous_shares`: when its shares have rays to pool, rt_gi.wgsl
 // `sky_tiles`)
 @group(0) @binding(4) var<storage, read_write> tiles: array<u32>;
-// `cs_atrous_pair` alone: rgb the share by colour, read and written only
-// with `params.mode.x`
+// `cs_atrous_pair` alone: rgb the share by colour, a the frames of the
+// share's history (rt_lights.wgsl `share_frames_kept`, for `lone`), read and
+// written only with `params.mode.x`
 @group(0) @binding(5) var input_tint: texture_2d<f32>;
 @group(0) @binding(6) var output_tint: texture_storage_2d<rgba16float, write>;
 // `cs_variance_pair` alone: the sun's rays of this frame (rt_shadows.wgsl
@@ -107,9 +109,10 @@ const SHORT_HISTORY: f32 = 4.0;
 // (its sigma_n).
 const SIGMA_LUMA: f32 = 4.0;
 const NORMAL_POWER: f32 = 64.0;
-// The weight of its surface's pixels around under which a pixel of the
-// indirect light is alone (`cs_atrous`: the eight around weigh 3 together,
-// `variance_at`: 48), and takes the others' at its depth for what it lacks.
+// The weight of its surface's pixels around under which a pixel is alone
+// (`cs_atrous` and `cs_atrous_pair`: the eight around weigh 3 together,
+// `variance_at` and `variance_pair_at`: 48), and takes the others' at its
+// depth for what it lacks.
 const ALONE: f32 = 1.0;
 
 fn luma(c: vec3<f32>) -> f32 {
@@ -473,8 +476,61 @@ fn passes_of(v: vec2<f32>) -> f32 {
     return 1.0 + select(0.0, 1.0, v.x < 0.0) + select(0.0, 2.0, v.y < 0.0);
 }
 
+// How much of its own light the sun's history of `frames` frames is filtered
+// from, the rest the mean of the pixels around it: none of it at one frame,
+// all of it from `SHORT_HISTORY`. A shadow that moves keeps a frame or two
+// (rt_lights.wgsl `sun_behind`), and a pixel of it holds what its one ray
+// found, all the sun's light or none: no estimate of the light there, and
+// the passes took it for one. They weigh a neighbour by how far its light is
+// from the pixel's own, so a ray that passed through the dark end of a
+// penumbra was an edge to them and stayed a bright dot, every frame in
+// another place: the faint shadow of an arm or a leg that swings was a band
+// of dots for as long as it moved, and Ray Reconstruction kept them as
+// detail (2026-12-22, grid report). The history itself keeps its rays.
+fn sun_own(frames: f32) -> f32 {
+    // (`AURORA_RT_AB`'s `few` taken out: all its own, as it was)
+    if ((u32(seen.down.w) & 1u) != 0u) {
+        return 1.0;
+    }
+    return clamp((frames - 1.0) / (SHORT_HISTORY - 1.0), 0.0, 1.0);
+}
+
+// `alone` for the lamps' share. The normals' stop left it, too, nothing to
+// filter a pixel with that faces as none around it does: a wrist, a hand,
+// the fold of a sleeve, an outline seen edge-on. A still shadow's long
+// history hid it. Where something moves, its shadow keeps a frame or two
+// (rt_lights.wgsl `lamp_frames`), and such a pixel showed what its few rays
+// found: under the lamps of a room the forearms and the hands of an avatar
+// that moves its arms were dotted, and Ray Reconstruction made crawling
+// blotches of the dots (2026-12-22, grid report). A pixel new that frame has
+// no variance of its own either (`variance_pair_at` takes that of the pixels
+// around it): alone, it passed for a quiet one and the passes left it as it
+// was.
+//
+// Not the sun's shadow, which keeps to the pixels of its surface. The line
+// of shade between two fingers is such a pixel too, with full light on the
+// fingers beside it, and no ray of it is noise: filtered with the others at
+// its depth, the creases of a hand that moves in the sun took the light of
+// the skin beside them, and came back dark when it stood. Under lamps the
+// same creases came nearer their standing shade with the others than
+// without (hidden runs, 2026-12-23).
+//
+// And only while the share's history (`frames`, 0 without a share) is
+// shorter than tells its light, by as much as it is: the narrow shade a lamp
+// leaves between an arm and the body is a few such pixels wide, with the
+// others at their depth in the light. With them a standing body's own
+// shadows were 4 of 255 too light there, against 48 frames of its rays.
+fn lone(friends: f32, frames: f32) -> f32 {
+    // (`AURORA_RT_AB`'s `lone` taken out: its own surface's only, as it was)
+    if ((u32(seen.down.w) & 2u) != 0u || frames <= 0.0) {
+        return 0.0;
+    }
+    return alone(friends) * clamp((SHORT_HISTORY - frames) / (SHORT_HISTORY - 1.0), 0.0, 1.0);
+}
+
 // The share's variance (x) and the sun's (y) at pixel `p`, written with
-// their values to `output`.
+// their values to `output`: the sun's, where its history is short, as the
+// passes start from it (`sun_own`).
 fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
     let g = textureLoad(guide, p, 0);
     let c = textureLoad(input, p, 0);
@@ -491,12 +547,23 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
     let sun_frames = floor(abs(c.b));
     var variance = vec2<f32>(max(g.w - c.r * c.r, 0.0), select(c.g * (1.0 - c.g), 0.0, sharp));
     let short = min(c.a, select(sun_frames, SHORT_HISTORY, sharp)) < SHORT_HISTORY;
+    // the sun's light around the pixel, where its history is short: the mean
+    // of the pixels beside it (x) and of those three each way (y), and how
+    // much of its own it keeps
+    var around = vec2<f32>(c.g);
+    var keeps = 1.0;
     if (short) {
         let n = unpack_normal(g.xy);
         let own = place_of(p, n, g.z);
-        var m1 = vec2<f32>(0.0);
-        var m2 = 0.0;
-        var w_sum = 0.0;
+        // the share and its second moment, x: of its surface, y: of the
+        // others at its depth (`lone`)
+        var m1_share = vec2<f32>(0.0);
+        var m2 = vec2<f32>(0.0);
+        var w_sum = vec2<f32>(0.0);
+        // the sun's of its surface, and that of the pixels beside the pixel
+        // with their weight
+        var m1_sun = 0.0;
+        var beside = vec2<f32>(0.0);
         for (var y = -3; y <= 3; y++) {
             for (var x = -3; x <= 3; x++) {
                 let q = p + vec2<i32>(x, y);
@@ -504,34 +571,47 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
                     continue;
                 }
                 let gq = textureLoad(guide, q, 0);
-                let w = geometry_weight(own, q, gq, length(vec2<f32>(f32(x), f32(y))));
-                if (w <= 0.0) {
+                let w = geometry_stops(own, q, gq, length(vec2<f32>(f32(x), f32(y))));
+                if (w.x + w.y <= 0.0) {
                     continue;
                 }
-                m1 += textureLoad(input, q, 0).rg * w;
+                let cq = textureLoad(input, q, 0).rg;
+                m1_share += cq.r * w;
                 m2 += gq.w * w;
                 w_sum += w;
+                m1_sun += cq.g * w.x;
+                if (max(abs(x), abs(y)) <= 1) {
+                    beside += vec2<f32>(cq.g, 1.0) * w.x;
+                }
             }
         }
-        if (w_sum > 0.0) {
-            m1 /= w_sum;
-            m2 /= w_sum;
-            if (c.a < SHORT_HISTORY) {
-                variance.x = max(m2 - m1.x * m1.x, 0.0) * SHORT_HISTORY / max(c.a, 1.0);
-            }
-            if (!sharp && sun_frames < SHORT_HISTORY) {
-                variance.y = max(variance.y, m1.y * (1.0 - m1.y)) * SHORT_HISTORY / max(sun_frames, 1.0);
-            }
+        // (the pixel itself weighs 1)
+        let mix_in = vec2<f32>(1.0, lone(w_sum.x - 1.0, c.a));
+        let weight = dot(w_sum, mix_in);
+        if (c.a < SHORT_HISTORY && weight > 0.0) {
+            let mean = dot(m1_share, mix_in) / weight;
+            variance.x = max(dot(m2, mix_in) / weight - mean * mean, 0.0) * SHORT_HISTORY / max(c.a, 1.0);
+        }
+        if (!sharp && sun_frames < SHORT_HISTORY && w_sum.x > 0.0) {
+            let mean = m1_sun / w_sum.x;
+            variance.y = max(variance.y, mean * (1.0 - mean)) * SHORT_HISTORY / max(sun_frames, 1.0);
+            around = vec2<f32>(beside.x / max(beside.y, 1e-6), mean);
+            keeps = sun_own(sun_frames);
         }
     }
     var passes = 4.0;
+    var sun = c.g;
     if (variance.y > sun_floor(c.g)) {
         passes = sun_passes(penumbra_about(p, select(2, 3, short && !sharp)));
         if (passes < 1.0) {
             variance.y = 0.0;
+        } else if (keeps < 1.0) {
+            // (from no further than the passes go: one reaches the pixels
+            // beside, two those three each way)
+            sun = mix(select(around.x, around.y, passes > 1.5), c.g, keeps);
         }
     }
-    textureStore(output, p, vec4<f32>(c.rg, pack_variances(variance, passes)));
+    textureStore(output, p, vec4<f32>(c.r, sun, pack_variances(variance, passes)));
     return variance;
 }
 
@@ -643,6 +723,12 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
     var variance = vec2<f32>(0.0);
     var w_sum = vec2<f32>(0.0);
     var tint = vec3<f32>(0.0);
+    // The share's of the others at its depth (`lone`): its sum, its
+    // variance's sums own by other and other by other, their weight; and
+    // its tint's.
+    var other = vec4<f32>(0.0);
+    var tint_other = vec3<f32>(0.0);
+    var friends = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = p + vec2<i32>(x, y) * step;
@@ -653,22 +739,36 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
             let gq = textureLoad(guide, q, 0);
             let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
             let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
-            let w = k * geometry_weight(own, q, gq, pixels) * exp(-abs(cq.rg - c.rg) / sigma);
+            let stops = k * geometry_stops(own, q, gq, pixels);
+            let like = exp(-abs(cq.rg - c.rg) / sigma);
+            let w = stops.x * like;
+            let w_o = stops.y * like.x;
+            let noise = abs(cq.ba);
             sum += cq.rg * w;
-            variance += abs(cq.ba) * w * w;
+            variance += noise * w * w;
             w_sum += w;
+            other += vec4<f32>(cq.r, noise.x * w.x, noise.x * w_o, 1.0) * w_o;
             // the colours are the share's own samples: its weights are theirs
             if (tinted && noisy.x) {
-                tint += textureLoad(input_tint, q, 0).rgb * w.x;
+                let tq = textureLoad(input_tint, q, 0).rgb;
+                tint += tq * w.x;
+                tint_other += tq * w_o;
+            }
+            if (x != 0 || y != 0) {
+                friends += stops.x;
             }
         }
     }
-    let filtered = vec2<bool>(noisy.x && w_sum.x > 1e-6, noisy.y && w_sum.y > 1e-6);
-    let safe = max(w_sum, vec2<f32>(1e-6));
+    // (the share's alone: the sun's shadow keeps to its surface, `lone`)
+    let lack = lone(friends, t.a);
+    let safe = max(w_sum + vec2<f32>(lack * other.w, 0.0), vec2<f32>(1e-6));
+    let filtered = vec2<bool>(noisy.x && safe.x > 1e-6, noisy.y && safe.y > 1e-6);
+    let value = sum + vec2<f32>(lack * other.x, 0.0);
+    let spread = variance + vec2<f32>(lack * (2.0 * other.y + lack * other.z), 0.0);
     store_pair(
         p,
-        vec4<f32>(select(c.rg, sum / safe, filtered), pack_variances(select(abs(c.ba), variance / (safe * safe), filtered), passes)),
-        vec4<f32>(select(t.rgb, tint / safe.x, filtered.x), t.a),
+        vec4<f32>(select(c.rg, value / safe, filtered), pack_variances(select(abs(c.ba), spread / (safe * safe), filtered), passes)),
+        vec4<f32>(select(t.rgb, (tint + lack * tint_other) / safe.x, filtered.x), t.a),
     );
 }
 

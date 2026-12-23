@@ -302,6 +302,22 @@ fn trail() -> bool {
 fn follow() -> bool {
     return (u32(params.tuning.w) & 256u) == 0u;
 }
+// The second moment of a history whose share (`share`) was brought to
+// `within`: its spread about the share it had, about the one it has now.
+// Left as it was, it held a mean square that the square of the new share
+// could exceed, a variance below zero, which reads as no noise at all:
+// rt_denoise.wgsl left such a pixel as it was, and gave the pixels new beside
+// it, whose variance is that of the pixels around them, none either. In the
+// wake of an arm that swings under the lamps of a room, 16 % of the pixels of
+// a skirt had a variance below zero and 95 % of its dots lay within three
+// pixels of one (2026-12-22, grid report; hidden run).
+fn moment_brought(moment: f32, share: f32, within: f32) -> f32 {
+    // (`AURORA_RT_AB`'s `spread` taken out: 1024 in `params.tuning.w`)
+    if ((u32(params.tuning.w) & 1024u) != 0u) {
+        return moment;
+    }
+    return max(moment - share * share, 0.0) + within * within;
+}
 
 /// Whether a ray by `pixel` was stopped by something that moves. A pixel
 /// whose own ray agrees with its history asks: the light it holds may be
@@ -410,9 +426,10 @@ const LAMP_MOVING_KEPT: f32 = 6.0;
 // r the share, g the sun's light
 @group(0) @binding(9) var share_tex: texture_2d<f32>;
 @group(0) @binding(11) var out_mask: texture_storage_2d<rgba16float, write>;
-// The tint: rgb what arrives of the local lights' red, green and blue. Its
-// history beside the share's (cs_lights_reuse), and denoised
-// (cs_lights_filter).
+// The tint: rgb what arrives of the local lights' red, green and blue, and
+// as its history leaves `cs_lights_reuse`, a the frames of the share's
+// (`share_frames_kept`: rt_denoise.wgsl `lone`). Its history beside the
+// share's (cs_lights_reuse), and denoised (cs_lights_filter).
 @group(0) @binding(17) var prev_tint: texture_2d<f32>;
 @group(0) @binding(18) var out_tint: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(19) var tint_tex: texture_2d<f32>;
@@ -2212,6 +2229,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         }
         frames = min(h.a + 1.0, kept);
         var was_share = h.r;
+        var was_moment = back.moment;
         var was_tint = vec3<f32>(0.0);
         if (tinted) {
             was_tint = history_at(prev_tint, back).rgb;
@@ -2241,6 +2259,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
             if (range.lo.w <= range.hi.w && (lamp_most < LAMP_FAST || past.lamp_moving > 0.5)) {
                 let within = clamp(was_share, range.lo.w, range.hi.w);
                 frames = max(frames * (1.0 - abs(within - was_share)), 1.0);
+                was_moment = moment_brought(was_moment, was_share, within);
                 was_share = within;
                 was_tint = clamp(was_tint, range.lo.rgb, range.hi.rgb);
             }
@@ -2250,7 +2269,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
         // softness: rt_denoise.wgsl pools the rays the frames lack)
         frames = min(frames, lamp_most);
         share = mix(was_share, sample, 1.0 / frames);
-        moment = mix(back.moment, moment, 1.0 / frames);
+        moment = mix(was_moment, moment, 1.0 / frames);
         if (tinted) {
             tint = mix(was_tint, tint, 1.0 / frames);
         }
@@ -2538,7 +2557,7 @@ fn lights_reuse(id: vec3<u32>, phase: u32) {
     textureStore(out_fast, pixel, vec4<f32>(pack_fast(select(vec2<f32>(share, sun), fast, calmed)), 0.0, 0.0, 0.0));
     textureStore(out_guide, pixel, vec4<f32>(pack_normal(n), dist, moment));
     if (tinted) {
-        textureStore(out_tint, pixel, vec4<f32>(tint, 0.0));
+        textureStore(out_tint, pixel, vec4<f32>(tint, share_frames_kept(frames, lamp_kept)));
     }
 }
 

@@ -3328,6 +3328,15 @@ struct Ab {
     steep: bool,
     /// `width`: the sun's shadows filtered no wider than their penumbra.
     width: bool,
+    /// `few`: a shadow of the sun with a frame or two of history filtered
+    /// from the mean around it.
+    few: bool,
+    /// `lone`: a pixel of the lamps' share that faces as none around it does,
+    /// filtered with those at its depth while its history is short.
+    lone: bool,
+    /// `spread`: the noise a lamp's history holds, kept when the history is
+    /// brought to the frame's rays.
+    spread: bool,
     /// `lying`: a blended layer lying on the surface behind it, in the
     /// lighting depth.
     lying: bool,
@@ -3405,6 +3414,9 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         pane: false,
         steep: false,
         width: false,
+        few: false,
+        lone: false,
+        spread: false,
         lying: false,
         strands: false,
         hair: false,
@@ -3449,6 +3461,9 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "pane" => ab.pane = true,
             "steep" => ab.steep = true,
             "width" => ab.width = true,
+            "few" => ab.few = true,
+            "lone" => ab.lone = true,
+            "spread" => ab.spread = true,
             "lying" => ab.lying = true,
             "strands" => ab.strands = true,
             "hair" => ab.hair = true,
@@ -3788,6 +3803,27 @@ fn ab_steep_off() -> bool {
 /// filtered as the widest penumbra (rt_denoise.wgsl `sun_passes`).
 fn ab_width_off() -> bool {
     ab_out().is_some_and(|ab| ab.width)
+}
+
+/// Whether `few` is taken out this frame: a pixel whose shadow of the sun has
+/// a frame or two of history is filtered from its own ray, as it was
+/// (rt_denoise.wgsl `sun_own`).
+fn ab_few_off() -> bool {
+    ab_out().is_some_and(|ab| ab.few)
+}
+
+/// Whether `lone` is taken out this frame: a pixel of the lamps' share with no
+/// pixel of its surface around it is filtered with those alone, so left as it
+/// is, however short its history (rt_denoise.wgsl `lone`).
+fn ab_lone_off() -> bool {
+    ab_out().is_some_and(|ab| ab.lone)
+}
+
+/// Whether `spread` is taken out this frame: a lamp's history brought to the
+/// frame's rays keeps the second moment of the share it had
+/// (rt_lights.wgsl `moment_brought`).
+fn ab_spread_off() -> bool {
+    ab_out().is_some_and(|ab| ab.spread)
 }
 
 /// Whether `pane` is taken out this frame: the sun and the lamps then light
@@ -4176,7 +4212,7 @@ struct DenoiseU {
 /// rt_denoise.wgsl), which places its pixels: from the eye, a place on the
 /// first pixel's ray (w: 1 while `AURORA_RT_AB`'s `steep` is taken out), and
 /// how far it goes for the next pixel to the right (w: 1 while `width` is) and
-/// down. The places at
+/// down (w: 1 while `few` is, 2 more while `lone` is). The places at
 /// one depth of a perspective are a plane's, so the three say them all.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -4202,7 +4238,10 @@ impl DenoiseSeen {
                 .as_vec3()
                 .extend(if ab_width_off() { 1.0 } else { 0.0 })
                 .to_array(),
-            down: (at(0.5, 1.5) - first).as_vec3().extend(0.0).to_array(),
+            down: (at(0.5, 1.5) - first)
+                .as_vec3()
+                .extend(if ab_few_off() { 1.0 } else { 0.0 } + if ab_lone_off() { 2.0 } else { 0.0 })
+                .to_array(),
         }
     }
 }
@@ -9097,14 +9136,16 @@ impl RtShadows {
                     // 128 more for a moving soft shadow's still frames,
                     // `ab_trail_off`; 256 more for a moving shadow's history,
                     // `ab_follow_off`; 512 more for a body's own shadows,
-                    // `ab_body_off`)
+                    // `ab_body_off`; 1024 more for a history brought to the rays,
+                    // `ab_spread_off`)
                     uncovered as f32
                         + if old_place { 16.0 } else { 0.0 }
                         + if ab_calm_off() { 32.0 } else { 0.0 }
                         + if ab_edge_off() { 64.0 } else { 0.0 }
                         + if ab_trail_off() { 128.0 } else { 0.0 }
                         + if ab_follow_off() { 256.0 } else { 0.0 }
-                        + if ab_body_off() { 512.0 } else { 0.0 },
+                        + if ab_body_off() { 512.0 } else { 0.0 }
+                        + if ab_spread_off() { 1024.0 } else { 0.0 },
                 ]
             },
             sun: self.sun.light,
@@ -12788,6 +12829,9 @@ fn rule(v: vec4<f32>) -> f32 {{
             pane: false,
             steep: false,
             width: false,
+            few: false,
+            lone: false,
+            spread: false,
             lying: false,
             strands: false,
             hair: false,
@@ -12854,6 +12898,9 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
         assert_eq!(ab_of("width"), Ok(Ab { width: true, ..none }));
+        assert_eq!(ab_of("few"), Ok(Ab { few: true, ..none }));
+        assert_eq!(ab_of("lone"), Ok(Ab { lone: true, ..none }));
+        assert_eq!(ab_of("spread"), Ok(Ab { spread: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease+stretch+turn+settle+start+wake+lamp+skin,8"),
             Ok(Ab {
@@ -12872,6 +12919,9 @@ fn rule(v: vec4<f32>) -> f32 {{
                 pane: false,
                 steep: false,
                 width: false,
+                few: false,
+                lone: false,
+                spread: false,
                 lying: false,
                 strands: false,
                 hair: false,
@@ -15487,6 +15537,436 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(!none.emitter_sphere);
         assert!(Override::parse(None, None, None, None, Some(" sphere ")).emitter_sphere);
         assert!(!Override::parse(None, None, None, None, Some("prim")).emitter_sphere);
+    }
+
+    /// rt_denoise.wgsl `variance_pair_at` at the middle of a floor that
+    /// faces the eye, as a rule for `blend_tests::evaluate`: the sun's light
+    /// the filter's passes start from there. v.x the light its history holds
+    /// and v.y its frames as the history keeps them (below zero: a sharp
+    /// shadow's), v.z the width (pixels) of the penumbrae of the rays stopped
+    /// around it, v.w the light of every pixel around, each of one frame.
+    /// `out`: with `AURORA_RT_AB`'s `few` taken out.
+    fn sun_start_rule(out: bool) -> String {
+        let denoise = include_str!("shaders/rt_denoise.wgsl").replace("\r\n", "\n");
+        let place = &denoise[denoise.find("struct Place {").expect("the edge stops' place")..];
+        let place = &place[..place.find("\n};").expect("its end") + 3];
+        let constants = ["SHORT_HISTORY", "NORMAL_POWER", "ALONE", "PENUMBRA_SPAN", "VARIANCE_LEAST"];
+        let mut functions = crate::blend_tests::shader_function(&denoise, "variance_pair_at", &constants);
+        for name in [
+            "sun_own",
+            "unpack_normal",
+            "inside",
+            "depth_slope",
+            "place_at",
+            "place_of",
+            "apart",
+            "geometry_stops",
+            "alone",
+            "lone",
+            "sun_passes",
+            "penumbra_about",
+            "pack_variances",
+            "noise_floor",
+            "sun_floor",
+        ] {
+            functions += &crate::blend_tests::shader_function(&denoise, name, &[]);
+        }
+        for (read, rigged) in [
+            ("textureLoad(guide, ", "guide_at("),
+            ("textureLoad(input, ", "input_at("),
+            ("textureLoad(sun_rays, ", "ray_at("),
+            ("textureStore(output, ", "store("),
+        ] {
+            assert!(functions.contains(read), "{read}");
+            functions = functions.replace(read, rigged);
+        }
+        assert!(!functions.contains("texture"), "every image is the rule's own");
+        format!(
+            "struct Params {{ size: vec4<f32>, mode: vec4<f32> }}
+struct Seen {{ first: vec4<f32>, right: vec4<f32>, down: vec4<f32> }}
+var<private> params: Params;
+var<private> seen: Seen;
+var<private> scene: vec4<f32>;
+var<private> stored: vec4<f32>;
+const MIDDLE: vec2<i32> = vec2<i32>(8, 8);
+fn guide_at(q: vec2<i32>, level: i32) -> vec4<f32> {{ return vec4<f32>(0.0, 0.0, 10.0, 0.25); }}
+fn input_at(q: vec2<i32>, level: i32) -> vec4<f32> {{
+    if (all(q == MIDDLE)) {{ return vec4<f32>(0.5, scene.x, scene.y, 16.0); }}
+    return vec4<f32>(0.5, scene.w, 1.0, 16.0);
+}}
+fn ray_at(q: vec2<i32>, level: i32) -> vec4<f32> {{ return vec4<f32>(0.0, 1.0, scene.z / PENUMBRA_SPAN, 0.0); }}
+fn store(p: vec2<i32>, c: vec4<f32>) {{ stored = c; }}
+{place}
+{functions}
+fn rule(v: vec4<f32>) -> f32 {{
+    scene = v;
+    params.size = vec4<f32>(17.0, 17.0, 1.0, {SHARE_NOISE_FLOOR:?});
+    seen.first = vec4<f32>(-8e-4, 8e-4, -1.0, 0.0);
+    seen.right = vec4<f32>(1e-4, 0.0, 0.0, 0.0);
+    seen.down = vec4<f32>(0.0, -1e-4, 0.0, {out:?});
+    _ = variance_pair_at(MIDDLE);
+    return stored.g;
+}}",
+            out = if out { 1.0 } else { 0.0 },
+        )
+    }
+
+    // The shadow of something that moves keeps a frame or two of history
+    // (rt_lights.wgsl `sun_behind`), and a pixel of it holds what its one ray
+    // found: all the sun's light or none. The filter took that for the
+    // pixel's light and stopped at it as at an edge: a ray that passed
+    // through the dark end of a penumbra stayed a bright dot, and the faint
+    // shadow of an arm or a leg that swings was a band of dots for as long as
+    // it moved (2026-12-22, grid report). With fewer frames than tell its
+    // light, a pixel starts from the mean of those around it.
+    #[test]
+    fn a_shadow_of_a_frame_or_two_is_filtered_from_the_mean_around_it_gpu() {
+        let wide = 32.0;
+        let moving = 31.0 / 32.0;
+        let cases = [
+            // one ray that passed, in the dark end of a wide penumbra
+            [1.0, 1.0, wide, 0.0],
+            [1.0, 1.0 + moving, wide, 0.0],
+            // and one that was stopped, in its light end
+            [0.0, 1.0, wide, 1.0],
+            // two and three frames, and the frames that tell a pixel's light
+            [1.0, 2.0 + moving, wide, 0.0],
+            [1.0, 3.0 + moving, wide, 0.0],
+            [1.0, 4.0, wide, 0.0],
+            [1.0, 32.0, wide, 0.0],
+            // a sharp shadow's pixel is no noise
+            [1.0, -1.0, wide, 0.0],
+            // no wider than the shadow's own softness (`sun_passes`): not at
+            // all under two pixels, the pixels beside it under six
+            [1.0, 1.0, 1.0, 0.0],
+            [1.0, 1.0, 4.0, 0.0],
+            [1.0, 1.0, 8.0, 0.0],
+            // a pixel like those around it
+            [0.0, 1.0, wide, 0.0],
+            [1.0, 1.0, wide, 1.0],
+        ];
+        let Some(start) = crate::blend_tests::evaluate(&sun_start_rule(false), &cases) else {
+            return;
+        };
+        let near = |value: f32, wanted: f32| (value - wanted).abs() < 2e-3;
+        let (all, beside) = (1.0 / 49.0, 1.0 / 9.0);
+        assert!(near(start[0], all) && near(start[1], all), "{start:?}");
+        assert!(near(start[2], 1.0 - all), "{start:?}");
+        assert!(start[0] < start[3] && start[3] < start[4] && start[4] < 1.0, "{start:?}");
+        assert_eq!(start[5..9], [1.0; 4], "{start:?}");
+        assert!(near(start[9], beside) && near(start[10], all), "{start:?}");
+        assert_eq!(start[11..], [0.0, 1.0], "{start:?}");
+        // `few` taken out: each from its own ray
+        let own = cases.map(|case| case[0]);
+        assert_eq!(
+            crate::blend_tests::evaluate(&sun_start_rule(true), &cases).as_deref(),
+            Some(own.as_slice())
+        );
+    }
+
+    /// rt_denoise.wgsl's filter of the lamps' share and of the sun's, at the
+    /// middle of what is 10 m from the eye and faces it, as a rule for
+    /// `blend_tests::evaluate`. v.x what the pixel holds and v.y what each
+    /// pixel around it does; v.z how those face (0: as it does, 1: 60° to
+    /// the side, 2: so but for the two above and below it, 3: but for the
+    /// one above) and v.w how far they are (m). `what` tells the stage and
+    /// what the rule gives:
+    /// - `"variance"`: `variance_pair_at`, the pixel new that frame: the
+    ///   variance of its share;
+    /// - `"sun"`: `variance_pair_at`, the sun's shadow of one frame in a
+    ///   wide penumbra: the sun's light the passes start from;
+    /// - `"share"` and `"tint"`: `cs_atrous_pair`'s first pass, each pixel's
+    ///   variance 0.16 and its history of one frame: the share, and the red of
+    ///   the lamps' tint; `"young"` and `"settled"`: the share, the history of
+    ///   two frames and of twelve;
+    /// - `"sun pass"`: that pass, the sun's variance 0.16: the sun's light.
+    ///
+    /// `out`: with `AURORA_RT_AB`'s `lone` taken out.
+    fn lone_rule(what: &str, out: bool) -> String {
+        let denoise = include_str!("shaders/rt_denoise.wgsl").replace("\r\n", "\n");
+        let place = &denoise[denoise.find("struct Place {").expect("the edge stops' place")..];
+        let place = &place[..place.find("\n};").expect("its end") + 3];
+        let constants = [
+            "SHORT_HISTORY",
+            "SIGMA_LUMA",
+            "NORMAL_POWER",
+            "ALONE",
+            "PENUMBRA_SPAN",
+            "VARIANCE_LEAST",
+        ];
+        let mut functions = crate::blend_tests::shader_function(&denoise, "variance_pair_at", &constants);
+        for name in [
+            "cs_atrous_pair",
+            "store_pair",
+            "sun_own",
+            "unpack_normal",
+            "inside",
+            "depth_slope",
+            "place_at",
+            "place_of",
+            "apart",
+            "geometry_stops",
+            "alone",
+            "lone",
+            "sun_passes",
+            "penumbra_about",
+            "pack_variances",
+            "passes_of",
+            "noise_floor",
+            "sun_floor",
+        ] {
+            functions += &crate::blend_tests::shader_function(&denoise, name, &[]);
+        }
+        for (read, rigged) in [
+            ("@builtin(global_invocation_id) ", ""),
+            ("@builtin(workgroup_id) ", ""),
+            ("textureLoad(guide, ", "guide_at("),
+            ("textureLoad(input, ", "input_at("),
+            ("textureLoad(input_tint, ", "tint_at("),
+            ("textureLoad(sun_rays, ", "ray_at("),
+            ("textureStore(output, ", "store("),
+            ("textureStore(output_tint, ", "store_tint("),
+        ] {
+            assert!(functions.contains(read), "{read}");
+            functions = functions.replace(read, rigged);
+        }
+        assert!(!functions.contains("texture"), "every image is the rule's own");
+        let frames = match what {
+            "young" => 2.0,
+            "settled" => 12.0,
+            _ => 1.0,
+        };
+        let (moment, input, run) = match what {
+            "variance" => (
+                "held * held",
+                "vec4<f32>(held, 0.0, 16.0, select(16.0, 1.0, middle))",
+                "_ = variance_pair_at(MIDDLE); return abs(stored.b);",
+            ),
+            "sun" => (
+                "0.25",
+                "vec4<f32>(0.5, held, 1.0, 16.0)",
+                "_ = variance_pair_at(MIDDLE); return stored.g;",
+            ),
+            "share" | "young" | "settled" => (
+                "held * held",
+                "vec4<f32>(held, 0.0, 0.16, 0.0)",
+                "cs_atrous_pair(vec3<u32>(8u, 8u, 0u), vec3<u32>(1u, 1u, 0u)); return stored.r;",
+            ),
+            "tint" => (
+                "held * held",
+                "vec4<f32>(held, 0.0, 0.16, 0.0)",
+                "cs_atrous_pair(vec3<u32>(8u, 8u, 0u), vec3<u32>(1u, 1u, 0u)); return stored_tint.r;",
+            ),
+            "sun pass" => (
+                "0.25",
+                "vec4<f32>(0.5, held, 0.0, 0.16)",
+                "cs_atrous_pair(vec3<u32>(8u, 8u, 0u), vec3<u32>(1u, 1u, 0u)); return stored.g;",
+            ),
+            _ => unreachable!("{what}"),
+        };
+        format!(
+            "struct Params {{ size: vec4<f32>, mode: vec4<f32> }}
+struct Seen {{ first: vec4<f32>, right: vec4<f32>, down: vec4<f32> }}
+var<private> params: Params;
+var<private> seen: Seen;
+var<private> scene: vec4<f32>;
+var<private> stored: vec4<f32>;
+var<private> stored_tint: vec4<f32>;
+const MIDDLE: vec2<i32> = vec2<i32>(8, 8);
+fn faces_alike(q: vec2<i32>) -> bool {{
+    let o = q - MIDDLE;
+    if (all(o == vec2<i32>(0)) || scene.z < 0.5) {{ return true; }}
+    if (scene.z < 1.5) {{ return false; }}
+    if (scene.z < 2.5) {{ return o.x == 0 && abs(o.y) == 1; }}
+    return o.x == 0 && o.y == -1;
+}}
+fn guide_at(q: vec2<i32>, level: i32) -> vec4<f32> {{
+    let middle = all(q == MIDDLE);
+    let held = select(scene.y, scene.x, middle);
+    // (0.634: 60° to the side, rt_history.wgsl `pack_normal`)
+    return vec4<f32>(select(0.634, 0.0, faces_alike(q)), 0.0, select(scene.w, 10.0, middle), {moment});
+}}
+fn input_at(q: vec2<i32>, level: i32) -> vec4<f32> {{
+    let middle = all(q == MIDDLE);
+    let held = select(scene.y, scene.x, middle);
+    return {input};
+}}
+fn tint_at(q: vec2<i32>, level: i32) -> vec4<f32> {{
+    return vec4<f32>(select(scene.y, scene.x, all(q == MIDDLE)), 0.0, 0.0, {frames:?});
+}}
+fn ray_at(q: vec2<i32>, level: i32) -> vec4<f32> {{ return vec4<f32>(0.0, 1.0, 1.0, 0.0); }}
+fn store(p: vec2<i32>, c: vec4<f32>) {{ stored = c; }}
+fn store_tint(p: vec2<i32>, c: vec4<f32>) {{ stored_tint = c; }}
+fn calm(t: vec2<i32>) -> bool {{ return false; }}
+{place}
+{functions}
+fn rule(v: vec4<f32>) -> f32 {{
+    scene = v;
+    params.size = vec4<f32>(17.0, 17.0, 1.0, {SHARE_NOISE_FLOOR:?});
+    params.mode = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    seen.first = vec4<f32>(-8e-4, 8e-4, -1.0, 0.0);
+    seen.right = vec4<f32>(1e-4, 0.0, 0.0, 0.0);
+    seen.down = vec4<f32>(0.0, -1e-4, 0.0, {out:?});
+    {run}
+}}",
+            out = if out { 2.0 } else { 0.0 },
+        )
+    }
+
+    // On a wrist, a hand, the fold of a sleeve and an outline seen edge-on, a
+    // pixel faces as none of those around it does, and the normals' stop
+    // left the lamps' share nothing to be filtered with. Where
+    // something moves, its shadow keeps a frame or two of history
+    // (rt_lights.wgsl `lamp_frames`), and such a pixel showed what its few
+    // rays found: under the lamps of a room the forearms and the hands of an
+    // avatar that moves its arms were dotted, and Ray Reconstruction made
+    // crawling blotches of the dots (2026-12-22, grid report). In a hidden
+    // run of that scene 68 % of the dots were pixels of one frame and 56 % of
+    // them had found less than half their weight around. Such a pixel takes
+    // the pixels at its depth whatever they face, by as much as it lacks its
+    // own, as the bounced light does (`alone`), while its history is shorter
+    // than tells its light.
+    #[test]
+    fn a_pixel_alone_on_its_surface_is_filtered_with_those_at_its_depth_gpu() {
+        let cases = [
+            // a bright dot among the pixels of its surface
+            [1.0, 0.2, 0.0, 10.0],
+            // and where none of them faces as it does
+            [1.0, 0.2, 1.0, 10.0],
+            // those above and below it are friends enough: no others
+            [1.0, 0.2, 2.0, 10.0],
+            // one friend: half its lack from the others
+            [1.0, 0.2, 3.0, 10.0],
+            // what lies behind it is no part of it
+            [1.0, 0.2, 1.0, 12.0],
+            // a dark dot
+            [0.0, 0.8, 1.0, 10.0],
+        ];
+        let Some(share) = crate::blend_tests::evaluate(&lone_rule("share", false), &cases) else {
+            return;
+        };
+        let near = |value: f32, wanted: f32| (value - wanted).abs() < 2e-3;
+        // (a neighbour's weight: e^-0.5, its light 0.8 from the pixel's and
+        // the deviation 0.4, four of which are one surface's noise)
+        let e = (-0.5_f32).exp();
+        let with = |own: f32, others: f32, weight: f32| (own + others * weight * e) / (1.0 + weight * e);
+        assert!(
+            near(share[0], with(1.0, 0.2, 3.0)) && near(share[1], with(1.0, 0.2, 3.0)),
+            "{share:?}"
+        );
+        assert!(near(share[2], with(1.0, 0.2, 1.0)), "{share:?}");
+        assert!(near(share[3], with(1.0, 0.2, 0.5 + 0.5 * 2.5)), "{share:?}");
+        assert!(near(share[4], 1.0) && near(share[5], with(0.0, 0.8, 3.0)), "{share:?}");
+        // the lamps' tint, which the shading reads, goes with the share
+        let tint = crate::blend_tests::evaluate(&lone_rule("tint", false), &cases).expect("the same GPU");
+        assert!(
+            share.iter().zip(&tint).all(|(&share, &tint)| near(share, tint)),
+            "{share:?} {tint:?}"
+        );
+        // A history that tells the pixel's light keeps to its surface: the
+        // narrow shade a lamp leaves between an arm and the body is a few
+        // such pixels wide, and the others at their depth are in the light.
+        // With them a standing body's own shadows were 4 of 255 too light
+        // there, against 48 frames of its rays (hidden run, 2026-12-23).
+        let alone = [cases[1], cases[5]];
+        let settled = crate::blend_tests::evaluate(&lone_rule("settled", false), &alone).expect("the same GPU");
+        assert!(near(settled[0], 1.0) && near(settled[1], 0.0), "{settled:?}");
+        // (two frames of `SHORT_HISTORY`: two thirds of what it lacks)
+        let young = crate::blend_tests::evaluate(&lone_rule("young", false), &alone).expect("the same GPU");
+        assert!(
+            near(young[0], with(1.0, 0.2, 2.0)) && near(young[1], with(0.0, 0.8, 2.0)),
+            "{young:?}"
+        );
+        // a pixel new that frame has no variance of its own: it has that of
+        // the pixels it is filtered with, or it is taken for a quiet one and
+        // left as it is (four times over: `SHORT_HISTORY` frames tell it)
+        let fresh = [cases[0], cases[1], cases[4]];
+        let variance = crate::blend_tests::evaluate(&lone_rule("variance", false), &fresh).expect("the same GPU");
+        let spread = ((1.0 + 48.0 * 0.04) / 49.0 - ((1.0 + 48.0 * 0.2) / 49.0_f32).powi(2)) * 4.0;
+        assert!(near(variance[0], spread) && near(variance[1], spread), "{variance:?}");
+        assert!(variance[2] < SHARE_NOISE_FLOOR, "{variance:?}");
+        // The sun's shadow keeps to the pixels of its surface. The line of
+        // shade between two fingers is such a pixel too, with full light on
+        // the fingers beside it, and no ray of it is noise: with the others
+        // at their depth, the creases of a hand that moves in the sun went
+        // from 124 of 255 to the 148 of the skin beside them, and came back
+        // dark when it stood (115; hidden run, 2026-12-23).
+        let sun = crate::blend_tests::evaluate(&lone_rule("sun", false), &fresh).expect("the same GPU");
+        let around = (1.0 + 48.0 * 0.2) / 49.0;
+        assert!(near(sun[0], around), "{sun:?}");
+        assert_eq!(sun[1..], [1.0, 1.0], "{sun:?}");
+        let sun_pass = crate::blend_tests::evaluate(&lone_rule("sun pass", false), &fresh).expect("the same GPU");
+        assert!(
+            near(sun_pass[0], with(1.0, 0.2, 3.0)) && near(sun_pass[1], 1.0) && near(sun_pass[2], 1.0),
+            "{sun_pass:?}"
+        );
+        // `lone` taken out: such a pixel keeps what it holds
+        let out = |what: &str, cases: &[[f32; 4]]| crate::blend_tests::evaluate(&lone_rule(what, true), cases).expect("the same GPU");
+        let (share, tint) = (out("share", &cases), out("tint", &cases));
+        assert!(
+            near(share[0], with(1.0, 0.2, 3.0)) && near(share[2], with(1.0, 0.2, 1.0)),
+            "{share:?}"
+        );
+        assert!(near(share[3], with(1.0, 0.2, 0.5)), "{share:?}");
+        assert!(near(share[1], 1.0) && near(share[4], 1.0) && near(share[5], 0.0), "{share:?}");
+        assert!(near(tint[1], 1.0) && near(tint[4], 1.0) && near(tint[5], 0.0), "{tint:?}");
+        let (variance, sun) = (out("variance", &fresh), out("sun", &fresh));
+        assert!(near(variance[0], spread) && near(sun[0], around), "{variance:?} {sun:?}");
+        assert!(variance[1] < SHARE_NOISE_FLOOR && sun[1] == 1.0, "{variance:?} {sun:?}");
+    }
+
+    // Where the rays about a pixel all disagree with its history, the lamps'
+    // share is brought to them at once (`cs_lights_reuse`: the shadow of
+    // something going by). Its second moment stayed that of the share it
+    // had: brought from 0.2 to 0.9, the history held a mean of 0.9 with a
+    // mean square of 0.05, a variance below zero, which reads as no noise at
+    // all. rt_denoise.wgsl left such a pixel as it was and gave the pixels
+    // new beside it, whose variance is their neighbours', none either: in
+    // the wake of an arm that swings under the lamps of a room, 16 % of the
+    // pixels of a skirt had a variance below zero and 95 % of its dots lay
+    // within three pixels of one (2026-12-22, grid report; hidden run).
+    #[test]
+    fn a_history_brought_to_the_rays_keeps_its_spread_gpu() {
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let rule = |out: bool| {
+            format!(
+                "struct Params {{ tuning: vec4<f32> }}
+var<private> params: Params;
+{}
+fn rule(v: vec4<f32>) -> f32 {{
+    params.tuning = vec4<f32>(0.0, 0.0, 0.0, {:?});
+    return moment_brought(v.x, v.y, v.z) - v.z * v.z;
+}}",
+                crate::blend_tests::shader_function(&lights, "moment_brought", &[]),
+                if out { 1024.0 + 3.0 } else { 3.0 },
+            )
+        };
+        // the moment and the share a history held, and the share it is
+        // brought to
+        let cases = [
+            [0.05, 0.2, 0.9, 0.0],
+            [0.82, 0.9, 0.1, 0.0],
+            // left where it was
+            [0.05, 0.2, 0.2, 0.0],
+            // one light all along, and a moment that had lost its share
+            [0.04, 0.2, 0.9, 0.0],
+            [0.03, 0.2, 0.5, 0.0],
+        ];
+        let Some(spread) = crate::blend_tests::evaluate(&rule(false), &cases) else {
+            return;
+        };
+        let near = |value: f32, wanted: f32| (value - wanted).abs() < 1e-5;
+        assert!(
+            near(spread[0], 0.01) && near(spread[1], 0.01) && near(spread[2], 0.01),
+            "{spread:?}"
+        );
+        assert!(near(spread[3], 0.0) && near(spread[4], 0.0), "{spread:?}");
+        // `spread` taken out: the moment it had, about another share
+        let was = crate::blend_tests::evaluate(&rule(true), &cases).expect("the same GPU");
+        assert!(
+            near(was[0], 0.05 - 0.81) && near(was[1], 0.82 - 0.01) && near(was[2], 0.01),
+            "{was:?}"
+        );
     }
 
     #[test]

@@ -16723,6 +16723,29 @@ What the inventory must show with these scenarios:
     (`AURORA_DEMO_MESH_BODY=1`, `AURORA_DEMO_ANIM_LOOP=1`,
     `AURORA_DEMO_SUN=215,50`: the shadow at the top of the thighs, standing
     or not, with `AURORA_DEMO_CLOCK=33.333,0,700` for the same pose at rest).
+  - `few`: the smoothing of the sun's share starts a pixel whose shadow has
+    a frame or two of history from the mean of the pixels around it
+    (rt_denoise.wgsl `sun_own`), no further than the same soft edge. Out, it
+    starts from what the pixel's one ray found, all of the light or none,
+    and stops at it as at an edge: the faint shadow of an arm that swings is
+    dotted for as long as it moves (`AURORA_DEMO_ANIM_LOOP=arms`,
+    `AURORA_RT_SUN_SOFTNESS=4`, `AURORA_DEMO_POS=80,100`,
+    `AURORA_DEMO_SUN=135,18`: the forearms' shadow on the ground, clearest
+    with `AURORA_DEBUG_SHADOWS=1`).
+  - `lone`: the smoothing of the lamps' share takes, for a pixel that
+    faces as none around it does (a wrist, a hand, a fold, an outline seen
+    edge-on), the pixels at its depth whatever they face, by as much as it
+    lacks its own, while its history is shorter than four frames
+    (rt_denoise.wgsl `lone`); the sun's shadow keeps to its surface. Out,
+    such a pixel is left as its few rays found it: the forearms and the
+    hands of an avatar that moves its arms under lamps are dotted
+    (`AURORA_DEMO_NEON_ROOM=lamps`, `AURORA_DEMO_ANIM_LOOP=arms`,
+    `AURORA_RT_GI=0`, `AURORA_RT_REFLECTIONS=0`).
+  - `spread`: a lamp's history brought to the frame's rays, where a shadow
+    just went by, keeps the noise it held (rt_lights.wgsl `moment_brought`).
+    Out, it keeps the second moment of the share it had, a variance below
+    zero that reads as no noise at all: the smoothing leaves the wake of
+    the shadow dotted (the same scene: the skirt beside the arms).
   - `skin`: the bounced light on a body that moves follows it
     (rt_gi.wgsl `caught_up`): where a patch of the skin agrees that its last
     few frames differ from the long history, the history is brought to them.
