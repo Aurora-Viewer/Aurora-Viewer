@@ -5,6 +5,7 @@
 use super::App;
 use crate::theme::Palette;
 use crate::ui::friend_moment::{self, Action, Env, Press};
+use crate::ui::moment::Turn;
 use crate::world::names::NameScope;
 use crate::world::notifications::Response;
 
@@ -15,11 +16,12 @@ impl App {
     pub(super) fn show_friend_moment(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool) -> Vec<(u64, Response)> {
         let demo = self.demo && crate::demo::friend_prompt::mode().is_some();
         let on = self.settings.friend_request_prompt || demo;
-        // a gift or a teleport offer being read keeps the middle, and a
-        // teleport has the view
-        let busy = !self.friend_moment.staged() && (self.gift_moment.staged() || self.teleport_moment.staged());
-        let free = !busy && !self.world.teleporting && self.tp_overlay.is_none();
+        // a teleport has the view
+        let free = self.moment_turns.may(Turn::Friend) && !self.world.teleporting && self.tp_overlay.is_none();
         let ids = self.friend_moment.next(&mut self.world.notifications, on, allowed && free);
+        if !ids.is_empty() {
+            self.moment_turns.take(Turn::Friend);
+        }
         if ids.is_empty() && !self.friend_moment.active() {
             return Vec::new();
         }

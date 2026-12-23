@@ -4,15 +4,16 @@
 
 use super::App;
 use crate::theme::Palette;
+use crate::ui::moment::Turn;
 use crate::ui::teleport_moment::{self, Action, Env, Press, Screen, Sighting};
 use crate::world::notifications::{Data, Response};
 use aurora_net::{NetCommand, NetEvent};
 
 impl App {
     /// The newest teleport offer or request, drawn in the middle of the view unless
-    /// something else has it (`allowed` false, or an offer of friendship
-    /// `taken`). Returns the answer to give to its notification.
-    pub(super) fn show_teleport_moment(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool, taken: bool) -> Vec<(u64, Response)> {
+    /// something else has it (`allowed` false, or another moment's turn).
+    /// Returns the answer to give to its notification.
+    pub(super) fn show_teleport_moment(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool) -> Vec<(u64, Response)> {
         let demo = self.demo && crate::demo::teleport_offer::mode().is_some();
         let (offers, requests) = (self.settings.teleport_moment || demo, self.settings.request_moment || demo);
         let wanted = self.moment_offers(demo, |data| match data {
@@ -21,14 +22,12 @@ impl App {
             _ => false,
         });
         let motion = !self.settings.reduce_motion;
-        self.follow_teleport_moment(motion);
-        // an offer that comes while a gift is open stays a toast; one that
-        // comes during a teleport waits for its end
-        let busy = self.gift_moment.staged();
-        let free = !taken && !busy && !self.world.teleporting && self.tp_overlay.is_none();
-        let id = self
-            .teleport_moment
-            .next(&mut self.world.notifications, &wanted, allowed && free, busy);
+        // one that comes during a teleport waits for its end
+        let free = self.moment_turns.may(Turn::Teleport) && !self.world.teleporting && self.tp_overlay.is_none();
+        let id = self.teleport_moment.next(&mut self.world.notifications, &wanted, allowed && free);
+        if id.is_some() {
+            self.moment_turns.take(Turn::Teleport);
+        }
         let mut offer = id.and_then(|id| teleport_moment::offer(&mut self.world, id));
         if let Some(offer) = &mut offer
             && self.demo
@@ -46,9 +45,7 @@ impl App {
                 .and_then(|who| teleport_moment::distance(&self.world, &who)),
             bell: self.notif_ui.bell,
         };
-        let actions = self
-            .teleport_moment
-            .show(ctx, p, &self.skin.icons, offer.as_ref(), allowed && !taken, &env);
+        let actions = self.teleport_moment.show(ctx, p, &self.skin.icons, offer.as_ref(), allowed, &env);
         self.look_out_for_invited(motion);
         if self.settings.moment_light {
             let waves = self.teleport_moment.waves();
@@ -79,6 +76,18 @@ impl App {
                 loading: scene.loading_avatars().contains_key(&who),
             })
         });
+    }
+
+    /// Whose turn it is in the middle of the view, before they are shown.
+    pub(super) fn begin_moments(&mut self, now: f64) {
+        self.follow_teleport_moment(!self.settings.reduce_motion);
+        let staged = [
+            (Turn::Teleport, self.teleport_moment.staged()),
+            (Turn::Friend, self.friend_moment.staged()),
+            (Turn::Gift, self.gift_moment.staged()),
+        ];
+        self.moment_turns
+            .begin(now, staged.into_iter().find_map(|(who, staged)| staged.then_some(who)));
     }
 
     /// Follow the teleport of an offer accepted here, to its welcome.

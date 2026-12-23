@@ -129,6 +129,7 @@ pub struct FriendMomentUi {
     glow: Option<(Uuid, f64)>,
     pulses: Vec<f64>,
     settled: f64,
+    unseen: Unseen,
     glint: Glint,
     asking: Asking,
     now: f64,
@@ -262,6 +263,7 @@ impl FriendMomentUi {
         self.coming = self.coming.filter(|c| waits(c.id));
         if let Some(coming) = self.coming.take_if(|c| now >= c.since) {
             self.beside.push(coming);
+            self.unseen = Unseen::default();
         }
         if let Some(bond) = self.bond.take_if(|b| now >= b.since + BOND) {
             self.part(&bond.with, line, screen, motion);
@@ -282,7 +284,8 @@ impl FriendMomentUi {
             self.stage = Some(Stage { open, close: None });
             self.middle = Some(Placed { id: first.id, since: open });
             self.pulse(open, motion);
-            self.settled = open + 0.9;
+            self.settled = armed(open);
+            self.unseen = Unseen::default();
             return;
         };
         let open = stage.close.is_none() && now >= stage.open + 1.2 && self.bond.is_none();
@@ -340,7 +343,9 @@ impl FriendMomentUi {
             id: self.beside.remove(0).id,
             since: now + 0.18,
         });
-        if self.middle.is_none() {
+        if let Some(middle) = self.middle {
+            self.settled = armed(middle.since);
+        } else {
             if let Some(stage) = &mut self.stage {
                 stage.close = Some(now + if self.coming.is_some() { 0.0 } else { 0.12 });
             }
@@ -417,6 +422,14 @@ impl FriendMomentUi {
         let mut out = Vec::new();
         if !self.active() {
             return out;
+        }
+        if let Some(middle) = self.middle.filter(|_| now >= self.settled) {
+            let kept = self.look || self.asking.about(middle.id) || pointed_at(ctx, line);
+            if self.unseen.passes(kept, dt) {
+                // nobody answers: the whole line goes to the bell
+                self.later.extend(self.beside.drain(..).chain(self.coming.take()).map(|r| r.id));
+                self.press = Some(Press::Later);
+            }
         }
         if env.motion {
             let pic = standing(line);
@@ -551,7 +564,7 @@ impl FriendMomentUi {
                         .interact(pic, ui.scope_id().with("picture"), egui::Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(aurora_i18n::tr!("common-view-profile"));
-                    if look.clicked() {
+                    if look.clicked() && now >= self.settled {
                         out.push(Action::Profile(request.from));
                     }
                     self.details(
@@ -680,7 +693,7 @@ impl FriendMomentUi {
                 at: now,
             });
             self.middle = Some(Placed { id, since: now + 0.18 });
-            self.settled = now + SETTLE;
+            self.settled = armed(now + 0.18);
         }
     }
 
@@ -1081,6 +1094,7 @@ mod tests {
         ui: FriendMomentUi,
         time: f64,
         motion: bool,
+        pointer: Option<Pos2>,
     }
 
     impl Stage {
@@ -1092,6 +1106,7 @@ mod tests {
                 ui: FriendMomentUi::default(),
                 time: 0.0,
                 motion,
+                pointer: None,
             }
         }
 
@@ -1112,6 +1127,7 @@ mod tests {
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
                     time: Some(self.time),
+                    events: self.pointer.map(egui::Event::PointerMoved).into_iter().collect(),
                     ..Default::default()
                 };
                 let mut output = self.ctx.run_ui(input, |ui| {
@@ -1215,6 +1231,49 @@ mod tests {
         stage.ui.press(Press::Later);
         assert!(stage.run(0.05, &one, true).is_empty());
         assert!(stage.ui.later.contains(&1));
+    }
+
+    /// A click in the world as the buttons come answers nothing.
+    #[test]
+    fn nothing_is_answered_before_the_buttons_are_seen() {
+        let mut stage = Stage::new(false);
+        let two = [request(1, NOVA), request(2, TESS)];
+        stage.run(1.0, &two, true);
+        stage.ui.press(Press::Accept);
+        assert!(stage.run(0.1, &two, true).is_empty());
+        stage.run(3.0, &two, true);
+        // the next one to come to the middle is as safe
+        assert!(stage.run(0.1, &two[1..], true).is_empty());
+        stage.run(0.9, &two[1..], true);
+        stage.ui.press(Press::Accept);
+        assert!(stage.run(0.1, &two[1..], true).is_empty());
+        stage.run(1.0, &two[1..], true);
+        stage.ui.press(Press::Accept);
+        assert_eq!(stage.run(0.1, &two[1..], true).len(), 1);
+    }
+
+    /// Left alone, the whole line goes under the bell, unanswered; not while
+    /// the pointer is on it nor while it asks something.
+    #[test]
+    fn an_unanswered_line_steps_aside() {
+        let two = [request(1, NOVA), request(2, TESS)];
+        for motion in [true, false] {
+            let mut stage = Stage::new(motion);
+            stage.pointer = Some(pos2(640.0, 400.0));
+            assert!(stage.run(40.0, &two, true).is_empty());
+            assert!(stage.ui.staged() && stage.ui.later.is_empty());
+            stage.pointer = Some(pos2(20.0, 20.0));
+            stage.ui.press(Press::Decline);
+            stage.run(40.0, &two, true);
+            assert!(stage.ui.staged() && stage.ui.later.is_empty(), "it asks something");
+            stage.ui.asking = Asking::default();
+            assert!(stage.run(29.0, &two, true).is_empty());
+            assert!(stage.ui.staged());
+            assert!(stage.run(1.5, &two, true).is_empty());
+            assert_eq!(stage.ui.later, HashSet::from([1, 2]));
+            stage.run(2.0, &[], true);
+            assert!(!stage.ui.staged());
+        }
     }
 
     /// Mouselook or do not disturb: all of it leaves at once.

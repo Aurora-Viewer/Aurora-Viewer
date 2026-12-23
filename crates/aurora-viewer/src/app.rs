@@ -1326,6 +1326,7 @@ pub struct App {
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
     gift_moment: ui::gift_moment::GiftMomentUi,
     teleport_moment: ui::teleport_moment::TeleportMomentUi,
+    moment_turns: ui::moment::Turns,
     /// The region restart alert (app/region_restart.rs).
     region_restart: region_restart::State,
     /// Taskbar flashes and system notifications (app/attention.rs).
@@ -2853,6 +2854,7 @@ impl App {
             region_message_prompt: Default::default(),
             gift_moment: Default::default(),
             teleport_moment: Default::default(),
+            moment_turns: Default::default(),
             region_restart: Default::default(),
             attention: Default::default(),
             reconnect_place: None,
@@ -24169,14 +24171,13 @@ impl App {
                         .region_message_prompt
                         .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
                 }
-                // #465: an offer of friendship, a teleport offer, then a
-                // resident's gift there too, once nothing else has the middle
+                // #465: a teleport offer, an offer of friendship, then a
+                // resident's gift there too, one after the other
                 let middle = prompt_allowed && region_shown.is_none();
-                let mut moment_answers = self.show_friend_moment(&ctx, &p, middle);
-                let taken = self.friend_moment.staged();
-                moment_answers.extend(self.show_teleport_moment(&ctx, &p, middle, taken));
-                let taken = taken || self.teleport_moment.staged();
-                moment_answers.extend(self.show_gift_moment(&ctx, &p, middle, taken));
+                self.begin_moments(ctx.input(|i| i.time));
+                let mut moment_answers = self.show_teleport_moment(&ctx, &p, middle);
+                moment_answers.extend(self.show_friend_moment(&ctx, &p, middle));
+                moment_answers.extend(self.show_gift_moment(&ctx, &p, middle));
                 let restart = self.restart_bell_info(&p);
                 // AURORA_DEMO_PRESENCE: a place for this run only
                 let presence_at = crate::demo::presence::position()

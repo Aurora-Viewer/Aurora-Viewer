@@ -168,6 +168,7 @@ pub struct TeleportMomentUi {
     come: Option<(Uuid, f64)>,
     pulse: Option<f64>,
     settled: f64,
+    unseen: Unseen,
     going: Option<Going>,
     awaited: Vec<Awaited>,
     /// Whom "Invite" just sent a spark to, since.
@@ -197,10 +198,9 @@ impl TeleportMomentUi {
 
     /// The offer to show, the newest the user wants here (`wanted`). It gets
     /// no toast (it is `quiet`: listed under the bell only), and the older
-    /// ones stay there; while nothing may cover the view (`allowed` false)
-    /// it waits. One that comes while something else has the middle of the
-    /// view (`busy`) keeps its toast.
-    pub fn next(&mut self, list: &mut Notifications, wanted: &HashSet<u64>, allowed: bool, busy: bool) -> Option<u64> {
+    /// ones stay there; while nothing may cover the view, or something else
+    /// has its middle (`allowed` false), it waits.
+    pub fn next(&mut self, list: &mut Notifications, wanted: &HashSet<u64>, allowed: bool) -> Option<u64> {
         self.later.retain(|id| list.list.iter().any(|n| n.id == *id));
         let mut newest: Option<u64> = None;
         for n in list.list.iter_mut() {
@@ -208,10 +208,6 @@ impl TeleportMomentUi {
                 || !wanted.contains(&n.id)
                 || self.later.contains(&n.id)
             {
-                continue;
-            }
-            if busy && !n.quiet {
-                self.later.insert(n.id);
                 continue;
             }
             n.quiet = true;
@@ -421,6 +417,8 @@ impl TeleportMomentUi {
             match offer {
                 Some(offer) => {
                     self.shown = Some((offer.clone(), now + 0.18));
+                    self.settled = armed(now + 0.18);
+                    self.unseen = Unseen::default();
                     self.pictured = 0.0;
                     self.pulse = motion.then_some(now + 0.18);
                 }
@@ -455,7 +453,8 @@ impl TeleportMomentUi {
         self.pulse = motion.then_some(open);
         self.shown = Some((offer.clone(), open));
         self.pictured = 0.0;
-        self.settled = open + 0.9;
+        self.settled = armed(open);
+        self.unseen = Unseen::default();
     }
 
     /// Draw the offer (from `next`), over the world and without blocking it
@@ -499,6 +498,13 @@ impl TeleportMomentUi {
         let mut out = Vec::new();
         if !self.active() {
             return out;
+        }
+        if let Some((offer, _)) = self.shown.as_ref().filter(|_| now >= self.settled) {
+            let kept = self.look || self.asking.about(offer.id) || pointed_at(ctx, line);
+            if self.unseen.passes(kept, dt) {
+                // nobody answers: it goes to the bell
+                self.press = Some(Press::Later);
+            }
         }
         if env.motion {
             let frame = standing(line);
@@ -717,7 +723,7 @@ impl TeleportMomentUi {
             .interact(link, ui.scope_id().with("inviter"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(aurora_i18n::tr!("common-view-profile"));
-        if link.clicked() {
+        if link.clicked() && now >= self.settled {
             out.push(Action::Profile(offer.from));
         }
         let a = appear(0.5);
@@ -1076,9 +1082,9 @@ mod tests {
     }
 
     /// Every offer is for the middle of the view.
-    fn next(ui: &mut TeleportMomentUi, list: &mut Notifications, allowed: bool, busy: bool) -> Option<u64> {
+    fn next(ui: &mut TeleportMomentUi, list: &mut Notifications, allowed: bool) -> Option<u64> {
         let wanted = list.list.iter().map(|n| n.id).collect();
-        ui.next(list, &wanted, allowed, busy)
+        ui.next(list, &wanted, allowed)
     }
 
     fn quiet(list: &Notifications, id: u64) -> bool {
@@ -1130,28 +1136,29 @@ mod tests {
         let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
         let first = lure(&mut list, false);
         // kept back while the view must stay clear, without a toast
-        assert_eq!(next(&mut ui, &mut list, false, false), None);
+        assert_eq!(next(&mut ui, &mut list, false), None);
         assert!(quiet(&list, first));
-        assert_eq!(next(&mut ui, &mut list, true, false), Some(first));
+        assert_eq!(next(&mut ui, &mut list, true), Some(first));
         let second = lure(&mut list, false);
-        assert_eq!(next(&mut ui, &mut list, true, false), Some(second));
+        assert_eq!(next(&mut ui, &mut list, true), Some(second));
         // answered, the older one does not come back by itself
         list.list.retain(|n| n.id != second);
-        assert_eq!(next(&mut ui, &mut list, true, false), None);
+        assert_eq!(next(&mut ui, &mut list, true), None);
         assert!(quiet(&list, first));
     }
 
     #[test]
-    fn an_offer_that_needs_another_rating_the_option_off_or_an_open_gift_keep_the_toast() {
+    fn an_offer_that_needs_another_rating_or_the_option_off_keep_the_toast() {
         let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
         let rated = lure(&mut list, true);
-        assert_eq!(next(&mut ui, &mut list, true, false), None);
+        assert_eq!(next(&mut ui, &mut list, true), None);
         let plain = lure(&mut list, false);
-        assert_eq!(ui.next(&mut list, &HashSet::new(), true, false), None);
-        assert_eq!(next(&mut ui, &mut list, false, true), None);
+        assert_eq!(ui.next(&mut list, &HashSet::new(), true), None);
         assert!(!quiet(&list, rated) && !quiet(&list, plain));
-        // and it stays one once the gift is answered
-        assert_eq!(next(&mut ui, &mut list, true, false), None);
+        // one that waits its turn opens after
+        assert_eq!(next(&mut ui, &mut list, false), None);
+        assert!(quiet(&list, plain));
+        assert_eq!(next(&mut ui, &mut list, true), Some(plain));
     }
 
     #[test]
@@ -1159,12 +1166,12 @@ mod tests {
         let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
         let offered = lure(&mut list, false);
         let asked = list.push(Kind::Teleport, "Nova", "", Data::TeleportRequest { from: NOVA, invite: 2 });
-        assert_eq!(next(&mut ui, &mut list, true, false), Some(asked));
+        assert_eq!(next(&mut ui, &mut list, true), Some(asked));
         assert!(quiet(&list, offered) && quiet(&list, asked));
         // its option off, it is a toast
         let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
         let asked = list.push(Kind::Teleport, "Nova", "", Data::TeleportRequest { from: NOVA, invite: 2 });
-        assert_eq!(ui.next(&mut list, &HashSet::new(), true, false), None);
+        assert_eq!(ui.next(&mut list, &HashSet::new(), true), None);
         assert!(!quiet(&list, asked));
         assert_eq!((corner(&asks(1)), corner(&to(1))), (HEIGHT * 0.5, CORNER));
     }

@@ -130,6 +130,7 @@ pub struct GiftMomentUi {
     kept: Option<Kept>,
     /// No answer is taken before this.
     settled: f64,
+    unseen: Unseen,
     /// The colours each picture gives, as its pixels came.
     tints: HashMap<Uuid, Option<Colours>>,
     colours: Colours,
@@ -356,6 +357,7 @@ impl GiftMomentUi {
         {
             self.coming = None;
             self.beside.push(coming);
+            self.unseen = Unseen::default();
             // "Accept all" counts one more
             self.settled = self.settled.max(now + if self.beside.len() == 1 { 0.0 } else { SETTLE });
         }
@@ -379,7 +381,8 @@ impl GiftMomentUi {
             self.stage = Some(Stage { open, close: None });
             self.pulse(first, open, motion);
             self.middle = Some(Placed { id: first.id, since: open });
-            self.settled = open + 0.9;
+            self.settled = armed(open);
+            self.unseen = Unseen::default();
             return;
         }
         let open = self.stage.is_some_and(|s| s.close.is_none() && now >= s.open + 1.2);
@@ -458,6 +461,7 @@ impl GiftMomentUi {
                 id: next.id,
                 since: now + 0.18,
             });
+            self.settled = armed(now + 0.18);
         }
     }
 
@@ -495,6 +499,14 @@ impl GiftMomentUi {
         let mut out = Vec::new();
         if !self.active() {
             return out;
+        }
+        if let Some(middle) = self.middle.filter(|_| now >= self.settled) {
+            let kept = self.look || self.asking.about(middle.id) || pointed_at(ctx, line);
+            if self.unseen.passes(kept, dt) {
+                // nobody answers: the whole line goes to the bell
+                self.later.extend(self.beside.drain(..).chain(self.coming.take()).map(|g| g.id));
+                self.press = Some(Press::Later);
+            }
         }
         self.colour(gifts, env, dt);
         if env.motion {
@@ -756,7 +768,7 @@ impl GiftMomentUi {
                 at: now,
             });
             self.middle = Some(Placed { id, since: now + 0.18 });
-            self.settled = now + SETTLE;
+            self.settled = armed(now + 0.18);
         }
     }
 
@@ -811,7 +823,7 @@ impl GiftMomentUi {
                 .interact(name_rect.expand(4.0), ui.scope_id().with("giver"), egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(aurora_i18n::tr!("common-view-profile"));
-            if link.clicked() {
+            if link.clicked() && now >= self.settled {
                 out.push(Action::Profile(gift.from));
             }
         }

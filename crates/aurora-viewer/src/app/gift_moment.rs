@@ -6,6 +6,7 @@ use super::App;
 use crate::settings::MomentsFrom;
 use crate::theme::Palette;
 use crate::ui::gift_moment::{Action, Env, Press, gifts};
+use crate::ui::moment::Turn;
 use crate::world::notifications::{Data, Response};
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
 use aurora_render::{PointLight, SpotShadow};
@@ -18,20 +19,26 @@ const LIGHT: f32 = 1.8;
 
 impl App {
     /// The gifts waiting for an answer, drawn in the middle of the view
-    /// unless something else has it (`allowed` false, or an offer of
-    /// friendship `taken`). Returns the answers to give to the notifications.
-    pub(super) fn show_gift_moment(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool, taken: bool) -> Vec<(u64, Response)> {
+    /// unless something else has it (`allowed` false, or another moment's
+    /// turn). Returns the answers to give to the notifications.
+    pub(super) fn show_gift_moment(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool) -> Vec<(u64, Response)> {
         let demo = crate::demo::gift::mode().filter(|_| self.demo);
         let on = self.settings.gift_moment || demo.is_some();
-        let allowed = allowed && !taken;
+        // (one being read stays when a teleport starts; none opens during it)
+        let moving = self.world.teleporting || self.tp_overlay.is_some();
+        let free = self.moment_turns.may(Turn::Gift) && (!moving || self.gift_moment.staged());
+        let taken = self.moment_turns.taken(Turn::Gift);
         let wanted = self.moment_offers(demo.is_some(), |data| on && matches!(data, Data::Inventory { .. }));
-        let ids = self.gift_moment.next(&mut self.world.notifications, &wanted, allowed);
+        let ids = self.gift_moment.next(&mut self.world.notifications, &wanted, allowed && free);
+        if !ids.is_empty() {
+            self.moment_turns.take(Turn::Gift);
+        }
         for (with, kept) in std::mem::take(&mut self.world.inventory_offers.given) {
             // (an invitation from the middle of the view has sent its own)
             if !kept && self.teleport_moment.sparked(with) {
                 continue;
             }
-            if self.settings.moment_sent || demo.is_some() {
+            if !taken && (self.settings.moment_sent || demo.is_some()) {
                 self.gift_moment.given(with, kept);
             }
         }

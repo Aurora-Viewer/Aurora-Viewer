@@ -10080,6 +10080,12 @@ Viewer's upload window.
   to have come: a light gathers at them (capture at
   `1000,1125,1150,1180,1290,1335,1380`). `request-decline` closes the line without
   a question.
+- **The prompts in the middle of the view together** (`AURORA_DEMO_GIFT`,
+  `AURORA_DEMO_TELEPORT_OFFER` and `AURORA_DEMO_FRIEND_PROMPT` in one run):
+  one at a time, the teleport offer first, then the friendship offer, then
+  the gift, 0.6 s apart. One nobody answers goes under the bell after 30 s
+  without the pointer on it, and the next one opens: with
+  `AURORA_FPS_LIMIT=60`, capture at `1000,2700,3000`.
 - **`AURORA_DEMO_FRIEND_PROMPT=1|plain|look|queue|accept|next|later|decline|sent|card`**:
   the friendship offer in the middle of the view (#465), turned on for this
   run only. Orion, who stands in the plaza, offers friendship at frame 700

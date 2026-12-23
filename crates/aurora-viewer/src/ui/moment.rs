@@ -23,6 +23,84 @@ pub(crate) const GAP: f32 = 13.0;
 pub(crate) const BUTTON: Vec2 = vec2(96.0, 34.0);
 /// Nothing is answered this long after what the buttons answer changed.
 pub(crate) const SETTLE: f64 = 0.55;
+/// The buttons of what comes to the middle, from when it does: they appear
+/// at 0.75, and a click meant for the world must not answer them.
+pub(crate) fn armed(since: f64) -> f64 {
+    since + 1.3
+}
+
+/// Seconds an offer nobody looks at keeps the middle of the view.
+pub(crate) const ASIDE: f32 = 30.0;
+
+/// How long nobody has looked at an offer, in drawn time: a frame that
+/// stalls counts for a tenth of a second at most (`dt`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Unseen(f32);
+
+impl Unseen {
+    /// Another frame; `kept`: the pointer is on it, or it asks something.
+    /// True once it should step aside.
+    pub(crate) fn passes(&mut self, kept: bool, dt: f32) -> bool {
+        self.0 = if kept { 0.0 } else { self.0 + dt };
+        self.0 >= ASIDE
+    }
+}
+
+/// Whether the pointer is on the offer that stands on `line`, its words and
+/// its buttons.
+pub(crate) fn pointed_at(ctx: &egui::Context, line: Pos2) -> bool {
+    let around = Rect::from_min_max(line - vec2(HALF_LINE, PICTURE + GAP), line + vec2(HALF_LINE, 250.0));
+    ctx.pointer_hover_pos().is_some_and(|at| around.contains(at))
+}
+
+/// The moments that share the middle of the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Turn {
+    Teleport,
+    Friend,
+    Gift,
+}
+
+/// Seconds between a moment that ends and the next one.
+const PAUSE: f64 = 0.6;
+
+/// One moment at a time has the middle of the view: the one there keeps it,
+/// and what comes meanwhile waits. Asked in the order they go first: an
+/// invitation (someone waits for us), an offer of friendship, a gift.
+#[derive(Debug, Default)]
+pub(crate) struct Turns {
+    holder: Option<Turn>,
+    now: f64,
+    /// Nothing opens before.
+    rest: f64,
+}
+
+impl Turns {
+    /// A new frame, with the moment on screen now.
+    pub(crate) fn begin(&mut self, now: f64, staged: Option<Turn>) {
+        (self.now, self.holder) = (now, staged);
+        if staged.is_some() {
+            self.rest = now + PAUSE;
+        }
+    }
+
+    pub(crate) fn may(&self, who: Turn) -> bool {
+        self.holder.map_or(self.now >= self.rest, |holder| holder == who)
+    }
+
+    /// `who` has something to show: the others wait.
+    pub(crate) fn take(&mut self, who: Turn) {
+        if self.holder.is_none() {
+            self.holder = Some(who);
+        }
+    }
+
+    /// Whether another moment has the view.
+    pub(crate) fn taken(&self, who: Turn) -> bool {
+        self.holder.is_some_and(|holder| holder != who)
+    }
+}
+
 /// Farther than this from us (m), a resident is not looked for in the view.
 pub(crate) const NEAR: f32 = 48.0;
 
@@ -704,6 +782,36 @@ pub(crate) fn linear(c: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moments_take_turns() {
+        let mut turns = Turns::default();
+        turns.begin(10.0, None);
+        assert!(turns.may(Turn::Teleport) && turns.may(Turn::Gift));
+        // the first asked has something: the others wait
+        turns.take(Turn::Teleport);
+        assert!(turns.may(Turn::Teleport) && !turns.may(Turn::Friend) && turns.taken(Turn::Gift));
+        // a gift being read is not pushed away by an invitation
+        turns.begin(11.0, Some(Turn::Gift));
+        turns.take(Turn::Teleport);
+        assert!(turns.may(Turn::Gift) && !turns.may(Turn::Teleport));
+        // it ends, a breath, then the next
+        turns.begin(11.1, None);
+        assert!(!turns.may(Turn::Teleport) && !turns.taken(Turn::Teleport));
+        turns.begin(11.0 + PAUSE, None);
+        assert!(turns.may(Turn::Teleport));
+    }
+
+    #[test]
+    fn an_offer_nobody_looks_at_steps_aside_and_a_stall_does_not_count() {
+        let mut unseen = Unseen::default();
+        let mut run = |seconds: f32, kept: bool| (0..(seconds * 10.0) as usize).any(|_| unseen.passes(kept, 0.1));
+        assert!(!run(ASIDE - 1.0, false));
+        // looked at: it starts again
+        assert!(!run(0.1, true));
+        assert!(!run(ASIDE - 1.0, false));
+        assert!(run(2.0, false));
+    }
 
     fn square() -> Rect {
         Rect::from_center_size(pos2(400.0, 300.0), Vec2::splat(160.0))
