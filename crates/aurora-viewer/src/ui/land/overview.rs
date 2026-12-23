@@ -534,7 +534,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     match size {
         Size::Compact => {
             let mut child = inside(ui, body);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("about_land_overview")
                 .auto_shrink([false, false])
                 .show(&mut child, |ui| {
@@ -1171,7 +1171,7 @@ fn details_card(
 ) {
     card(ui, p, rect, false);
     let mut outer = inside(ui, rect.shrink2(vec2(PAD, 12.0)));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("about_land_details")
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)

@@ -28,13 +28,22 @@ use super::*;
 /// The queue column, the least the middle keeps, and the preview's default
 /// and least width.
 const QUEUE: f32 = 272.0;
-/// The width of the footer's summary of the queue while the queue is
-/// folded to its rail; otherwise it is as wide as the queue's content.
-const COMPOSITION: f32 = 200.0;
+/// The least and most width of the footer's Options button while the queue is
+/// folded to its rail (`options_width`); otherwise it is as wide as the
+/// queue's content.
+const COMPOSITION: f32 = 144.0;
+const COMPOSITION_MOST: f32 = 200.0;
 const MIDDLE_LEAST: f32 = 460.0;
 pub(super) const PREVIEW: f32 = 430.0;
 const PREVIEW_LEAST: f32 = 240.0;
 const FOOTER: f32 = 58.0;
+/// The price's own row over Options at the queue's foot, while the preview
+/// is expanded (`Imports::preview_expanded`).
+const PRICE_ROW: f32 = 86.0;
+/// A message's line over the price, in that room.
+const MESSAGE_ROW: f32 = 24.0;
+/// How long the settings column takes to step aside, or to come back.
+const EXPAND_TIME: f32 = 0.24;
 /// The grip on the preview's left edge.
 const HANDLE: f32 = 16.0;
 pub(super) const SIZE: Vec2 = Vec2::new(1340.0, 840.0);
@@ -145,7 +154,38 @@ pub(super) fn show(
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, egui::Sense::hover());
         let preview_least = if with_preview { PREVIEW_LEAST } else { 0.0 };
-        let queue_target = queue_width(ui, full, preview_least);
+        // the preview expanded (its button, Esc back): only over an item
+        // shown, and never while the footer asks or uploads, which need
+        // its whole width (human request, 2026-12-21)
+        // `AURORA_DEMO_IMPORT_PREVIEW=expanded` opens it expanded once, for
+        // a demo capture (docs/TESTING.md)
+        let demo_key = egui::Id::unique("import_demo_expanded");
+        if imports.demo_started
+            && imports.active.is_some()
+            && !ui.data(|d| d.get_temp::<bool>(demo_key).unwrap_or(false))
+            && std::env::var("AURORA_DEMO_IMPORT_PREVIEW").is_ok_and(|w| w.trim() == "expanded")
+        {
+            ui.data_mut(|d| d.insert_temp(demo_key, true));
+            imports.preview_expanded = true;
+        }
+        // only a mesh's preview has the button that expands it
+        let mesh = imports
+            .active
+            .and_then(|id| imports.entries.iter().find(|e| e.id == id))
+            .is_some_and(|e| matches!(e.source, Some(Source::Mesh(_))));
+        if !(with_preview && mesh && imports.tab != Tab::Permissions && !busy) {
+            imports.preview_expanded = false;
+        }
+        imports.window_layer = Some(ui.layer_id());
+        if imports.takes_escape(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            imports.preview_expanded = false;
+        }
+        let expanded = expand_amount(ui, imports.preview_expanded);
+        let mut queue_target = queue_width(ui, full, preview_least);
+        if imports.preview_expanded {
+            // the price needs the queue's room under it: not its rail
+            queue_target = queue_target.max(QUEUE_LEAST);
+        }
         let (slid, shown) = queue_slide(ui, queue_target);
         // never past its limits under a drag (human request, 2026-12-04)
         let queue_w = slid;
@@ -156,24 +196,27 @@ pub(super) fn show(
         } else {
             0.0
         };
-        let left = egui::Rect::from_min_size(full.min, Vec2::new(queue_w, full.height() - FOOTER));
-        let right = egui::Rect::from_min_max(egui::pos2(full.right() - preview_w, full.top()), full.max);
+        // expanded, the preview takes the settings' room and the price
+        // moves over Options at the queue's foot
+        let settings_w = (full.width() - queue_w - preview_w).max(0.0);
+        let shown_w = preview_w + settings_w * expanded;
+        // (a message stands over the price)
+        let price_row = PRICE_ROW + if imports.message.is_empty() { 0.0 } else { MESSAGE_ROW };
+        let footer_h = FOOTER + price_row * expanded;
+        let left = egui::Rect::from_min_size(full.min, Vec2::new(queue_w, full.height() - footer_h));
+        let right = egui::Rect::from_min_max(egui::pos2(full.right() - shown_w, full.top()), full.max);
         let middle = egui::Rect::from_min_max(egui::pos2(left.right(), full.top()), egui::pos2(right.left(), left.bottom()));
         let footer = egui::Rect::from_min_max(egui::pos2(full.left(), left.bottom()), egui::pos2(right.left(), full.bottom()));
+        // laid out at its own width while it steps aside, cut at the room
+        // left (`queue_slide`'s way)
+        let settings_laid = egui::Rect::from_min_size(middle.min, Vec2::new(settings_w, middle.height()));
         // Try it on at the foot of the settings, above the footer (human
         // request, 2026-12-04): the preview column stays the 3D view alone,
         // so that it can be hidden one day
         let tried = imports
             .active
-            .filter(|_| imports.tab != Tab::Permissions)
+            .filter(|_| imports.tab != Tab::Permissions && expanded <= 0.0)
             .filter(|id| imports.entries.iter().any(|e| e.id == *id && try_band::offered(e)));
-        let middle = if let Some(id) = tried {
-            let band = egui::Rect::from_min_max(egui::pos2(middle.left(), middle.bottom() - try_band::HEIGHT), middle.max);
-            try_band::show(ui, p, imports, id, band, actions);
-            egui::Rect::from_min_max(middle.min, egui::pos2(middle.right(), band.top()))
-        } else {
-            middle
-        };
         // the window's own glass under every column (human request,
         // 2026-12-04): no background of its own
         // no top margin: the queue's top row and the first card start where
@@ -207,64 +250,77 @@ pub(super) fn show(
         queue(&mut child, p, imports, prices, busy, !prefs.use_import_bar, actions);
         // close to the columns beside it (human request, 2026-12-04), the
         // queue's top margin
-        column(
-            ui,
-            "import_settings_column",
-            middle,
-            egui::Margin {
-                left: 8,
-                right: 8,
-                top: COLUMN_TOP,
-                bottom: 12,
-            },
-            |ui| {
-                let height = ui.available_height();
-                if imports.tab == Tab::Permissions {
-                    defaults_page(ui, p, imports, prefs, busy);
-                } else {
-                    let mut scroll = egui::ScrollArea::vertical()
-                        .id_salt("import_settings")
-                        .auto_shrink([false, false])
-                        .max_height(height);
-                    // demo captures of the lower cards (docs/TESTING.md)
-                    if imports.demo_started
-                        && let Some(offset) = std::env::var("AURORA_DEMO_IMPORT_SCROLL")
-                            .ok()
-                            .and_then(|value| value.parse::<f32>().ok())
-                    {
-                        scroll = scroll.vertical_scroll_offset(offset);
-                    }
-                    // a card that asked to keep its place (hold_place): this
-                    // pass starts scrolled by what moved it
-                    let scroll_key = egui::Id::unique("import_settings_scroll");
-                    if let Some(moved) = ui.data_mut(|data| data.remove_temp::<f32>(egui::Id::unique(SETTINGS_HOLD)))
-                        && let Some(state) = ui
-                            .data(|data| data.get_temp::<egui::Id>(scroll_key))
-                            .and_then(|id| egui::scroll_area::State::load(ui.ctx(), id))
-                    {
-                        scroll = scroll.vertical_scroll_offset((state.clamped_offset().y - moved).max(0.0));
-                    }
-                    let output = scroll.show(ui, |ui| {
-                        ui.set_max_width((ui.available_width() - ui.spacing().item_spacing.x).max(0.0));
-                        // nothing chosen: the window's one message (`empty_message`)
-                        if imports.active.is_some() {
-                            inspector::details(ui, p, imports, prefs, prices, actions, busy);
-                            destination(ui, p, imports, prefs, world, inventory_prefs, busy);
-                        }
-                    });
-                    ui.data_mut(|data| data.insert_temp(scroll_key, output.id));
-                }
-            },
+        let settings_margin = egui::Margin {
+            left: 8,
+            right: 8,
+            top: COLUMN_TOP,
+            bottom: 12,
+        };
+        let mut settings = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("import_settings_column")
+                .max_rect(egui::Rect::from_min_max(settings_laid.min, egui::pos2(settings_laid.right(), middle.bottom())) - settings_margin)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
         );
+        settings.set_clip_rect(middle.intersect(ui.clip_rect()));
+        settings.set_opacity(1.0 - expanded);
+        if expanded >= 1.0 {
+            settings.disable();
+        }
+        {
+            let ui = &mut settings;
+            let height = ui.available_height();
+            if imports.tab == Tab::Permissions {
+                defaults_page(ui, p, imports, prefs, busy);
+            } else {
+                let mut scroll = crate::ui::scroll_area::ScrollArea::vertical()
+                    .id_salt("import_settings")
+                    .auto_shrink([false, false])
+                    .max_height(height);
+                // demo captures of the lower cards (docs/TESTING.md)
+                if imports.demo_started
+                    && let Some(offset) = std::env::var("AURORA_DEMO_IMPORT_SCROLL")
+                        .ok()
+                        .and_then(|value| value.parse::<f32>().ok())
+                {
+                    scroll = scroll.vertical_scroll_offset(offset);
+                }
+                // a card that asked to keep its place (hold_place): this
+                // pass starts scrolled by what moved it
+                let scroll_key = egui::Id::unique("import_settings_scroll");
+                if let Some(moved) = ui.data_mut(|data| data.remove_temp::<f32>(egui::Id::unique(SETTINGS_HOLD)))
+                    && let Some(state) = ui
+                        .data(|data| data.get_temp::<egui::Id>(scroll_key))
+                        .and_then(|id| egui::scroll_area::State::load(ui.ctx(), id))
+                {
+                    scroll = scroll.vertical_scroll_offset((state.clamped_offset().y - moved).max(0.0));
+                }
+                let output = scroll.show(ui, |ui| {
+                    ui.set_max_width((ui.available_width() - ui.spacing().item_spacing.x).max(0.0));
+                    // nothing chosen: the window's one message (`empty_message`)
+                    if imports.active.is_some() {
+                        inspector::details(ui, p, imports, prefs, prices, actions, busy);
+                        destination(ui, p, imports, prefs, world, inventory_prefs, busy);
+                    }
+                    // the last card scrolls clear of the dock floating there
+                    // and of the fade above it
+                    if tried.is_some() {
+                        ui.add_space(try_band::CLEAR);
+                    }
+                });
+                ui.data_mut(|data| data.insert_temp(scroll_key, output.id));
+            }
+        }
         // the preview's figures, in the footer while it is hidden
         let figures = (!with_preview)
             .then(|| imports.active.and_then(|id| imports.entries.iter().find(|e| e.id == id)))
             .flatten()
             .map(|entry| figures(imports, entry, prices));
-        // the summary under the queue, as wide as the queue's content
+        // Options under the queue, as wide as the queue's content
         // (human request, 2026-12-05); its own width while it is a rail
         let (footer_margin, summary_width) = if queue_target <= QUEUE_RAIL {
-            (egui::Margin::symmetric(16, 10), COMPOSITION)
+            let word = aurora_i18n::tr!("import-options");
+            (egui::Margin::symmetric(16, 10), options_width(ui, word))
         } else {
             let footer_margin = egui::Margin {
                 left: margin.left,
@@ -274,17 +330,43 @@ pub(super) fn show(
             };
             (footer_margin, (queue_w - margin.sum().x).max(COMPOSITION))
         };
-        column(ui, "import_footer", footer, footer_margin, |ui| {
-            auto_quotes(imports, world, actions);
-            footer_bar(ui, p, imports, world, prices, figures, summary_width, actions);
-        });
+        if expanded > 0.5 {
+            // the price over Options, as wide as the queue
+            let (price, options) = footer.split_top_bottom_at_y(footer.bottom() - FOOTER);
+            let price_margin = egui::Margin {
+                top: 6,
+                bottom: 0,
+                right: footer_margin.left,
+                ..footer_margin
+            };
+            column(ui, "import_footer", price, price_margin, |ui| {
+                auto_quotes(imports, world, actions);
+                footer_bar(ui, p, imports, world, prices, None, summary_width, true, actions);
+            });
+            column(ui, "import_footer_options", options, footer_margin, |ui| {
+                ui.horizontal_centered(|ui| options_button(ui, p, imports, summary_width));
+            });
+        } else {
+            column(ui, "import_footer", footer, footer_margin, |ui| {
+                auto_quotes(imports, world, actions);
+                footer_bar(ui, p, imports, world, prices, figures, summary_width, false, actions);
+            });
+        }
         if with_preview {
             ui.ctx()
                 .data_mut(|data| data.insert_temp(egui::Id::unique("import_preview_column"), right));
             column(ui, "import_preview_column", right, egui::Margin::ZERO, |ui| {
                 preview_column::show(ui, p, imports, prefs, prices, actions);
             });
-            preview_edge(ui, p, full, queue_w, preview_w);
+            // (its width is the settings' room while expanded: no grip)
+            if expanded <= 0.0 {
+                preview_edge(ui, p, full, queue_w, preview_w);
+            }
+        }
+        // after the columns: it floats over the settings cards
+        if let Some(id) = tried {
+            let band = egui::Rect::from_min_max(egui::pos2(middle.left(), middle.bottom() - try_band::HEIGHT), middle.max);
+            try_band::show(ui, p, imports, id, band, actions);
         }
         if imports.active.is_none() && imports.tab != Tab::Permissions {
             let beside = egui::Rect::from_min_max(egui::pos2(left.right(), full.top()), egui::pos2(full.right(), left.bottom()));
@@ -402,7 +484,7 @@ pub(super) fn figures(imports: &Imports, entry: &Entry, prices: &Prices) -> [(St
                 ),
             ]
         }
-        Some(Source::Texture(image)) => {
+        Some(Source::Texture(image) | Source::Stored(image, _)) => {
             let (w, h) = import_texture::dimensions(image.width, image.height, options);
             let alpha = if image.components < 4 {
                 aurora_i18n::tr!("import-figure-alpha-none")
@@ -1214,6 +1296,20 @@ fn right_tile(
     response
 }
 
+/// The room left of the Options button's word, its gear in it, and right of it.
+pub(super) const OPTIONS_LEFT: f32 = 36.5;
+pub(super) const OPTIONS_RIGHT: f32 = 10.0;
+
+/// The Options button in a short row: its word whole in this language and
+/// letter size, the rest left to the message and the price.
+pub(super) fn options_width(ui: &egui::Ui, word: &str) -> f32 {
+    let font = egui::FontId::proportional(13.0);
+    let word = ui.painter().layout_no_wrap(word.to_owned(), font, egui::Color32::PLACEHOLDER);
+    (OPTIONS_LEFT + word.size().x + OPTIONS_RIGHT + 1.0)
+        .ceil()
+        .clamp(COMPOSITION, COMPOSITION_MOST)
+}
+
 /// Options, at the foot of the queue (human request, round 14 grid test:
 /// moved from the title bar's gear, kept plain): the gear and its name, the
 /// face on hover; lit while the options are open, and a press goes back to
@@ -1250,12 +1346,12 @@ fn options_button(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, width: 
         (false, false) => p.muted,
     };
     paint_icon(ui, "settings-filled", gear, gear_color);
-    let left = gear.right() + 9.0;
+    let left = rect.left() + OPTIONS_LEFT;
     widgets::paint_elided(
         ui,
         aurora_i18n::tr!("import-options"),
         egui::pos2(left, rect.center().y),
-        (rect.right() - 10.0 - left).max(0.0),
+        (rect.right() - OPTIONS_RIGHT - left).max(0.0),
         egui::FontId::proportional(13.0),
         p.ink,
     );
@@ -1296,7 +1392,7 @@ fn defaults_page(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs: &
         });
     });
     ui.add_space(6.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("import_defaults")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -1452,6 +1548,17 @@ fn queue_slide(ui: &egui::Ui, target: f32) -> (f32, f32) {
         ui.ctx().request_repaint();
     }
     (slide.shown, 0.6 + 0.4 * eased)
+}
+
+/// How far the preview has expanded, from 0 (the settings beside it) to 1
+/// (the settings set aside), easing both ways; at once with Reduce
+/// animations (`theme::apply_motion` sets the style's animation time to 0).
+fn expand_amount(ui: &egui::Ui, expanded: bool) -> f32 {
+    let time = if ui.style().animation_time > 0.0 { EXPAND_TIME } else { 0.0 };
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(egui::Id::unique("import_preview_expand"), expanded, time);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Where a drag of the queue's edge to `wanted` settles: the rail below half
@@ -1653,7 +1760,7 @@ fn queue(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prices: &Prices,
             ui.label(aurora_i18n::tr!("import-loading"));
         });
     }
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("import_queue")
         .max_height(ui.available_height())
         .min_scrolled_height(0.0)
@@ -2079,10 +2186,10 @@ fn category_switch(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, height
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("import_category_strip"), bar));
     let radius = ui.visuals().widgets.inactive.corner_radius;
-    // a recess of the glass (`type_cards::recess`), no longer the
+    // a recess of the glass (`widgets::recess`), no longer the
     // near-black field (human request, round 14 grid test), the chosen type
     // on the theme's button face, as Add files
-    ui.painter().rect_filled(bar, radius, super::type_cards::recess(p, p.panel));
+    ui.painter().rect_filled(bar, radius, widgets::recess(p, p.panel));
     let inner = bar.shrink(2.0);
     let width = inner.width() / options.len() as f32;
     let selected = options.iter().position(|(c, ..)| *c == current).unwrap_or(0);
@@ -2181,7 +2288,7 @@ pub(super) fn row_detail(entry: &Entry, options: import_texture::Options) -> Str
             };
             aurora_i18n::tr!("import-row-mesh", kind = kind, triangles = aurora_i18n::number(triangles as f64, 0))
         }
-        Some(Source::Texture(image)) => {
+        Some(Source::Texture(image) | Source::Stored(image, _)) => {
             let (w, h) = import_texture::dimensions(image.width, image.height, options);
             if (w, h) == (image.width, image.height) {
                 aurora_i18n::tr!("import-row-texture", width = w, height = h)
@@ -2251,7 +2358,7 @@ fn queue_row(
     ui.painter()
         .rect_filled(thumb, radius, if selected { p.violet_light.gamma_multiply(0.35) } else { p.field });
     match (&entry.source, &entry.preview) {
-        (Some(Source::Texture(_)), Some(texture)) => {
+        (Some(Source::Texture(_) | Source::Stored(..)), Some(texture)) => {
             ui.painter().image(
                 texture.id(),
                 thumb,
@@ -2307,6 +2414,8 @@ fn queue_row(
             Status::Ready if !crate::imports::checks::open(entry, imports.sound_limit, prices).is_empty() => {
                 paint_icon(ui, "alert-triangle-filled", mark, on_face(p.warn));
             }
+            // it may be in the inventory already: the tooltip says so
+            Status::Ready if entry.unsure.is_some() => paint_icon(ui, "alert-triangle-filled", mark, on_face(p.warn)),
             // a local preview is never uploaded: its eye, not a tick
             Status::Ready if local => paint_icon(ui, widgets::local_texture::ICON, mark, on_face(p.muted)),
             Status::Ready | Status::Done(_) => paint_icon(ui, "circle-check-filled", mark, on_face(p.success)),
@@ -2509,11 +2618,13 @@ fn footer_bar(
     prices: &Prices,
     figures: Option<[(String, String, bool); 3]>,
     summary_width: f32,
+    price_only: bool,
     actions: &mut Vec<Action>,
 ) {
     let connected = imports.demo_started || world.login.is_some();
     let busy = imports.busy();
-    let size = Vec2::new(0.0, 34.0);
+    // (as wide as the queue under the price while the preview is expanded)
+    let size = Vec2::new(if price_only { ui.available_width() } else { 0.0 }, 34.0);
     let selected: Vec<&Entry> = imports
         .entries
         .iter()
@@ -2656,17 +2767,7 @@ fn footer_bar(
         }
         if busy {
             ui.spinner();
-            let done = imports
-                .entries
-                .iter()
-                .filter(|e| imports.choice.accepts(e) && matches!(e.status, Status::Done(_)))
-                .count();
-            let all = done
-                + imports
-                    .entries
-                    .iter()
-                    .filter(|e| imports.choice.accepts(e) && e.selected && !matches!(e.status, Status::Done(_)))
-                    .count();
+            let (done, all) = imports.upload_progress();
             let current = imports
                 .entries
                 .iter()
@@ -2681,18 +2782,26 @@ fn footer_bar(
                 ))
                 .strong(),
             );
-            ui.label(RichText::new(current).color(p.muted));
+            // the bar beside the button, on the line of the text; the name
+            // takes the room they leave, cut short rather than under the bar
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if flat_button(ui, p, aurora_i18n::tr!("import-cancel-remaining")).clicked() {
                     actions.push(Action::Cancel);
                 }
                 let fraction = if all == 0 { 0.0 } else { done as f32 / all as f32 };
-                widgets::progress(ui, p, "import_upload_progress", fraction, 220.0, "", None);
+                let width = (ui.available_width() - 120.0).clamp(60.0, 220.0);
+                widgets::progress(ui, p, "import_upload_progress", fraction, width, "", None);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(current).color(p.muted)).truncate());
+                });
             });
             return;
         }
-        // Options, at the queue's foot whatever it holds
-        options_button(ui, p, imports, summary_width);
+        // Options, at the queue's foot whatever it holds (on its own row
+        // under the price while the preview is expanded)
+        if !price_only {
+            options_button(ui, p, imports, summary_width);
+        }
         // an empty queue: no L$ 0 nor a grey Upload all under the window's
         // one message (human request, 2026-12-14)
         if imports.message.is_empty()
@@ -2702,15 +2811,21 @@ fn footer_bar(
         {
             return;
         }
-        if !imports.message.is_empty() {
-            ui.add(egui::Label::new(RichText::new(&imports.message).color(p.danger)).truncate())
-                .on_hover_text(&imports.message);
-        } else if count == 0 && imports.spent > 0 {
+        // what went wrong, drawn last, in the room the button and the price leave
+        let message = (!imports.message.is_empty()).then(|| imports.message.clone());
+        if message.is_none() && count == 0 && imports.spent > 0 && !price_only {
             let (mark, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
             paint_icon(ui, "circle-check-filled", mark, p.success);
             ui.label(RichText::new(aurora_i18n::tr!("import-done-line", cost = imports.spent)).strong());
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // beside the button, or over it as wide as the queue while the
+        // preview is expanded
+        let layout = if price_only {
+            egui::Layout::bottom_up(egui::Align::Min).with_cross_justify(true)
+        } else {
+            egui::Layout::right_to_left(egui::Align::Center)
+        };
+        ui.with_layout(layout, |ui| {
             if !unquoted.is_empty() {
                 let can = connected
                     && !calculating
@@ -2808,29 +2923,70 @@ fn footer_bar(
                     ),
                     (aurora_i18n::tr!("import-not-calculated-help").to_string(), small, p.muted),
                 ],
-                None => vec![(price_label(imports, prices, connected, world.agent_id), body, p.muted)],
+                None => vec![(price_label(imports, prices, connected, world.agent_id), body.clone(), p.muted)],
             };
-            price_block(ui, lines, size.y);
-            // the preview's three figures while it is hidden, when the row
-            // has room for them beside the queue's summary
-            if let Some(figures) = figures {
-                footer_figures(ui, p, &figures);
+            let Some(message) = message else {
+                price_block(ui, lines, size.y, ui.available_width());
+                // the preview's three figures while it is hidden, when the row
+                // has room for them beside the queue's summary
+                if let Some(figures) = figures {
+                    footer_figures(ui, p, &figures);
+                }
+                return;
+            };
+            // a price always shows; why there is none gives way to a message
+            // the row has no room for beside it
+            let wide = |text: &str, font: &egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), p.ink).size().x;
+            let needed = lines.iter().map(|(text, font, _)| wide(text, font)).fold(0.0, f32::max) + wide(&message, &body);
+            // the message's sign, where the row has no room for its words
+            let sign = 18.0;
+            let words = wide("nnnnnnnn", &body);
+            if total.is_some() || needed + 2.0 * ui.spacing().item_spacing.x < ui.available_width() {
+                let room = ui.available_width() - sign - ui.spacing().item_spacing.x;
+                price_block(ui, lines, size.y, room.max(0.0));
             }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let label = if ui.available_width() < words {
+                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(sign), egui::Sense::hover());
+                    paint_icon(ui, "alert-triangle-filled", rect, p.danger);
+                    response.on_hover_text(&message)
+                } else {
+                    // (egui shows a shortened label whole under the pointer)
+                    ui.add(egui::Label::new(RichText::new(&message).color(p.danger)).truncate())
+                };
+                #[cfg(test)]
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(egui::Id::unique("import_footer_message"), label.rect));
+                #[cfg(not(test))]
+                let _ = label;
+            });
         });
     });
 }
 
 /// Lines right-aligned and centred together on a row of `height`, the
-/// strong line's capitals and the small line's tight under it.
-fn price_block(ui: &mut egui::Ui, lines: Vec<(String, egui::FontId, egui::Color32)>, height: f32) {
+/// strong line's capitals and the small line's tight under it. A line wider
+/// than `room` is cut short, and whole under the pointer.
+fn price_block(ui: &mut egui::Ui, lines: Vec<(String, egui::FontId, egui::Color32)>, height: f32, room: f32) {
     let gap = 1.0;
     let galleys: Vec<_> = lines
         .into_iter()
-        .map(|(text, font, color)| ui.painter().layout_no_wrap(text, font, color))
+        .map(|(text, font, color)| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            ui.painter().layout_job(job)
+        })
         .collect();
     let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
     let tall = galleys.iter().map(|g| g.size().y).sum::<f32>() + gap * galleys.len().saturating_sub(1) as f32;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height.max(tall)), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height.max(tall)), egui::Sense::hover());
+    if galleys.iter().any(|galley| galley.elided) {
+        let whole: Vec<_> = galleys.iter().map(|galley| galley.text()).collect();
+        response.on_hover_text(whole.join("\n"));
+    }
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("import_footer_price"), rect));
     let mut y = rect.center().y - tall / 2.0;
     for galley in galleys {
         let at = egui::pos2(rect.right() - galley.size().x, y);

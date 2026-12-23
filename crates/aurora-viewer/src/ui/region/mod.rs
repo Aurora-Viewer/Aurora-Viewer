@@ -424,7 +424,7 @@ impl RegionUi {
                         manage::show(ui, p, self, &view, world, images, compact);
                     }
                     Page::People => {
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt("region_estate_people")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -437,7 +437,7 @@ impl RegionUi {
                             });
                     }
                     _ => {
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt("region_estate_overview")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {

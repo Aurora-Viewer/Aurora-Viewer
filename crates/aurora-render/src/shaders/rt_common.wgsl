@@ -435,6 +435,14 @@ fn pbr_uv(uv: vec2<f32>, so: vec4<f32>, rot: f32) -> vec2<f32> {
     return vec2<f32>(c * v.x + sn * v.y, -sn * v.x + c * v.y) + so.zw;
 }
 
+// Scene::rebuild_faces marks a glTF object drawn with just its base
+// colour by a negative legacy.w. Keep FLAG_PBR for its texture transform,
+// linear tint and shadow alpha, but light it as a plain diffuse surface.
+// Terrain sets the same marker on the parent record.
+fn hit_uses_pbr(record: u32, flags: u32) -> bool {
+    return (flags & FLAG_PBR) != 0u && record_vecf(record, RECORD_LEGACY).w >= 0.0;
+}
+
 // A PBR face's packed map at `uv`, as object.wgsl `eval_material_base`
 // reads it: x its red (the occlusion), y and z its green and blue times the
 // material's factors (the roughness and the metal). A material that keeps

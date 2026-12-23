@@ -326,7 +326,7 @@ impl BugReportUi {
             // Also let the whole page scroll in short windows: sending controls
             // and status messages must remain reachable when they wrap.
             let page_height = ui.available_height();
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("bug-page", self.draft_id))
                 .max_height(page_height)
                 .auto_shrink([false, false])
@@ -470,7 +470,7 @@ impl BugReportUi {
             self.form(ui, p, in_world, height - 50.0);
             return;
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("bug-form", self.draft_id, self.tab))
             .max_height(height - 50.0)
             .auto_shrink([false, false])
@@ -500,7 +500,7 @@ impl BugReportUi {
                     // Long prose scrolls inside its own editor, so all three
                     // questions remain visible instead of growing the form.
                     let editor_height = (3.0 * ui.text_style_height(&egui::TextStyle::Body) + 8.0).max(64.0);
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt(("bug-description", self.draft_id, key))
                         .max_height(editor_height)
                         .min_scrolled_height(editor_height)

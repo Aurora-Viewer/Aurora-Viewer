@@ -33,6 +33,7 @@ mod command;
 pub use super::toolbar::commands::identified;
 pub use command::command;
 
+use super::widgets::dyn_once;
 use crate::theme::Palette;
 use aurora_i18n::UiUpper;
 use egui::{Color32, FontId, Id, LayerId, Popup, PopupAnchor, PopupCloseBehavior, PopupKind, Sense, Stroke, Ui, Vec2};
@@ -211,7 +212,7 @@ fn fitted<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
         return body(ui);
     }
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(window_room(ui.ctx()).y)
         .show(ui, body)
         .inner
@@ -255,6 +256,21 @@ fn stock_frame(shape: &egui::Shape, tint: Color32, border: Color32) -> Option<(e
     }
 }
 
+/// How much of the menus' tint a menu over a window keeps: a touch glassier
+/// than the others, the calm stage under it being easier to read over than
+/// the world (human request, 2026-12-22).
+const OVER_TINT: f32 = 0.91;
+
+/// Takes the fill out of the face at `rect` in a pop-up's frame, its border
+/// and shadow left.
+fn clear_face(shape: &mut egui::Shape, rect: egui::Rect) {
+    match shape {
+        egui::Shape::Rect(r) if r.rect == rect && r.stroke.color != Color32::TRANSPARENT => r.fill = Color32::TRANSPARENT,
+        egui::Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| clear_face(s, rect)),
+        _ => {}
+    }
+}
+
 /// The windows' glass under every pop-up of the frame: menus and their
 /// sub-menus, right-click menus, the lists of the combo boxes. Each one is
 /// alone in its layer and egui paints its frame first there; the blur of the
@@ -268,6 +284,7 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
         .filter(|(frame, _)| *frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT))
         .map(|(_, layers)| layers)
         .unwrap_or_default();
+    let over = over_windows(ctx);
     // FSMenuBackgroundAlpha (LLMenuGL::draw), `ui::surface_opacity`
     let opacity = crate::ui::surface_opacity::menus();
     if p.panel_alpha == 255 && distinct.is_empty() && opacity >= 1.0 {
@@ -298,6 +315,11 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
                     if opacity < 1.0 {
                         crate::ui::surface_opacity::fade_shape(&mut frame, &[p.panel, p.bar], opacity);
                     }
+                    // (its blur takes what is drawn under it: not the menu's
+                    // own face, which the tint lays again over the glass)
+                    if p.panel_alpha < 255 && over.contains(&layer) {
+                        clear_face(&mut frame, rect);
+                    }
                     let mut shapes = vec![frame];
                     if p.panel_alpha < 255 {
                         // (a menu over a surface of its colour stays dense)
@@ -311,17 +333,24 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
                         } else {
                             faded_tint
                         };
+                        let tint = if over.contains(&layer) {
+                            tint.gamma_multiply(OVER_TINT)
+                        } else {
+                            tint
+                        };
                         // inside the border, its corners concentric with
                         // the border's; the border again over it: the blur's
                         // edge left bright pixels at each corner (human
                         // report, 2026-12-14, the import window's Add files
                         // menu)
-                        shapes.push(aurora_render::glass_panel_faded(
-                            rect.shrink(1.0),
-                            (radius - 1.0).max(0.0),
-                            tint.gamma_multiply(fade),
-                            blur.unwrap_or(0.0) * fade,
-                        ));
+                        let (inner, radius) = (rect.shrink(1.0), (radius - 1.0).max(0.0));
+                        let (tint, blur) = (tint.gamma_multiply(fade), blur.unwrap_or(0.0) * fade);
+                        shapes.push(if over.contains(&layer) {
+                            let face = p.panel.to_opaque().gamma_multiply(fade * opacity);
+                            aurora_render::glass_panel_over(inner, radius, tint, blur, face)
+                        } else {
+                            aurora_render::glass_panel_faded(inner, radius, tint, blur)
+                        });
                     }
                     let edge = if distinct.contains(&layer) {
                         p.muted_dim
@@ -360,13 +389,37 @@ pub fn distinct_surface(ui: &Ui) {
     });
 }
 
+/// The glass of this menu blurs the window under it, not the world alone: for
+/// a menu over an opaque part of a window (the import preview's stage), where
+/// the world showed as if through a hole. Called in the menu's own `Ui`.
+pub fn over_window(ui: &Ui) {
+    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ui.ctx().data_mut(|d| {
+        let surfaces = d.get_temp_mut_or_default::<(u64, Vec<LayerId>)>(Id::unique("menus_over_windows"));
+        if surfaces.0 != frame {
+            *surfaces = (frame, Vec::new());
+        }
+        if !surfaces.1.contains(&ui.layer_id()) {
+            surfaces.1.push(ui.layer_id());
+        }
+    });
+}
+
+/// The menus of this frame drawn over a window's opaque part (`over_window`).
+pub(crate) fn over_windows(ctx: &egui::Context) -> Vec<LayerId> {
+    ctx.data(|d| d.get_temp::<(u64, Vec<LayerId>)>(Id::unique("menus_over_windows")))
+        .filter(|(frame, _)| *frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT))
+        .map(|(_, layers)| layers)
+        .unwrap_or_default()
+}
+
 /// Right-click menu of a widget (replaces `Response::context_menu`).
 /// Returns whether the menu is open.
 pub fn context_menu(resp: &egui::Response, p: &Palette, body: impl FnOnce(&mut Ui)) -> bool {
     if !resp.enabled() {
         return false;
     }
-    context_menu_popup(Popup::context_menu(resp), p, resp.secondary_clicked(), body)
+    context_menu_popup(Popup::context_menu(resp), p, resp.secondary_clicked(), &mut dyn_once(body))
 }
 
 /// [`context_menu`] of a widget that also opens a [`dropdown`] on a left
@@ -380,7 +433,7 @@ pub fn context_menu_of_button(resp: &egui::Response, p: &Palette, body: impl FnO
         Popup::context_menu(resp).id(resp.id.with("context_menu")),
         p,
         resp.secondary_clicked(),
-        body,
+        &mut dyn_once(body),
     )
 }
 
@@ -395,7 +448,7 @@ pub fn context_menu_also(resp: &egui::Response, p: &Palette, also: bool, body: i
     if also {
         popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
     }
-    context_menu_popup(popup, p, also || resp.secondary_clicked(), body)
+    context_menu_popup(popup, p, also || resp.secondary_clicked(), &mut dyn_once(body))
 }
 
 /// A context menu owned by a containing view instead of a transient row.
@@ -410,7 +463,7 @@ pub fn context_menu_at(ui: &Ui, id: Id, pos: egui::Pos2, p: &Palette, body: impl
             .open_memory(None),
         p,
         false,
-        body,
+        &mut dyn_once(body),
     )
 }
 
@@ -464,7 +517,9 @@ pub(crate) fn hide_menus(ctx: &egui::Context) {
     hide_menus_through(ctx, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
 }
 
-fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: impl FnOnce(&mut Ui)) -> bool {
+/// The right-click menus' popup, one copy for all of them: their bodies come
+/// as `dyn` (`widgets::dyn_body`).
+fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: &mut dyn FnMut(&mut Ui)) -> bool {
     if dismiss_on_window_change(popup.ctx()) {
         return false;
     }
@@ -524,7 +579,7 @@ pub fn dropdown_placed(
     } else {
         close
     };
-    placed(Popup::menu(resp), p, close, place, body)
+    placed(Popup::menu(resp), p, close, place, &mut dyn_once(body))
 }
 
 /// [`dropdown_placed`] opened by its caller instead of by a click on
@@ -542,7 +597,7 @@ pub fn dropdown_held(
         return false;
     }
     let popup = Popup::menu(resp).open_memory(open.then_some(egui::SetOpenCommand::Bool(true)));
-    placed(popup, p, PopupCloseBehavior::CloseOnClickOutside, place, body)
+    placed(popup, p, PopupCloseBehavior::CloseOnClickOutside, place, &mut dyn_once(body))
 }
 
 fn placed(
@@ -550,7 +605,7 @@ fn placed(
     p: &Palette,
     close: PopupCloseBehavior,
     place: Option<(egui::RectAlign, f32)>,
-    body: impl FnOnce(&mut Ui),
+    body: &mut dyn FnMut(&mut Ui),
 ) -> bool {
     use egui::containers::menu::MenuConfig;
     // the tag hands the same style and rule to the sub-menus
@@ -563,7 +618,7 @@ fn placed(
         .close_behavior(close)
         .style(style(p))
         .info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
-        .show(noted(body))
+        .show(noted(&mut *body))
         .is_some()
 }
 
@@ -579,6 +634,18 @@ pub fn button(ui: &mut Ui, p: &Palette, button: egui::Button<'_>, body: impl FnO
 /// right click). `open` is cleared when it closes. Returns the hovered row
 /// (top level only) for the slice sounds.
 pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p: &Palette, body: impl FnOnce(&mut Ui)) -> Option<usize> {
+    popup_at_dyn(ctx, id, pos, open, p, &mut dyn_once(body))
+}
+
+/// `popup_at`, one copy for every body (`widgets::dyn_body`).
+fn popup_at_dyn(
+    ctx: &egui::Context,
+    id: Id,
+    pos: egui::Pos2,
+    open: &mut bool,
+    p: &Palette,
+    body: &mut dyn FnMut(&mut Ui),
+) -> Option<usize> {
     if dismiss_on_window_change(ctx) {
         *open = false;
         return None;
@@ -611,7 +678,7 @@ pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .style(style(p))
         .open_bool(open)
-        .show(noted(body));
+        .show(noted(&mut *body));
     let hovered = ctx.data(|d| d.get_temp::<RowTrack>(rows_id())).and_then(|t| t.hovered);
     ctx.data_mut(|d| d.remove::<RowTrack>(rows_id()));
     hovered
@@ -1087,7 +1154,7 @@ pub(crate) fn editable_submenu(
             }
         });
     }
-    show_submenu(ui, response, submenu, noted(body));
+    show_submenu(ui, response, submenu, &mut dyn_once(body));
     if click_only {
         egui::containers::menu::MenuState::from_ui(ui, |state, _| {
             if state.open_item == Some(hover_guard) {
@@ -1366,9 +1433,14 @@ pub(crate) fn command_submenu(
     enabled: bool,
     body: impl FnOnce(&mut Ui),
 ) -> egui::Response {
+    command_submenu_dyn(ui, p, icon, label, enabled, &mut dyn_once(body))
+}
+
+/// `command_submenu`, one copy for every body (`widgets::dyn_body`).
+fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, body: &mut dyn FnMut(&mut Ui)) -> egui::Response {
     if super::toolbar::commands::scanning() {
         let response = super::toolbar::commands::row(ui, icon, label, enabled, true, None);
-        super::toolbar::commands::descend(ui, enabled, body);
+        super::toolbar::commands::descend(ui, enabled, &mut *body);
         return response;
     }
     // a search lists the entries of an available sub-menu in place
@@ -1391,7 +1463,7 @@ pub(crate) fn command_submenu(
         Sense::click_and_drag(),
     );
     if enabled {
-        show_submenu(ui, &resp, egui::containers::menu::SubMenu::new(), noted(body));
+        show_submenu(ui, &resp, egui::containers::menu::SubMenu::new(), body);
     }
     resp
 }
@@ -1401,11 +1473,13 @@ pub(crate) fn command_submenu(
 /// screen, with the rects of the row, of its menu and of the sub-menu in
 /// their layers' own points: a scaled menu opened the sub-menu of another
 /// row than the one under the pointer (#6015).
-fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, body: impl FnOnce(&mut Ui)) {
+/// The body is noted as a menu's here (`noted`), and comes as `dyn`: one
+/// copy of the sub-menu for all of them (`widgets::dyn_body`).
+fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, body: &mut dyn FnMut(&mut Ui)) {
     use egui::containers::menu::{MenuState, SubMenu};
     let ctx = ui.ctx();
     let Some(to_screen) = ctx.layer_transform_to_global(row.layer_id) else {
-        submenu.show(ui, row, body);
+        submenu.show(ui, row, noted(&mut *body));
         return;
     };
     let id = SubMenu::id_from_widget_id(row.id);
@@ -1422,7 +1496,7 @@ fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::
     // `interact_rect`, which it maps to the screen itself
     let mut on_screen = row.clone();
     on_screen.rect = to_screen.mul_rect(row.rect);
-    let shown = submenu.show(ui, &on_screen, body);
+    let shown = submenu.show(ui, &on_screen, noted(&mut *body));
 
     // An open sub-menu closes as the pointer comes to another row of its
     // menu, unless it is on its way to the sub-menu: decided again here,
@@ -1969,7 +2043,7 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
     // and the field stays in place (the popup, sized on the last frame,
     // would otherwise hold them to the height of the unfiltered menu)
     let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0).max(120.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
         .show(ui, body);
@@ -2039,6 +2113,56 @@ mod tests {
         }
         let other = egui::Shape::rect_filled(rect, 4.0, p.violet);
         assert!(stock_frame(&other, tint, frame_border(&p)).is_none());
+    }
+
+    /// The glass of a menu over a window blurs what is drawn before it: the
+    /// menu's own face there hid the window from it, and the menu was flat.
+    #[test]
+    fn a_menu_over_a_window_has_no_face_under_its_glass() {
+        let faces = |over: bool| {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            assert!(p.panel_alpha < 255, "a skin with glass");
+            let id = Id::unique("menu");
+            let mut under = 0;
+            for frame in 0..4 {
+                crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                    let mut open = true;
+                    popup_at(ui.ctx(), id, egui::pos2(40.0, 40.0), &mut open, &p, |ui| {
+                        if over {
+                            over_window(ui);
+                        }
+                        item(ui, &p, "", "Walking");
+                    });
+                    glaze(ui.ctx(), &p);
+                    // (measured unseen first)
+                    if frame < 3 {
+                        return;
+                    }
+                    under = ui.ctx().graphics(|graphics| {
+                        let list = graphics.get(LayerId::new(egui::Order::Foreground, id)).expect("the menu");
+                        let egui::Shape::Vec(shapes) = &list.all_entries().next().expect("its frame").shape else {
+                            panic!("glazed")
+                        };
+                        // (its shadow is blurred; the menu may still fade in)
+                        fn filled(shape: &egui::Shape) -> usize {
+                            match shape {
+                                egui::Shape::Rect(r) => usize::from(r.fill.a() > 0 && r.blur_width == 0.0),
+                                egui::Shape::Vec(shapes) => shapes.iter().map(filled).sum(),
+                                _ => 0,
+                            }
+                        }
+                        assert!(shapes.len() >= 3, "the frame, its glass and its border");
+                        filled(&shapes[0])
+                    });
+                }));
+            }
+            under
+        };
+        assert_eq!(faces(false), 1, "over the world, the frame keeps its face");
+        assert_eq!(faces(true), 0);
     }
 
     fn words(q: &str) -> Vec<String> {
@@ -2554,7 +2678,7 @@ mod tests {
                         heading(ui, &p, "Recent");
                         item_keys(ui, &p, "history", long, "A region");
                         info_colored(ui, "history", long, p.muted, p.ink);
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt(("set_width_rows", fixed))
                             .auto_shrink([false, true])
                             .show(ui, |ui| suggestion_row(ui, &p, "history", long, "", false));

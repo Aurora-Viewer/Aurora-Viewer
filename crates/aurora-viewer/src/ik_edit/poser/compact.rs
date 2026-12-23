@@ -999,7 +999,7 @@ impl Editor {
                     );
                 });
             } else {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("poser-compact-library")
                     .max_height(280.0)
                     .show(ui, |ui| {

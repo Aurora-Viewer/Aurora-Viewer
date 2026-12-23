@@ -825,6 +825,7 @@ fn prepare(
     let mut textures = Vec::new();
     match source {
         Source::Texture(image) => textures.push((id, image.clone())),
+        Source::Stored(_, stored) => textures.push((id, stored.read()?)),
         Source::Material { value, images } => {
             let mut value = value.clone();
             let mut ids = [
@@ -1094,7 +1095,7 @@ impl Imports {
                 );
                 return;
             }
-            Some(Source::Texture(_)) => LocalAppearance::Texture(entry_id),
+            Some(Source::Texture(_) | Source::Stored(..)) => LocalAppearance::Texture(entry_id),
             Some(Source::Material { .. }) => LocalAppearance::Material(entry_id),
             _ => return,
         };
@@ -1216,18 +1217,28 @@ impl Imports {
             return;
         };
         entry.sync_image_size(self.load_preferences.limit_texture_size);
-        let Some(source) = entry.source.clone() else {
+        let Some(mut source) = entry.source.clone() else {
             return;
         };
         entry.local_pending = true;
+        entry.local_again = false;
         entry.local_failed_generation = None;
         let generation = entry.preview_generation;
+        entry.local_job_generation = generation;
         let options = entry.options;
         let tx = self.tx.clone();
         let wake = ctx.clone();
         jobs.execute(move || {
-            let result = prepare(id, generation, &source, options, pool.as_deref());
+            // a twin of a row that let go of its pixels (`try_on`)
+            let read = source.load_pixels();
+            let unreadable = read.as_ref().err().cloned();
+            let result = read
+                .map_err(String::from)
+                .and_then(|()| prepare(id, generation, &source, options, pool.as_deref()));
             let _ = tx.send(Worker::Local(id, generation, result));
+            if let Some(error) = unreadable {
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+            }
             wake.request_repaint();
         });
     }
@@ -1254,7 +1265,7 @@ impl Imports {
                 continue;
             };
             if entry.preview_generation != prepared.generation {
-                entry.local_pending = false;
+                entry.local_outdated(prepared.generation);
                 jobs.discard(prepared);
                 continue;
             }
@@ -1379,6 +1390,7 @@ mod tests {
             asset: None,
             empty_alpha: false,
             from_group: false,
+            stored: None,
         };
         let material = |max: u32| {
             let source = Source::Material {
@@ -1419,6 +1431,7 @@ mod tests {
                 asset: Some(asset),
                 empty_alpha: false,
                 from_group: false,
+                stored: None,
             },
         );
         let id = Uuid::new_v4();
@@ -1477,6 +1490,7 @@ mod tests {
                     asset: Some(*asset),
                     empty_alpha: false,
                     from_group: false,
+                    stored: None,
                 },
             );
         }
@@ -1894,6 +1908,18 @@ mod tests {
         };
         imports.publish_local(id, &jobs, &ctx, None);
         assert!(imports.entries[0].local_pending);
+        // a first one dropped on the way (the preview's wearer or level
+        // changed) is asked for again, once
+        receive(&mut imports);
+        assert!(!imports.entries[0].wants_local(), "on its way");
+        imports.entries[0].invalidate_preview();
+        assert!(!imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
+        assert!(!imports.entries[0].local_published && imports.entries[0].wants_local());
+        imports.publish_local(id, &jobs, &ctx, None);
+        // (an older one coming back late leaves the new one its place)
+        let older = imports.entries[0].preview_generation - 1;
+        imports.entries[0].local_outdated(older);
+        assert!(imports.entries[0].local_pending && !imports.entries[0].local_again);
         receive(&mut imports);
         assert!(imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         let original = imports.entries[0].local_mesh_ids[0];
@@ -1909,7 +1935,7 @@ mod tests {
         assert!(!original_looks.is_empty() && original_looks.iter().all(|id| looks.peek(id).is_some()));
         assert!(streamer.meta(&original).is_some());
         assert!(imports.entries[0].local_published);
-        assert!(!imports.entries[0].local_pending);
+        assert!(!imports.entries[0].local_pending && !imports.entries[0].wants_local());
 
         imports.publish_local(id, &jobs, &ctx, None);
         receive(&mut imports);

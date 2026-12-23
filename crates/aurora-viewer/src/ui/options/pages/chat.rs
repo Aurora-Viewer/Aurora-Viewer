@@ -1133,8 +1133,8 @@ fn notifications(cx: &mut Cx) {
             &field!(script_dialog_limit),
             &choices,
         );
-        // an Aurora option, off: Firestorm and Alchemy draw the symbols
-        // their text fonts have (▶ ♥ ⭐) as text in a script's dialog
+        // an Aurora option, off: Firestorm draws the symbols its text
+        // fonts have (▶ ♥ ☕) as text in a script's dialog
         // (#6686); on, as chat and the 0.9.15 betas, in colour
         cx.toggle(
             tr!("ui-options-script-dialog-color-emoji"),

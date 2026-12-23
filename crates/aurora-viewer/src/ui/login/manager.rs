@@ -162,7 +162,7 @@ fn show_impl(ctx: &Context, p: &Palette, icons: &Icons, settings: &mut Settings,
             let reserved = if pending { 450.0 } else { 303.0 };
             let list_height = (ctx.content_rect().height() - reserved).clamp(100.0, 440.0);
             let mut list_painter = None;
-            let scroll = egui::ScrollArea::vertical()
+            let scroll = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("managed_accounts_list")
                 .vertical_scroll_offset(form.manager.drag.scroll)
                 .scroll_source(egui::scroll_area::ScrollSource {

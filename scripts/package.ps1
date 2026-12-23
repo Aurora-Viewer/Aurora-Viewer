@@ -4,6 +4,8 @@
     zip): exe, assets, licences. The GitHub release and build-release.ps1
     both use it: their folders are identical. The Linux job of the release
     runs it too (PowerShell 7), with the executable without extension.
+    aurora-dlss-updater.sh has the same list of files, for Linux PCs without
+    PowerShell: a change here goes there too.
 
 .EXAMPLE
     ./scripts/package.ps1 -Exe target/release/aurora-viewer.exe -Out Aurora-Viewer
@@ -61,7 +63,7 @@ if ($Dlss) {
     Copy-Item -LiteralPath (Join-Path $Source "scripts/$setup") -Destination $Out -ErrorAction Stop
 }
 $taskExePath = (Resolve-Path -LiteralPath $Exe).Path
-$taskVersion = (& $taskExePath --version | Out-String).Trim() -replace '^Aurora Viewer ', ''
+$taskVersion = (& $taskExePath --version --language=en | Out-String).Trim() -replace '^Aurora Viewer ', ''
 if ($LASTEXITCODE -ne 0 -or $taskVersion -notmatch '^\d+\.\d+\.\d+([+-][0-9A-Za-z.+-]+)?$') { throw 'Invalid package version.' }
 $taskJson = @{ schema = 1; version = $taskVersion } | ConvertTo-Json
 $taskMetadataPath = Join-Path (Resolve-Path -LiteralPath $Out -ErrorAction Stop).Path 'aurora-install.json'

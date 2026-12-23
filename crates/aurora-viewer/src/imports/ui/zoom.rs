@@ -17,9 +17,10 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, imports: &mut Imports, acti
     }
     // One enlarged map at a time; changing/closing the loupe frees its GPU handle.
     for entry in &mut imports.entries {
-        for (slot, cached) in entry.material_large_previews.iter_mut().enumerate() {
+        for slot in 0..entry.material_large_previews.len() {
             if imports.preview_zoom != Some((entry.id, slot)) {
-                *cached = None;
+                entry.material_large_previews[slot] = None;
+                entry.material_large_failed[slot] = None;
             }
         }
     }
@@ -49,6 +50,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, imports: &mut Imports, acti
             .as_ref()
             .filter(|(stored, generation, _)| Some(*stored) == key && *generation == entry.preview_generation);
         let pending = entry.material_large_pending[slot];
+        let failed = key.is_some_and(|key| entry.material_large_failed[slot] == Some((key, entry.preview_generation)));
         let (mut area, foot) = widgets::above_footer(ui);
         let square = area.available_size().min_elem();
         area.vertical_centered(|ui| {
@@ -64,7 +66,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, imports: &mut Imports, acti
                 widgets::local_texture::paint(ui, p, response.rect);
             }
         });
-        if preview.is_none() && key.is_some() && !entry.material_large_pending[slot] {
+        if preview.is_none() && key.is_some() && !pending && !failed {
             actions.push(Action::LargeMap(id, slot));
         }
         foot.show(ui, |ui| {
@@ -74,14 +76,39 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, imports: &mut Imports, acti
                         ui.spinner();
                     }
                     ui.label(map_label(slot));
+                    if failed && let Some(error) = &entry.preview_error {
+                        ui.add(egui::Label::new(egui::RichText::new(error).color(p.danger)).truncate())
+                            .on_hover_text(error);
+                    }
                 });
             });
         });
     });
-    if !open || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+    let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    if escaped {
+        widgets::closed_by_user(ctx, "import_large_preview");
+    }
+    if !open || escaped {
         imports.preview_zoom = None;
         entry.material_large_previews = std::array::from_fn(|_| None);
+        entry.material_large_failed = [None; 4];
     }
+}
+
+/// Draws the loupe for one frame: whether it asked for the enlarged map.
+#[cfg(test)]
+pub(in crate::imports) fn loupe_asks(ctx: &egui::Context, imports: &mut Imports) -> bool {
+    let theme = crate::theme::Theme::default();
+    theme.apply(ctx, 1.0);
+    let mut actions = Vec::new();
+    crate::ui::login::test_output(ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 900.0))),
+            ..Default::default()
+        },
+        |ui| show(ui.ctx(), &theme.palette(), imports, &mut actions),
+    ));
+    actions.iter().any(|action| matches!(action, Action::LargeMap(..)))
 }
 
 #[cfg(test)]
@@ -104,6 +131,7 @@ mod tests {
             asset: None,
             empty_alpha: false,
             from_group: false,
+            stored: None,
         });
         let entry = Entry::new(
             "material.gltf".into(),
@@ -178,5 +206,57 @@ mod tests {
         frame(&mut imports, vec![]);
         assert!(imports.preview_zoom.is_none());
         assert!(imports.entries[0].material_large_previews[0].is_none());
+    }
+
+    /// Escape closes the large map as its cross does: it opens inside the
+    /// next time. Closed with the import window, it keeps its place.
+    #[test]
+    fn the_large_map_closed_by_escape_opens_inside_the_next_time() {
+        let material = Source::Material {
+            value: Default::default(),
+            images: Box::new([
+                Some(files::local_image((*crate::imports::tests::image(4, 4)).clone(), "Base".into())),
+                None,
+                None,
+                None,
+            ]),
+        };
+        let entry = Entry::new("material.gltf".into(), Ok(material), Default::default());
+        let zoomed = Some((entry.id, 0));
+        let mut imports = Imports {
+            open: true,
+            preview_zoom: zoomed,
+            entries: vec![entry],
+            ..Default::default()
+        };
+        let mut frames = widgets::elide_tests::Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let ctx = frames.ctx.clone();
+        let id = egui::Id::unique("import_large_preview");
+        crate::outside::want(&ctx, id, true);
+        crate::outside::set_native(&ctx, id, true);
+        let mut frame = |imports: &mut Imports, events| {
+            frames.run(events, |ui| show(ui.ctx(), &p, imports, &mut Vec::new()));
+        };
+        frame(&mut imports, Vec::new());
+        imports.open = false;
+        frame(&mut imports, Vec::new());
+        assert!(imports.preview_zoom.is_none() && crate::outside::wanted(&ctx, id));
+        imports.open = true;
+        imports.preview_zoom = zoomed;
+        frame(&mut imports, Vec::new());
+        assert!(imports.preview_zoom.is_some() && crate::outside::wanted(&ctx, id));
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut imports, vec![escape]);
+        assert!(imports.preview_zoom.is_none());
+        assert!(!crate::outside::wanted(&ctx, id));
     }
 }

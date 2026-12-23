@@ -501,7 +501,7 @@ fn list_area(
         .and_then(|to| inventory::drag::carried_ids(ui.ctx()).map(|ids| model::droppable(inv, &ids, to)))
         .unwrap_or_default();
     let now = ui.input(|i| i.time);
-    let area = egui::ScrollArea::vertical()
+    let area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("wearable_favorites_rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {

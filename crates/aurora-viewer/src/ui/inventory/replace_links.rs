@@ -368,7 +368,7 @@ pub(super) fn show(
                 ui.label(RichText::new(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-none")).color(p.muted));
             }
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("inventory_replace_links_items", st.ui_id))
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])

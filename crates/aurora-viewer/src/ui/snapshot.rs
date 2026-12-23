@@ -386,7 +386,7 @@ impl SnapshotUi {
         // the settings scroll between the preview and the shutter, which
         // stay in sight on a short screen
         let room = (ui.ctx().content_rect().height() - 490.0).max(150.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("photo_settings")
             .max_height(room)
             .show(ui, |ui| self.settings(ui, p, s, fov, default_fov, view, out));
@@ -418,7 +418,7 @@ impl SnapshotUi {
         if self.pano {
             self.pano_preview(ui, p, view);
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("photo_drawer")
             .max_height(room)
             .show(ui, |ui| self.settings(ui, p, s, fov, default_fov, view, out));
@@ -561,7 +561,7 @@ impl SnapshotUi {
             // an error has no button beside it: its reason wraps, never cut,
             // and scrolls past a few lines (from its top: each message said,
             // the same text again included, has its own place)
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("photo_error", view.message_seq))
                 .max_height(ERROR_MAX_HEIGHT)
                 .show(ui, |ui| {
@@ -682,7 +682,7 @@ impl SnapshotUi {
                 {
                     out.push(Action::Refresh);
                 }
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("photo_settings_classic")
                     .max_height(CLASSIC_PREVIEW + 40.0)
                     .show(ui, |ui| self.settings(ui, p, s, fov, default_fov, view, out));

@@ -320,7 +320,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                     egui::Frame::new().fill(p.field).show(ui, |ui| {
                         ui.set_width(half);
                         ui.set_min_height(list_h);
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt(("land_list", kind))
                             .max_height(list_h)
                             .auto_shrink([false, false])

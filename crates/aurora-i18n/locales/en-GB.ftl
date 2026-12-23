@@ -178,6 +178,8 @@ ui-options-dlss-install-intro-linux = DLSS is made by NVIDIA and is not part of 
 
 ui-options-colored-sky-ambient = Coloured sky ambient
 
+ui-options-pbr-rendering-hint = Turn this off to save video memory. Aurora keeps the base colour and transparency (alpha) of objects and terrain and skips the secondary PBR texture maps.
+
 ui-options-colored-sky-ambient-help = Light with the sky’s ambient colour at full strength, as the first PBR viewers did, instead of a softened ambient that linear and HDR skies turn grey: warm or tinted skies colour the interiors again. Classic skies keep their colour either way and only get a little brighter. Differs from the Legacy Viewer.
 
 ui-options-planet-curvature-help = Draw the world on a round planet: open water falls away to a real horizon instead of running out to eye level, with the sky below it. Only the view changes: regions, physics and what others see stay flat. On the Earth the drop within the draw distance is a few centimetres; it shows on the far sea. Differs from the Legacy Viewer.
@@ -724,7 +726,7 @@ build-ui-floaters-limit-select-distance = Limit select distance (metres)
 build-ui-floaters-limit-drag-distance = Limit drag distance (metres)
 ui-options-scripts-colors-note = The editor’s colours are chosen in its own settings, beside their preview.
 ui-options-script-dialog-color-emoji = Colour emoji in script dialogs
-ui-options-script-dialog-color-emoji-hint = Draw symbols such as ▶ ♥ ⭐ in an object's menus and messages as colour emoji, as in chat. Off by default: like Firestorm and Alchemy, script dialogs draw them as plain text symbols; real emoji such as 😀 ✅ stay in colour either way.
+ui-options-script-dialog-color-emoji-hint = Draw symbols such as ▶ ♥ ☕ in an object's menus and messages as colour emoji, as in chat. Off by default: like Firestorm, script dialogs draw them as plain text symbols; emoji such as 😀 ✅ ⭐ stay in colour either way.
 
 build-layout-organize = Organise options…
 
@@ -791,6 +793,7 @@ wearable-param-715 = Nail polish colour
 about-tab-licences = Licences
 
 about-licence-title = Aurora Viewer’s licence
+about-credits-authors-intro = Aurora Viewer ports the code of the Second Life viewer, Firestorm and Alchemy. Those who wrote or changed the code it follows, as its licences credit them:
 
 particle-editor-start-color = Start colour
 

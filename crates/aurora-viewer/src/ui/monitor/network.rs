@@ -49,7 +49,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
         |active| tr!("monitor-network-sub", circuits = circuits, active = active as i64),
     );
     super::heading(ui, p, tr!("monitor-tab-network"), &summary, |_| {});
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-network")
         .auto_shrink([false, false])
         .show(ui, |ui| {

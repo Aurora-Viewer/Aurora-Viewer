@@ -223,12 +223,15 @@ def prepare_frame(snapshot, hello):
 
 
 class Client:
-    def __init__(self, port, capabilities=None):
+    def __init__(self, port, capabilities=None, program=None):
         """`capabilities` limits the optional controls this client negotiates
         (shape-transfer, shape-apply, import-lods); None offers every one the
-        viewer has. The Maya plug-in shares this module and names its own."""
+        viewer has. The Maya plug-in shares this module and names its own.
+        `program` is the (app, version) the plug-in runs in, "blender" or
+        "maya": the viewer names it in its LiveMesh window."""
         self.port = port
         self._capabilities = capabilities
+        self._program = program
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -372,7 +375,11 @@ class Client:
                         features = [name for name in ("shape-transfer", "shape-apply", "import-lods", "import-revision") if name in hello.get("features", [])
                                     and (self._capabilities is None or name in self._capabilities)]
                         if "shape-transfer" in hello.get("features", []) and features:
-                            payload = json.dumps({"type": "features", "features": features}).encode("utf-8")
+                            control = {"type": "features", "features": features}
+                            if self._program is not None:
+                                # an older viewer ignores the extra key
+                                control["client"] = {"app": self._program[0], "version": self._program[1]}
+                            payload = json.dumps(control).encode("utf-8")
                             connection.sendall(struct.pack("<I", len(payload)) + payload)
                             self._reply(reader)
                         sent = None

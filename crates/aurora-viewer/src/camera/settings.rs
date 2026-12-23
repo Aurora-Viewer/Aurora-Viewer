@@ -28,7 +28,7 @@
 //     JogiTE Clip (patch provided, that option's checkbox), Zi Ree (FS:Zi,
 //     view reset turns the avatar; FIRE-360, camera kept on a click on
 //     oneself), Selo Jacobus (patch provided, mouselook
-//     instructions), Ayamo Nozaki (Exodus Viewer, mouselook combat),
+//     instructions), nya (Exodus Viewer, mouselook combat),
 //     Chalice Yao (NaCl viewer, mouselook zoom) and paperwork (FIRE-6004,
 //     Phototools camera smoothing)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

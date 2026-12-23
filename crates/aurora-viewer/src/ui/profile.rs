@@ -712,6 +712,9 @@ impl ProfileUi {
                 widgets::expand_floater(ctx, &win_id);
             } else {
                 close_or_confirm(w, false);
+                if !w.open {
+                    widgets::closed_by_user(ctx, &win_id);
+                }
                 // unsaved edits: the profile comes forward with its question
                 w.raise |= w.confirm_close;
             }
@@ -735,6 +738,9 @@ impl ProfileUi {
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == me && w.open) {
             if w.tab == TAB_PICKS && !widgets::floater_minimized(ctx, &win_id) {
                 close_or_confirm(w, false);
+                if !w.open {
+                    widgets::closed_by_user(ctx, &win_id);
+                }
                 // unsaved edits: the profile comes forward with its question
                 w.raise |= w.confirm_close;
             } else {
@@ -882,7 +888,7 @@ impl ProfileUi {
                 }
                 if std::mem::take(&mut w.raise) {
                     let win_id = aurora::window_id(w.id);
-                    widgets::expand_floater(ctx, &win_id);
+                    widgets::bring_floater_front(ctx, &win_id);
                 }
                 world.social.avatar_names.want(&w.id);
                 let mut env = aurora::Env {
@@ -903,6 +909,9 @@ impl ProfileUi {
                 let open = aurora::window(ctx, &mut env, w, i);
                 photo_window(ctx, p, world, pics, images, w);
                 close_or_confirm(w, open);
+                if !w.open {
+                    widgets::closed_by_user(ctx, &aurora::window_id(w.id));
+                }
                 continue;
             }
             let profile = world.profiles.get(&w.id);
@@ -918,7 +927,7 @@ impl ProfileUi {
             }
             let win_id = format!("profile-{}", w.id);
             if std::mem::take(&mut w.raise) {
-                widgets::expand_floater(ctx, &win_id);
+                widgets::bring_floater_front(ctx, &win_id);
             }
             let name = world.social.name_in(w.scope, &w.id);
             world.social.avatar_names.want(&w.id);
@@ -1008,6 +1017,9 @@ impl ProfileUi {
             }
             photo_window(ctx, p, world, pics, images, w);
             close_or_confirm(w, open);
+            if !w.open {
+                widgets::closed_by_user(ctx, &win_id);
+            }
         }
         self.windows.retain(|w| w.open);
         if let Some((slot, current)) = pick_picture {

@@ -252,6 +252,20 @@ impl Backup {
         Some(restored)
     }
 
+    /// The backup's settings in the place of `current`; false, and nothing
+    /// changed, when they are not readable. This PC's own values stay held
+    /// for the test variables of this launch (test_hold.rs).
+    pub fn restore_settings(&self, current: &mut Settings) -> bool {
+        let mut read = false;
+        current.choose(|s| {
+            if let Some(restored) = self.settings(s) {
+                *s = restored;
+                read = true;
+            }
+        });
+        read
+    }
+
     pub fn layout(&self) -> Option<&str> {
         self.layout.as_deref()
     }

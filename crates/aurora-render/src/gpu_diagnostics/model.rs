@@ -1,6 +1,6 @@
-//! The public part of the driver's fault report: fixed words, flags and
-//! bounded counts, nothing the driver wrote. Its addresses and texts go to
-//! the private file only (recorder.rs).
+//! The public part of the driver's fault report and of the pass markers:
+//! fixed words, flags and bounded counts, nothing the driver wrote. Its
+//! addresses and texts go to the private file only (recorder.rs).
 
 /// What became of the driver's fault report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +48,121 @@ const STATUSES: [FaultStatus; 11] = [
     FaultStatus::Unreadable,
 ];
 
+/// What became of the pass markers (`AURORA_GPU_MARKERS=1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum MarkerStatus {
+    /// Not asked for: the crash report has no row for them.
+    #[default]
+    Off,
+    /// Asked for; the driver does not offer `VK_AMD_buffer_marker`.
+    NotOffered,
+    /// Asked for and offered; the device did not open with them (XR, or a
+    /// device that refused them).
+    NotOnDevice,
+    /// On; no loss.
+    Running,
+    /// Lost, not read yet.
+    Pending,
+    /// Not read: the loss was simulated.
+    Simulated,
+    /// Not read: wgpu called the device lost, Vulkan did not.
+    Unconfirmed,
+    /// Read: no pass had finished.
+    NoPass,
+    /// Read: the GPU stopped in [`Report::pass`].
+    InPass,
+    /// Read: every pass of the newest frame had finished.
+    BetweenFrames,
+    /// Read: values that no frame sent.
+    Unreadable,
+}
+
+/// The marker statuses in the order of their numbers on disk.
+const MARKER_STATUSES: [MarkerStatus; 11] = [
+    MarkerStatus::Off,
+    MarkerStatus::NotOffered,
+    MarkerStatus::NotOnDevice,
+    MarkerStatus::Running,
+    MarkerStatus::Pending,
+    MarkerStatus::Simulated,
+    MarkerStatus::Unconfirmed,
+    MarkerStatus::NoPass,
+    MarkerStatus::InPass,
+    MarkerStatus::BetweenFrames,
+    MarkerStatus::Unreadable,
+];
+
+/// The passes of a frame, in the order the GPU runs them. A marker is
+/// written at the end of each (renderer.rs `gpu_pass_ending`), so the pass
+/// after the last one written is the first the GPU had not finished: where
+/// it stopped, as far as the markers tell (later passes can overlap it).
+/// The token is for grouping reports (crash triage): it never changes.
+pub(crate) const PASSES: [(&str, &str); PASS_COUNT] = [
+    ("frame-start", "the frame's start (uploads, motion vectors, GPU culling)"),
+    ("shadows", "the shadow maps"),
+    ("weather-memory", "the weather's wetness and footprints"),
+    ("depth", "the depth prepass and occlusion culling"),
+    ("ssao", "ambient occlusion"),
+    ("contact", "contact shadows"),
+    ("ray-traced", "the ray-traced passes"),
+    ("soft-shadows", "soft sun shadows"),
+    ("planar-reflections", "planar reflections"),
+    ("probe", "the water's exterior view and the reflection probe"),
+    ("impostors", "the impostor pictures"),
+    ("msaa-depth", "the multisampled depth prepass"),
+    ("sky-maps", "the northern lights' map and the clouds"),
+    ("weather-volumes", "the debris and the fog volume"),
+    ("scene-a", "scene pass A (sky, terrain, objects, far terrain)"),
+    ("snow", "deep snow's surface"),
+    ("scene-copy", "the scene copy"),
+    ("scene-b", "scene pass B (reflections, water, glow, blended faces, particles)"),
+    ("upscaling", "the cursor's depth picks, then DLSS or MetalFX upscaling"),
+    ("bloom", "anti-aliasing, sun shafts and bloom"),
+    ("post", "post-processing and the HUDs"),
+];
+pub(crate) const PASS_COUNT: usize = 21;
+
+/// The index in [`PASSES`] of the pass of `token`; a token not there does
+/// not compile where it is used in a constant.
+pub(crate) const fn pass(token: &str) -> usize {
+    let mut i = 0;
+    while i < PASS_COUNT {
+        let (a, b) = (PASSES[i].0.as_bytes(), token.as_bytes());
+        if a.len() == b.len() {
+            let mut j = 0;
+            while j < a.len() && a[j] == b[j] {
+                j += 1;
+            }
+            if j == a.len() {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    panic!("not a GPU pass")
+}
+
+/// The markers' outcome after a loss: `words[i]` is the newest frame
+/// whose pass `i` had finished (0: none), `sent` the newest frame sent.
+pub(super) fn pass_at_loss(words: &[u32; PASS_COUNT], sent: u32) -> (MarkerStatus, u8) {
+    if words.iter().any(|&w| w > sent) {
+        return (MarkerStatus::Unreadable, 0);
+    }
+    let newest = words.iter().copied().max().unwrap_or(0);
+    if newest == 0 {
+        return (MarkerStatus::NoPass, 0);
+    }
+    // markers are written in order: the last of the newest frame is where
+    // it stopped. Its last pass written means the frame ended, or the next
+    // one died before its first marker (its frame number counts sends, not
+    // what the GPU started): the two read the same.
+    let last = words.iter().rposition(|&w| w == newest).unwrap_or(0);
+    match PASSES.get(last + 1) {
+        Some(_) => (MarkerStatus::InPass, (last + 1) as u8),
+        None => (MarkerStatus::BetweenFrames, 0),
+    }
+}
+
 /// The addresses and vendor records read at most: the driver's counts are
 /// not trusted for the size of the arrays.
 pub(super) const MAX_ADDRESSES: u32 = 1024;
@@ -74,6 +189,9 @@ pub struct Report {
     /// did not ask for it keeps its status (not offered, not asked for)
     /// and still shows its row in the crash report.
     pub(super) lost: bool,
+    pub(super) markers: MarkerStatus,
+    /// With [`MarkerStatus::InPass`]: the pass, an index of [`PASSES`].
+    pub(super) pass: u8,
 }
 
 impl Report {
@@ -83,6 +201,7 @@ impl Report {
         Self {
             offered,
             enabled,
+            markers: MarkerStatus::Off,
             fault: if enabled {
                 FaultStatus::NotRequested
             } else if offered {
@@ -111,7 +230,44 @@ impl Report {
         if self.enabled && self.fault != FaultStatus::Unreadable {
             report.fault = if confirmed { FaultStatus::Pending } else { FaultStatus::Simulated };
         }
+        if self.markers == MarkerStatus::Running {
+            report.markers = if confirmed {
+                MarkerStatus::Pending
+            } else {
+                MarkerStatus::Simulated
+            };
+        }
         report
+    }
+
+    /// The markers' row, `None` when they were not asked for.
+    pub fn pass_text(&self) -> Option<String> {
+        let pass = PASSES.get(usize::from(self.pass)).copied().unwrap_or(PASSES[0]);
+        Some(match self.markers {
+            MarkerStatus::Off => return None,
+            MarkerStatus::NotOffered => "asked for; the driver does not offer them".into(),
+            MarkerStatus::NotOnDevice => "asked for; this device opened without them".into(),
+            MarkerStatus::Running => "on; no loss".into(),
+            MarkerStatus::Pending => "on; not read yet".into(),
+            MarkerStatus::Simulated => "not read: the loss was simulated".into(),
+            MarkerStatus::Unconfirmed => "not read: Vulkan did not confirm the loss".into(),
+            MarkerStatus::NoPass => "none: no pass had finished".into(),
+            MarkerStatus::InPass => format!("{} [{}]", pass.1, pass.0),
+            MarkerStatus::BetweenFrames => {
+                "after the frame's last pass, or at the next frame's start (the markers cannot tell which)".into()
+            }
+            MarkerStatus::Unreadable => "unreadable: values no frame sent".into(),
+        })
+    }
+
+    /// [`Report::pass_text`] where the session's own lines say the card
+    /// was lost (as [`Report::text_at_known_loss`]).
+    pub fn pass_text_at_known_loss(&self) -> Option<String> {
+        if self.markers == MarkerStatus::Running {
+            Some("on; not saved at the loss".into())
+        } else {
+            self.pass_text()
+        }
     }
 
     /// Notes one faulting address of the `kind` (an index of
@@ -123,6 +279,10 @@ impl Report {
     /// A loss was seen by this report's device.
     pub fn after_loss(&self) -> bool {
         self.lost
+            || !matches!(
+                self.markers,
+                MarkerStatus::Off | MarkerStatus::NotOffered | MarkerStatus::NotOnDevice | MarkerStatus::Running
+            )
     }
 
     /// The row where the session's own lines say the card was lost: a
@@ -174,9 +334,10 @@ impl Report {
     /// The report on disk: numbers only, so that the reader rebuilds its
     /// words from the fixed ones here ([`Report::decode_public`]) and a
     /// changed file cannot publish a text of its own.
+    /// Without the markers asked for, the line of the version before them.
     pub fn encode_public(&self) -> String {
-        format!(
-            "f1 {} {} {} {} {} {} {}\n",
+        let fault = format!(
+            "{} {} {} {} {} {} {}",
             u8::from(self.offered),
             u8::from(self.enabled),
             self.fault as u8,
@@ -184,20 +345,29 @@ impl Report {
             self.vendors,
             self.address_kinds,
             u8::from(self.lost)
-        )
+        );
+        if self.markers == MarkerStatus::Off {
+            format!("f1 {fault}\n")
+        } else {
+            format!("f2 {fault} {} {}\n", self.markers as u8, self.pass)
+        }
     }
 
-    /// The report of [`Report::encode_public`]; `None` for anything else.
+    /// The report of [`Report::encode_public`], or of a version before the
+    /// pass markers (`f1`, without them); `None` for anything else.
     pub fn decode_public(text: &str) -> Option<Self> {
         if text.len() > 128 {
             return None;
         }
         let mut fields = text.split_whitespace();
-        if fields.next()? != "f1" {
-            return None;
-        }
+        let version = fields.next()?;
         let numbers: Vec<u32> = fields.map(str::parse).collect::<Result<_, _>>().ok()?;
-        let [offered, enabled, fault, addresses, vendors, kinds, lost] = numbers.as_slice() else {
+        let (fault, markers) = match (version, numbers.as_slice()) {
+            ("f1", fault) if fault.len() == 7 => (fault, [0, 0]),
+            ("f2", [fault @ .., markers, pass]) if fault.len() == 7 => (fault, [*markers, *pass]),
+            _ => return None,
+        };
+        let [offered, enabled, status, addresses, vendors, kinds, lost] = fault else {
             return None;
         };
         if *offered > 1
@@ -209,14 +379,22 @@ impl Report {
         {
             return None;
         }
+        let [markers, pass] = markers;
+        let markers = *MARKER_STATUSES.get(markers as usize)?;
+        // a pass only with InPass, and one of the list
+        if pass as usize >= PASS_COUNT || (pass != 0 && markers != MarkerStatus::InPass) {
+            return None;
+        }
         Some(Self {
             offered: *offered == 1,
             enabled: *enabled == 1,
-            fault: *STATUSES.get(*fault as usize)?,
+            fault: *STATUSES.get(*status as usize)?,
             addresses: *addresses,
             vendors: *vendors,
             address_kinds: *kinds,
             lost: *lost == 1,
+            markers,
+            pass: pass as u8,
         })
     }
 }
@@ -323,5 +501,77 @@ mod tests {
         assert_eq!(unreadable.at_loss(true).text_at_known_loss(), unreadable.text());
         // only a device opened with the report can lack its reader
         assert_eq!(Report::at_start(true, false).unreadable(), Report::at_start(true, false));
+    }
+
+    #[test]
+    fn marker_statuses_and_passes_keep_their_numbers() {
+        for (i, status) in MARKER_STATUSES.iter().enumerate() {
+            assert_eq!(*status as usize, i);
+        }
+        // the tokens group reports: unique, and never renamed
+        let tokens: std::collections::HashSet<_> = PASSES.iter().map(|p| p.0).collect();
+        assert_eq!(tokens.len(), PASS_COUNT);
+        assert_eq!((PASSES[0].0, PASSES[14].0, PASSES[20].0), ("frame-start", "scene-a", "post"));
+    }
+
+    #[test]
+    fn the_pass_after_the_newest_frame_s_last_marker_is_where_the_gpu_stopped() {
+        let mut words = [7u32; PASS_COUNT];
+        // frame 8 finished its first five passes, then stopped
+        words[..5].fill(8);
+        assert_eq!(pass_at_loss(&words, 9), (MarkerStatus::InPass, 5));
+        // a pass frame 8 skipped keeps frame 7's value: still the last of 8
+        words[3] = 7;
+        assert_eq!(pass_at_loss(&words, 9), (MarkerStatus::InPass, 5));
+        // frame 8 stopped in its first pass
+        let mut words = [7u32; PASS_COUNT];
+        assert_eq!(pass_at_loss(&words, 8), (MarkerStatus::BetweenFrames, 0));
+        words[0] = 8;
+        assert_eq!(pass_at_loss(&words, 8), (MarkerStatus::InPass, 1));
+        // nothing finished; a value no frame sent
+        assert_eq!(pass_at_loss(&[0; PASS_COUNT], 3), (MarkerStatus::NoPass, 0));
+        words[2] = 9;
+        assert_eq!(pass_at_loss(&words, 8), (MarkerStatus::Unreadable, 0));
+    }
+
+    #[test]
+    fn the_pass_row_round_trips_and_older_reports_still_read() {
+        let mut report = Report::at_start(true, true);
+        assert_eq!(report.pass_text(), None);
+        assert_eq!(report.encode_public(), "f1 1 1 9 0 0 0 0\n");
+        report.markers = MarkerStatus::Running;
+        assert!(!report.after_loss());
+        assert_eq!(report.pass_text_at_known_loss().as_deref(), Some("on; not saved at the loss"));
+        let lost = report.at_loss(true);
+        assert_eq!(lost.markers, MarkerStatus::Pending);
+        assert!(lost.after_loss());
+        assert_eq!(report.at_loss(false).markers, MarkerStatus::Simulated);
+        report.markers = MarkerStatus::InPass;
+        report.pass = 14;
+        let encoded = report.encode_public();
+        assert_eq!(encoded, "f2 1 1 9 0 0 0 0 8 14\n");
+        assert_eq!(Report::decode_public(&encoded), Some(report.clone()));
+        assert_eq!(
+            report.pass_text().as_deref(),
+            Some("scene pass A (sky, terrain, objects, far terrain) [scene-a]")
+        );
+        // markers alone, the fault report not offered
+        let mut alone = Report::at_start(false, false);
+        alone.markers = MarkerStatus::Pending;
+        assert!(alone.after_loss());
+        // a report of the version before the markers reads without them
+        let old = Report::decode_public("f1 1 1 3 0 0 0 0\n").expect("f1 still reads");
+        assert_eq!((old.markers, old.pass_text()), (MarkerStatus::Off, None));
+        for bad in [
+            "f2 1 1 9 0 0 0 0 8",
+            "f2 1 1 9 0 0 0 0 8 14 0",
+            "f2 1 1 9 0 0 0 0 11 0",
+            "f2 1 1 9 0 0 0 0 8 21",
+            "f2 1 1 9 0 0 0 0 9 3",
+            "f1 1 1 9 0 0 0 0 8 14",
+            "f2 1 1 9 0 0 0 2 8 14",
+        ] {
+            assert_eq!(Report::decode_public(bad), None, "{bad:?}");
+        }
     }
 }

@@ -19,7 +19,7 @@
 //! and close the viewer (`LLProgressView::onCancelButtonClicked`,
 //! indra/newview/llprogressview.cpp, then `LLAppViewer::requestQuit`). Aurora
 //! returns to the login screen instead, as the issue asks, so that the user
-//! can log in again at once. A deliberate difference, noted in TASKS.md.
+//! can log in again at once. A deliberate difference, noted in the AV plan.
 //!
 //! The form stays busy until the network side says the session is over, so
 //! that two logins never overlap: a login sent at once would otherwise queue

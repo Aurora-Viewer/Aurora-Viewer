@@ -646,6 +646,11 @@ struct Placed {
     room: Option<Rect>,
     #[serde(default)]
     anchor: Option<Anchor>,
+    /// The rect is where the screen shows it. Absent in older layouts, where
+    /// a floating block of the bars was recorded in the bars' own points
+    /// (`block_on_screen`); the windows always were on the screen.
+    #[serde(default)]
+    on_screen: bool,
 }
 
 /// A window shown this frame or the last one.
@@ -829,6 +834,30 @@ pub(crate) struct Slot {
     pub limits: Option<Rect>,
 }
 
+/// Before the slot of a floating block of the bars: a place an older version
+/// recorded in the bars' points (`bar_scale`) becomes its place on the
+/// screen, once, so that the block stays where it was shown.
+pub(crate) fn block_on_screen(ctx: &egui::Context, id: Id) {
+    let old = windows(ctx, |w| {
+        w.placed
+            .get(&id.value())
+            .filter(|placed| !placed.on_screen)
+            .map(|placed| placed.rect)
+    });
+    let Some(old) = old else { return };
+    let rect = super::bar_scale::to_screen(ctx, old);
+    windows(ctx, |w| {
+        if let Some(placed) = w.placed.get_mut(&id.value()) {
+            placed.on_screen = true;
+            if rect != old {
+                placed.rect = rect;
+                placed.anchor = placed.room.map(|room| Anchor::nearest(room, rect));
+                w.live.followed = None;
+            }
+        }
+    });
+}
+
 /// The slot of window `id` (the id given to `egui::Window::id`).
 pub(crate) fn slot(ctx: &egui::Context, id: Id) -> Slot {
     let screen = ctx.content_rect();
@@ -873,6 +902,8 @@ impl Slot {
             if self.pos.is_none()
                 && let Some(size) = egui::AreaState::load(ctx, self.id).and_then(|s| s.size)
             {
+                // (a floating block's, in the bars' points)
+                let size = super::bar_scale::to_screen(ctx, Rect::from_min_size(Pos2::ZERO, size)).size();
                 self.pos = Some(point.anchor_size(at, size).min);
             }
         }
@@ -920,6 +951,7 @@ impl Slot {
                 screen,
                 room: Some(room),
                 anchor,
+                on_screen: true,
             };
             if usable(screen) && (self.sized || recorded.is_some()) && recorded != Some(new) {
                 w.placed.insert(key, new);
@@ -1235,6 +1267,76 @@ mod tests {
         );
     }
 
+    /// A floating block an older version recorded in the bars' points comes
+    /// back where it was shown, in the sessions after the update too; one
+    /// recorded at equal scales stays where it was.
+    #[test]
+    fn a_block_recorded_in_the_bars_points_stays_where_it_was_shown() {
+        use crate::ui::bar_scale;
+        const BLOCK: &str = "old_block";
+        let id = Id::unique(BLOCK);
+        let screen = screen(1600.0, 900.0);
+        let frames = |ctx: &egui::Context, ratio: f32| {
+            bar_scale::set_ratio(ctx, ratio);
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(raw, |ui| {
+                    set_move_area(ui.ctx(), screen);
+                    bar_scale::scope(ui.ctx(), || {
+                        crate::ui::widgets::toolstrip(ui.ctx(), BLOCK, Align2::CENTER_CENTER, screen.center(), |ui| {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(200.0, 40.0), egui::Sense::hover());
+                            ui.put(rect, egui::Label::new("Block"));
+                        });
+                    });
+                    bar_scale::end_frame(ui.ctx());
+                }));
+            }
+            let layer = egui::LayerId::new(egui::Order::Middle, id);
+            let rect = ctx.memory(|m| m.area_rect(id)).expect("shown");
+            bar_scale::layer_rect_on_screen(ctx, layer, rect)
+        };
+        for ratio in [0.8, 1.0, 1.25] {
+            let ctx = egui::Context::default();
+            let rect = Rect::from_min_size(Pos2::new(400.0, 200.0), Vec2::new(200.0, 40.0));
+            windows(&ctx, |w| {
+                w.placed.insert(
+                    id.value(),
+                    Placed {
+                        rect,
+                        screen,
+                        room: Some(screen),
+                        anchor: Some(Anchor::nearest(screen, rect)),
+                        on_screen: false,
+                    },
+                );
+            });
+            let expected = bar_scale::scaled(rect, ratio);
+            for session in 0..3 {
+                // a new session: the layout alone, no size known to egui
+                let next = egui::Context::default();
+                let saved = windows_of(&ctx);
+                let saved: Windows = ron::from_str(&ron::to_string(&saved).expect("saved")).expect("read");
+                windows(&next, |w| *w = saved);
+                let shown = frames(&next, ratio);
+                assert!(
+                    (shown.min - expected.min).length() < 1.0,
+                    "session {session} at {ratio}: {shown:?}, was {expected:?}"
+                );
+                let recorded = windows(&next, |w| w.placed[&id.value()]);
+                assert!(recorded.on_screen && (recorded.rect.min - expected.min).length() < 1.0);
+                let kept = windows_of(&next);
+                windows(&ctx, |w| *w = kept);
+            }
+        }
+    }
+
+    fn windows_of(ctx: &egui::Context) -> Windows {
+        windows(ctx, |w| w.clone())
+    }
+
     #[test]
     fn the_allowed_movement_room_drives_anchors_and_clamping_does_not_rewrite_them() {
         let screen = screen(1600.0, 900.0);
@@ -1250,6 +1352,7 @@ mod tests {
                 screen,
                 room: Some(old),
                 anchor: Some(anchor),
+                on_screen: true,
             },
         );
         let small = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(400.0, 300.0));

@@ -117,9 +117,11 @@ impl Imports {
             copy.source_folders.clone_from(&original.source_folders);
             copy.material_index = original.material_index;
             copy.loose_maps.clone_from(&original.loose_maps);
+            copy.scanned.clone_from(&original.scanned);
             // what it was read from and first loaded with: Refresh and Reset
             // settings on the row it becomes
             copy.read_stamp.clone_from(&original.read_stamp);
+            copy.fingerprint.clone_from(&original.fingerprint);
             copy.loaded_with.clone_from(&original.loaded_with);
             copy.folder = if prefs.use_default_folders {
                 Self::default_folder(world, inventory, kind)
@@ -152,7 +154,7 @@ fn local_maps(entries: &[Entry]) -> HashMap<Uuid, LocalImage> {
     let mut maps = HashMap::new();
     for entry in entries.iter().filter(|entry| entry.local) {
         match &entry.source {
-            Some(Source::Texture(pixels)) => {
+            Some(Source::Texture(pixels) | Source::Stored(pixels, _)) => {
                 maps.insert(
                     entry.id,
                     LocalImage {
@@ -163,6 +165,10 @@ fn local_maps(entries: &[Entry]) -> HashMap<Uuid, LocalImage> {
                         asset: None,
                         empty_alpha: entry.empty_alpha,
                         from_group: false,
+                        stored: match &entry.source {
+                            Some(Source::Stored(_, stored)) => Some(stored.clone()),
+                            _ => None,
+                        },
                     },
                 );
             }

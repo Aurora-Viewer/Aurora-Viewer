@@ -54,6 +54,8 @@ const AUTOSCROLL_DEAD_ZONE: f32 = 10.0;
 /// How far past its target the offset is set, for the explicit scroll of
 /// the same pass to bring it back (see the module comment).
 const NUDGE: f32 = 0.01;
+/// A scroll past any end, which egui clamps to the end of the content.
+const PAST_THE_END: f32 = 1.0e6;
 
 /// The scroll bars of a context, set by `install` from the theme.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,6 +123,11 @@ impl ScrollArea {
 
     pub fn max_height(mut self, max_height: f32) -> Self {
         self.inner = self.inner.max_height(max_height);
+        self
+    }
+
+    pub fn min_scrolled_width(mut self, min_scrolled_width: f32) -> Self {
+        self.inner = self.inner.min_scrolled_width(min_scrolled_width);
         self
     }
 
@@ -265,6 +272,7 @@ impl ScrollArea {
         }
         let targets = bar.drive(ui, id, &config, offset, interactive);
         let mut nudge = Vec2::ZERO;
+        let mut to_end = [false; 2];
         for d in 0..2 {
             let Some(target) = targets[d] else { continue };
             if !self.enabled[d] || target == offset[d] || caller_moves[d] {
@@ -272,10 +280,14 @@ impl ScrollArea {
             }
             nudge[d] = NUDGE;
             // at an end, past it: egui clamps the offset to the end exactly,
-            // which is what it compares to keep a list stuck to its bottom
+            // which is what it compares to keep a list stuck to its bottom.
+            // The end is laid out where it was; the scroll after the content
+            // carries the offset past the end the content has now (a row that
+            // arrived this pass), so a list that follows its end goes on
             let max = bar.axes[d].geom.map_or(f32::INFINITY, |g| g.max_offset);
             let set = if target >= max - 0.5 {
-                max + 1.0
+                to_end[d] = true;
+                max
             } else if target <= 0.5 {
                 -1.0
             } else {
@@ -311,42 +323,11 @@ impl ScrollArea {
             config,
             saved,
             nudge,
+            to_end,
             enabled: self.enabled,
             interactive,
         };
         (inner, Some(prepared))
-    }
-}
-
-/// The offset part of the builder, for helpers that take egui's
-/// `ScrollArea` or this one while some windows still use egui's.
-pub trait Offsets: Sized {
-    fn animated(self, animated: bool) -> Self;
-    fn vertical_scroll_offset(self, offset: f32) -> Self;
-    fn horizontal_scroll_offset(self, offset: f32) -> Self;
-}
-
-impl Offsets for ScrollArea {
-    fn animated(self, animated: bool) -> Self {
-        ScrollArea::animated(self, animated)
-    }
-    fn vertical_scroll_offset(self, offset: f32) -> Self {
-        ScrollArea::vertical_scroll_offset(self, offset)
-    }
-    fn horizontal_scroll_offset(self, offset: f32) -> Self {
-        ScrollArea::horizontal_scroll_offset(self, offset)
-    }
-}
-
-impl Offsets for egui::ScrollArea {
-    fn animated(self, animated: bool) -> Self {
-        egui::ScrollArea::animated(self, animated)
-    }
-    fn vertical_scroll_offset(self, offset: f32) -> Self {
-        egui::ScrollArea::vertical_scroll_offset(self, offset)
-    }
-    fn horizontal_scroll_offset(self, offset: f32) -> Self {
-        egui::ScrollArea::horizontal_scroll_offset(self, offset)
     }
 }
 
@@ -357,6 +338,8 @@ struct Prepared {
     /// The outer `Ui`'s style before egui's bar was hidden.
     saved: std::sync::Arc<egui::Style>,
     nudge: Vec2,
+    /// The move goes to the end of that axis.
+    to_end: [bool; 2],
     enabled: Vec2b,
     interactive: bool,
 }
@@ -370,7 +353,28 @@ impl Prepared {
     /// After the content, so that no area nested in it takes the scroll.
     fn leave(&self, ui: &Ui) {
         if self.nudge != Vec2::ZERO {
-            ui.scroll_with_delta_animation(self.nudge, egui::style::ScrollAnimation::none());
+            // (egui takes the delta from the offset, then clamps it to the
+            // content of this pass)
+            let delta = Vec2::new(
+                if self.to_end[0] { -PAST_THE_END } else { self.nudge.x },
+                if self.to_end[1] { -PAST_THE_END } else { self.nudge.y },
+            );
+            ui.scroll_with_delta_animation(delta, egui::style::ScrollAnimation::none());
+        }
+        // a reveal the content asked for this pass (a section or a row
+        // brought into view): a page glide gives way to it, instead of
+        // carrying on from where the reveal lands
+        let ctx = ui.ctx();
+        let reveal = ctx.viewport(|vp| vp.this_pass.scroll_target.clone().map(|t| t.is_some()));
+        if (0..2).any(|d| reveal[d] && self.enabled[d]) {
+            let mut bar = ctx.data(|d| d.get_temp::<Bar>(bar_key(self.id))).unwrap_or_default();
+            for d in 0..2 {
+                if reveal[d] && self.enabled[d] {
+                    bar.axes[d].glide = None;
+                    bar.axes[d].expect = None;
+                }
+            }
+            ctx.data_mut(|d| d.insert_temp(bar_key(self.id), bar));
         }
     }
 
@@ -511,6 +515,8 @@ struct Glide {
     to: f32,
     start: f64,
     end: f64,
+    /// It goes to the end: the end of the content as it grows.
+    to_end: bool,
 }
 
 /// The handle's span along the track for `offset`, out of a scroll range of
@@ -583,6 +589,7 @@ impl Bar {
                         to,
                         start: now,
                         end: now + f64::from(duration),
+                        to_end: to >= geom.max_offset - 0.5,
                     });
                 } else {
                     axis.glide = None;
@@ -692,6 +699,11 @@ impl Bar {
                         targets[d] = Some(target);
                     }
                 }
+            }
+            if let Some(glide) = &mut axis.glide
+                && glide.to_end
+            {
+                glide.to = geom.max_offset;
             }
             if let Some(glide) = axis.glide {
                 let t = if glide.end > glide.start {
@@ -965,8 +977,11 @@ pub fn stop_autoscroll(ctx: &egui::Context) {
 fn autoscroll_velocity(ui: &Ui, id: Id, bar: &Bar) -> Option<Vec2> {
     let ctx = ui.ctx();
     let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    // (as in `stop_autoscroll`: a second read while another thread waits to
+    // write never returns)
+    let key = autoscroll_key(ctx.viewport_id());
     let run = ctx
-        .data(|d| d.get_temp::<Autoscroll>(autoscroll_key(ctx.viewport_id())))
+        .data(|d| d.get_temp::<Autoscroll>(key))
         .filter(|a| !a.ended_by_input)
         .and_then(|a| a.run)
         .filter(|r| r.area == id && r.seen + 1 >= pass)?;

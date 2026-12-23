@@ -116,14 +116,11 @@ pub(super) fn restore_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, 
         st.undo = None;
         // the settings swap here, as the undo of a reset does
         if parts.settings {
-            match pending.backup.settings(s) {
-                Some(restored) => {
-                    *s = restored;
-                    for page in Page::ALL {
-                        st.after_reset(page, s, r);
-                    }
+            parts.settings = pending.backup.restore_settings(s);
+            if parts.settings {
+                for page in Page::ALL {
+                    st.after_reset(page, s, r);
                 }
-                None => parts.settings = false,
             }
         }
         r.restored = Some(Restored {

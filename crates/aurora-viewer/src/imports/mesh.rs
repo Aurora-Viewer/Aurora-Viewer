@@ -17,6 +17,9 @@
 //   [Second Life viewer] newview/gltf/llgltfloader.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloatermodelpreview.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llmeshrepository.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -45,6 +48,9 @@ use aurora_assets::{
 use aurora_llsd::{Llsd, llsd_map};
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// How long a price is good for once nothing holds it (`Imports::expire_quotes`).
+pub(super) const QUOTE_KEPT: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LodSource {
@@ -310,6 +316,13 @@ pub struct Draft {
     pub preview_bend: f32,
     pub show_joints: bool,
     pub show_overrides: bool,
+    /// The body the Weights view draws the mesh on: the preferences' choice
+    /// as it can be shown (`MeshBody::Own` while our own avatar's stage
+    /// shows it; the model then has no body of its own).
+    pub preview_body: super::MeshBody,
+    /// The animations the Weights view's body plays (`MeshPose::animations`,
+    /// set by the preview each frame).
+    pub preview_motion: Vec<uuid::Uuid>,
 }
 #[derive(Clone)]
 pub struct Prepared {
@@ -432,8 +445,11 @@ impl Draft {
             show_textures: true,
             explode: 0.0,
             preview_weights: skin,
-            show_joints: false,
+            // Rig preview: on until the creator turns it off
+            show_joints: true,
             show_overrides: false,
+            preview_body: super::MeshBody::Own,
+            preview_motion: vec![crate::own_motion::ANIM_STAND],
         };
         draft.clamp_scale();
         draft
@@ -519,7 +535,9 @@ impl Draft {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.progress = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        self.pending = None;
+        // the session keeps an offer under its request's id: a request still
+        // waiting for its turn is not sent any more
+        self.discarded_quotes.extend(self.pending.take());
         self.quote_error = None;
         if let Some(quote) = self.quote.take() {
             self.previous_quote = Some(quote.data);
@@ -532,7 +550,7 @@ impl Draft {
 /// Re-express an authored LOD in the High model's frame. Collision files do
 /// not go through it (see `file_model`). The Second Life viewer keeps LOD
 /// files in their own unit cube too: that divergence is a separate decision
-/// (TASKS.md, #5212 follow-up).
+/// (the AV plan, #5212 follow-up).
 fn aligned(model: &Model, high: &Model) -> Model {
     let mut model = model.clone();
     for face in &mut model.faces {
@@ -958,7 +976,10 @@ pub fn request(
                 && let Some(image) = draft.images.get(&index)
                 && !texture_index.contains_key(&image.key)
             {
-                let pixels = import_texture::prepare(&image.pixels, texture_options)?;
+                let pixels = import_texture::prepare(
+                    &*image.loaded().map_err(|error| AssetError::invalid(error.to_string()))?,
+                    texture_options,
+                )?;
                 texture_index.insert(image.key, texture_list.len() as i32);
                 texture_info.push(llsd_map! { "width" => pixels.width as i32, "height" => pixels.height as i32 });
                 texture_list.push(Llsd::Binary(import_texture::encode(&pixels, texture_options)?));
@@ -1049,6 +1070,7 @@ impl Imports {
             self.message = aurora_i18n::tr!("import-invalid-request").into();
             return;
         }
+        self.clear_quote_message(id);
         let planned_folder = if self.folders.active() {
             self.entries
                 .iter()
@@ -1124,6 +1146,27 @@ impl Imports {
             wake.request_repaint();
         });
     }
+    /// Drops the prices held for too long, and gathers those to give back to
+    /// the session. The queue is one: a price waits as long as another one is
+    /// asked, the confirmation is open or an upload runs, and its time counts
+    /// from there, or the first prices of a long queue would go before the
+    /// last one came, or before their turn to be sent. (The Second Life
+    /// viewer keeps its one price without a limit: onModelPhysicsFeeReceived,
+    /// indra/newview/llfloatermodelpreview.cpp.)
+    pub fn expire_quotes(&mut self) {
+        let asked = |entry: &Entry| matches!(&entry.source, Some(Source::Mesh(draft)) if draft.pending.is_some());
+        let held = self.confirm || self.busy() || self.entries.iter().any(asked);
+        for entry in &mut self.entries {
+            if let Some(Source::Mesh(draft)) = &mut entry.source {
+                if held {
+                    draft.quoted_at = draft.quoted_at.map(|_| std::time::Instant::now());
+                } else if draft.quoted_at.is_some_and(|at| at.elapsed() >= QUOTE_KEPT) {
+                    draft.invalidate_quote();
+                }
+                self.discarded_quotes.append(&mut draft.discarded_quotes);
+            }
+        }
+    }
     pub fn mesh_quoted(&mut self, request: Uuid, result: Result<aurora_net::inventory::mesh_upload::Quote, Error>) {
         for entry in &mut self.entries {
             // the request alone, as for its preparation (Imports::poll)
@@ -1133,7 +1176,7 @@ impl Imports {
                 log::info!(
                     "import fee: {} answered ({request}): {}",
                     entry.name,
-                    if result.is_ok() { "ok" } else { "error" }
+                    result.as_ref().map_or_else(ToString::to_string, |_| "ok".to_owned())
                 );
                 draft.pending = None;
                 match result {
@@ -1146,7 +1189,8 @@ impl Imports {
                         if matches!(error, Error::MeshPermission) {
                             self.mesh_permission_denied = true;
                         }
-                        self.message = ui::error(error);
+                        self.message = ui::quote_error(&entry.name, error);
+                        self.message_quote = Some((entry.id, self.message.clone()));
                         draft.quote_error = Some(self.message.clone());
                         draft.inspector.push(&self.message, true);
                     }

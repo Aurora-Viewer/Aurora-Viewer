@@ -1921,7 +1921,7 @@ mod tests {
                         .fixed_size(egui::vec2(200.0, 120.0))
                         .collapsible(false)
                         .show(ui.ctx(), |ui| {
-                            let out = egui::ScrollArea::vertical().show(ui, |ui| {
+                            let out = crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
                                 for n in 0..200 {
                                     ui.label(format!("Row {n}"));
                                 }

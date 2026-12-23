@@ -442,6 +442,7 @@ const BEFORE: &[&str] = &[
     "colors",
     "bandwidth_kbps",
     "download_connections",
+    "downloads_at_once",
     "no_neighbour_regions",
     "cache_size_mb",
     "cache_location",
@@ -616,6 +617,7 @@ fn camera_and_vr_page_resets_are_independent() {
 fn a_page_reset_leaves_the_other_pages_alone() {
     let mut s = Settings {
         draw_distance: 300.0,
+        pbr_enabled: false,
         shadow_quality: 0,
         shadows: false,
         ui_scale: 1.4,
@@ -642,6 +644,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     reset_page_settings(Page::Graphics, &mut s);
     let d = Settings::default();
     assert_eq!(s.draw_distance, d.draw_distance);
+    assert!(s.pbr_enabled);
     assert_eq!((s.shadow_quality, s.shadows), (d.shadow_quality, d.shadows));
     assert_eq!(s.ui_scale, 1.4);
     assert_eq!(s.lookat.style, crate::world::lookat::Style::Legacy);
@@ -874,6 +877,12 @@ fn searched_on_graphics(query: &str) -> Vec<String> {
         run_page(&mut cx, Page::Graphics, None);
     });
     texts.into_iter().map(|t| t.source).collect()
+}
+
+#[test]
+fn pbr_finds_the_material_switch_on_the_graphics_page() {
+    let label = aurora_i18n::tr!("ui-options-pbr-rendering");
+    assert!(searched_on_graphics("pbr").iter().any(|text| text.ends_with(label)));
 }
 
 /// Power saving where no power state is reported (Windows and Linux without
@@ -1733,6 +1742,9 @@ fn the_dot_of_a_modified_row_puts_it_back() {
 #[test]
 fn the_cog_shows_the_rows_behind_it() {
     let mut frames = Frames::new();
+    // The test paints the entire Quality tab without the preferences
+    // window's scroll area. Keep the physics detail row in the viewport.
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     let detail = aurora_i18n::tr!("ui-options-avatar-physics-detail");
     let mut texts = Vec::new();
@@ -2451,6 +2463,32 @@ fn the_weather_lives_in_its_own_window_only() {
     let paths = collected();
     let rows: Vec<_> = paths.iter().filter(|(_, p)| p.starts_with("weather.")).collect();
     assert!(rows.is_empty(), "weather rows in Preferences: {rows:?}");
+}
+
+#[test]
+fn a_search_for_the_disk_cache_lists_its_size_and_usage() {
+    // the group's title is not searched: the size and usage rows carry it
+    // as a keyword, so a search for the cache lists them (#6533); in the
+    // interface's language (the tests may run in French)
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let query = cx::fold(aurora_i18n::tr!("ui-options-disk-cache"));
+    let shapes = Frames::new().shapes(Vec::new(), |ui| {
+        ui.set_width(700.0);
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, &query);
+        run_page(&mut cx, Page::Network, Some(0));
+    });
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    for label in [aurora_i18n::tr!("ui-options-maximum-size"), aurora_i18n::tr!("ui-options-usage")] {
+        assert!(texts.iter().any(|t| t == label), "{label} listed by the search: {texts:?}");
+    }
 }
 
 #[test]

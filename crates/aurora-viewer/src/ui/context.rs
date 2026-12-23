@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
 //   [Firestorm] newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
 //     Copyright (C) 2012 Katharine Berry
 //     originally LGPL 2.1 only
@@ -65,10 +65,17 @@
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 //   [Firestorm] newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Second Life viewer] newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Alchemy] newview/skins/default/xui/en/notifications.xml
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -732,6 +739,9 @@ pub enum CtxAction {
         friend: Uuid,
         rights: i32,
     },
+    /// The Invisible status set or left from a friend list's menu (Firestorm
+    /// puts its GlobalOnlineStatusToggle there): `World::set_invisible`.
+    SetInvisible(bool),
     /// Friendship: offer (with a message) / end, both confirmed first.
     AddFriend(Uuid),
     RemoveFriend(Uuid),
@@ -814,6 +824,51 @@ fn requests_id() -> egui::Id {
 }
 
 /// Hand a menu choice to the app (run after the interface pass).
+/// The online status entries of a friend list's menu, for the friends
+/// `ids` (one, or a selection of several):
+/// - whether they see us online: "visible to this friend" for one,
+///   "visible to the selected friends" for several, ticked when all of them
+///   do; a click gives the right to every one of them, or takes it from
+///   every one (with the map, which needs it: `contacts::rights_after`);
+/// - "Invisible to all friends": the Invisible status of the status menu,
+///   where Firestorm's friend menus have their GlobalOnlineStatusToggle
+///   (every friend sees us online, or none does). Aurora's status hides us
+///   from every friend and, when it is left, gives the right back only to
+///   the friends who had it: a friend hidden by hand stays hidden, so the
+///   entry says what it does rather than "visible to all friends", and it
+///   is not confirmed as Firestorm's ConfirmGlobalOnlineStatusToggle is.
+///
+/// Returns the rights to give, friend by friend (GrantUserRights).
+pub(crate) fn online_status_items(ui: &mut egui::Ui, p: &Palette, world: &World, ids: &[Uuid]) -> Vec<(Uuid, i32)> {
+    use crate::world::social::rights;
+    let friends = &world.social.friends;
+    let chosen: Vec<_> = ids.iter().filter_map(|id| friends.iter().find(|f| f.id == *id)).collect();
+    let mut changes = Vec::new();
+    if let Some(first) = chosen.first() {
+        let on = chosen.iter().all(|f| f.rights_given & rights::ONLINE_STATUS != 0);
+        let label = if chosen.len() > 1 {
+            aurora_i18n::tr!("ui-context-online-status-visible-to-selected-friends")
+        } else {
+            aurora_i18n::tr!("common-online-status-visible-to-this-friend")
+        };
+        if menu::check(ui, p, "eye-filled", label, on, true) {
+            changes = crate::ui::contacts::rights_for_selection(friends, ids, first.id, rights::ONLINE_STATUS, !on);
+        }
+    }
+    let invisible = world.status.invisible.on;
+    if menu::check(
+        ui,
+        p,
+        "eye-off",
+        aurora_i18n::tr!("ui-context-invisible-to-all-friends"),
+        invisible,
+        true,
+    ) {
+        request(ui.ctx(), CtxAction::SetInvisible(!invisible));
+    }
+    changes
+}
+
 pub fn request(ctx: &egui::Context, a: CtxAction) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<CtxAction>>(requests_id()).push(a));
 }
@@ -1445,22 +1500,10 @@ fn avatar_menu_reporting(
             remove_friend(ui);
             menu::separator(ui, p);
             copy(ui);
-            if let Some(f) = &friend {
+            if friend.is_some() {
                 menu::separator(ui, p);
-                // GlobalOnlineStatusToggle: the online status right we give
-                let on = f.rights_given & 1 != 0;
-                if menu::check(
-                    ui,
-                    p,
-                    "eye-filled",
-                    aurora_i18n::tr!("common-online-status-visible-to-this-friend"),
-                    on,
-                    true,
-                ) {
-                    act(CtxAction::GrantRights {
-                        friend: id,
-                        rights: f.rights_given ^ 1,
-                    });
+                for (friend, rights) in online_status_items(ui, p, world, &[id]) {
+                    act(CtxAction::GrantRights { friend, rights });
                 }
             }
         }
@@ -1752,6 +1795,45 @@ pub fn wearer(world: &World, idx: usize) -> Option<Uuid> {
     None
 }
 
+/// handle_take in llviewermenu.cpp: ConfirmObjectTakeLock,
+/// ConfirmObjectTakeNoOwn and ConfirmObjectTakeLockNoOwn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakeWarning {
+    locked: bool,
+    not_owned: bool,
+}
+
+impl TakeWarning {
+    pub fn from_flags(flags: impl IntoIterator<Item = u32>) -> Option<Self> {
+        let mut warning = Self {
+            locked: false,
+            not_owned: false,
+        };
+        for f in flags {
+            warning.locked |= f & flags::OBJECT_MOVE == 0;
+            warning.not_owned |= f & flags::OBJECT_YOU_OWNER == 0;
+        }
+        (warning.locked || warning.not_owned).then_some(warning)
+    }
+
+    /// A delayed confirmation must not authorize a new kind of warning.
+    pub fn covers(self, f: u32) -> bool {
+        (self.locked || f & flags::OBJECT_MOVE != 0) && (self.not_owned || f & flags::OBJECT_YOU_OWNER != 0)
+    }
+
+    pub fn text(self) -> String {
+        let mut lines = Vec::new();
+        if self.locked {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"));
+        }
+        if self.not_owned {
+            lines.push(aurora_i18n::tr!("ui-context-take-not-owned"));
+            lines.push(aurora_i18n::tr!("ui-context-take-permissions-warning"));
+        }
+        format!("{}\n\n{}", lines.join("\n"), aurora_i18n::tr!("ui-context-take-question"))
+    }
+}
+
 /// LLSelectMgr::selectDelete: deleting something locked, not copyable or
 /// not ours asks first (ConfirmObjectDelete* of notifications.xml, French
 /// skin). `flags`: the update flags of every prim deleted.
@@ -1815,8 +1897,8 @@ pub fn delete_confirm(ctx: &egui::Context, p: &Palette, text: &str) -> Option<bo
     answer
 }
 
-/// A question of the object menus with its "ignore" box (the okcancelignore
-/// template: ReturnToOwner, AttachmentDrop, ConfirmScriptModify).
+/// A question of the object menus with an optional "ignore" box
+/// (okcancelignore or mandatory okcancelbuttons in notifications.xml).
 /// Some(true) goes on, Some(false) cancels; the caller saves `dont_ask`
 /// once the answer is yes, like `teleport_confirm`.
 pub struct Question<'a> {
@@ -1825,6 +1907,7 @@ pub struct Question<'a> {
     pub text: &'a str,
     pub yes: &'a str,
     pub no: &'a str,
+    pub allow_ignore: bool,
 }
 
 pub fn ask(ctx: &egui::Context, p: &Palette, q: &Question, dont_ask: &mut bool) -> Option<bool> {
@@ -1836,15 +1919,17 @@ pub fn ask(ctx: &egui::Context, p: &Palette, q: &Question, dont_ask: &mut bool) 
         ui.add_space(6.0);
         crate::ui::widgets::dialog_text(ui, RichText::new(q.text).size(12.5).color(p.muted));
         ui.add_space(8.0);
-        super::widgets::checkbox(
-            ui,
-            p,
-            dont_ask,
-            RichText::new(aurora_i18n::tr!("ui-context-do-not-show-again"))
-                .size(12.5)
-                .color(p.muted),
-        );
-        ui.add_space(8.0);
+        if q.allow_ignore {
+            super::widgets::checkbox(
+                ui,
+                p,
+                dont_ask,
+                RichText::new(aurora_i18n::tr!("ui-context-do-not-show-again"))
+                    .size(12.5)
+                    .color(p.muted),
+            );
+            ui.add_space(8.0);
+        }
         ui.horizontal(|ui| {
             if super::widgets::default_button(super::widgets::flat_button(ui, p, q.yes)).clicked() {
                 answer = Some(true);
@@ -1987,7 +2072,7 @@ pub fn suitcase_confirm(
         ui.add_space(8.0);
         // the items as the inventory shows them, in a card of their own
         super::widgets::surface(ui, p, |ui| {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .max_height(176.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -3174,6 +3259,25 @@ mod tests {
 
     const MINE: u32 = flags::OBJECT_YOU_OWNER | flags::OBJECT_ANY_OWNER | flags::OBJECT_MODIFY | flags::OBJECT_COPY;
     const THEIRS: u32 = flags::OBJECT_ANY_OWNER;
+
+    #[test]
+    fn take_warning_distinguishes_locked_non_owned_and_mixed_roots() {
+        let own = MINE | flags::OBJECT_MOVE;
+        let other = THEIRS | flags::OBJECT_MOVE | flags::OBJECT_MODIFY | flags::OBJECT_TRANSFER;
+        assert_eq!(TakeWarning::from_flags([]), None);
+        assert_eq!(TakeWarning::from_flags([own, own & !flags::OBJECT_COPY]), None);
+        let locked = TakeWarning::from_flags([own, MINE]).unwrap();
+        assert!(locked.locked && !locked.not_owned);
+        let non_owned = TakeWarning::from_flags([own, other]).unwrap();
+        assert!(!non_owned.locked && non_owned.not_owned);
+        let mixed = TakeWarning::from_flags([MINE, other]).unwrap();
+        assert!(mixed.locked && mixed.not_owned);
+        assert!(!locked.covers(other));
+        assert!(!non_owned.covers(MINE));
+        assert!(mixed.covers(MINE) && mixed.covers(other));
+        assert!(locked.text().contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked")));
+        assert!(non_owned.text().contains(aurora_i18n::tr!("ui-context-take-permissions-warning")));
+    }
 
     #[test]
     fn own_object_can_be_taken_copied_and_deleted() {

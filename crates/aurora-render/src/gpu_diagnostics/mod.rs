@@ -3,17 +3,21 @@
 //! driver offers it, and read once after the first loss. It costs nothing
 //! until a loss. The public part is fixed words and counts (model.rs); the
 //! addresses and the driver's texts stay in a private file on the PC.
-//! Ported from KanikaBreed's GPU breadcrumbs (#2649), its fault part.
+//! With `AURORA_GPU_MARKERS=1`, the pass the GPU stopped in too: a marker
+//! at the end of each pass of the frame (`VK_AMD_buffer_marker`), which
+//! costs a little every frame, hence opt-in.
+//! Ported from KanikaBreed's GPU breadcrumbs (#2649).
 mod model;
 pub use model::Report;
+pub(crate) use model::pass;
 #[cfg(not(target_os = "macos"))]
 mod recorder;
 #[cfg(target_os = "macos")]
 #[path = "none.rs"]
 mod recorder;
-pub(crate) use recorder::Recorder;
 #[cfg(target_os = "macos")]
 pub(crate) use recorder::vulkan;
+pub(crate) use recorder::{FrameMarkers, Recorder};
 pub use recorder::{first_loss, set_sink};
 #[cfg(not(target_os = "macos"))]
 pub(crate) mod vulkan;

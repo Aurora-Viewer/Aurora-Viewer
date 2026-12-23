@@ -499,6 +499,7 @@ mod tests {
                     screen: rect,
                     room: None,
                     anchor: None,
+                    on_screen: true,
                 },
             );
         });

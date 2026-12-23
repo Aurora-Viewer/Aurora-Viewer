@@ -259,6 +259,8 @@ pub struct DeviceLost {
     /// the device keeps its loss callback, which keeps a clone of this, and
     /// the recorder keeps the device.
     fault_report: Option<std::sync::Weak<crate::gpu_diagnostics::Recorder>>,
+    /// That recorder writes the GPU pass markers (`AURORA_GPU_MARKERS=1`).
+    markers: bool,
 }
 
 /// The GPU work the render thread last gave the device and the last it saw
@@ -468,7 +470,16 @@ impl DeviceLost {
     /// ([`DeviceLost::set_by`]); set before the handle is cloned.
     pub(crate) fn with_fault_report(mut self, recorder: &std::sync::Arc<crate::gpu_diagnostics::Recorder>) -> Self {
         self.fault_report = Some(std::sync::Arc::downgrade(recorder));
+        self.markers = recorder.has_markers();
         self
+    }
+
+    /// The recorder of the GPU pass markers, when they are on.
+    pub(crate) fn gpu_markers(&self) -> Option<std::sync::Arc<crate::gpu_diagnostics::Recorder>> {
+        if !self.markers {
+            return None;
+        }
+        self.fault_report.as_ref().and_then(std::sync::Weak::upgrade)
     }
 
     /// This handle's renderer is the running one, not one replaced since.
@@ -633,7 +644,9 @@ fn tracked<T>(lost: &DeviceLost, frame: u64, submit: impl FnOnce() -> T) -> (Sub
 /// The fixed endings of the line of a loss (see [`hang_or_fault`]): the
 /// crash report only publishes one of them (aurora-viewer
 /// crash/summary.rs). A new one goes at the end: the reports of older
-/// versions keep theirs.
+/// versions keep theirs. The crash triage groups the reports by these
+/// endings: a new or changed one goes in `scripts/tools/crash-triage.ps1`
+/// (`Get-GpuLossKind`) too.
 pub const GPU_WORK_VERDICTS: [&str; 5] = [
     "a fault found after that frame ended (not a hang)",
     "a hang (the driver reset the card while that frame ran)",

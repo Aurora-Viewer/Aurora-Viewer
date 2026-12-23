@@ -2,7 +2,7 @@
 
 bl_info = {
     "name": "Aurora LiveMesh", "author": "Aurora Viewer contributors",
-    "version": (0, 17, 0), "blender": (2, 93, 0),
+    "version": (0, 17, 1), "blender": (2, 93, 0),
     "location": "View3D > Sidebar > Aurora", "category": "3D View",
     "description": "Preview rigged and static mesh edits live in Aurora Viewer",
 }
@@ -519,7 +519,7 @@ class AURORA_OT_connect(bpy.types.Operator):
         _stop()
         _request_capture()
         _force_capture = True
-        _client = Client(context.scene.aurora_live.port)
+        _client = Client(context.scene.aurora_live.port, program=("blender", "%d.%d.%d" % tuple(bpy.app.version[:3])))
         bpy.app.timers.register(_tick, first_interval=0.1)
         return {"FINISHED"}
 

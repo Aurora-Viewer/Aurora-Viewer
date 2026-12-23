@@ -13,7 +13,7 @@
 //! The reference viewers send each change of About Land the moment a control
 //! moves (LLViewerParcelMgr::sendParcelPropertiesUpdate with the whole
 //! parcel). Residents asked for a way to look before anything happens, so
-//! Aurora's Manage page stages them: a visible difference, noted in TASKS.md.
+//! Aurora's Manage page stages them: a visible difference, noted in the AV plan.
 //!
 //! What goes out is still the Second Life viewer's message: one
 //! ParcelPropertiesUpdate of the whole parcel, built from the parcel as it
@@ -228,6 +228,17 @@ impl Stage {
     /// Stage what `f` changes on the parcel as shown. A field or bit set
     /// back to its old value is no longer a change.
     pub fn update(&mut self, real: &ParcelInfo, f: impl FnOnce(&mut ParcelUpdate)) {
+        let mut f = Some(f);
+        self.update_dyn(real, &mut |u| {
+            if let Some(f) = f.take() {
+                f(u);
+            }
+        });
+    }
+
+    /// `update` for every change: one copy, not one per closure (the
+    /// interface's `widgets::dyn_body`).
+    fn update_dyn(&mut self, real: &ParcelInfo, f: &mut dyn FnMut(&mut ParcelUpdate)) {
         let real_u = ParcelUpdate::from_parcel(real);
         let shown = self.apply(&real_u);
         let mut u = shown.clone();

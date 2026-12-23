@@ -19,6 +19,7 @@ mod thumbnail;
 mod token;
 mod transport;
 mod ui;
+pub(crate) use ui::demo_size;
 
 pub use demo::fixture as demo_fixture;
 pub use demo::repaint_fixture as demo_repaint_fixture;
@@ -44,10 +45,8 @@ pub const DEFAULT_PORT: u16 = 17655;
 pub(super) enum Tab {
     #[default]
     Objects,
-    Place,
     Avatar,
-    Import,
-    Plugins,
+    Setup,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,12 +57,61 @@ pub enum SourceState {
     Removed,
 }
 
+/// The program the plug-in runs in, as it names itself when it connects
+/// (Blender plug-in 0.17.1, Maya plug-in 0.5.2); an older plug-in names none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    pub app: App,
+    /// The first two numbers of its version: "4.5", "2025".
+    pub version: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum App {
+    Blender,
+    Maya,
+}
+
+impl Program {
+    /// The program from the plug-in's `client` value, or none when it is not
+    /// one we know or its version is not a short run of numbers and dots:
+    /// the window only shows what it can trust.
+    pub(crate) fn parse(value: &serde_json::Value) -> Option<Self> {
+        let app = match value.get("app")?.as_str()? {
+            "blender" => App::Blender,
+            "maya" => App::Maya,
+            _ => return None,
+        };
+        let version = value.get("version")?.as_str()?;
+        let parts: Vec<&str> = version.split('.').collect();
+        if parts.len() > 4
+            || parts
+                .iter()
+                .any(|part| part.is_empty() || part.len() > 4 || !part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        // as numbers: "04" is 4
+        let numbers: Vec<String> = parts[..parts.len().min(2)]
+            .iter()
+            .map(|part| part.parse::<u16>().map(|n| n.to_string()))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        Some(Self {
+            app,
+            version: numbers.join("."),
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Status {
     pub connected: bool,
     /// The add-on names the snapshot revision of the levels it prepares
     /// (`import-revision` in its features).
     pub import_revision: bool,
+    /// The program of the plug-in connected, when it named one.
+    pub program: Option<Program>,
     pub shape_capable: bool,
     pub shape_apply_capable: bool,
     pub import_capable: bool,
@@ -106,6 +154,8 @@ impl Drop for Server {
 pub struct Live {
     pub open: bool,
     pub(super) tab: Tab,
+    /// The Objects tab's search, order and filter.
+    view: ui::ListView,
     pub port: u16,
     server: Option<Server>,
     /// The listener threads of the previews stopped, until they end: a quit
@@ -153,7 +203,8 @@ pub struct Live {
     pub received_at: Option<std::time::Instant>,
     /// The cards' live thumbnails (`thumbnail.rs`).
     thumbnails: thumbnail::Thumbnails,
-    /// The source shown in Quick look, and its camera.
+    /// The Objects tab's row opened in place, on its Quick look, and the
+    /// camera of that view.
     quick_look: Option<Uuid>,
     quick_view: aurora_render::preview::View,
     /// Quick look's pose: the Avatar tab's bend it was made for (degrees),
@@ -177,6 +228,7 @@ impl Default for Live {
         Self {
             open: false,
             tab: Tab::Objects,
+            view: Default::default(),
             port: DEFAULT_PORT,
             server: None,
             closing: Vec::new(),
@@ -495,6 +547,8 @@ impl Live {
         self.changed.clear();
         self.thumbnails.clear();
         self.quick_look = None;
+        // a search names objects of this preview: the next one starts clear
+        self.view.query.clear();
         self.undo = None;
         self.undo_requested = false;
         self.start_requested = false;
@@ -582,7 +636,17 @@ impl Live {
         }
     }
 
-    /// Opens Quick look on `source` (the demo's `quick-look` tab).
+    /// Demo: a plug-in connected, naming its program and version (`None`:
+    /// an older plug-in, which does not), as the features control does.
+    pub fn demo_connect(&mut self, program: Option<(&str, &str)>) {
+        let Some(server) = &self.server else { return };
+        let mut status = server.shared.status.lock();
+        status.connected = true;
+        status.program = program.and_then(|(app, version)| Program::parse(&serde_json::json!({ "app": app, "version": version })));
+    }
+
+    /// Opens `source`'s row in place, on its Quick look (the demo's
+    /// `quick-look` and `place` tabs).
     pub fn open_quick_look(&mut self, source: Uuid) {
         self.quick_look = Some(source);
     }

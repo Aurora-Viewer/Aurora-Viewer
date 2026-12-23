@@ -117,7 +117,7 @@ fn serve(
         let _ = writeln!(stream, "{}", serde_json::json!({ "protocol": protocol::VERSION + 1 }));
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            aurora_i18n::tr!("blender-live-addon-outdated").to_string(),
+            aurora_i18n::tr!("livemesh-addon-outdated").to_string(),
         ));
     }
     if &magic != MAGIC {
@@ -144,6 +144,7 @@ fn serve(
             .store(CONNECTIONS.fetch_add(1, Ordering::AcqRel) + 1, Ordering::Release);
         status.connected = true;
         status.import_revision = false;
+        status.program = None;
         status.shape_capable = false;
         status.shape_apply_capable = false;
         status.import_capable = false;
@@ -263,6 +264,11 @@ fn control(bytes: &[u8], shared: &Shared) -> bool {
         kind: String,
         #[serde(default)]
         features: Vec<String>,
+        // read apart, so a value we cannot use never drops the features
+        // (one that is not JSON at all, or nested past serde_json's limit,
+        // fails the whole control, as any malformed control does)
+        #[serde(default)]
+        client: serde_json::Value,
         id: Option<uuid::Uuid>,
         error: Option<String>,
     }
@@ -276,6 +282,7 @@ fn control(bytes: &[u8], shared: &Shared) -> bool {
             status.shape_apply_capable = status.shape_capable && control.features.iter().any(|f| f == "shape-apply");
             status.import_capable = control.features.iter().any(|f| f == "import-lods");
             status.import_revision = control.features.iter().any(|f| f == "import-revision");
+            status.program = super::Program::parse(&control.client);
         }
         "shape-result" => {
             if let Some(id) = control.id {
@@ -347,6 +354,53 @@ mod tests {
         assert!(named != 0 && again > named, "{named} then {again}");
     }
 
+    #[test]
+    fn blender_live_features_name_the_program_and_ignore_a_bad_one() {
+        let shared = Shared::default();
+        let features = |client: &str| format!(r#"{{"type":"features","features":["shape-transfer"]{client}}}"#);
+        assert!(control(
+            features(r#","client":{"app":"blender","version":"4.5.2"}"#).as_bytes(),
+            &shared
+        ));
+        let program = shared.status.lock().program.clone();
+        assert_eq!(
+            program,
+            Some(super::super::Program {
+                app: super::super::App::Blender,
+                version: "4.5".into()
+            })
+        );
+        assert!(control(
+            features(r#","client":{"app":"maya","version":"2025"}"#).as_bytes(),
+            &shared
+        ));
+        assert_eq!(
+            shared.status.lock().program.as_ref().map(|p| (p.app, p.version.as_str())),
+            Some((super::super::App::Maya, "2025"))
+        );
+        // the digits as numbers: leading zeros go
+        assert!(control(
+            features(r#","client":{"app":"blender","version":"0004.0005.1"}"#).as_bytes(),
+            &shared
+        ));
+        assert_eq!(shared.status.lock().program.as_ref().map(|p| p.version.clone()), Some("4.5".into()));
+        // an unknown program, a version that is not numbers, or a value of
+        // the wrong kind name nothing, and the features still count
+        for bad in [
+            r#","client":{"app":"houdini","version":"20.5"}"#,
+            r#","client":{"app":"blender","version":"4.5 <b>beta</b>"}"#,
+            r#","client":{"app":"blender","version":"4..5"}"#,
+            r#","client":{"app":"blender","version":4.5}"#,
+            r#","client":"blender""#,
+            "",
+        ] {
+            assert!(control(features(bad).as_bytes(), &shared), "{bad}");
+            let status = shared.status.lock();
+            assert!(status.program.is_none(), "{bad}");
+            assert!(status.shape_capable, "{bad}");
+        }
+    }
+
     fn server(secret: &str) -> (Arc<Shared>, u16) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = listener.local_addr().expect("address").port();
@@ -414,7 +468,7 @@ mod tests {
         assert!(reply.get("joints").is_none());
         assert_eq!(
             shared.status.lock().error.as_deref(),
-            Some(aurora_i18n::tr!("blender-live-addon-outdated").as_ref())
+            Some(aurora_i18n::tr!("livemesh-addon-outdated").as_ref())
         );
 
         let hello = first_line(port, &[MAGIC.as_slice(), secret.as_bytes()].concat());

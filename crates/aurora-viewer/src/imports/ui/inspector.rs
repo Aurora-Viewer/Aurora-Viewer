@@ -29,11 +29,14 @@ pub(super) fn details(
         let preview_error = entry.preview_error.clone();
         // a local preview's refresh switch is in the try band at the foot
         // of the settings column (try_band), beside the other ways to show it
-        // The footer only says that a file has an error: its reason is here.
-        if let Status::Error(error) = &entry.status
-            && *error != imports.message
-        {
-            ui.add(egui::Label::new(egui::RichText::new(error).size(12.0).color(p.danger)).wrap());
+        // The footer only says that a file has an error: its reason is here,
+        // and so is the doubt an earlier upload left.
+        let error = match &entry.status {
+            Status::Error(error) => Some(error.as_str()),
+            _ => None,
+        };
+        for said in error.into_iter().chain(doubt(entry)).filter(|said| *said != imports.message) {
+            ui.add(egui::Label::new(egui::RichText::new(said).size(12.0).color(p.danger)).wrap());
         }
         if let Status::Done(item) = entry.status
             && flat_button(ui, p, aurora_i18n::tr!("import-open-inventory")).clicked()
@@ -66,7 +69,7 @@ pub(super) fn details(
                 let demo_analyzing = demo.as_deref() == Some("analyzing");
                 type_cards::checks_card(ui, p, entry, imports.sound_limit, prices, prefs, actions, demo_analyzing);
             }
-            if matches!(entry.source, Some(Source::Texture(_))) {
+            if matches!(entry.source, Some(Source::Texture(_) | Source::Stored(..))) {
                 type_cards::texture(ui, p, entry, prefs, prices, actions);
             } else if matches!(entry.source, Some(Source::Material { .. })) {
                 material_panel::cards(ui, p, entry, prefs, actions);
@@ -144,7 +147,7 @@ pub(super) fn details(
                             actions.push(Action::Play(entry.id, true));
                         }
                     }
-                    Source::Texture(_) | Source::Material { .. } | Source::Mesh(_) => {}
+                    Source::Texture(_) | Source::Stored(..) | Source::Material { .. } | Source::Mesh(_) => {}
                 }
             }
         });

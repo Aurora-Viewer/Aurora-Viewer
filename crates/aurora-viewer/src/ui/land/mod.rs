@@ -302,6 +302,12 @@ enum PickFor {
     Access,
     Ban,
     SellTo,
+    /// A list of the Aurora window's People (`AL_BAN` or `AL_ACCESS`), and
+    /// the parcel it was opened for: what is chosen goes to that one only.
+    People {
+        kind: u32,
+        parcel: Option<(RegionHandle, i32)>,
+    },
 }
 
 /// The About Land window's floater id: each layout keeps its own place and
@@ -380,6 +386,9 @@ pub struct LandUi {
     dialog: Option<Dialog>,
     picker: AvatarPicker,
     pick_for: Option<PickFor>,
+    /// Demo captures: the resident picker of People's allowed list, once
+    /// the parcel is known.
+    pick_once: bool,
     texture: TexturePicker,
     /// Which texture the picker is choosing: true = snapshot, false = media.
     texture_snapshot: bool,
@@ -685,10 +694,16 @@ impl LandUi {
             self.manage_sec = manage::Section::General;
             return;
         }
-        // People's allowed list, shown first in a compact window
-        if key == "people-allowed" {
+        // People's allowed list, shown first in a compact window: as it is,
+        // with its resident picker open, or with the start of a friend's
+        // name typed
+        if matches!(key.as_str(), "people-allowed" | "people-picker" | "people-typed") {
             self.page = Page::People;
             self.people_list = aurora_net::land::AL_ACCESS;
+            self.pick_once = key == "people-picker";
+            if key == "people-typed" {
+                self.allow_query = "no".into();
+            }
             return;
         }
         if key == "owners" {
@@ -764,6 +779,12 @@ impl LandUi {
             // the review asks first, as for the title bar's close; a name
             // being typed on Manage joins the stage below
             *open = true;
+            // the button forgot that the window was outside
+            // (`toggle_floater`): it only asks, where it is
+            let window = egui::Id::unique(window_id(classic));
+            if crate::outside::native(ctx, window) {
+                crate::outside::want(ctx, window, true);
+            }
             self.page = Page::Manage;
             self.view_as = None;
             self.review = true;
@@ -810,6 +831,10 @@ impl LandUi {
         if self.show_once && world.land.sel.as_ref().is_some_and(|s| s.parcel.is_some()) {
             self.show_once = false;
             world.land.show_objects(aurora_net::land::RT_OWNER, Vec::new());
+        }
+        if self.pick_once && world.land.sel.as_ref().is_some_and(|s| s.parcel.is_some()) {
+            self.pick_once = false;
+            people::open_picker(self, world, aurora_net::land::AL_ACCESS);
         }
         self.demo = demo;
         // Manage's changes wait in the stage: lent to `world.land` while the
@@ -890,13 +915,15 @@ impl LandUi {
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(Vec2::new(140.0, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_width(140.0);
-                    egui::ScrollArea::vertical().id_salt("land_navigation").show(ui, |ui| {
-                        for tab in tabs {
-                            if widgets::navigation(ui, p, tab.icon(), tab.label(), self.tab == tab).clicked() {
-                                self.tab = tab;
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt("land_navigation")
+                        .show(ui, |ui| {
+                            for tab in tabs {
+                                if widgets::navigation(ui, p, tab.icon(), tab.label(), self.tab == tab).clicked() {
+                                    self.tab = tab;
+                                }
                             }
-                        }
-                    });
+                        });
                 });
                 widgets::divider(ui, p);
                 ui.vertical(|ui| {
@@ -953,6 +980,10 @@ impl LandUi {
                         world.social.want_name(*id);
                     }
                 }
+                Some(PickFor::People { kind, parcel }) => {
+                    let now_t = ctx.input(|i| i.time);
+                    people::picked(self, world, kind, parcel, &ids, view.now, now_t);
+                }
                 None => {}
             }
         }
@@ -991,6 +1022,7 @@ impl LandUi {
         self.finish_stage(world, ctx.input(|i| i.time));
         if std::mem::take(&mut self.close_now) {
             *open = false;
+            widgets::closed_by_user(ctx, id);
         }
         streams_changed
     }
@@ -1162,7 +1194,7 @@ fn pane(
     // the tabs made of rows scroll when the window is small; the
     // others size their lists to the height left
     let scroll = |ui: &mut egui::Ui, body: &mut dyn FnMut(&mut egui::Ui)| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("about_land_body")
             .auto_shrink([false, false])
             .show(ui, |ui| {
