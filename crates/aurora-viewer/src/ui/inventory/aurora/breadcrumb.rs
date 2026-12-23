@@ -36,6 +36,9 @@ pub(crate) const SEPARATOR: char = '/';
 pub(crate) const HOME: &str = "~";
 /// The most completions listed under a typed path.
 const COMPLETIONS: usize = 10;
+/// The most folders a typed path's complete part is read as, for its
+/// completions.
+const MAX_PARENTS: usize = 4;
 /// The last levels the bar keeps in sight; the others go under "…".
 const LEVELS: usize = 4;
 
@@ -51,6 +54,10 @@ pub(crate) struct PathEdit {
     /// starts with it, completions and Enter read the rest from that
     /// folder, not from the text again.
     anchor: Option<(String, Uuid)>,
+    /// What Tab wrote for a folder that went out of reach since: while the
+    /// text still starts with it, the path leads nowhere (it must not be
+    /// read again as a whole, where it could name another folder).
+    expired: Option<String>,
     focus: bool,
     /// The typed path leads nowhere (shown until the text changes).
     missing: bool,
@@ -61,6 +68,7 @@ impl PathEdit {
         self.text = format!("{}{SEPARATOR}", path_text(inv, base, folder));
         self.completed = Some(folder);
         self.anchor = Some((self.text.clone(), folder));
+        self.expired = None;
         self.pick = None;
         self.focus = true;
         self.missing = false;
@@ -78,9 +86,21 @@ impl PathEdit {
     /// takes the keyboard's row with it: that row was in the anchor's list.
     fn drop_stale_anchor(&mut self, inv: &Inventory, base: Uuid) {
         if self.anchor.is_some() && self.anchored(inv, base).is_none() {
-            self.anchor = None;
+            if let Some((prefix, _)) = self.anchor.take()
+                && self.text.starts_with(prefix.as_str())
+            {
+                self.expired = Some(prefix);
+            }
             self.pick = None;
         }
+        if self.expired.as_ref().is_some_and(|prefix| !self.text.starts_with(prefix.as_str())) {
+            self.expired = None;
+        }
+    }
+
+    /// The text still starts with what Tab wrote for a folder now out of reach.
+    fn expired(&self) -> bool {
+        self.expired.is_some()
     }
 
     pub(crate) fn new(text: String) -> Self {
@@ -89,6 +109,7 @@ impl PathEdit {
             pick: None,
             completed: None,
             anchor: None,
+            expired: None,
             focus: true,
             missing: false,
         }
@@ -484,8 +505,8 @@ fn completions_under(
     display_name: impl Fn(&Inventory, Uuid) -> String,
 ) -> Vec<Completion> {
     let (head, tail) = split_last(rest);
-    let parent = resolve_from(inv, at, head.trim(), &display_name).map(|matched| matched.folder);
-    listed(inv, base, [parent, None], tail, display_name)
+    let parents = resolve_from(inv, at, head.trim(), &display_name).map(|matched| matched.folder);
+    listed(inv, base, parents.into_iter().collect(), tail, display_name)
 }
 
 fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<Completion> {
@@ -500,35 +521,39 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
     let parents = if let Some(after) = scoped_prefix {
         let explicit = resolve_from(inv, base, after, &display_name).map(|matched| matched.folder);
         let relative = resolve_from(inv, base, head, &display_name).map(|matched| matched.folder);
-        if prefers_relative_path(inv, base, head) {
+        let order = if prefers_relative_path(inv, base, head) {
             [relative, explicit]
         } else {
             [explicit, relative]
-        }
+        };
+        order.into_iter().flatten().collect()
     } else {
-        // a name can lead to two folders (a resident `Habits` and the system
-        // folder shown as `Habits`): Enter's choice first, then the other
-        let found = resolve_matches(inv, base, head, &display_name, 2);
-        [found.first().map(|m| m.folder), found.get(1).map(|m| m.folder)]
+        // a name can lead to several folders (a resident `Habits` and the
+        // system folder shown as `Habits`): Enter's choice first
+        resolve_matches(inv, base, head, &display_name, MAX_PARENTS)
+            .into_iter()
+            .map(|matched| matched.folder)
+            .collect()
     };
     listed(inv, base, parents, tail, display_name)
 }
 
-/// The subfolders of `parents` whose label or stored name starts with
-/// `tail`, each folder once.
+/// The subfolders of `parents` (Enter's choice first) whose label or
+/// stored name starts with `tail`, each folder once.
 fn listed(
     inv: &Inventory,
     base: Uuid,
-    parents: [Option<Uuid>; 2],
+    mut parents: Vec<Uuid>,
     tail: &str,
     display_name: impl Fn(&Inventory, Uuid) -> String,
 ) -> Vec<Completion> {
-    let show_parent = matches!(parents, [Some(a), Some(b)] if a != b);
+    let mut once = HashSet::new();
+    parents.retain(|parent| once.insert(*parent));
+    let show_parent = parents.len() > 1;
     let tail = tail.to_lowercase();
     let mut seen = HashSet::new();
-    let mut rows: Vec<Completion> = parents
+    let mut rows: Vec<(Uuid, Completion)> = parents
         .into_iter()
-        .flatten()
         .flat_map(|parent| {
             let tail = &tail;
             let parent_path = if show_parent {
@@ -539,32 +564,48 @@ fn listed(
             subfolders_with(inv, parent, &display_name)
                 .into_iter()
                 .filter(move |(id, label)| label.to_lowercase().starts_with(tail) || rules::name(inv, *id).to_lowercase().starts_with(tail))
-                .map(move |(id, label)| Completion {
-                    id,
-                    label: folder_choice(label, &path_component(inv, id)),
-                    detail: parent_path.clone(),
+                .map(move |(id, label)| {
+                    (
+                        parent,
+                        Completion {
+                            id,
+                            label: folder_choice(label, &path_component(inv, id)),
+                            detail: parent_path.clone(),
+                        },
+                    )
                 })
         })
-        .filter(|c| seen.insert(c.id))
+        .filter(|(_, c)| seen.insert(c.id))
         .take(COMPLETIONS)
         .collect();
     // two rows that read the same (and share their detail) show the
     // folder's own path, which tells them apart
-    let same: Vec<bool> = rows
-        .iter()
-        .map(|row| {
-            rows.iter()
-                .filter(|other| other.label == row.label && other.detail == row.detail)
-                .count()
-                > 1
-        })
-        .collect();
-    for (row, same) in rows.iter_mut().zip(same) {
+    let reads = |rows: &[(Uuid, Completion)], row: &Completion| {
+        rows.iter()
+            .filter(|(_, other)| other.label == row.label && other.detail == row.detail)
+            .count()
+            > 1
+    };
+    let same: Vec<bool> = rows.iter().map(|(_, row)| reads(&rows, row)).collect();
+    for ((_, row), same) in rows.iter_mut().zip(same) {
         if same {
             row.detail = path_text_with(inv, base, row.id, &display_name);
         }
     }
-    rows
+    // A row that still reads like an earlier one under another parent (no
+    // spelling tells their paths apart) is left out: Enter's reading of the
+    // path comes first. Rows under one parent stay, as their folder shows
+    // them (Enter lists such namesakes).
+    let mut kept: Vec<(Uuid, Completion)> = Vec::new();
+    for (parent, row) in rows {
+        if !kept
+            .iter()
+            .any(|(other_parent, other)| *other_parent != parent && other.label == row.label && other.detail == row.detail)
+        {
+            kept.push((parent, row));
+        }
+    }
+    kept.into_iter().map(|(_, row)| row).collect()
 }
 
 /// Opens the bar for typing, on the explorer's path.
@@ -763,6 +804,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
     edit.drop_stale_anchor(inv, base);
     let options = match edit.anchored(inv, base) {
         Some((at, rest)) => completions_under(inv, base, at, rest, folder_name),
+        None if edit.expired() => Vec::new(),
         None => completions(inv, base, &edit.text),
     };
     // the arrows and Tab work the list before the field sees them
@@ -812,6 +854,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
         {
             edit.anchor = None;
         }
+        edit.drop_stale_anchor(inv, base);
     }
     let mut chosen = None;
     let mut popup = None;
@@ -849,6 +892,9 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                 edit.missing = true;
                 edit.focus = true;
             }
+        } else if edit.expired() {
+            edit.missing = true;
+            edit.focus = true;
         } else if let Some(matched) = match edit.anchored(inv, base) {
             Some((at, rest)) => resolve_from(inv, at, rest.trim(), folder_name),
             None => resolve_match(inv, base, &edit.text, folder_name),
@@ -1434,6 +1480,54 @@ mod tests {
         edit.drop_stale_anchor(&inv, clothing);
         assert_eq!(edit.pick, None);
         assert!(edit.anchor.is_none());
+        // the text Tab wrote, and what was typed after it, leads nowhere now
+        // (Enter must not read it again as a whole)
+        edit.text.push_str("Sleeves");
+        edit.drop_stale_anchor(&inv, clothing);
+        assert!(edit.expired());
+        // a new text is read as typed again
+        edit.text = "Clothing/Sh".into();
+        edit.drop_stale_anchor(&inv, clothing);
+        assert!(!edit.expired());
+    }
+
+    #[test]
+    fn completions_list_the_children_of_every_folder_a_name_leads_to() {
+        let (mut inv, root) = tree();
+        inv.folders.get_mut(&Uuid::from_u128(2)).unwrap().info.type_default = 5;
+        folder(&mut inv, 20, 1, "Habits");
+        folder(&mut inv, 21, 1, "HABITS");
+        let second = folder(&mut inv, 22, 20, "Sacs");
+        let third = folder(&mut inv, 23, 21, "Sandales");
+        let rows = completions_with(&inv, root, "~/Habits/S", french_name);
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+        for id in [Uuid::from_u128(3), Uuid::from_u128(4), second, third] {
+            assert!(ids.contains(&id), "{id} in {ids:?}");
+        }
+    }
+
+    #[test]
+    fn a_completion_no_path_tells_apart_from_an_earlier_one_is_left_out() {
+        let (mut inv, root) = tree();
+        let first = folder(&mut inv, 20, 1, "Archive");
+        let twin = folder(&mut inv, 21, 1, "Archive");
+        let shirts = folder(&mut inv, 22, 20, "Shirts");
+        folder(&mut inv, 23, 21, "Shirts");
+        let found: Vec<Uuid> = resolve_matches(&inv, root, "~/Archive", english_name, MAX_PARENTS)
+            .into_iter()
+            .map(|matched| matched.folder)
+            .collect();
+        assert_eq!(found.len(), 2);
+        assert!(found.contains(&first) && found.contains(&twin));
+        // both rows would read `Shirts` with the path `~/Archive/Shirts`
+        let rows = completions_with(&inv, root, "~/Archive/Sh", english_name);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, if found[0] == first { shirts } else { Uuid::from_u128(23) });
+        // two namesakes in Enter's folder both stay, as that folder shows them
+        let lead = found[0].as_u128();
+        folder(&mut inv, 24, lead, "Shirts");
+        let rows = completions_with(&inv, root, "~/Archive/Sh", english_name);
+        assert!(rows.len() >= 2);
     }
 
     #[test]
