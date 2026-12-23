@@ -48,10 +48,10 @@
 //! says so in its text ("(shouts) "), bold or in italics as on the header
 //! strips, as the copy of the line does, where Firestorm writes "Name shouts:
 //! text" and makes the name and the colon bold or italic too (the name keeps
-//! the senders' style here, a moderator's included); and, as everywhere in Aurora, a drag
-//! selects the texts only, never the times and names (#5416), while Ctrl+A
-//! copies "[12:34] Name: text" lines, which the plain text lines now look
-//! like.
+//! the senders' style here, a moderator's included). The time and the name
+//! are the line's head for the selection (`select::head_begin`), as in every
+//! style: a drag from them, or across them to the text, copies "[12:34]
+//! Name: text", and one from the text's first letter copies the text alone.
 
 use super::{LineEnv, Mark, SenderLink};
 use crate::world::{ChatKind, ChatLine};
@@ -96,7 +96,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
             ui.set_width((width - 8.0).max(40.0));
             if line.kind == ChatKind::System {
                 crate::ui::emoji::text_rows_continued(ui, size, |ui| {
-                    unrecorded(ui, &stamp, size, stamp_color);
+                    head(ui, &stamp, size, stamp_color, 0.0);
                     super::chat_text_bracketed(
                         ui,
                         p,
@@ -134,7 +134,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
             // FSModNameStyle, on the name of a line and of an emote alike
             let name_emphasis = super::moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
             crate::ui::emoji::text_rows_continued(ui, size, |ui| {
-                unrecorded(ui, &stamp, size, stamp_color);
+                head(ui, &stamp, size, stamp_color, 0.0);
                 let label = super::chat_header_name(world, line, &name, env.usernames);
                 // a line with no name has no "Name: " either
                 // (FSChatHistory::appendMessage tests the trimmed mFromName)
@@ -142,9 +142,8 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
                     sender(ui, env, line, &label, size, name_color, name_emphasis);
                     // the colon in the text's colour, then a space
                     // (FSChatHistory's delimiter, ": ")
-                    unrecorded(ui, ":", size, color);
                     let space = ui.fonts_mut(|f| f.glyph_width(&egui::FontId::proportional(size), ' '));
-                    ui.add_space(space);
+                    head(ui, ":", size, color, space);
                 }
                 if visible.is_empty() {
                     return;
@@ -202,23 +201,32 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
         });
 }
 
-/// A piece of the line that is not part of its text: drawn, never
-/// selected nor copied by a drag (the time, the colon, #5416).
-fn unrecorded(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
+/// A piece of the line's head (the time, the colon) and the space after it:
+/// not part of its text, selected and copied as the head of the line
+/// (`select::head_end`).
+fn head(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, space: f32) {
     if text.is_empty() {
         return;
     }
-    ui.add(
-        egui::Label::new(RichText::new(text).size(size).color(color))
-            .extend()
-            .selectable(false),
-    );
+    let behind = super::select::head_begin(ui);
+    let mut rect = ui
+        .add(
+            egui::Label::new(RichText::new(text).size(size).color(color))
+                .extend()
+                .selectable(false),
+        )
+        .rect;
+    if space > 0.0 {
+        ui.add_space(space);
+        rect.max.x += space;
+    }
+    super::select::head_end(ui, behind, rect);
 }
 
 /// The sender's name: the profile on a click, the sender's menu on a right
 /// click, an object's inspector; underlined under the pointer, as
-/// FSChatHistory's name link (its "UNDERLINE" hover style). Not part of the
-/// text a drag selects (#5416). Cut with an ellipsis only when it is wider
+/// FSChatHistory's name link (its "UNDERLINE" hover style). Part of the
+/// line's head for the selection, like its time. Cut with an ellipsis only when it is wider
 /// than the whole row.
 fn sender(
     ui: &mut egui::Ui,
@@ -233,7 +241,9 @@ fn sender(
     let text = emphasis.rich_text(ui.ctx(), label, size, color);
     let max = (ui.max_rect().width() - 8.0).max(40.0);
     let galley = crate::ui::widgets::elided_galley(ui, text, max);
+    let behind = super::select::head_begin(ui);
     let r = ui.add(egui::Label::new(galley).selectable(false).sense(egui::Sense::click()));
+    super::select::head_end(ui, behind, r.rect);
     let target = super::sender_link(world, line);
     if target.is_some() && r.hovered() {
         let y = r.rect.bottom() - 1.0;

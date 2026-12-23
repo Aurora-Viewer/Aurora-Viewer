@@ -8775,9 +8775,8 @@ mod tests {
     }
 
     /// The same in the Lines (Legacy) style, its messages as plain text
-    /// lines (PlainTextChatHistory, #6086) and under their header strips:
-    /// a drag still takes the texts alone, not the times and names written
-    /// before them on the line.
+    /// lines (PlainTextChatHistory, #6086) and under their header strips; a
+    /// drag from a plain text line's time or name takes them too.
     #[test]
     fn the_plain_text_lines_select_and_copy_like_a_transcript() {
         select_and_copy_in(crate::settings::ChatStyle::Legacy, true);
@@ -9063,6 +9062,31 @@ mod tests {
         }
         frame(&mut st, vec![button(from, false)]);
         assert!(st.selection.1.is_empty(), "a drag from the strip selects nothing");
+        if !plain_text {
+            return;
+        }
+        // from the first line's time, then its name, into its text: the line
+        // from its head, the name's profile not opened by the drag
+        let (texts, _) = frame(&mut st, Vec::new());
+        let on_row = |starts: &str| {
+            texts
+                .iter()
+                .find(|t| t.source.starts_with(starts) && (t.rect.center().y - first.center().y).abs() < 3.0)
+                .expect("the first line's head")
+                .rect
+        };
+        let end = egui::pos2(first.right() + 2.0, first.center().y);
+        for start in [on_row("[").center(), on_row("Jane").center()] {
+            frame(&mut st, vec![egui::Event::PointerMoved(start), button(start, true)]);
+            for k in 1..=4 {
+                let at = start + (end - start) * (k as f32 / 4.0);
+                frame(&mut st, vec![egui::Event::PointerMoved(at)]);
+            }
+            frame(&mut st, vec![button(end, false)]);
+            let (_, out) = frame(&mut st, vec![egui::Event::Copy]);
+            let text = copied(&out).expect("the line is copied from its head");
+            assert!(text.starts_with('[') && text.ends_with("] Jane: hello there"), "{text:?}");
+        }
     }
 
     #[test]
