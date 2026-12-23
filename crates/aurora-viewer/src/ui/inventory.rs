@@ -1213,9 +1213,9 @@ pub struct InventoryUi {
     /// (`document.rs`, `answer_properties`).
     pub(super) properties_asked: Vec<document::PropertiesAsk>,
     pub(super) tab_host: Option<super::preview_tabs::View>,
-    /// A save that failed: the tab group holding this window by then stops
-    /// closing and shows it (`Hosts::cancel_member`).
-    pub(super) tab_close_failed: bool,
+    /// A save that failed: told to the tab group holding this window at the
+    /// next draw (`Hosts::save_failed`).
+    pub(super) tab_save_failed: bool,
     pub thumbnail: thumbnail::ThumbnailUi,
     hover: hover::State,
     pub share_picker: super::avatar_picker::AvatarPicker,
@@ -4693,9 +4693,6 @@ pub fn show(
         if let Some(view) = &mut window.state.tab_host {
             st.tab_hosts.report(view);
         }
-        if std::mem::take(&mut window.state.tab_close_failed) {
-            st.tab_hosts.cancel_member(window.id);
-        }
     }
     st.tab_hosts.update(windows.iter().filter_map(|window| {
         let item = window.state.preview.or(match window.state.dialog {
@@ -4711,6 +4708,13 @@ pub fn show(
             asking: matches!(window.state.dialog, Some(EditDialog::Discard(_) | EditDialog::SaveEmbedded(_))),
         })
     }));
+    // once the groups know which tabs ask: a failed save must not hide a
+    // question, nor be forgotten behind one
+    for window in &mut windows {
+        if std::mem::take(&mut window.state.tab_save_failed) {
+            st.tab_hosts.save_failed(window.id);
+        }
+    }
     for host in st.tab_hosts.opened() {
         super::widgets::open_floater(ctx, &host, &mut false);
     }

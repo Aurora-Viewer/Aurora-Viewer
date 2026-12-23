@@ -749,6 +749,18 @@ fn a_new_batch_keeps_a_waiting_material_question_in_front_and_a_close_is_not_han
     f.settle();
     assert_eq!(f.resources.preview_groups[0].selected, ids[1]);
     let _ = f.label(aurora_i18n::tr!("ui-inventory-dialogs-this-document-has-unsaved-changes"));
+    // both ask (the viewer's exit): one question after the other
+    f.click_label("Preview 113");
+    f.resources.windows[0].editor.as_mut().unwrap().confirm_close = true;
+    f.settle();
+    assert_eq!(f.resources.preview_groups[0].selected, ids[1]);
+    f.resources.windows[1].editor.as_mut().unwrap().confirm_close = false;
+    f.settle();
+    assert_eq!(f.resources.preview_groups[0].selected, ids[0]);
+    f.resources.windows[0].editor.as_mut().unwrap().confirm_close = false;
+    f.resources.open_preview(&f.ctx, &f.world, ids[1]);
+    f.settle();
+    assert_eq!(f.resources.preview_groups[0].selected, ids[1]);
     // answered with Save while the group closes: the first material, opened
     // again meanwhile, neither comes forward nor closes
     let editor = f.resources.windows[1].editor.as_mut().unwrap();

@@ -448,16 +448,9 @@ impl LibraryUi {
             .expect("a free slot");
         // an earlier group of this slot may have been minimized
         widgets::open_floater(ctx, &window_id(id), &mut false);
-        // a save question already waiting stays in front; the first item
-        // asked for shows once it is answered (`show_previews`)
-        let asking = items.iter().copied().find(|id| {
-            self.windows
-                .iter()
-                .any(|window| window.id == *id && window.editor.as_ref().is_some_and(|editor| editor.confirm_close))
-        });
         self.preview_groups.push(PreviewGroup {
             id,
-            selected: asking.unwrap_or(items[0]),
+            selected: items[0],
             items,
             pending: None,
             closing: false,
@@ -517,9 +510,19 @@ impl LibraryUi {
             };
             // the selected material's save question keeps its tab in front:
             // a preview asked for meanwhile waits for the answer
-            let asking = windows
-                .iter()
-                .any(|window| window.id == group.selected && window.editor.as_ref().is_some_and(|editor| editor.confirm_close));
+            let confirming = |id: &Uuid| {
+                windows
+                    .iter()
+                    .any(|window| window.id == *id && window.editor.as_ref().is_some_and(|editor| editor.confirm_close))
+            };
+            // (one asking in the back, brought together with others or by the
+            // viewer's exit, comes forward once the one in front is answered)
+            if !confirming(&group.selected)
+                && let Some(id) = group.items.iter().copied().find(confirming)
+            {
+                group.selected = id;
+            }
+            let asking = confirming(&group.selected);
             // (a focus on the asking tab itself, a failed save or the item
             // opened again, keeps the request already waiting, as
             // `preview_tabs::Group::select` does)

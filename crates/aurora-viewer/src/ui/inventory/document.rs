@@ -384,7 +384,8 @@ impl InventoryUi {
         let id = window.id;
         let host = self.tab_hosts.focus(id).unwrap_or_else(|| format!("inventory_properties_{id}"));
         widgets::open_floater(ctx, &host, &mut true);
-        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(host)));
+        // (a window taken out of the viewer's is raised too)
+        widgets::bring_floater_front(ctx, &host);
         true
     }
 
@@ -512,7 +513,7 @@ impl InventoryUi {
             self.close_after_save = false;
             // its group is looked up at the next draw: this window may have
             // joined another one since `tab_host` was taken
-            self.tab_close_failed = true;
+            self.tab_save_failed = true;
             self.preview_message = aurora_i18n::tr!("notecard-save-failed", reason = reason);
             return true;
         }

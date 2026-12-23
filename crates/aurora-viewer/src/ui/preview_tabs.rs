@@ -222,6 +222,20 @@ impl Hosts {
         group.closing = false;
         true
     }
+    /// A document whose save failed is shown. The close it was carrying on (its
+    /// tab in front) stops; a close another tab carries on is that tab's: it
+    /// goes on, and asks about this document, still unsaved, in its turn.
+    pub fn save_failed(&mut self, member: Uuid) {
+        let carried = self
+            .groups
+            .iter()
+            .any(|group| group.closing && group.selected == member && group.keys.contains(&member));
+        if carried {
+            self.cancel_member(member);
+        } else {
+            self.focus(member);
+        }
+    }
     pub fn view(&self, member: Uuid) -> Option<View> {
         let group = self.groups.iter().find(|group| group.keys.contains(&member))?;
         Some(View {
@@ -552,6 +566,30 @@ mod tests {
         hosts.update([member(2)]);
         let second = hosts.view(keys[1]).unwrap();
         assert!(second.active() && second.closing);
+    }
+    #[test]
+    fn a_failed_save_stops_only_the_close_its_own_tab_carries() {
+        let mut hosts = Hosts::default();
+        let keys = [1, 2].map(Uuid::from_u128);
+        hosts.group(KIND, keys.to_vec());
+        hosts.update([member(1), member(2)]);
+        let mut view = hosts.view(keys[0]).unwrap();
+        view.closing(&mut false);
+        hosts.report(&mut view);
+        hosts.update([asking(1), member(2)]);
+        // a save of the second tab, begun before this close, fails
+        hosts.save_failed(keys[1]);
+        let first = hosts.view(keys[0]).unwrap();
+        assert!(first.active() && first.closing);
+        // the first tab's own save fails: the close was its
+        hosts.update([member(1), member(2)]);
+        hosts.save_failed(keys[0]);
+        let first = hosts.view(keys[0]).unwrap();
+        assert!(first.active() && !first.closing);
+        // no close: the failed tab comes forward
+        hosts.save_failed(keys[1]);
+        assert!(hosts.view(keys[1]).unwrap().active());
+        hosts.save_failed(Uuid::from_u128(9));
     }
     #[test]
     fn a_cancelled_close_or_failed_save_never_hides_another_tabs_question() {

@@ -515,9 +515,12 @@ fn a_failed_save_shows_its_notecard_in_the_group_it_joined_meanwhile() {
             .start_content_save(request, 7, "Draft 1".into(), false)
             .is_ok()
     );
+    // the first notecard asks, and the reply comes before the next draw
+    f.state.windows[0].state.dialog = Some(EditDialog::Discard(ids[0]));
     f.state.group_documents(&ids, None);
-    // the reply comes before the next draw
     assert!(f.state.windows[1].state.finish_content_save(request, Some("Save failed")));
     f.settle();
-    assert!(f.state.windows[1].state.tab_host.as_ref().unwrap().active());
+    assert!(f.state.windows[0].state.tab_host.as_ref().unwrap().active(), "the question first");
+    f.label(aurora_i18n::tr!("common-cancel"));
+    assert!(f.state.windows[1].state.tab_host.as_ref().unwrap().active(), "then the failed save");
 }
