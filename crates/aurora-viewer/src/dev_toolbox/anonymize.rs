@@ -5,15 +5,21 @@
 //! the asset id rule (`world::inventory::asset_ids`).
 //!
 //! The residents are every one the session knows, not only the avatars in
-//! the scene: `known_residents` gathers the name cache, the friends, the
-//! open conversations, the blocked residents and the recent people, so that
-//! a copy meant for a public issue never names a resident who is not
-//! standing in front of us (issue #5837).
+//! the scene: `known_residents` gathers the name cache (names it forgot too),
+//! the avatars seen this session, the coarse locations of the regions
+//! connected, the friends, the open conversations, the contact sets'
+//! aliases, the blocked residents and the recent people, so that a copy
+//! meant for a public issue never names a resident who is not in front of
+//! us (issue #5837).
 
+use crate::dev_toolbox::legend;
 use crate::world::World;
 use crate::world::contact_sets::DN_REMOVED;
 use crate::world::names::{AvatarName, NameOptions};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
 use uuid::Uuid;
 
 /// A resident the copy may mention: their id and every name the log can
@@ -98,10 +104,10 @@ fn insert_name(names: &mut BTreeSet<String>, name: &str) {
 }
 
 /// Every resident the session knows, for `anonymize`: the avatars of the
-/// regions loaded, everyone the name cache holds (LLAvatarNameCache: the
-/// friends and the residents met this session, even those who left), the
-/// open IM, group and conference sessions, the contact sets' pseudonyms,
-/// the blocked residents and the recent people.
+/// regions loaded, everyone the name cache holds or forgot this session,
+/// every avatar seen in an update or a coarse location, the open IM, group
+/// and conference sessions, the contact sets' pseudonyms, the blocked
+/// residents and the recent people.
 pub fn known_residents(world: &World) -> Vec<Resident> {
     let social = &world.social;
     let options = &social.avatar_names.options;
@@ -115,8 +121,22 @@ pub fn known_residents(world: &World) -> Vec<Resident> {
             out.add(o.full_id, &legacy);
         }
     }
+    // every avatar seen this session: one who left the region or was only
+    // met in a coarse location can still be named in a warning (#5837)
+    for (id, name) in world.objects.seen_avatars() {
+        out.id(id);
+        if !name.is_empty() {
+            out.add(id, name);
+        }
+    }
+    for locations in world.coarse.values() {
+        for (id, _) in locations {
+            out.id(*id);
+        }
+    }
     // the name cache: a friend, an IM partner and a resident met earlier
-    // are known even when they are no longer in the scene
+    // are known even when they are no longer in the scene, and the names
+    // it forgot this session stay (AvatarNames::known)
     for (id, n) in social.avatar_names.known() {
         out.name(id, n, options);
     }
@@ -159,30 +179,76 @@ pub fn known_residents(world: &World) -> Vec<Resident> {
     out.finish()
 }
 
+/// A number that changes whenever a resident or a name `known_residents`
+/// yields may have: the name cache's, contact sets' and mute list's
+/// generations, the recent people's membership and the avatars seen this
+/// session, and the friends, legacy names and sessions hashed. The Dev
+/// Toolbox builds the resident list only when it changes, and composes its
+/// preview again then (#5837).
+pub fn residents_generation(world: &World) -> u64 {
+    let mut h = DefaultHasher::new();
+    world.agent_id.hash(&mut h);
+    world.social.avatar_names.generation.hash(&mut h);
+    world.contact_sets.generation.hash(&mut h);
+    world.mutes.version.hash(&mut h);
+    world.recent.membership_revision().hash(&mut h);
+    world.objects.seen_revision().hash(&mut h);
+    world.social.friends.len().hash(&mut h);
+    for friend in &world.social.friends {
+        friend.id.hash(&mut h);
+    }
+    world.social.names.len().hash(&mut h);
+    for (id, name) in &world.social.names {
+        id.hash(&mut h);
+        name.hash(&mut h);
+    }
+    world.social.ims.len().hash(&mut h);
+    for im in &world.social.ims {
+        im.other.hash(&mut h);
+    }
+    world.groups.sessions.len().hash(&mut h);
+    for (session, info) in &world.groups.sessions {
+        session.hash(&mut h);
+        info.participants.hash(&mut h);
+        info.left.hash(&mut h);
+        let mut moderators: Vec<&Uuid> = info.moderators.iter().collect();
+        moderators.sort();
+        for id in moderators {
+            id.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// `text` with the names and ids of `residents` replaced; `me` is our own
-/// avatar.
+/// avatar. A UUID is one token: a known resident's becomes a label, any
+/// other is copied whole, so a name such as "face" never rewrites the hex
+/// of an object or an asset id. A name matches as a whole word and never
+/// the state after an arrow (`-> Blend`, a report's own token).
 pub fn anonymize(text: &str, residents: &[Resident], me: Option<Uuid>) -> String {
-    // Each pattern is kept with the character it starts with: the text is
-    // scanned once and only the patterns of the character met are tried,
-    // however many residents the session knows. Within one, the longest
-    // comes first so that a complete name is replaced before the display
-    // name it contains.
-    let mut buckets: HashMap<char, Vec<(String, usize)>> = HashMap::new();
+    let mut ids: HashMap<Uuid, usize> = HashMap::with_capacity(residents.len());
+    // Each name is kept with the character it starts with: the text is
+    // scanned once and only the names of the character met are tried. In
+    // one bucket the longest comes first so that a complete name is
+    // replaced before the display name it contains.
+    let mut names: HashMap<char, Vec<(&str, usize)>> = HashMap::new();
     for (i, r) in residents.iter().enumerate() {
-        let id = r.id.to_string();
-        push(&mut buckets, id.clone(), i);
-        push(&mut buckets, id.to_uppercase(), i);
+        if !r.id.is_nil() {
+            ids.entry(r.id).or_insert(i);
+        }
         for name in &r.names {
-            if name.chars().count() >= MIN_NAME {
-                push(&mut buckets, name.clone(), i);
+            if name.chars().count() >= MIN_NAME
+                && let Some(first) = name.chars().next()
+            {
+                names.entry(first).or_default().push((name.as_str(), i));
             }
         }
     }
-    if buckets.is_empty() {
+    if ids.is_empty() && names.is_empty() {
         return text.to_owned();
     }
-    for patterns in buckets.values_mut() {
-        patterns.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    for patterns in names.values_mut() {
+        patterns.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(b.0)));
         patterns.dedup_by(|a, b| a.0 == b.0);
     }
     // numbers in the order the residents first appear
@@ -190,37 +256,66 @@ pub fn anonymize(text: &str, residents: &[Resident], me: Option<Uuid>) -> String
     let mut next = 1;
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    let mut prev: Option<char> = None;
     'scan: while !rest.is_empty() {
+        if legend::is_uuid(rest.as_bytes()) {
+            let token = &rest[..legend::ID_LEN];
+            if let Ok(id) = token.parse::<Uuid>()
+                && let Some(&who) = ids.get(&id)
+            {
+                push_label(&mut out, residents, who, me, &mut numbers, &mut next);
+            } else {
+                out.push_str(token);
+            }
+            prev = token.chars().last();
+            rest = &rest[legend::ID_LEN..];
+            continue;
+        }
         let c = rest.chars().next().unwrap_or_default();
-        if let Some(patterns) = buckets.get(&c) {
-            for (pattern, who) in patterns {
-                if rest.starts_with(pattern.as_str()) {
-                    let label = if me == Some(residents[*who].id) {
-                        "Me".to_owned()
-                    } else {
-                        let n = *numbers[*who].get_or_insert_with(|| {
-                            next += 1;
-                            next - 1
-                        });
-                        format!("Avatar {n}")
-                    };
-                    out.push_str(&label);
-                    rest = &rest[pattern.len()..];
+        if let Some(patterns) = names.get(&c) {
+            for (name, who) in patterns {
+                if rest.starts_with(name) && word_bounds(prev, &rest[name.len()..], name) && !out.ends_with("-> ") {
+                    push_label(&mut out, residents, *who, me, &mut numbers, &mut next);
+                    prev = rest[..name.len()].chars().last();
+                    rest = &rest[name.len()..];
                     continue 'scan;
                 }
             }
         }
         out.push(c);
+        prev = Some(c);
         rest = &rest[c.len_utf8()..];
     }
     out
 }
 
-/// `pattern` in the bucket of the character it starts with.
-fn push(buckets: &mut HashMap<char, Vec<(String, usize)>>, pattern: String, who: usize) {
-    if let Some(first) = pattern.chars().next() {
-        buckets.entry(first).or_default().push((pattern, who));
+/// A label for `residents[who]`: "Me" for ours, else "Avatar N" numbered
+/// in the order the residents first appear.
+fn push_label(out: &mut String, residents: &[Resident], who: usize, me: Option<Uuid>, numbers: &mut [Option<usize>], next: &mut usize) {
+    if me == Some(residents[who].id) {
+        out.push_str("Me");
+    } else {
+        let n = *numbers[who].get_or_insert_with(|| {
+            *next += 1;
+            *next - 1
+        });
+        let _ = write!(out, "Avatar {n}");
     }
+}
+
+/// A word character: an alphanumeric or an underscore (`\b` in a regex).
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Whether `name` ends and starts on word boundaries in its text: an
+/// alphanumeric end needs a non-word neighbour, so a name never matches
+/// inside a longer word.
+fn word_bounds(prev: Option<char>, after: &str, name: &str) -> bool {
+    if name.chars().next().is_some_and(word) && prev.is_some_and(word) {
+        return false;
+    }
+    !(name.chars().last().is_some_and(word) && after.chars().next().is_some_and(word))
 }
 
 #[cfg(test)]
@@ -437,6 +532,117 @@ mod tests {
         assert_eq!(
             anonymize(&text, &[r(1, &["Nova"])], None),
             format!("prim 3face {} -> Blend", Uuid::from_u128(0xdead))
+        );
+    }
+
+    #[test]
+    fn a_resident_who_left_the_scene_is_still_hidden() {
+        let mut world = world();
+        let gone = Uuid::from_u128(0x60);
+        world.objects.upsert(1, avatar_update(60, gone, "Gone", "Away"));
+        world.objects.refresh_labelled();
+        world.objects.remove_region(1, &[]);
+        assert!(world.objects.avatars().next().is_none(), "left the scene");
+        // the warning the session keeps names them by id and by the name
+        // their update gave
+        let text = format!("avatar {gone} shown by the time limit");
+        assert_eq!(
+            anonymize(&text, &known_residents(&world), None),
+            "avatar Avatar 1 shown by the time limit"
+        );
+        assert_eq!(
+            anonymize("attachments of 'Gone Away'", &known_residents(&world), None),
+            "attachments of 'Avatar 1'"
+        );
+    }
+
+    #[test]
+    fn a_coarse_location_resident_is_hidden() {
+        let mut world = world();
+        let far = Uuid::from_u128(0x70);
+        world.coarse.insert(1, vec![(far, Vec3::new(1.0, 2.0, 3.0))]);
+        assert_eq!(anonymize(&format!("radar {far}"), &known_residents(&world), None), "radar Avatar 1");
+    }
+
+    #[test]
+    fn a_name_does_not_rewrite_uuid_hex_longer_words_or_report_states() {
+        let resident = r(1, &["face", "Blend"]);
+        let object = "a0e00000-face-0000-0000-000000000000";
+        let text = format!("surface [{object} -> Blend] and face; {}", Uuid::from_u128(1));
+        assert_eq!(
+            anonymize(&text, &[resident], None),
+            format!("surface [{object} -> Blend] and Avatar 1; Avatar 1")
+        );
+    }
+
+    #[test]
+    fn the_resident_list_changes_with_its_stores() {
+        let mut world = world();
+        let start = residents_generation(&world);
+        world
+            .social
+            .avatar_names
+            .on_display_names(&[name(0x90, "Nova Example", "Nova", "Example", "nova.example")], &[], None);
+        let cached = residents_generation(&world);
+        assert_ne!(start, cached);
+        world.objects.note_coarse_avatars([Uuid::from_u128(0x91)]);
+        let coarse = residents_generation(&world);
+        assert_ne!(cached, coarse);
+        world.social.friends.push(Friend {
+            id: Uuid::from_u128(0x92),
+            online: false,
+            rights_given: 0,
+            rights_has: 0,
+        });
+        assert_ne!(coarse, residents_generation(&world));
+    }
+
+    /// `cargo test --workspace dev_toolbox::anonymize::tests::cost_known_residents -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measure"]
+    fn cost_known_residents() {
+        use std::time::Instant;
+        let mut world = world();
+        const N: u128 = 3_000;
+        let names: Vec<AvatarNameData> = (0..N)
+            .map(|i| {
+                name(
+                    0x1000 + i,
+                    &format!("Display {i} Example"),
+                    &format!("First{i}"),
+                    "Resident",
+                    &format!("first{i}.resident"),
+                )
+            })
+            .collect();
+        world.social.avatar_names.on_display_names(&names, &[], None);
+        let mut text = String::new();
+        for i in 0..400u128 {
+            text.push_str(&format!(
+                "attachments of 'Display {i} Example' (legacy name First{i} Resident, {}) (12.3 m away)\n",
+                Uuid::from_u128(0x1000 + i % N)
+            ));
+        }
+        let start = Instant::now();
+        let list = known_residents(&world);
+        let build = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..1_000 {
+            std::hint::black_box(residents_generation(&world));
+        }
+        let generation = start.elapsed() / 1_000;
+        let start = Instant::now();
+        for _ in 0..20 {
+            std::hint::black_box(anonymize(&text, &list, None));
+        }
+        let anonymize = start.elapsed() / 20;
+        println!(
+            "{} residents, {} B text: build {:?}, generation {:?}, anonymize {:?}",
+            list.len(),
+            text.len(),
+            build,
+            generation,
+            anonymize
         );
     }
 }

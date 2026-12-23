@@ -52,7 +52,14 @@ pub(super) struct Toolbox {
     /// Bumped with every result, so the preview is composed again only when
     /// something it shows changed.
     generation: u64,
-    preview_key: Option<(&'static str, u64, bool, bool, bool)>,
+    preview_key: Option<(&'static str, u64, bool, bool, bool, u64)>,
+    /// Every resident a copy may name, with the `residents_generation` it
+    /// was built at: the persisted name cache can hold thousands of names,
+    /// so the list is built only when one of the session's stores changed
+    /// (#5837). The preview key carries the generation: a name learned
+    /// after a result was built builds it again and recomposes the preview.
+    residents: Vec<Resident>,
+    residents_generation: Option<u64>,
     /// AURORA_DEMO_TOOLBOX="target:tool": the tool pressed once the world shows.
     pub(super) demo_press: Option<&'static str>,
 }
@@ -514,12 +521,14 @@ impl App {
     /// hidden.
     fn compose_preview(&mut self) {
         let id = self.dev_toolbox.selected;
+        let generation = anonymize::residents_generation(&self.world);
         let key = (
             id,
             self.toolbox.generation,
             self.dev_toolbox.hide_names,
             self.dev_toolbox.with_system,
             self.toolbox.waiting == Some(id),
+            generation,
         );
         if self.toolbox.preview_key == Some(key) {
             return;
@@ -563,16 +572,28 @@ impl App {
         // the header names the build: only what follows is anonymised, with
         // the residents known now (a name learned after the result was built)
         if self.dev_toolbox.hide_names {
-            rest = anonymize::anonymize(&rest, &self.residents(), Some(self.world.agent_id));
+            let me = self.world.agent_id;
+            let residents = self.residents_at(generation);
+            rest = anonymize::anonymize(&rest, residents, Some(me));
         }
         text.push_str(&rest);
         self.toolbox.view.preview = Some(text);
     }
 
     /// The residents a copy may name: every one the session knows, from
-    /// `anonymize::known_residents`.
-    pub(super) fn residents(&self) -> Vec<Resident> {
-        anonymize::known_residents(&self.world)
+    /// `anonymize::known_residents`, rebuilt when `generation` changed since
+    /// the last build.
+    pub(super) fn residents_at(&mut self, generation: u64) -> &[Resident] {
+        if self.toolbox.residents_generation != Some(generation) {
+            self.toolbox.residents = anonymize::known_residents(&self.world);
+            self.toolbox.residents_generation = Some(generation);
+        }
+        &self.toolbox.residents
+    }
+
+    pub(super) fn residents(&mut self) -> &[Resident] {
+        let generation = anonymize::residents_generation(&self.world);
+        self.residents_at(generation)
     }
 
     /// The window's live values, the target line and the last warnings.
@@ -644,11 +665,14 @@ impl App {
             })
             .collect();
         let target = self.target_text();
-        self.toolbox.view.target_text = if self.dev_toolbox.hide_names {
-            anonymize::anonymize(&target, &self.residents(), Some(self.world.agent_id))
+        let target_text = if self.dev_toolbox.hide_names {
+            let me = self.world.agent_id;
+            let residents = self.residents();
+            anonymize::anonymize(&target, residents, Some(me))
         } else {
             target
         };
+        self.toolbox.view.target_text = target_text;
         // J4 once the machine was read, and while it is attached to the copies
         let machine_ready = self.toolbox.machine.as_ref().is_some_and(|m| m.get().is_some());
         let stale = self.toolbox.results.get("J4").is_some_and(|t| t.contains(MACHINE_PENDING)) && machine_ready;

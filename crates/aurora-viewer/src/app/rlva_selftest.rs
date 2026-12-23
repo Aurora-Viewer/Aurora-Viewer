@@ -101,13 +101,11 @@ impl App {
             return;
         }
         if let Some(report) = self.rlva_selftest.runner.report() {
+            let report = report.text();
             let mut text = crate::dev_toolbox::header(aurora_version::version(), TOOL, None, true);
             text.push('\n');
-            text.push_str(&crate::dev_toolbox::anonymize::anonymize(
-                &report.text(),
-                &self.residents(),
-                Some(self.world.agent_id),
-            ));
+            let me = self.world.agent_id;
+            text.push_str(&crate::dev_toolbox::anonymize::anonymize(&report, self.residents(), Some(me)));
             self.rlva_selftest.text = Some(text);
         }
     }
