@@ -124,6 +124,19 @@ impl App {
                         id,
                         action: crate::build::script_queue::QueueKind::Reset,
                     }),
+                    "recompile" => bell.map(|id| {
+                        // the demo fails a save whose text holds its marker
+                        let broken = aurora_net::scripts::ScriptTarget {
+                            object: id,
+                            item: crate::build::demo_sim::recompile_broken(id),
+                        };
+                        let source = format!("{}// AURORA_DEMO_SYNTAX_ERROR\n", aurora_net::scripts::DEFAULT_SOURCE);
+                        self.demo_script_sources.insert(broken, source);
+                        CtxAction::Scripts {
+                            id,
+                            action: crate::build::script_queue::QueueKind::Compile(aurora_net::scripts::CompileTarget::Mono),
+                        }
+                    }),
                     "return" | "return-yes" => bell.map(CtxAction::Return),
                     "wear" => bell.map(|id| CtxAction::Wear { id, point: 6, add: true }),
                     "particle-block" => self.object_menu.particle_owner.map(|id| CtxAction::SetParticleBlock {
@@ -154,7 +167,7 @@ impl App {
                 }
                 // the question answered yes, without touching the saved
                 // "ignore" choices
-                if matches!(mode, "scripts-run" | "return-yes") {
+                if matches!(mode, "scripts-run" | "return-yes" | "recompile") {
                     self.object_menu_answer_yes();
                 }
             }

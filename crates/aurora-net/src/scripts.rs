@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 pub mod experiences;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScriptOptions {
     pub compile: CompileTarget,
     pub running: bool,
