@@ -948,5 +948,5 @@ fn load_animation(rig: &Rig, session: &mut data::Session, animation: aurora_asse
     // drives its chain (`Pose::forget_locks`)
     current.forget_locks(rig, &released);
     // (what is still off was given nothing by the file)
-    current.retarget(rig, &session.base, &driven);
+    current.retarget(rig, &session.base, &[]);
 }

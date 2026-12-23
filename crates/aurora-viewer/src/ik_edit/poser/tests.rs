@@ -248,6 +248,37 @@ fn a_loaded_pose_file_leaves_the_place_of_a_switched_off_joint_it_does_not_name(
         assert!(near(session.pose.rotations[head], source.pose.rotations[head]), "{mode:?}");
     }
 }
+/// A saved pose gives a switched-off joint its moved place back, its parent
+/// switched off or not.
+#[test]
+fn a_saved_pose_brings_back_the_place_of_a_switched_off_joint() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (wrist, elbow) = (rig.names["mWristLeft"], rig.names["mElbowLeft"]);
+    let fresh = || data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
+    for off in [vec![wrist], vec![elbow, wrist]] {
+        let mut source = fresh();
+        Arc::make_mut(&mut source.pose).positions[wrist] += Vec3::new(0.0, 0.0, -0.1);
+        source.set_joints_enabled(off.iter().copied(), false);
+        let saved = document::Document::capture(rig, &source, "Off".into(), 4);
+        for mode in [document::LoadMode::All, document::LoadMode::Rotations] {
+            let mut session = fresh();
+            assert!(saved.apply(rig, &mut session, mode, Mat4::IDENTITY));
+            assert!(off.iter().all(|b| !session.pose.enabled[*b]));
+            let expected = if matches!(mode, document::LoadMode::All) {
+                source.pose.positions[wrist]
+            } else {
+                session.base.positions[wrist]
+            };
+            assert!(session.pose.positions[wrist].abs_diff_eq(expected, 1e-5), "{mode:?} {off:?}");
+            assert!(
+                near(session.pose.rotations[elbow], source.pose.rotations[elbow]),
+                "{mode:?} {off:?}"
+            );
+        }
+    }
+}
 /// A saved or exported pose bakes the pins, but a joint switched off above
 /// a pinned one keeps its stored pose; the joints that are on keep the solve.
 #[test]

@@ -298,12 +298,14 @@ impl SubjectPose {
         self.positions = pose.positions;
         true
     }
-    /// `keep_offsets` after a load that gave a place to the `placed` joints. A
-    /// joint switched off that it gave none keeps its stored pose: its place
-    /// is neither retargeted nor a reason to bend the joints above it.
-    pub(super) fn retarget(&mut self, rig: &Rig, reference: &Self, placed: &[bool]) {
+    /// `keep_offsets` after a load. A joint switched off does not show, so
+    /// its stored pose, the file's or its own, stays as it is for when it is
+    /// switched on again: neither retargeted nor a reason to bend the joints
+    /// above it. The exception is a `foreign` joint, whose place came with
+    /// the bone lengths of the body the file was made on.
+    pub(super) fn retarget(&mut self, rig: &Rig, reference: &Self, foreign: &[usize]) {
         let kept: Vec<_> = (0..rig.len())
-            .filter(|&b| !self.enabled[b] && !placed[b])
+            .filter(|&b| !self.enabled[b] && !foreign.contains(&b))
             .map(|b| (b, self.rotations[b], self.positions[b]))
             .collect();
         for (bone, ..) in &kept {
