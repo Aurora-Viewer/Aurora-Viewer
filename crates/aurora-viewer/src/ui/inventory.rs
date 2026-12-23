@@ -750,15 +750,21 @@ fn shown_folder(w: &InventoryWindow) -> Option<(bool, Uuid)> {
     }
 }
 
-/// The size of a single folder window in the Legacy style, and of one
-/// opened from a narrow Aurora window.
-const SINGLE_NARROW: Vec2 = Vec2::new(420.0, 440.0);
+/// The size of a single folder window in the Legacy style.
+const SINGLE_LEGACY: Vec2 = Vec2::new(420.0, 440.0);
+/// The size of one opened from a narrow Aurora window: as narrow as the
+/// explorer's row of buttons (531 px) lets it, or it would jump wider on
+/// its second frame.
+const SINGLE_NARROW: Vec2 = Vec2::new(540.0, 440.0);
 
 /// The size a single folder window opens at ("Open in a new window"): the
 /// Aurora style's is as wide as the window it came from (`compact`: narrow),
 /// the explorer's width otherwise (#6210).
 fn single_window_size(classic: bool, compact: bool) -> Vec2 {
-    if classic || compact {
+    if classic {
+        return SINGLE_LEGACY;
+    }
+    if compact {
         return SINGLE_NARROW;
     }
 
@@ -8845,6 +8851,61 @@ mod tests {
             let kinds: Vec<_> = st.windows.iter().map(shown_folder).collect();
             assert_eq!(kinds, [Some((false, outfits))], "classic={classic}: @showinv");
         }
+    }
+
+    /// A single folder window opened from a narrow window keeps the width it
+    /// opens at: narrower than its row of buttons, it would jump wider on the
+    /// next frame (#6210).
+    #[test]
+    fn a_narrow_single_folder_window_keeps_its_width() {
+        use crate::ui::widgets::elide_tests::Frames;
+
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let icons = Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        crate::world::inventory::demo::seed(&mut world.inventory, crate::demo::DEMO_AGENT);
+        let mut st = InventoryUi::default();
+        let mut prefs = InventoryPreferences::default();
+        let images = Default::default();
+        let scripts = Default::default();
+        let mut frame = |st: &mut InventoryUi| {
+            frames.run(Vec::new(), |ui| {
+                show(
+                    ui.ctx(),
+                    &p,
+                    &icons,
+                    &mut world,
+                    st,
+                    None,
+                    &mut prefs,
+                    &mut true,
+                    false,
+                    &images,
+                    &Default::default(),
+                    &Default::default(),
+                    &scripts,
+                    false,
+                );
+            });
+        };
+        for _ in 0..3 {
+            frame(&mut st);
+        }
+
+        st.open_single_folder_window(Uuid::from_u128(8000));
+        let window = st.windows.last().expect("the single folder window");
+        assert!(window.state.spawn_compact, "opened from the narrow window");
+        let id = egui::Id::unique(floater_id(window.id).as_str());
+        for _ in 0..3 {
+            frame(&mut st);
+        }
+        let asked = single_window_size(false, true).x;
+        let drawn = ctx.memory(|memory| memory.area_rect(id)).expect("the window is drawn").width();
+        assert!((drawn - asked).abs() < 1.0, "it opens at {asked} and grows to {drawn}");
     }
 
     /// #1090: the main window's button opens the additional window on the
