@@ -70,7 +70,7 @@ mod shape_preview;
 pub(in crate::build) mod texture;
 mod texture_preview;
 mod tool_floaters;
-pub(crate) use tool_floaters::TOOL_WINDOWS;
+pub(crate) use tool_floaters::{TOOL_WINDOWS, user_step};
 mod tools;
 mod workspace;
 
@@ -575,7 +575,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 // when nothing can go (LLSelectMgr::canDoDelete), and then
                 // closes nothing.
                 let deletes = command == Shortcut::Delete && tool.can_delete(world);
-                command.run(tool, world, s);
+                tool_floaters::user_step(ctx, tool, |tool| command.run(tool, world, s));
                 if deletes {
                     crate::ui::menu::hide_menus(ctx);
                 }
@@ -835,7 +835,7 @@ pub fn show(
         widgets::size_floater(ctx, INSPECTOR_ID, Vec2::new(width, height));
     }
     if summary_clicked {
-        tool.ui.weights_open = !tool.ui.weights_open;
+        widgets::flip_floater(ctx, "object_weights", &mut tool.ui.weights_open);
     }
     if settings_clicked {
         layout::toggle_settings(tool);

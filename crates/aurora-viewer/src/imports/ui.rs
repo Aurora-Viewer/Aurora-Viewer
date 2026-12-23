@@ -196,34 +196,56 @@ fn server_message(message: &str) -> &str {
     }
 }
 
+/// `heading`, then what the server said of its refusal, a line each.
+fn refused(heading: &str, reason: &aurora_net::inventory::upload::Rejection) -> String {
+    let mut details = Vec::new();
+    if let Some(status) = reason.status {
+        details.push(aurora_i18n::tr!("import-error-http", status = status));
+    }
+    if !reason.identifier.is_empty() {
+        details.push(aurora_i18n::tr!("import-error-code", code = &reason.identifier));
+    }
+    let explanation = server_message(&reason.identifier);
+    if explanation != reason.identifier {
+        details.push(explanation.to_owned());
+    }
+    for message in &reason.messages {
+        let message = server_message(message).to_owned();
+        if !details.contains(&message) {
+            details.push(message);
+        }
+    }
+    if reason.messages.is_empty() && explanation == reason.identifier {
+        details.push(aurora_i18n::tr!("import-error-no-details").into());
+    }
+    format!("{heading}\n{}", details.join("\n"))
+}
+
+/// Why the price of the mesh `name` could not be had: a queue of files needs
+/// to know which one it was.
+pub fn quote_error(name: &str, reason: Error) -> String {
+    // the account's rights, whatever the file
+    if matches!(reason, Error::MeshPermission) {
+        return error(reason);
+    }
+    let heading = aurora_i18n::tr!("import-price-failed", name = name);
+    match &reason {
+        Error::Refused(details) | Error::Uncertain(details) => refused(&heading, details),
+        // a price request uploads nothing: an answer lost on the way leaves
+        // no doubt about the inventory, as the upload's own words would
+        Error::Rejected | Error::Unknown => heading,
+        _ => format!("{heading}\n{}", error(reason)),
+    }
+}
+
 pub fn error(error: Error) -> String {
     if let Error::Refused(reason) | Error::Uncertain(reason) = &error {
-        let mut details = Vec::new();
-        if let Some(status) = reason.status {
-            details.push(aurora_i18n::tr!("import-error-http", status = status));
-        }
-        if !reason.identifier.is_empty() {
-            details.push(aurora_i18n::tr!("import-error-code", code = &reason.identifier));
-        }
-        let explanation = server_message(&reason.identifier);
-        if explanation != reason.identifier {
-            details.push(explanation.to_owned());
-        }
-        for message in &reason.messages {
-            let message = server_message(message).to_owned();
-            if !details.contains(&message) {
-                details.push(message);
-            }
-        }
-        if reason.messages.is_empty() && explanation == reason.identifier {
-            details.push(aurora_i18n::tr!("import-error-no-details").into());
-        }
         let heading = if matches!(error, Error::Uncertain(_)) {
             aurora_i18n::tr!("import-unknown-outcome")
         } else {
             aurora_i18n::tr!("import-rejected")
         };
-        return format!("{heading}\n{}", details.join("\n"));
+        return refused(heading, reason);
     }
     if let Error::PriceChanged(Some(cost)) = error {
         return aurora_i18n::tr!("import-new-price", cost = cost);
@@ -673,10 +695,9 @@ fn preview_colors_key(id: Uuid) -> egui::Id {
 /// Opens the preview colours' window of row `id`, or closes it.
 fn toggle_preview_colors(ctx: &egui::Context, id: Uuid) {
     let key = preview_colors_key(id);
-    ctx.data_mut(|data| {
-        let open = data.get_temp::<bool>(key).unwrap_or(false);
-        data.insert_temp(key, !open);
-    });
+    let mut open = ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    widgets::flip_floater(ctx, "import_preview_colors", &mut open);
+    ctx.data_mut(|data| data.insert_temp(key, open));
 }
 
 /// The preview colours' window of row `id` while it is open, beside

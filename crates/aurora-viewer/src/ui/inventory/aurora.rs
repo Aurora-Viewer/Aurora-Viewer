@@ -1668,6 +1668,61 @@ mod tests {
         assert_eq!(h.prefs.pinned, vec![b, a]);
     }
 
+    /// Issue #7027: the pins' reordering took any cargo let go on a pin, so
+    /// an item or a folder dropped there moved nowhere.
+    #[test]
+    fn an_item_a_folder_or_a_selection_dropped_on_a_pin_goes_into_it() {
+        let (object, note, subfolder) = (Uuid::from_u128(8100), Uuid::from_u128(8103), Uuid::from_u128(8001));
+        // a folder that holds none of the rows shown
+        let pin = Uuid::from_u128(7027);
+        let explorer = || {
+            let mut h = explorer();
+            let root = h.inv.root;
+            h.inv.folders.insert(
+                pin,
+                crate::world::inventory::Folder {
+                    info: aurora_net::inventory::InvFolder {
+                        id: pin,
+                        parent: root,
+                        name: "pinned".into(),
+                        type_default: -1,
+                        ..Default::default()
+                    },
+                    children: vec![],
+                    items: vec![],
+                    state: crate::world::inventory::FetchState::Fetched,
+                    library: false,
+                },
+            );
+            h.inv.generation += 1;
+            h.prefs.pinned = vec![Uuid::from_u128(8000), pin];
+            h.frames(4);
+            h
+        };
+        let place = |h: &Harness| {
+            h.ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::unique(("aurora_pin", pin))))
+                .expect("pin drawn")
+                .center()
+        };
+        let name = |row: Rect| egui::pos2(row.left() + 40.0, row.center().y);
+
+        for id in [note, subfolder] {
+            let mut h = explorer();
+            let (from, to) = (name(h.row(id.as_u128())), place(&h));
+            assert!(press_and_move(&mut h, from, to), "the row is carried");
+            assert_eq!(moved(&h), vec![(id, pin)]);
+            assert_eq!(h.prefs.pinned, vec![Uuid::from_u128(8000), pin], "the pins stay in their order");
+        }
+
+        let mut h = explorer();
+        h.click(name(h.row(8103)), Default::default());
+        h.click(name(h.row(8100)), egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        let (from, to) = (name(h.row(8103)), place(&h));
+        assert!(press_and_move(&mut h, from, to), "the selection is carried");
+        assert_eq!(moved(&h), vec![(object, pin), (note, pin)]);
+    }
+
     #[test]
     fn letters_typed_after_a_click_find_a_row() {
         let mut h = Harness::new(WIDE_SIZE);
