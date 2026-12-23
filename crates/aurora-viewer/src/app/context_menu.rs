@@ -203,6 +203,7 @@ impl App {
             .filter(|_| point.is_finite() && point.distance(self.world.agent.position) <= 1.5)
             .and_then(|idx| self.world.objects.get(linkset_root(&self.world, idx)))
             .map(|root| root.key);
+        self.object_menu.near_take_surface = object.and_then(|idx| crate::build::TakeNearSurface::capture(&self.world, idx, point, now));
         Some((object, point))
     }
 
@@ -718,7 +719,8 @@ impl App {
         let (commands, requests, properties) = self.object_profile.take_output();
         if !commands.is_empty() {
             self.interactions.on_properties(&properties);
-            self.build.on_properties(&self.world, properties);
+            self.build
+                .on_properties(&self.world, properties, self.object_menu.take_property_ids());
         }
         for command in commands {
             self.send(command);

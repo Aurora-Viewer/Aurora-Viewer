@@ -222,7 +222,7 @@ fn locked_or_non_owned_take_waits_and_copy_does_not() {
                 o.owner_id = crate::demo::DEMO_NOVA;
                 tool.props.get_mut(&o.full_id).unwrap().owner_id = crate::demo::DEMO_NOVA;
             }
-            let pending = tool.request_take(&mut world, false, separate);
+            let pending = tool.request_take(&mut world, false, separate, None);
             assert_eq!(pending.is_some(), locked || other);
             if let Some(pending) = pending {
                 assert!(derez_commands(&tool).is_empty());
@@ -236,7 +236,7 @@ fn locked_or_non_owned_take_waits_and_copy_does_not() {
             }
             tool.selection = keys.to_vec();
             tool.out.clear();
-            assert!(tool.request_take(&mut world, true, separate).is_none());
+            assert!(tool.request_take(&mut world, true, separate, None).is_none());
             let commands = derez_commands(&tool);
             assert_eq!(commands.len(), if separate { 2 } else { 1 });
             assert!(commands.iter().all(|(_, d, _)| *d == derez::ACQUIRE_TO_AGENT_INVENTORY));
@@ -270,7 +270,7 @@ fn confirmed_take_keeps_original_roots_destination_and_combined_or_separate_mode
                 let id = world.objects.get(world.objects.index_of(&key).unwrap()).unwrap().full_id;
                 tool.props.get_mut(&id).unwrap().folder_id = destination;
             }
-            let pending = tool.request_take(&mut world, false, separate).expect("warning required");
+            let pending = tool.request_take(&mut world, false, separate, None).expect("warning required");
             assert_eq!(pending.destination, destination);
             assert!(derez_commands(&tool).is_empty());
             // Closing a menu discards its temporary selection. An unrelated
@@ -319,7 +319,7 @@ fn mixed_take_confirms_only_initially_permitted_roots_in_both_modes() {
             let own_id = world.objects.get(world.objects.index_of(&keys[1]).unwrap()).unwrap().full_id;
             tool.props.get_mut(&own_id).unwrap().owner_mask &= !aurora_net::build::perm::TRANSFER;
             let expected_warning = crate::ui::context::TakeWarning::from_flags(keys.map(|key| o_flags(&world, key)));
-            let pending = tool.request_take(&mut world, false, separate).expect("mixed selection asks");
+            let pending = tool.request_take(&mut world, false, separate, None).expect("mixed selection asks");
             assert_eq!(Some(pending.warning), expected_warning);
             assert_eq!(pending.original_roots.len(), 2);
             assert_eq!(pending.roots.len(), 1);
@@ -367,7 +367,7 @@ fn group_owned_take_uses_effective_owner_or_modify_and_transfer_flags() {
                 0
             };
             tool.selection = vec![keys[0]];
-            let pending = tool.request_take(&mut world, false, separate);
+            let pending = tool.request_take(&mut world, false, separate, None);
             assert_eq!(pending.is_some(), allowed);
             assert!(derez_commands(&tool).is_empty());
             if let Some(pending) = pending {
@@ -398,7 +398,7 @@ fn a_stale_or_newly_restricted_take_confirmation_sends_nothing() {
             let id = world.objects.get(world.objects.index_of(&key).unwrap()).unwrap().full_id;
             tool.props.get_mut(&id).unwrap().folder_id = destination;
         }
-        let mut pending = tool.request_take(&mut world, false, true).expect("locked root asks");
+        let mut pending = tool.request_take(&mut world, false, true, None).expect("locked root asks");
         match changed {
             0 => world.objects.remove(&keys[0]),
             1 => pending.roots[0].1 = Uuid::nil(),
@@ -429,7 +429,7 @@ fn confirmed_take_rechecks_owner_transfer_mask_even_if_update_flags_are_unchange
         o.owner_id = crate::demo::DEMO_NOVA;
         let id = o.full_id;
         tool.props.get_mut(&id).unwrap().owner_id = crate::demo::DEMO_NOVA;
-        let pending = tool.request_take(&mut world, false, separate).expect("non-owned root asks");
+        let pending = tool.request_take(&mut world, false, separate, None).expect("non-owned root asks");
         assert_eq!(pending.roots.len(), 2);
         assert!(derez_commands(&tool).is_empty());
         tool.props.get_mut(&id).unwrap().owner_mask &= !aurora_net::build::perm::TRANSFER;
@@ -458,7 +458,7 @@ fn take_waits_for_pending_owner_properties_before_freezing_the_roots() {
                 if !mixed {
                     tool.selection = vec![keys[0]];
                 }
-                let mut pending = tool.request_take(&mut world, false, separate).expect("properties pending");
+                let mut pending = tool.request_take(&mut world, false, separate, None).expect("properties pending");
                 assert!(pending.waiting_for_properties());
                 assert!(pending.roots.is_empty());
                 assert!(tool.out.iter().any(|c| matches!(c,
@@ -469,7 +469,7 @@ fn take_waits_for_pending_owner_properties_before_freezing_the_roots() {
                 tool.selection.clear();
                 assert!(tool.advance_take(&world, &mut pending, Instant::now()));
                 assert!(pending.waiting_for_properties());
-                tool.on_properties(&world, vec![props]);
+                tool.on_properties(&world, vec![props], pending.property_ids());
                 assert_eq!(tool.advance_take(&world, &mut pending, Instant::now()), allowed || mixed);
                 assert!(derez_commands(&tool).is_empty());
                 if !mixed && !allowed {
@@ -506,7 +506,7 @@ fn unresolved_take_properties_cannot_dispatch_and_expire() {
             o.update_flags &= !OBJECT_YOU_OWNER;
             o.update_flags |= OBJECT_MODIFY | OBJECT_TRANSFER;
             tool.props.remove(&o.full_id);
-            let mut pending = tool.request_take(&mut world, false, separate).expect("properties pending");
+            let mut pending = tool.request_take(&mut world, false, separate, None).expect("properties pending");
             assert!(pending.waiting_for_properties());
             if expire {
                 let after_timeout = pending.waiting_since.unwrap() + Duration::from_secs(30);
@@ -532,7 +532,7 @@ fn delayed_take_preserves_current_selection_policy_in_both_modes() {
             let denied_id = o.full_id;
             let issuer = world.objects.get(world.objects.index_of(&keys[1]).unwrap()).unwrap().full_id;
             world.rlva_configure(true);
-            let pending = tool.request_take(&mut world, false, separate).expect("mixed selection asks");
+            let pending = tool.request_take(&mut world, false, separate, None).expect("mixed selection asks");
             assert_eq!(pending.roots.len(), 1);
             let text = match restriction {
                 0 => "@interact=n".to_owned(),
@@ -552,10 +552,104 @@ fn delayed_take_preserves_current_selection_policy_in_both_modes() {
                 position: Vec3::ZERO,
                 message: text,
             }));
-            assert!(!BuildTool::take_saved_policy(&world, &pending.original_roots));
+            assert!(!BuildTool::take_saved_policy(&world, &pending, Instant::now()));
             tool.confirm_take(&mut world, pending);
             assert!(derez_commands(&tool).is_empty());
             assert!(!tool.status.is_empty());
+        }
+    }
+}
+
+#[test]
+fn pending_take_keeps_property_replies_across_cache_trimming() {
+    use crate::ui::context::flags::*;
+    for separate in [false, true] {
+        let (mut world, mut tool, keys) = take_fixture();
+        let properties = keys.map(|key| {
+            let i = world.objects.index_of(&key).unwrap();
+            let o = world.objects.get_mut(i).unwrap();
+            o.update_flags &= !OBJECT_YOU_OWNER;
+            o.update_flags |= OBJECT_MODIFY | OBJECT_TRANSFER;
+            o.owner_id = crate::demo::DEMO_NOVA;
+            let mut props = tool.props.remove(&o.full_id).unwrap();
+            props.owner_id = o.owner_id;
+            props
+        });
+        let ids = properties.each_ref().map(|p| p.object_id);
+        let mut pending = tool.request_take(&mut world, false, separate, None).expect("properties pending");
+        tool.selection.clear();
+        let [first, second] = properties;
+        tool.on_properties(&world, vec![first], pending.property_ids());
+        let unrelated = || {
+            (100_000..104_100)
+                .map(|id| ObjectProps {
+                    object_id: Uuid::from_u128(id),
+                    full: true,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>()
+        };
+        tool.on_properties(&world, unrelated(), pending.property_ids());
+        assert!(tool.props.contains_key(&ids[0]));
+        assert!(tool.advance_take(&world, &mut pending, Instant::now()));
+        assert!(pending.waiting_for_properties());
+        tool.on_properties(&world, vec![second], pending.property_ids());
+        assert!(tool.advance_take(&world, &mut pending, Instant::now()));
+        assert!(!pending.waiting_for_properties());
+        assert_eq!(pending.roots.len(), 2);
+        tool.on_properties(&world, unrelated(), pending.property_ids());
+        assert!(ids.iter().all(|id| tool.props.contains_key(id)));
+        assert!(derez_commands(&tool).is_empty());
+        tool.confirm_take(&mut world, pending);
+        let commands = derez_commands(&tool);
+        assert_eq!(commands.len(), if separate { 2 } else { 1 });
+        assert_eq!(
+            commands.iter().flat_map(|(ids, _, _)| ids.iter().copied()).collect::<Vec<_>>(),
+            keys.map(|key| key.local_id)
+        );
+    }
+}
+
+#[test]
+fn take_preserves_a_reachable_clicked_surface_until_it_changes() {
+    use crate::ui::context::flags::*;
+    for separate in [false, true] {
+        for changed in [false, true] {
+            let (mut world, mut tool, keys) = take_fixture();
+            tool.selection = vec![keys[0]];
+            let index = world.objects.index_of(&keys[0]).unwrap();
+            let o = world.objects.get_mut(index).unwrap();
+            o.update_flags &= !OBJECT_MOVE;
+            o.scale = Vec3::splat(6.0);
+            let issuer = o.full_id;
+            let now = Instant::now();
+            let (position, rotation, _) = Scene::object_transform_unshifted(&world, index, now).unwrap();
+            let point = position + rotation * Vec3::X * 3.0;
+            world.agent.position = point + rotation * Vec3::X * 0.5;
+            world.rlva_configure(true);
+            assert!(world.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "Controller".to_owned(),
+                source_id: issuer,
+                owner_id: world.agent_id,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: Vec3::ZERO,
+                message: "@fartouch=n".to_owned(),
+            }));
+            assert!(!world.rlva_within_fartouch(index));
+            let near = TakeNearSurface::capture(&world, index, point, now).expect("near surface");
+            assert_eq!(near.reachable_root(&world, now), Some(keys[0]));
+            let pending = tool
+                .request_take(&mut world, false, separate, Some(near))
+                .expect("near surface asks");
+            assert!(!pending.waiting_for_properties());
+            assert!(derez_commands(&tool).is_empty());
+            if changed {
+                world.agent.position += rotation * Vec3::X * 10.0;
+            }
+            tool.confirm_take(&mut world, pending);
+            assert_eq!(derez_commands(&tool).len(), if changed { 0 } else { 1 });
         }
     }
 }

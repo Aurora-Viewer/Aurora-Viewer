@@ -816,6 +816,57 @@ pub(crate) fn take_folder(inv: &crate::world::inventory::Inventory, folders: imp
     (known && !trashed).then_some(folder)
 }
 
+/// The clicked surface that made a temporary menu selection reachable.
+#[derive(Clone, Copy)]
+pub struct TakeNearSurface {
+    root: (ObjKey, Uuid),
+    prim: (ObjKey, Uuid),
+    local_point: Vec3,
+    scale: Vec3,
+    volume: aurora_prim::VolumeParams,
+}
+
+impl TakeNearSurface {
+    pub fn capture(world: &World, index: usize, point: Vec3, now: Instant) -> Option<Self> {
+        if !point.is_finite() || point.distance(world.agent.position) > 1.5 || select_type(world, index) != SelectType::World {
+            return None;
+        }
+        let prim = world.objects.get(index)?;
+        let root = world.objects.get(root_of(world, index))?;
+        if prim.is_avatar() || root.is_avatar() {
+            return None;
+        }
+        let (position, rotation, hud) = Scene::object_transform_unshifted(world, index, now)?;
+        let local_point = rotation.inverse() * (point - position);
+        (!hud && local_point.is_finite()).then_some(Self {
+            root: (root.key, root.full_id),
+            prim: (prim.key, prim.full_id),
+            local_point,
+            scale: prim.visual_scale_at(now),
+            volume: prim.visual_volume(),
+        })
+    }
+
+    /// Re-evaluate the same surface against the current agent position.
+    /// A replaced, relinked or reshaped prim loses its captured exception.
+    fn reachable_root(self, world: &World, now: Instant) -> Option<ObjKey> {
+        let index = world.objects.index_of(&self.prim.0)?;
+        let prim = world.objects.get(index)?;
+        let root = world.objects.get(root_of(world, index))?;
+        if prim.full_id != self.prim.1
+            || prim.visual_scale_at(now) != self.scale
+            || prim.visual_volume() != self.volume
+            || (root.key, root.full_id) != self.root
+            || select_type(world, index) != SelectType::World
+        {
+            return None;
+        }
+        let (position, rotation, hud) = Scene::object_transform_unshifted(world, index, now)?;
+        let point = position + rotation * self.local_point;
+        (!hud && point.is_finite() && point.distance(world.agent.position) <= 1.5).then_some(root.key)
+    }
+}
+
 /// A Take that is waiting for the user's answer. Keep the original roots
 /// rather than the temporary menu selection (handle_take, MAINT-290).
 pub struct PendingTake {
@@ -825,12 +876,17 @@ pub struct PendingTake {
     destination: Uuid,
     separate: bool,
     waiting_since: Option<Instant>,
+    near: Option<Box<TakeNearSurface>>,
     pub warning: crate::ui::context::TakeWarning,
 }
 
 impl PendingTake {
     pub fn waiting_for_properties(&self) -> bool {
         self.waiting_since.is_some()
+    }
+
+    pub fn property_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.original_roots.iter().map(|(_, id)| *id)
     }
 }
 
@@ -2659,12 +2715,14 @@ impl BuildTool {
             .collect()
     }
 
-    fn take_saved_policy(world: &World, saved: &[(ObjKey, Uuid)]) -> bool {
+    fn take_saved_policy(world: &World, pending: &PendingTake, now: Instant) -> bool {
         !world.rlva.enabled()
-            || Self::take_saved_indices(world, saved).is_some_and(|roots| {
-                roots
-                    .into_iter()
-                    .all(|r| menu_selectable(world, r, false) && world.rlva_can_delete_or_return(r))
+            || Self::take_saved_indices(world, &pending.original_roots).is_some_and(|roots| {
+                let near = pending.near.as_deref().and_then(|surface| surface.reachable_root(world, now));
+                roots.into_iter().all(|r| {
+                    let clicked_near = near.is_some() && world.objects.get(r).is_some_and(|o| Some(o.key) == near);
+                    menu_selectable(world, r, clicked_near) && world.rlva_can_delete_or_return(r)
+                })
             })
     }
 
@@ -2683,7 +2741,7 @@ impl BuildTool {
             self.status = aurora_i18n::tr!("build-take-objects-changed").into();
             return false;
         };
-        if !Self::take_saved_policy(world, &pending.original_roots) {
+        if !Self::take_saved_policy(world, pending, now) {
             self.status = aurora_i18n::tr!("build-take-objects-changed").into();
             return false;
         }
@@ -2723,7 +2781,7 @@ impl BuildTool {
 
     /// handle_take: Take (including separate items) asks about locked or
     /// non-owned roots. Take Copy never asks. No DeRez is queued until OK.
-    pub fn request_take(&mut self, world: &mut World, copy: bool, separate: bool) -> Option<PendingTake> {
+    pub fn request_take(&mut self, world: &mut World, copy: bool, separate: bool, near: Option<TakeNearSurface>) -> Option<PendingTake> {
         if !copy && !self.attachment_selected(world) {
             let roots = self.roots(world);
             if !roots.is_empty() && self.group_by_region(world, &roots).len() == 1 {
@@ -2737,6 +2795,7 @@ impl BuildTool {
                         destination: self.take_destination(world, &roots, false),
                         separate,
                         waiting_since: Some(now),
+                        near: near.map(Box::new),
                         warning,
                     };
                     if !self.advance_take(world, &mut pending, now) {
@@ -2778,7 +2837,7 @@ impl BuildTool {
             self.status = aurora_i18n::tr!("build-take-properties-unavailable").into();
             return;
         }
-        if !Self::take_saved_policy(world, &pending.original_roots) {
+        if !Self::take_saved_policy(world, &pending, Instant::now()) {
             self.status = aurora_i18n::tr!("build-take-objects-changed").into();
             return;
         }
@@ -3186,8 +3245,8 @@ impl BuildTool {
         }
     }
 
-    pub fn on_properties(&mut self, world: &World, props: Vec<ObjectProps>) {
-        // Retain the active selection and this reply when trimming the cache.
+    pub fn on_properties(&mut self, world: &World, props: Vec<ObjectProps>, take_ids: impl IntoIterator<Item = Uuid>) {
+        // Retain the active selection, pending Take and this reply when trimming the cache.
         // Clearing everything used to lose the first property replies of a
         // large OpenSim selection before the remaining replies could arrive.
         let trim = self.props.len().saturating_add(props.len()) > 4096;
@@ -3197,6 +3256,7 @@ impl BuildTool {
                 .flat_map(|root| linking::members(world, root))
                 .filter_map(|i| world.objects.get(i).map(|o| o.full_id))
                 .chain(props.iter().map(|p| p.object_id))
+                .chain(take_ids)
                 .collect()
         } else {
             HashSet::new()

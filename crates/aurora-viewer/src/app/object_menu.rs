@@ -66,6 +66,19 @@ pub(super) struct ObjectMenu {
     /// own distance (the temporary selection of
     /// LLToolSelect::handleObjectSelection, indra/newview/lltoolselect.cpp).
     pub near: Option<ObjKey>,
+    pub near_take_surface: Option<crate::build::TakeNearSurface>,
+}
+
+impl ObjectMenu {
+    pub(super) fn take_property_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.confirm
+            .iter()
+            .filter_map(|(confirm, _)| match confirm {
+                Confirm::Take(pending) => Some(pending),
+                _ => None,
+            })
+            .flat_map(|pending| pending.property_ids())
+    }
 }
 
 enum Confirm {
@@ -187,6 +200,7 @@ impl App {
         m.particle_hits.clear();
         m.touch = None;
         m.near = None;
+        m.near_take_surface = None;
         m.ray = ray;
         let Some((origin, dir)) = ray else {
             return;
@@ -670,7 +684,10 @@ impl App {
         if let Some(idx) = self.world.objects.index_of_uuid(&id)
             && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
         {
-            if let Some(pending) = self.build.request_take(&mut self.world, copy, separate) {
+            if let Some(pending) = self
+                .build
+                .request_take(&mut self.world, copy, separate, self.object_menu.near_take_surface)
+            {
                 self.object_menu.confirm = Some((Confirm::Take(pending), false));
             }
             self.release_action_selection();

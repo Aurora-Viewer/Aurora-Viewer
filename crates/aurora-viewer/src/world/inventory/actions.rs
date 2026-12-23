@@ -21,7 +21,7 @@
 //   newview/llpreviewscript.cpp, newview/llsidepaneliteminfo.cpp,
 //   newview/llsidepaneliteminfo.h, newview/lltexturectrl.cpp,
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
-//   newview/llviewerinventory.cpp, newview/llvoavatar.cpp,
+//   newview/llviewerinventory.cpp, newview/llviewermenu.cpp, newview/llvoavatar.cpp,
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -165,9 +165,11 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
     copy & COPY != 0 && item.owner_mask & TRANSFER != 0
 }
 
-/// Transfer check for taking a rezzed object (get_derezzable_objects in
-/// llviewermenu.cpp, LLPermissions::allowTransferTo). Effective ownership
-/// already authorizes Take; otherwise the current owner's transfer bit,
+/// Transfer check for taking a rezzed object: Second Life viewer and
+/// Firestorm, get_derezzable_objects (indra/newview/llviewermenu.cpp) and
+/// LLPermissions::allowTransferTo (indra/llinventory/llpermissions.cpp).
+/// Effective ownership already authorizes Take; otherwise the current
+/// owner's transfer bit,
 /// not the agent's inventory mask or the next-owner mask, must permit it.
 /// None means the simulator's object properties are still needed. The
 /// caller separately checks effective modify/transfer and removal rights.
