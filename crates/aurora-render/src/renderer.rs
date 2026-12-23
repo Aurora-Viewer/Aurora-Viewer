@@ -17264,7 +17264,9 @@ impl Backend {
             &lists.water_events,
             &lists.water_contacts,
         ) {
-            self.rebuild_bind_groups_checked("TAA history after a water effects change");
+            // (only the frame groups bind the water's maps: the TAA history
+            // stays, as the fine sea can come some frames after the waves)
+            self.remake_frame_groups();
         }
         stats.particles += self.water_effects.particles;
         prof.mark("lists");
