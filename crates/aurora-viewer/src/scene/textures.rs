@@ -1677,13 +1677,14 @@ fn set_slot_alpha(alpha: &mut Vec<AlphaKind>, generation: &mut u64, changes: &mu
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReductionReason {
     MaxResolution,
     Pressure,
     Recovery,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Reduction {
     id: Uuid,
     keep: u8,
@@ -8437,10 +8438,10 @@ mod tests {
             .0
         };
         assert_eq!(plain, expected);
-        assert!(listed.iter().all(|&(_, keep, _)| keep <= plain));
+        assert!(listed.iter().all(|r| r.keep <= plain));
         let (more, more_listed) = want_keep(4);
         assert!(more > plain, "want {more} not coarser than {plain}");
-        assert_eq!(more_listed.first().map(|r| r.1), Some(more.min(5)));
+        assert_eq!(more_listed.front().map(|r| r.keep), Some(more.min(5)));
         // new and reloading textures take the same lower target: want is
         // what a load is made to
         let fresh = Entry {
@@ -8487,7 +8488,7 @@ mod tests {
         );
         s.ui_wanted.insert(Uuid::from_u128(3));
         s.recompute_wants();
-        let listed: Vec<_> = s.reductions.iter().map(|r| r.0.as_u128()).collect();
+        let listed: Vec<_> = s.reductions.iter().map(|r| r.id.as_u128()).collect();
         assert_eq!(listed, vec![5], "only the object's texture is lowered");
         assert_eq!(s.entries[&Uuid::from_u128(4)].want, 0, "sculpt maps stay whole");
         // the HUD keeps the level its fixed size asks
@@ -8502,9 +8503,9 @@ mod tests {
             s.set_max_resolution(1024);
             s.recompute_wants();
             assert!(
-                s.reductions.iter().any(|r| r.0 == id && r.1 >= 1),
+                s.reductions.iter().any(|r| r.id == id && r.keep >= 1),
                 "extra {extra}: {:?}",
-                s.reductions
+                s.reductions.iter().map(|r| (r.id, r.keep)).collect::<Vec<_>>()
             );
         }
     }
