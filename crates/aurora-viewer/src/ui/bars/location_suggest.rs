@@ -43,11 +43,12 @@ pub enum Target {
     /// (LLAgent::teleportViaLandmark).
     Landmark(Uuid),
     /// TeleportLocationRequest to a place of the teleport history
-    /// (LLAgent::teleportViaLocation).
+    /// (LLAgent::teleportViaLocation), on the grid it is on.
     Place {
         region: String,
         handle: RegionHandle,
         position: Vec3,
+        grid: Option<String>,
     },
 }
 
@@ -61,10 +62,16 @@ impl Suggestion {
     pub fn action(&self) -> BarAction {
         match &self.target {
             Target::Landmark(asset) => BarAction::TeleportLandmark(*asset),
-            Target::Place { region, handle, position } => BarAction::TeleportPlace {
+            Target::Place {
+                region,
+                handle,
+                position,
+                grid,
+            } => BarAction::TeleportPlace {
                 region: region.clone(),
                 handle: *handle,
                 position: *position,
+                grid: grid.clone(),
             },
         }
     }
@@ -106,6 +113,7 @@ pub fn suggestions(landmarks: &[Named], history: &[TpEntry], typed: &str) -> Vec
                     region: e.region.clone(),
                     handle: e.handle,
                     position: e.position,
+                    grid: e.grid.clone(),
                 },
             );
         }
@@ -413,9 +421,17 @@ mod tests {
             Target::Place {
                 region: "Chonk".into(),
                 handle: 7,
-                position: Vec3::new(10.0, 20.0, 30.0)
+                position: Vec3::new(10.0, 20.0, 30.0),
+                grid: None,
             }
         );
+        // a visit to another OpenSim grid stays that grid's
+        let away = TpEntry {
+            grid: Some("grid.example:8002".into()),
+            ..place("Pier", "Chonk", 7)
+        };
+        let list = suggestions(&[], &[away], "Chonk");
+        assert!(matches!(list[0].action(), BarAction::TeleportPlace { grid: Some(grid), .. } if grid == "grid.example:8002"));
         assert!(suggestions(&lms, &history, "  ").is_empty());
         assert!(suggestions(&lms, &history, "nowhere").is_empty());
     }

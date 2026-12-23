@@ -45,10 +45,12 @@ pub mod regions;
 mod tests;
 pub mod themes;
 
+use crate::slurl::{self, Location};
 use crate::world::tphistory::{HistoryItem, TpEntry};
 use aurora_net::RegionHandle;
 use fuzzy::{Field, Outcome, Query, Text};
 use glam::{DVec3, Vec3};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -69,11 +71,13 @@ pub const SOURCES: [Source; 4] = [Source::Recent, Source::Saved, Source::Region,
 pub enum Target {
     /// A place of the saved teleport history.
     History(HistoryItem),
-    /// A place of this session's back / forward list.
+    /// A place of this session's back / forward list, and the grid it is on
+    /// (OpenSim; `TpEntry::grid`): on another one its handle means nothing.
     Session {
         region: String,
         handle: RegionHandle,
         position: Vec3,
+        grid: Option<String>,
     },
     /// TeleportLandmarkRequest with the landmark's asset.
     Landmark(Uuid),
@@ -304,8 +308,13 @@ pub fn search(all: &[Candidate], text: &str, limits: &Limits) -> Results {
         v.truncate(limits.of(s));
         out.hits.extend(v);
     }
+    // the name typed to the letter goes before one that only folds to it
+    // ("Café", "Cafe")
+    let typed = text.trim().to_lowercase();
     for s in [Source::Region, Source::Recent, Source::Saved, Source::Destination] {
-        out.top = out.hits.iter().position(|h| h.exact_region && all[h.index].source == s);
+        let exact = |h: &Hit| h.exact_region && all[h.index].source == s;
+        let to_the_letter = |h: &Hit| exact(h) && all[h.index].region.trim().to_lowercase() == typed;
+        out.top = out.hits.iter().position(to_the_letter).or_else(|| out.hits.iter().position(exact));
         if out.top.is_some() {
             break;
         }
@@ -319,6 +328,8 @@ pub struct RecentPlace {
     /// The parcel, else the region.
     pub title: String,
     pub region: String,
+    /// The grid it is on (`host[:port]`), when an OpenSim visit names it.
+    pub grid: Option<String>,
     pub global: DVec3,
     /// Seconds since the epoch (None: only in this session's list).
     pub time: Option<f64>,
@@ -336,35 +347,94 @@ pub fn split_title(title: &str) -> (&str, &str) {
     }
 }
 
-fn same_region(a: &str, b: &str) -> bool {
-    a.trim().eq_ignore_ascii_case(b.trim())
+/// A region's name as names are compared, in lower case.
+fn folded_region(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.trim().chars().flat_map(char::to_lowercase)
+}
+
+/// The grids the saved visits name (`hop://<grid>/…`, OpenSim only), each
+/// address read once: a history names a few, thousands of times.
+#[derive(Default)]
+struct Grids<'a>(HashMap<&'a str, Option<String>>);
+
+impl<'a> Grids<'a> {
+    fn of(&mut self, visit: &'a HistoryItem) -> Option<&str> {
+        let link = visit
+            .slurl
+            .strip_prefix("hop://")
+            .or_else(|| visit.slurl.strip_prefix("x-grid-location-info://"))?;
+        let address = link.split('/').next()?;
+        self.0.entry(address).or_insert_with(|| crate::grids::authority(address)).as_deref()
+    }
+}
+
+/// How often each region of `places` is in the history, and in the session's
+/// list, in one pass over them: the larger of the two.
+fn count_visits<'a>(places: &mut [RecentPlace], history: &'a [HistoryItem], session: &[TpEntry], grids: &mut Grids<'a>) {
+    let mut counts: HashMap<String, Vec<(Option<String>, [u32; 2])>> = HashMap::new();
+    for p in places.iter() {
+        let of_region = counts.entry(folded_region(&p.region).collect()).or_default();
+        if !of_region.iter().any(|(grid, _)| *grid == p.grid) {
+            of_region.push((p.grid.clone(), [0, 0]));
+        }
+    }
+    let mut name = String::new();
+    let mut count = |list: usize, region: &str, grid: Option<&str>| {
+        name.clear();
+        name.extend(folded_region(region));
+        let of_region = counts.get_mut(name.as_str());
+        if let Some((_, n)) = of_region.and_then(|c| c.iter_mut().find(|(g, _)| g.as_deref() == grid)) {
+            n[list] += 1;
+        }
+    };
+    for visit in history {
+        count(0, split_title(&visit.title).1, grids.of(visit));
+    }
+    for e in session {
+        count(1, &e.region, e.grid.as_deref());
+    }
+    for p in places {
+        let of_region = counts.get(&folded_region(&p.region).collect::<String>());
+        let n = of_region.and_then(|c| c.iter().find(|(grid, _)| *grid == p.grid));
+        p.visits = n.map_or(1, |(_, [saved, now])| *saved.max(now)).max(1);
+    }
 }
 
 /// The saved teleport history (oldest first, as kept) and this session's
-/// back / forward list (oldest first) as one list, newest first: the history,
-/// then the places of the session that it does not have; the same place
-/// (same region and closer than 32 m, or the same title) once.
+/// back / forward list (oldest first) as one list, newest first, at most
+/// `max`: the history, then the places of the session that it does not have;
+/// the same place (same grid, same region and closer than 32 m, or the same
+/// title) once.
 pub fn recent_places(history: &[HistoryItem], session: &[TpEntry], max: usize) -> Vec<RecentPlace> {
+    let mut grids = Grids::default();
     let mut out: Vec<RecentPlace> = Vec::new();
-    let known = |out: &[RecentPlace], region: &str, title: &str, global: DVec3| {
+    let known = |out: &[RecentPlace], grid: Option<&str>, region: &str, title: &str, global: DVec3| {
+        // (a visit saved before its grid was known may be of any)
+        let other_grid = |p: &RecentPlace| p.grid.as_deref().zip(grid).is_some_and(|(a, b)| a != b);
         out.iter().any(|p| {
-            same_region(&p.region, region)
+            folded_region(&p.region).eq(folded_region(region))
+                && !other_grid(p)
                 && ((p.global.x - global.x).powi(2) + (p.global.y - global.y).powi(2) < 32.0 * 32.0
                     || (!title.is_empty() && p.title == title))
         })
     };
     for item in history.iter().rev() {
+        if out.len() >= max {
+            break;
+        }
         let (parcel, region) = split_title(&item.title);
         if region.trim().is_empty() {
             continue;
         }
         let title = if parcel.trim().is_empty() { region } else { parcel };
-        if known(&out, region, title, item.global) {
+        let grid = grids.of(item);
+        if known(&out, grid, region, title, item.global) {
             continue;
         }
         out.push(RecentPlace {
             title: title.to_owned(),
             region: region.to_owned(),
+            grid: grid.map(str::to_owned),
             global: item.global,
             time: Some(item.date),
             visits: 1,
@@ -372,6 +442,9 @@ pub fn recent_places(history: &[HistoryItem], session: &[TpEntry], max: usize) -
         });
     }
     for e in session.iter().rev() {
+        if out.len() >= max {
+            break;
+        }
         // an arrival under RLVa @showloc keeps no place: it leads nowhere
         // and is no place to offer (LLTeleportHistoryItem with a zero
         // global position, LLTeleportHistory::updateCurrentLocation)
@@ -384,7 +457,7 @@ pub fn recent_places(history: &[HistoryItem], session: &[TpEntry], max: usize) -
             oy as f64 + e.position.y as f64,
             e.position.z as f64,
         );
-        if known(&out, &e.region, "", global) {
+        if known(&out, e.grid.as_deref(), &e.region, "", global) {
             continue;
         }
         let title = if e.parcel.trim().is_empty() {
@@ -395,6 +468,7 @@ pub fn recent_places(history: &[HistoryItem], session: &[TpEntry], max: usize) -
         out.push(RecentPlace {
             title,
             region: e.region.clone(),
+            grid: e.grid.clone(),
             global,
             time: None,
             visits: 1,
@@ -402,15 +476,11 @@ pub fn recent_places(history: &[HistoryItem], session: &[TpEntry], max: usize) -
                 region: e.region.clone(),
                 handle: e.handle,
                 position: e.position,
+                grid: e.grid.clone(),
             },
         });
     }
-    for p in &mut out {
-        let in_history = history.iter().filter(|h| same_region(split_title(&h.title).1, &p.region)).count();
-        let in_session = session.iter().filter(|e| same_region(&e.region, &p.region)).count();
-        p.visits = in_history.max(in_session).max(1) as u32;
-    }
-    out.truncate(max);
+    count_visits(&mut out, history, session, &mut grids);
     out
 }
 
@@ -441,51 +511,69 @@ pub fn could_be_region(text: &str) -> bool {
 /// The longest region name the grid accepts (LLRegionNameValidator: 35).
 const MAX_REGION_NAME: usize = 35;
 
-/// True when the text is a place to go to as it is: a SLURL or
-/// `secondlife://` link, "Region/x/y/z", "Region (x, y, z)", "Region, x, y,
-/// z", "Region x y z" or "x, y, z" alone. A plain name (a region or anything
-/// else) is searched.
-pub fn is_direct_location(text: &str) -> bool {
+/// Where a text goes that is a place as it stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Direct {
+    /// "x, y, z" alone: a spot of the region the agent is in.
+    Here(Vec3),
+    Place(Location),
+    /// A link that names no place of the grid.
+    Unknown,
+}
+
+/// The place a text is as it stands: a SLURL or `secondlife://` link,
+/// "Region/x/y/z", "Region (x, y, z)", "Region, x, y, z", "Region x y z" or
+/// "x, y, z" alone (z may be missing after a region). None for a plain name
+/// (a region or anything else), which is searched. The only reader of what is
+/// typed in a place search, so that a text taken as a place always leads to
+/// that place.
+pub fn direct_location(text: &str) -> Option<Direct> {
     let t = text.trim();
-    if t.is_empty() {
-        return false;
-    }
     let l = t.to_lowercase();
     if l.contains("://") || l.starts_with("secondlife:") || l.contains("maps.secondlife.com/") || l.contains("slurl.com/") {
-        return true;
+        return Some(slurl::parse(t).map_or(Direct::Unknown, Direct::Place));
     }
-    let nums =
-        |parts: &[&str]| parts.len() >= 2 && parts.len() <= 3 && parts.iter().all(|p| p.trim().parse::<f32>().is_ok_and(f32::is_finite));
+    // two numbers at least: a name may end on one ("Club 24/7", "Shop (2)")
+    let place = |region: &str, numbers: &[&str]| {
+        let region = region.trim();
+        let pos = slurl::coords(numbers).filter(|_| !region.is_empty() && (2..=3).contains(&numbers.len()))?;
+        Some(Direct::Place(Location {
+            region: region.to_owned(),
+            pos,
+            grid: None,
+        }))
+    };
     // "x, y, z" or "<x, y, z>"
-    let bare = t.trim_start_matches('<').trim_end_matches('>');
-    let parts: Vec<&str> = bare.split(',').collect();
-    if parts.len() == 3 && nums(&parts) {
-        return true;
+    let commas: Vec<&str> = t.split(',').collect();
+    let bare: Vec<&str> = t.trim_start_matches('<').trim_end_matches('>').split(',').collect();
+    if let Some(pos) = slurl::coords(&bare).filter(|_| bare.len() == 3) {
+        return Some(Direct::Here(pos));
     }
     // "Region/x/y/z"
-    if let Some((region, rest)) = t.split_once('/') {
-        let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
-        if !region.trim().is_empty() && nums(&parts) {
-            return true;
-        }
-    }
-    // "Region (x, y, z)"
-    if let (Some(open), Some(close)) = (t.rfind('('), t.rfind(')'))
-        && open < close
-    {
-        let parts: Vec<&str> = t[open + 1..close].split(',').collect();
-        if !t[..open].trim().is_empty() && nums(&parts) {
-            return true;
-        }
-    }
+    let slashes = t.split_once('/').and_then(|(region, rest)| {
+        let numbers: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+        place(&slurl::decode(region), &numbers)
+    });
+    // "Region (x, y, z)", as the bar shows it: "Parcel, Region (x, y, z)"
+    let brackets = || {
+        let (open, close) = (t.rfind('(')?, t.rfind(')')?);
+        let numbers: Vec<&str> = t.get(open + 1..close)?.split(',').collect();
+        place(t[..open].rsplit(", ").next()?, &numbers)
+    };
     // "Region, x, y, z"
-    let parts: Vec<&str> = t.split(',').collect();
-    if parts.len() >= 3 && !parts[0].trim().is_empty() && nums(&parts[1..parts.len().min(4)]) {
-        return true;
-    }
+    let listed = || place(commas[0], commas.get(1..commas.len().min(4))?);
     // "Region x y z"
-    let words: Vec<&str> = t.split_whitespace().collect();
-    words.len() >= 4 && nums(&words[words.len() - 3..])
+    let spaced = || {
+        let words: Vec<&str> = t.split_whitespace().collect();
+        let (region, numbers) = words.split_at_checked(words.len().checked_sub(3)?)?;
+        place(region.join(" ").trim_end_matches(','), numbers)
+    };
+    slashes.or_else(brackets).or_else(listed).or_else(spaced)
+}
+
+/// Whether a text is a place to go to as it stands (`direct_location`).
+pub fn is_direct_location(text: &str) -> bool {
+    direct_location(text).is_some()
 }
 
 /// What the index is made of.
@@ -553,7 +641,7 @@ pub fn candidates(s: &Sources) -> Vec<Candidate> {
     }
     // each place of the guide once, with the names of every category that
     // lists it (What's Hot Now is no category of its own)
-    let mut listed: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    let mut listed: HashMap<&str, String> = HashMap::new();
     for cat in s.guide.iter().filter(|c| c.key != crate::destination_guide::HOT) {
         for p in &cat.places {
             let names = listed.entry(p.slug.as_str()).or_default();

@@ -616,6 +616,11 @@ struct PlaceLookup {
     /// The whole text, for Discover when no region has that name.
     text: String,
     asked: Instant,
+    /// When the request whose answer counts was sent: a name asked within
+    /// the last minute is not sent again (`WorldMap::want_named_region`).
+    since: Instant,
+    /// The map's `regions_stamp` when it was last searched for the name.
+    seen: Option<(u64, usize, usize)>,
 }
 
 /// An Enter whose lookup has no answer at all by then opens Discover.
@@ -4448,6 +4453,7 @@ impl App {
         self.portal_journey = None;
         // its teleport belongs to the session that held it
         self.suitcase_ask = None;
+        self.place_lookup = None;
         self.follow_recovery = None;
         // a question left open belongs to its session: a yes in the next one
         // would act on another session's objects
@@ -9221,8 +9227,9 @@ impl App {
         ui::place_search::publish_gate(ctx, ui::place_search::gate_of(&self.world));
     }
 
-    /// Enter on a name in the place search (the Aurora style's location
-    /// field, its place menu, Ctrl+J), as the Legacy Viewer's location bar:
+    /// Enter in the place search (the Aurora style's location field, its
+    /// place menu, Ctrl+J). A SLURL or coordinates are teleported to. A name
+    /// goes as in Firestorm's location bar:
     /// LLNavigationBar::onLocationSelection takes the region name before a
     /// comma, asks it once by name (MapNameRequest), teleports to it when
     /// found (onRegionNameResponse, at (128, 128, 0) unless the text says
@@ -9230,49 +9237,65 @@ impl App {
     /// SearchFromAddressBar on by default). No teleport starts before the
     /// region is found.
     fn look_up_place(&mut self, text: &str) {
+        use crate::place_search::Direct;
+        // one place at a time: this Enter replaces the one still waiting
+        self.place_lookup = None;
         let text = text.trim();
         if text.is_empty() {
             return;
         }
-        if crate::place_search::is_direct_location(text) {
-            self.teleport_to_text(text);
-            return;
+        match crate::place_search::direct_location(text) {
+            Some(Direct::Here(pos)) => return self.teleport_here(pos),
+            Some(Direct::Place(l)) => return self.teleport_to_slurl(&l),
+            Some(Direct::Unknown) => return self.destination_not_recognized(),
+            None => {}
         }
         let name = text.split(',').next().unwrap_or(text).trim().to_owned();
-        if let Some(square) = self.world.map.named_square(&name) {
+        if !name.is_empty()
+            && let Some(square) = self.world.map.region_by_name(&name)
+        {
             self.teleport_to_square(&name, square);
             return;
         }
         // not a region name, or the demo's grid (which answers no lookup)
-        if !crate::place_search::could_be_region(&name) || self.demo {
+        let since = if crate::place_search::could_be_region(&name) && !self.demo {
+            self.world.map.want_named_region(&name)
+        } else {
+            None
+        };
+        let Some(since) = since else {
             self.open_discover(text);
             return;
-        }
-        let asked = Instant::now();
-        self.world.map.want_named_region(&name);
+        };
         self.place_lookup = Some(PlaceLookup {
             name,
             text: text.to_owned(),
-            asked,
+            asked: Instant::now(),
+            since,
+            seen: None,
         });
     }
 
     /// The answer to `look_up_place`, each frame while one is awaited: the
     /// region found is teleported to; "no such region" opens Discover; no
-    /// answer at all within `PLACE_LOOKUP_WAIT` opens Discover too.
+    /// answer at all within `PLACE_LOOKUP_WAIT` opens Discover too. Another
+    /// place chosen meanwhile ends the wait (`begin_teleport`), also when
+    /// its question is open or its region still asked of the map.
     fn poll_place_lookup(&mut self) {
-        let Some(lookup) = &self.place_lookup else { return };
-        // a name asked again within a minute is not sent again: an answer
-        // of that minute counts
-        let since = lookup.asked.checked_sub(Duration::from_secs(60)).unwrap_or(lookup.asked);
-        if let Some(square) = self.world.map.named_square(&lookup.name) {
-            let name = lookup.name.clone();
-            self.place_lookup = None;
-            self.teleport_to_square(&name, square);
-        } else if self.world.map.name_not_found_since(&lookup.name, since) || lookup.asked.elapsed() > PLACE_LOOKUP_WAIT {
-            let text = lookup.text.clone();
-            self.place_lookup = None;
-            self.open_discover(&text);
+        let Some(mut lookup) = self.place_lookup.take() else { return };
+        if self.world.teleporting || self.suitcase_ask.is_some() || self.world.map.track.as_ref().is_some_and(|t| t.teleport) {
+            return;
+        }
+        // the names are compared again only once the map has news
+        let stamp = self.world.map.regions_stamp();
+        if lookup.seen.replace(stamp) != Some(stamp)
+            && let Some(square) = self.world.map.region_by_name(&lookup.name)
+        {
+            self.teleport_to_square(&lookup.name, square);
+        } else if self.world.map.name_not_found_since(&lookup.name, lookup.since) || lookup.asked.elapsed() > PLACE_LOOKUP_WAIT {
+            self.open_discover(&lookup.text);
+        } else {
+            self.place_lookup = Some(lookup);
         }
     }
 
@@ -9318,6 +9341,7 @@ impl App {
     /// with the best match and the places of every source above the guide's
     /// (MCD Next's location field and Ctrl+J, Enter on a name).
     fn open_discover(&mut self, text: &str) {
+        self.place_lookup = None;
         self.quick_place.close();
         if self.destination_feed().is_none() {
             // no guide of Aurora's on this grid: Search on the text, as the
@@ -9361,13 +9385,41 @@ impl App {
     /// region name). The current region is reached directly, others through
     /// a map lookup by name.
     fn teleport_to_text(&mut self, text: &str) {
-        let Some(l) = crate::slurl::parse(text) else {
-            self.world.system_notice(
-                aurora_i18n::tr!("app-destination-not-recognized"),
-                crate::world::notice_topics::Topic::Teleport,
-            );
-            return;
-        };
+        match crate::slurl::parse(text) {
+            Some(l) => self.teleport_to_slurl(&l),
+            None => self.destination_not_recognized(),
+        }
+    }
+
+    fn destination_not_recognized(&mut self) {
+        self.world.system_notice(
+            aurora_i18n::tr!("app-destination-not-recognized"),
+            crate::world::notice_topics::Topic::Teleport,
+        );
+    }
+
+    /// "x, y, z" typed alone in the place search: that spot of the region we
+    /// are in, which the notice does not name (RLVa @showloc).
+    fn teleport_here(&mut self, position: Vec3) {
+        let Some(handle) = self.world.main_region else { return };
+        let dest = format!("{:.0}, {:.0}, {:.0}", position.x, position.y, position.z);
+        self.world.system_notice(
+            aurora_i18n::tr!("app-teleporting-to-2", value0 = dest.clone()),
+            crate::world::notice_topics::Topic::Teleport,
+        );
+        self.request_user_teleport(
+            NetCommand::TeleportTo {
+                handle,
+                position,
+                look_at: Vec3::X,
+            },
+            dest,
+            false,
+        );
+    }
+
+    /// A place read from a text: its notice, then the teleport.
+    fn teleport_to_slurl(&mut self, l: &crate::slurl::Location) {
         self.world.system_notice(
             aurora_i18n::tr!(
                 "app-teleporting-to",
@@ -10861,6 +10913,8 @@ impl App {
 
     fn begin_teleport(&mut self, dest: String, show_progress: bool) {
         self.portal_journey = None;
+        // an Enter still waiting for its region does not take us from here
+        self.place_lookup = None;
         self.drop_clicks();
         self.stop_autopilot(true);
         if self.hud_drag.is_some() {
@@ -19562,7 +19616,6 @@ impl App {
         {
             a.bar = ui::place_search::bar_action(pick);
         }
-        self.poll_place_lookup();
         match a.bar {
             BarAction::Discover(text) => self.open_discover(&text),
             BarAction::LookUpPlace(text) => {
@@ -19721,20 +19774,29 @@ impl App {
                 );
             }
             BarAction::InventoryItem(command) => self.toolbar_item_clicked(&command),
-            BarAction::TeleportPlace { region, handle, position } => {
+            BarAction::TeleportPlace {
+                region,
+                handle,
+                position,
+                grid,
+            } => {
                 self.world.system_notice(
                     aurora_i18n::tr!("app-teleporting-to-2", value0 = region.clone()),
                     crate::world::notice_topics::Topic::Teleport,
                 );
-                self.request_user_teleport(
-                    NetCommand::TeleportTo {
-                        handle,
-                        position,
-                        look_at: Vec3::X,
-                    },
-                    region,
-                    Some(handle) != self.world.main_region,
-                );
+                // on another OpenSim grid the handle is another region's
+                let elsewhere = grid.and_then(|grid| self.teleport_other_grid(&grid, &region, position));
+                if elsewhere.is_none() {
+                    self.request_user_teleport(
+                        NetCommand::TeleportTo {
+                            handle,
+                            position,
+                            look_at: Vec3::X,
+                        },
+                        region,
+                        Some(handle) != self.world.main_region,
+                    );
+                }
             }
             BarAction::TeleportSavedPlace(item) => self.teleport_history_item(item),
             BarAction::SetStatus(m) => {
@@ -19978,6 +20040,9 @@ impl App {
             BarAction::StopAnimations => self.stop_current_animations(),
             BarAction::ResyncAnimations => self.scene.resync_animations(Instant::now()),
         }
+        // after this frame's choice: another place chosen comes before the
+        // answer of an earlier Enter
+        self.poll_place_lookup();
     }
 
     /// Alt+Shift+U, Show User Interface (LLViewToggleUI): nothing in

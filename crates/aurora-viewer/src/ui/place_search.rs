@@ -52,11 +52,12 @@
 //! The pictures are the Destination Guide's (`destination_guide.rs`), asked
 //! through `picture`: the app hands them over from the guide each frame.
 
-use crate::place_search::{self, Candidate, Index, Limits, Results, Source, Target};
+use crate::place_search::{self, Candidate, Index, Limits, Source, Target};
 use crate::theme::Palette;
 use crate::ui::{menu, place_card, widgets};
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// What the list asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,19 +139,22 @@ pub fn gate(ctx: &egui::Context) -> Gate {
 /// One row of the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowKind {
-    /// `results.hits[i]`.
+    /// `hits[i]`.
     Hit(usize),
     /// One region lookup for the text (the location field and Ctrl+J).
     FindRegions,
     Discover,
 }
 
-/// What a list remembers between frames: its results, built again only
-/// when the text or the index change, and the row the arrows chose.
+/// What a list remembers between frames: its rows, made again only when the
+/// text or the index change, and the one the arrows chose.
 #[derive(Clone, Default)]
 pub struct Picker {
     key: Option<(String, u64)>,
-    results: Results,
+    /// The hits shown, by section, best first in each.
+    hits: Arc<[Candidate]>,
+    /// The region the viewer knows by exactly the text.
+    named: Option<Target>,
     rows: Vec<RowKind>,
     /// Chosen with the arrows (None: no row, Enter decides by the text).
     chosen: Option<usize>,
@@ -182,20 +186,29 @@ impl Picker {
         if self.key.as_ref() == Some(&key) {
             return;
         }
-        if self.key.as_ref().is_none_or(|k| k.0 != key.0) {
-            self.chosen = None;
+        let same_text = self.key.as_ref().is_some_and(|k| k.0 == key.0);
+        let chosen = self.chosen.and_then(|c| self.rows.get(c).copied()).filter(|_| same_text);
+        // a place chosen stays under the arrows: the list keeps its rows, or
+        // a region found meanwhile would put another one there for Enter
+        if matches!(chosen, Some(RowKind::Hit(_))) {
+            return;
         }
-        self.results = index.search(&key.0, limits);
-        self.rows = (0..self.results.hits.len()).map(RowKind::Hit).collect();
+        let results = index.search(&key.0, limits);
+        let candidate = |i: usize| results.hits.get(i).and_then(|h| index.candidates.get(h.index));
+        self.hits = (0..results.hits.len()).filter_map(candidate).cloned().collect();
+        self.named = results
+            .top
+            .and_then(candidate)
+            .filter(|c| c.source == Source::Region)
+            .map(|c| c.target.clone());
+        self.rows = (0..self.hits.len()).map(RowKind::Hit).collect();
         if !key.0.is_empty() && !place_search::is_direct_location(&key.0) {
-            if self.find_regions && self.results.top.is_none() && place_search::could_be_region(&key.0) {
+            if self.find_regions && results.top.is_none() && place_search::could_be_region(&key.0) {
                 self.rows.push(RowKind::FindRegions);
             }
             self.rows.push(RowKind::Discover);
         }
-        if self.chosen.is_some_and(|c| c >= self.rows.len()) {
-            self.chosen = None;
-        }
+        self.chosen = chosen.and_then(|row| self.rows.iter().position(|r| *r == row));
         self.key = Some(key);
     }
 
@@ -203,71 +216,86 @@ impl Picker {
         self.rows.is_empty()
     }
 
-    pub fn results(&self) -> &Results {
-        &self.results
+    /// A list opened again starts with no row chosen.
+    pub fn drop_choice(&mut self) {
+        self.chosen = None;
     }
 
-    /// The arrows move the choice, Enter takes it (or decides by the text),
-    /// Escape clears the choice first. Read before the field takes the
-    /// keys; the field keeps the keyboard.
-    pub fn keys(&mut self, ui: &egui::Ui, field: egui::Id, index: &Index, text: &str) -> Option<Pick> {
-        let none = egui::Modifiers::NONE;
+    /// The arrows move the choice. Read before the field, which would take
+    /// them, and only while the list is shown: nobody chooses a row they do
+    /// not see. The field keeps the keyboard.
+    pub fn arrows(&mut self, ui: &egui::Ui, field: egui::Id) {
         let n = self.rows.len();
-        let (down, up, enter) = ui.input_mut(|i| {
+        if n == 0 {
+            return;
+        }
+        let none = egui::Modifiers::NONE;
+        let (down, up) = ui.input_mut(|i| {
             (
-                n > 0 && i.consume_key(none, egui::Key::ArrowDown),
-                n > 0 && i.consume_key(none, egui::Key::ArrowUp),
-                i.consume_key(none, egui::Key::Enter),
+                i.count_and_consume_key(none, egui::Key::ArrowDown),
+                i.count_and_consume_key(none, egui::Key::ArrowUp),
             )
         });
-        self.moved = down || up;
-        if down {
+        for _ in 0..down {
             self.chosen = Some(self.chosen.map_or(0, |c| (c + 1) % n));
         }
-        if up {
+        for _ in 0..up {
             self.chosen = Some(self.chosen.map_or(n - 1, |c| (c + n - 1) % n));
         }
-        if self.moved || enter {
+        self.moved = down + up > 0;
+        if self.moved {
             ui.ctx().memory_mut(|m| {
                 m.request_focus(field);
                 m.move_focus(egui::FocusDirection::None);
             });
         }
-        if !enter {
-            return None;
-        }
-        let gate = gate(ui.ctx());
-        if let Some(row) = self.chosen.and_then(|c| self.rows.get(c)) {
-            return gate.filter(self.pick(index, *row, text));
-        }
-        enter_pick(index, &self.results, text).and_then(|p| gate.filter(p))
     }
 
-    fn pick(&self, index: &Index, row: RowKind, text: &str) -> Pick {
+    /// What Enter takes. Read after the field, which then has all that was
+    /// typed before it: the row chosen; else (MCD Next's location field and
+    /// Ctrl+J) the region the viewer knows by exactly that name, a SLURL or
+    /// coordinates as typed, and any other text is looked up by name, as
+    /// Firestorm's location bar does (`Pick::Lookup`). None for no text and
+    /// for what RLVa refuses.
+    pub fn enter(&self, ctx: &egui::Context, text: &str) -> Option<Pick> {
+        let t = text.trim();
+        let pick = if let Some(row) = self.chosen.and_then(|c| self.rows.get(c)) {
+            self.pick(*row, t)
+        } else if t.is_empty() {
+            return None;
+        } else if let Some(region) = &self.named {
+            Pick::Go(region.clone())
+        } else if place_search::is_direct_location(t) {
+            Pick::Typed(t.to_owned())
+        } else {
+            Pick::Lookup(t.to_owned())
+        };
+        gate(ctx).filter(pick)
+    }
+
+    fn pick(&self, row: RowKind, text: &str) -> Pick {
+        let text = text.trim().to_owned();
         match row {
-            RowKind::Hit(i) => match self.results.hits.get(i).and_then(|h| index.candidates.get(h.index)) {
-                Some(c) => Pick::Go(c.target.clone()),
-                None => Pick::Discover(text.trim().to_owned()),
-            },
-            RowKind::FindRegions => Pick::FindRegions(text.trim().to_owned()),
-            RowKind::Discover => Pick::Discover(text.trim().to_owned()),
+            RowKind::Hit(i) => self.hits.get(i).map_or(Pick::Discover(text), |c| Pick::Go(c.target.clone())),
+            RowKind::FindRegions => Pick::FindRegions(text),
+            RowKind::Discover => Pick::Discover(text),
         }
     }
 
     /// The sections and their rows in a scrolling list; the row clicked.
-    pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, index: &Index, text: &str, max_height: f32) -> Option<Pick> {
+    pub fn show(&mut self, ui: &mut egui::Ui, p: &Palette, text: &str, max_height: f32) -> Option<Pick> {
         let mut picked = None;
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("place_search_rows")
             .max_height(max_height)
             .auto_shrink([false, true])
-            .show(ui, |ui| picked = self.rows(ui, p, index, text));
+            .show(ui, |ui| picked = self.rows(ui, p, text));
         picked
     }
 
     /// The sections and their rows, in the ui as it is (a list that
     /// scrolls of its own: the Search window's "All").
-    pub fn rows(&mut self, ui: &mut egui::Ui, p: &Palette, index: &Index, text: &str) -> Option<Pick> {
+    pub fn rows(&mut self, ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<Pick> {
         let mut picked = None;
         let moved = std::mem::take(&mut self.moved);
         let gate = gate(ui.ctx());
@@ -277,8 +305,7 @@ impl Picker {
             let chosen = self.chosen == Some(r);
             let resp = match *row {
                 RowKind::Hit(i) => {
-                    let hit = self.results.hits[i];
-                    let Some(c) = index.candidates.get(hit.index) else { continue };
+                    let Some(c) = self.hits.get(i) else { continue };
                     if section != Some(c.source) {
                         section = Some(c.source);
                         menu::heading(ui, p, section_title(c.source));
@@ -317,7 +344,7 @@ impl Picker {
                 resp.scroll_to_me(None);
             }
             if resp.clicked() {
-                picked = gate.filter(self.pick(index, *row, text));
+                picked = gate.filter(self.pick(*row, text));
             }
         }
         picked
@@ -345,34 +372,9 @@ pub fn all_sections(ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<Pick> 
     // local only: the text of "All" may name people or groups, and is never
     // sent as a region name
     picker.refresh(&index, text, &limits);
-    let pick = if picker.is_empty() {
-        None
-    } else {
-        picker.rows(ui, p, &index, text)
-    };
+    let pick = if picker.is_empty() { None } else { picker.rows(ui, p, text) };
     picker.store(&ctx, id);
     pick
-}
-
-/// Enter with no row chosen (MCD Next's location field and Ctrl+J): a SLURL
-/// or coordinates go as typed; the region the viewer knows by exactly that
-/// name is gone to; any other text is looked up by name, as the Legacy
-/// Viewer's location bar does (`Pick::Lookup`).
-pub fn enter_pick(index: &Index, results: &Results, text: &str) -> Option<Pick> {
-    let t = text.trim();
-    if t.is_empty() {
-        return None;
-    }
-    if place_search::is_direct_location(t) {
-        return Some(Pick::Typed(t.to_owned()));
-    }
-    if let Some(top) = results.top.and_then(|i| results.hits.get(i))
-        && let Some(c) = index.candidates.get(top.index)
-        && c.source == Source::Region
-    {
-        return Some(Pick::Go(c.target.clone()));
-    }
-    Some(Pick::Lookup(t.to_owned()))
 }
 
 pub fn section_title(s: Source) -> &'static str {
@@ -530,16 +532,28 @@ pub fn active(ctx: &egui::Context) -> bool {
 /// What the bar or the app does for a pick.
 pub fn bar_action(pick: Pick) -> crate::ui::bars::BarAction {
     use crate::ui::bars::BarAction;
+    // a link of this grid, which is read back as the place it names whatever
+    // the name looks like ("Club 24/7") and whatever RLVa hides (`make`)
+    let link = |region: &str, pos| crate::slurl::make_on(None, region, pos);
     match pick {
         Pick::Go(Target::History(item)) => BarAction::TeleportSavedPlace(item),
-        Pick::Go(Target::Session { region, handle, position }) => BarAction::TeleportPlace { region, handle, position },
+        Pick::Go(Target::Session {
+            region,
+            handle,
+            position,
+            grid,
+        }) => BarAction::TeleportPlace {
+            region,
+            handle,
+            position,
+            grid,
+        },
         Pick::Go(Target::Landmark(asset)) => BarAction::TeleportLandmark(asset),
-        Pick::Go(Target::Region(name)) => BarAction::TeleportTo(name),
+        Pick::Go(Target::Region(name)) => BarAction::TeleportTo(link(&name, glam::Vec3::new(128.0, 128.0, 0.0))),
         // the guide's teleport link, as its page and Discover give it
-        Pick::Go(Target::Guide { region, pos, .. }) => BarAction::TeleportTo(crate::slurl::make(&region, pos)),
+        Pick::Go(Target::Guide { region, pos, .. }) => BarAction::TeleportTo(link(&region, pos)),
         Pick::Discover(text) => BarAction::Discover(text),
-        Pick::Typed(text) => BarAction::TeleportTo(text),
-        Pick::Lookup(text) => BarAction::LookUpPlace(text),
+        Pick::Typed(text) | Pick::Lookup(text) => BarAction::LookUpPlace(text),
         Pick::FindRegions(text) => BarAction::FindRegions(text),
     }
 }
@@ -612,6 +626,9 @@ impl QuickPlace {
         let picker_id = id.with("picker");
         let field_id = id.with("field");
         let mut picker = Picker::load(ctx, picker_id).with_region_lookup();
+        if self.focus {
+            picker.drop_choice();
+        }
         picker.refresh(&index, &self.text, &limits);
         let mut picked = None;
         let resp = widgets::Modal::new(id).show(ctx, |ui| {
@@ -628,9 +645,8 @@ impl QuickPlace {
             let last_field = ui.ctx().data(|d| d.get_temp::<egui::Id>(field_id));
             if let Some(f) = last_field
                 && ui.memory(|m| m.has_focus(f))
-                && let Some(pick) = picker.keys(ui, f, &index, &self.text)
             {
-                picked = Some(pick);
+                picker.arrows(ui, f);
             }
             let field = ui
                 .horizontal(|ui| {
@@ -653,7 +669,7 @@ impl QuickPlace {
             picker.refresh(&index, &self.text, &limits);
             ui.add_space(6.0);
             if !picker.is_empty()
-                && let Some(pick) = picker.show(ui, p, &index, &self.text, 420.0)
+                && let Some(pick) = picker.show(ui, p, &self.text, 420.0)
             {
                 picked = Some(pick);
             } else if picker.is_empty() {
@@ -673,12 +689,18 @@ impl QuickPlace {
         });
         let close = resp.should_close();
         let field = resp.inner;
-        if picked.is_none() && field.lost_focus() && ui_enter(ctx) {
-            picked = enter_pick(&index, picker.results(), &self.text).and_then(|p| gate(ctx).filter(p));
+        let enter = field.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        if picked.is_none() && enter {
+            picked = picker.enter(ctx, &self.text);
         }
         picker.store(ctx, picker_id);
-        // "Find regions named …" keeps the list open for the answers
-        if matches!(picked, Some(Pick::FindRegions(_))) {
+        // "Find regions named …" keeps the list open for the answers; a row
+        // refused (RLVa), and Enter with nothing typed, keep it too
+        let asks = matches!(picked, Some(Pick::FindRegions(_)));
+        if asks || (enter && picked.is_none()) {
+            field.request_focus();
+        }
+        if asks {
             return picked;
         }
         if picked.is_some() || close {
@@ -686,10 +708,6 @@ impl QuickPlace {
         }
         picked
     }
-}
-
-fn ui_enter(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 #[cfg(test)]
@@ -712,7 +730,7 @@ mod tests {
         let mut field = Picker::default().with_region_lookup();
         field.refresh(&index, "lant", &limits);
         assert!(field.rows.contains(&RowKind::FindRegions));
-        assert_eq!(field.pick(&index, RowKind::FindRegions, "lant"), Pick::FindRegions("lant".into()));
+        assert_eq!(field.pick(RowKind::FindRegions, "lant"), Pick::FindRegions("lant".into()));
         // an exact region needs no lookup
         field.refresh(&index, "Lantern Isle", &limits);
         assert!(!field.rows.contains(&RowKind::FindRegions));
@@ -729,19 +747,108 @@ mod tests {
     #[test]
     fn enter_teleports_to_a_known_region_else_looks_the_name_up() {
         let index = index();
-        let results = index.search("harbourmoor", &Limits::default());
-        assert_eq!(
-            enter_pick(&index, &results, "harbourmoor"),
-            Some(Pick::Go(Target::Region("Harbourmoor".into())))
-        );
-        let results = index.search("harbormor", &Limits::default());
-        assert_eq!(enter_pick(&index, &results, "harbormor"), Some(Pick::Lookup("harbormor".into())));
-        let results = index.search("Ahern/128/128/20", &Limits::default());
-        assert_eq!(
-            enter_pick(&index, &results, "Ahern/128/128/20"),
-            Some(Pick::Typed("Ahern/128/128/20".into()))
-        );
-        assert_eq!(enter_pick(&index, &results, "  "), None);
+        let ctx = egui::Context::default();
+        let enter = |text: &str| {
+            let mut list = Picker::default();
+            list.refresh(&index, text, &Limits::default());
+            list.enter(&ctx, text)
+        };
+        assert_eq!(enter("harbourmoor"), Some(Pick::Go(Target::Region("Harbourmoor".into()))));
+        assert_eq!(enter("harbormor"), Some(Pick::Lookup("harbormor".into())));
+        assert_eq!(enter("Ahern/128/128/20"), Some(Pick::Typed("Ahern/128/128/20".into())));
+        assert_eq!(enter("  "), None);
+    }
+
+    /// Regions arrive in the index while the arrows are on a row: Enter goes
+    /// to the place they chose, not to the one that took its row.
+    #[test]
+    fn the_place_chosen_stays_chosen_while_the_index_grows() {
+        let ctx = egui::Context::default();
+        let region = |name: &str| Candidate::new(Source::Region, name, name, Target::Region(name.to_owned()));
+        let before = Index::new(vec![region("Harbour Point"), region("Harbour Quay")], 1);
+        let after = Index::new(vec![region("Harbour"), region("Harbour Point"), region("Harbour Quay")], 2);
+        let limits = Limits::default();
+        let go = |name: &str| Some(Pick::Go(Target::Region(name.to_owned())));
+        let mut list = Picker::default().with_region_lookup();
+        list.refresh(&before, "harbour", &limits);
+        list.chosen = Some(1);
+        assert_eq!(list.enter(&ctx, "harbour"), go("Harbour Quay"));
+        list.refresh(&after, "harbour", &limits);
+        assert_eq!(list.enter(&ctx, "harbour"), go("Harbour Quay"));
+        // no row chosen: the new regions join at once
+        list.drop_choice();
+        list.refresh(&after, "harbour", &limits);
+        assert_eq!(list.hits.len(), 3);
+        assert_eq!(list.enter(&ctx, "harbour"), go("Harbour"));
+        // "Search everything …" chosen: found again below the new rows
+        list.refresh(&before, "harb", &limits);
+        list.chosen = list.rows.iter().position(|r| *r == RowKind::Discover);
+        list.refresh(&after, "harb", &limits);
+        assert_eq!(list.enter(&ctx, "harb"), Some(Pick::Discover("harb".into())));
+        // another text: another list, no row chosen
+        list.refresh(&after, "harbour", &limits);
+        assert_eq!(list.chosen, None);
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Ctrl+J by the keyboard: the list opens with no row chosen, and Enter
+    /// takes what was typed up to it, in the same frame too (a slow frame
+    /// holds several keys).
+    #[test]
+    fn the_quick_place_search_by_the_keyboard() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        place_search::publish(&ctx, Arc::new(index()));
+        let mut time = 0.0;
+        let mut frame = |quick: &mut QuickPlace, events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut picked = None;
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| picked = quick.show(ui.ctx(), &p)));
+            picked
+        };
+        let mut quick = QuickPlace::default();
+        let hideout = Some(Pick::Go(Target::Landmark(uuid::Uuid::from_u128(7))));
+        // the landmark, listed before anything is typed, by the arrows
+        quick.open_with(String::new());
+        for _ in 0..4 {
+            assert_eq!(frame(&mut quick, vec![]), None);
+        }
+        frame(&mut quick, vec![key(egui::Key::ArrowDown)]);
+        // closed and opened again: no row is chosen, Enter goes nowhere and
+        // the field keeps the keyboard
+        quick.close();
+        frame(&mut quick, vec![]);
+        quick.open_with(String::new());
+        for _ in 0..4 {
+            frame(&mut quick, vec![]);
+        }
+        assert_eq!(frame(&mut quick, vec![key(egui::Key::Enter)]), None);
+        assert!(quick.open);
+        frame(&mut quick, vec![key(egui::Key::ArrowDown)]);
+        assert_eq!(frame(&mut quick, vec![key(egui::Key::Enter)]), hideout);
+        assert!(!quick.open);
+        // typed and entered within one frame
+        quick.open_with(String::new());
+        for _ in 0..4 {
+            frame(&mut quick, vec![]);
+        }
+        let typed = vec![egui::Event::Text("harbourmoor".into()), key(egui::Key::Enter)];
+        assert_eq!(frame(&mut quick, typed), Some(Pick::Go(Target::Region("Harbourmoor".into()))));
     }
 
     #[test]
@@ -781,7 +888,44 @@ mod tests {
             bar_action(Pick::Go(Target::Landmark(uuid::Uuid::nil()))),
             BarAction::TeleportLandmark(_)
         ));
-        assert!(matches!(bar_action(Pick::Lookup("a".into())), BarAction::LookUpPlace(_)));
+        for pick in [Pick::Lookup("a".into()), Pick::Typed("Ahern/1/2/3".into())] {
+            assert!(matches!(bar_action(pick), BarAction::LookUpPlace(_)));
+        }
         assert!(matches!(bar_action(Pick::FindRegions("a".into())), BarAction::FindRegions(_)));
+        // a place of the session keeps the grid it is on
+        let session = Target::Session {
+            region: "Plaza".into(),
+            handle: 7,
+            position: glam::Vec3::ZERO,
+            grid: Some("grid.example:8002".into()),
+        };
+        assert!(matches!(
+            bar_action(Pick::Go(session)),
+            BarAction::TeleportPlace { grid: Some(grid), .. } if grid == "grid.example:8002"
+        ));
+    }
+
+    /// A region's or a guide's place is gone to by its name, whatever the
+    /// name looks like and whatever RLVa @showloc hides on the screen.
+    #[test]
+    fn a_place_is_gone_to_by_its_very_name() {
+        use crate::ui::bars::BarAction;
+        let read = |pick: Pick| match bar_action(pick) {
+            BarAction::TeleportTo(text) => crate::slurl::parse(&text).unwrap(),
+            _ => panic!("no teleport by name"),
+        };
+        crate::slurl::set_hidden_regions(Some(("(Hidden region)".into(), vec!["Ahern".into()])));
+        for name in ["Ahern", "Club 24/7", "Grid 1 2 3", "Shop (2)", "Rue de l'Été", "50% Off"] {
+            let l = read(Pick::Go(Target::Region(name.into())));
+            assert_eq!((l.region.as_str(), l.pos), (name, glam::Vec3::new(128.0, 128.0, 0.0)));
+            assert_eq!(l.grid, None);
+        }
+        let l = read(Pick::Go(Target::Guide {
+            region: "Ahern".into(),
+            pos: glam::Vec3::new(10.0, 20.0, 30.0),
+            slug: "ahern".into(),
+        }));
+        assert_eq!((l.region.as_str(), l.pos), ("Ahern", glam::Vec3::new(10.0, 20.0, 30.0)));
+        crate::slurl::set_hidden_regions(None);
     }
 }

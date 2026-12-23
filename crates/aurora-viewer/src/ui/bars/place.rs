@@ -755,12 +755,11 @@ fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mu
     let limits = crate::place_search::Limits::default();
     let mut picker = crate::ui::place_search::Picker::load(ui.ctx(), picker_key).with_region_lookup();
     picker.refresh(&index, &text, &limits);
-    // the arrows and Enter go to the list before the field takes them
+    // the arrows go to the list, once it shows, before the field takes them
     let field_id = ui.ctx().data(|d| d.get_temp::<Id>(field_key));
-    let mut take = match field_id {
-        Some(id) if ui.memory(|m| m.has_focus(id)) => picker.keys(ui, id, &index, &text),
-        _ => None,
-    };
+    if let Some(id) = field_id.filter(|id| !text.trim().is_empty() && ui.memory(|m| m.has_focus(*id))) {
+        picker.arrows(ui, id);
+    }
     let dest = &mut text;
     let field = ui
         .horizontal(|ui| {
@@ -773,6 +772,7 @@ fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mu
     // menu keeps its focus
     let focused_id = Id::unique(DEST_FOCUSED);
     if !ui.ctx().data(|d| d.get_temp::<bool>(focused_id)).unwrap_or(false) {
+        picker.drop_choice();
         field.request_focus();
         if field.has_focus() {
             ui.ctx().data_mut(|d| d.insert_temp(focused_id, true));
@@ -780,26 +780,28 @@ fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mu
     }
     // typing searches only what the viewer holds (no request to the grid)
     picker.refresh(&index, dest, &limits);
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut take = if enter { picker.enter(ui.ctx(), dest) } else { None };
     // what the text finds, under the field, in sections; Enter or a click
     // takes a row
     if !dest.trim().is_empty() && !picker.is_empty() {
         crate::ui::place_search::mark_active(ui.ctx());
         ui.add_space(4.0);
-        if let Some(pick) = picker.show(ui, p, &index, dest, 380.0) {
+        if let Some(pick) = picker.show(ui, p, dest, 380.0) {
             take = Some(pick);
         }
     }
+    // "Find regions named …", and a place RLVa refuses, leave the field as
+    // it is
+    let asks = matches!(take, Some(crate::ui::place_search::Pick::FindRegions(_)));
+    if asks || (enter && take.is_none()) {
+        field.request_focus();
+    }
     if let Some(pick) = take {
-        if !matches!(pick, crate::ui::place_search::Pick::FindRegions(_)) {
+        if !asks {
             dest.clear();
         }
         action = Some(crate::ui::place_search::bar_action(pick));
-    } else if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        let typed = std::mem::take(dest);
-        let gate = crate::ui::place_search::gate(ui.ctx());
-        if let Some(pick) = crate::ui::place_search::enter_pick(&index, picker.results(), &typed).and_then(|p| gate.filter(p)) {
-            action = Some(crate::ui::place_search::bar_action(pick));
-        }
     }
     picker.store(ui.ctx(), picker_key);
     ui.ctx().data_mut(|d| {
@@ -887,6 +889,180 @@ mod address_tests {
         .clear();
         // like the navigation bar (LLLocationInputCtrl): the field stays open
         assert!(panels.nav_edit.is_some(), "@showloc keeps the field open");
+    }
+
+    /// The location field as the place search (Preferences › Aurora › Place
+    /// search), driven frame by frame.
+    struct SearchField {
+        ctx: egui::Context,
+        panels: Panels,
+        st: StatusInfo<'static>,
+        rect: Rect,
+        time: f64,
+    }
+
+    const SCREEN: Vec2 = Vec2::new(1000.0, 700.0);
+
+    impl SearchField {
+        fn new(rect: Rect) -> SearchField {
+            use crate::place_search::{Candidate, Index, Source, Target};
+            let ctx = egui::Context::default();
+            let region = |name: &str| Candidate::new(Source::Region, name, name, Target::Region(name.to_owned()));
+            let hideout = Candidate::new(Source::Saved, "My hideout", "", Target::Landmark(uuid::Uuid::from_u128(7)));
+            let index = Index::new(vec![hideout, region("Lantern Isle"), region("Harbourmoor")], 1);
+            crate::place_search::publish(&ctx, std::sync::Arc::new(index));
+            let mut st = super::super::islands::tests::status(true, false);
+            st.slurl = "secondlife://Aurora%20Demo/132/126/33".into();
+            st.place_search_inline = true;
+            SearchField {
+                ctx,
+                panels: Panels::from_settings(&crate::settings::Settings::default()),
+                st,
+                rect,
+                time: 0.0,
+            }
+        }
+
+        /// As a click on the place opens it: on the SLURL, all selected.
+        fn open(&mut self) {
+            self.panels.nav_edit = Some(self.st.slurl.clone());
+            self.panels.nav_edit_new = true;
+            for _ in 0..4 {
+                assert!(self.frame(vec![]).is_none());
+            }
+            assert!(self.focused());
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Option<BarAction> {
+            self.time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let p = crate::theme::Theme::default().palette();
+            let (ctx, panels, st, rect) = (&self.ctx, &mut self.panels, &self.st, self.rect);
+            let mut action = None;
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                crate::ui::bar_scale::scope(ctx, || {
+                    action = place(ui, &p, &Icons::default(), panels, st, rect, Detail::Bare);
+                });
+                crate::ui::bar_scale::end_frame(ctx);
+            }));
+            action
+        }
+
+        fn focused(&self) -> bool {
+            self.ctx.memory(|m| m.has_focus(Id::unique("nav_location_edit")))
+        }
+    }
+
+    fn field_rect() -> Rect {
+        Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(600.0, SLOT))
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn typed(text: &str) -> egui::Event {
+        egui::Event::Text(text.into())
+    }
+
+    /// Enter goes to a place only once its list shows: opened on the SLURL,
+    /// the field shows none, so the arrows choose nothing.
+    #[test]
+    fn enter_never_goes_to_a_place_the_field_does_not_show() {
+        let mut f = SearchField::new(field_rect());
+        f.open();
+        assert!(f.frame(vec![key(egui::Key::ArrowDown)]).is_none());
+        assert!(f.frame(vec![key(egui::Key::Enter)]).is_none());
+        assert_eq!(f.panels.nav_edit, None, "Enter with nothing typed closes the field");
+        // emptied by hand: the same
+        f.open();
+        assert!(f.frame(vec![key(egui::Key::Backspace)]).is_none());
+        assert_eq!(f.panels.nav_edit.as_deref(), Some(""));
+        assert!(f.frame(vec![key(egui::Key::ArrowDown), key(egui::Key::Enter)]).is_none());
+        assert_eq!(f.panels.nav_edit, None);
+        // something typed: the list, its rows by the arrows
+        f.open();
+        assert!(f.frame(vec![typed("hideout")]).is_none());
+        assert!(f.frame(vec![key(egui::Key::ArrowDown)]).is_none());
+        assert!(matches!(f.frame(vec![key(egui::Key::Enter)]), Some(BarAction::TeleportLandmark(_))));
+        assert_eq!(f.panels.nav_edit, None);
+    }
+
+    /// A slow frame holds the last letters and Enter: all of them count.
+    #[test]
+    fn enter_takes_all_that_was_typed_before_it() {
+        let mut f = SearchField::new(field_rect());
+        f.open();
+        f.frame(vec![typed("Lantern")]);
+        let action = f.frame(vec![typed(" Isle"), key(egui::Key::Enter)]);
+        assert!(matches!(action, Some(BarAction::TeleportTo(link)) if link.contains("Lantern%20Isle/")));
+        f.open();
+        let action = f.frame(vec![typed("harb"), typed("orr/1/2/3"), key(egui::Key::Enter)]);
+        assert!(matches!(action, Some(BarAction::LookUpPlace(text)) if text == "harborr/1/2/3"));
+    }
+
+    /// "Find regions named …" and a place RLVa refuses leave the field, its
+    /// text and the keyboard as they are.
+    #[test]
+    fn the_field_stays_for_the_regions_asked_and_for_a_refusal() {
+        let mut f = SearchField::new(field_rect());
+        f.open();
+        f.frame(vec![typed("harbour")]);
+        f.frame(vec![key(egui::Key::ArrowDown), key(egui::Key::ArrowDown)]);
+        let action = f.frame(vec![key(egui::Key::Enter)]);
+        assert!(matches!(action, Some(BarAction::FindRegions(name)) if name == "harbour"));
+        assert_eq!(f.panels.nav_edit.as_deref(), Some("harbour"));
+        assert!(f.focused());
+        let refused = crate::ui::place_search::Gate {
+            location: false,
+            landmark: true,
+        };
+        crate::ui::place_search::publish_gate(&f.ctx, refused);
+        f.frame(vec![key(egui::Key::ArrowUp)]);
+        assert!(f.frame(vec![key(egui::Key::Enter)]).is_none(), "a region under @tploc");
+        assert!(f.frame(vec![]).is_none());
+        assert_eq!(f.panels.nav_edit.as_deref(), Some("harbour"));
+        assert!(f.focused());
+    }
+
+    /// Preferences › Interface › Bar scale: the list is laid out in the
+    /// bars' points like the field over it, and stays on the screen.
+    #[test]
+    fn the_list_follows_the_bars_own_scale() {
+        use egui::emath::TSTransform;
+        let list = Id::unique("nav_location_edit").with("mcd_list");
+        let layer = egui::LayerId::new(egui::Order::Foreground, list);
+        for ratio in [1.0, 0.75, 1.5] {
+            // the field at the right edge of the screen, in the bars' points
+            let screen = SCREEN / ratio;
+            let rect = Rect::from_min_size(Pos2::new(screen.x - 320.0, 20.0), Vec2::new(300.0, SLOT));
+            let mut f = SearchField::new(rect);
+            crate::ui::bar_scale::set_ratio(&f.ctx, ratio);
+            f.open();
+            f.frame(vec![typed("lantern")]);
+            f.frame(vec![]);
+            let shown = f.ctx.layer_transform_to_global(layer).unwrap_or_default();
+            assert_eq!(shown, TSTransform::from_scaling(ratio), "bars at {ratio}");
+            let area = f.ctx.memory(|m| m.area_rect(list)).unwrap();
+            assert!(area.top() >= rect.top() + 8.0, "under the field: {area:?} at {ratio}");
+            let on_screen = shown.mul_rect(area);
+            assert!(
+                on_screen.left() >= 0.0 && on_screen.right() <= SCREEN.x + 0.5,
+                "{on_screen:?} at {ratio}"
+            );
+            assert!(on_screen.bottom() <= SCREEN.y + 0.5, "{on_screen:?} at {ratio}");
+        }
     }
 }
 

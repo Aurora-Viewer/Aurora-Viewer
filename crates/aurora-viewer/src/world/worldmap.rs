@@ -799,12 +799,6 @@ impl WorldMap {
         }
     }
 
-    /// The region the map knows by exactly this name (any case): its square.
-    pub fn named_square(&self, name: &str) -> Option<(u32, u32)> {
-        let name = name.trim();
-        self.sims.iter().find(|(_, s)| s.name.eq_ignore_ascii_case(name)).map(|(k, _)| *k)
-    }
-
     /// Whether a name search answered, after `since`, that no region has
     /// this name.
     pub fn name_not_found_since(&self, name: &str, since: Instant) -> bool {
@@ -831,7 +825,7 @@ impl WorldMap {
             if b.access == SIM_ACCESS_NONE {
                 if !b.name.is_empty() {
                     let name = b.name.trim().trim_end_matches('#').to_lowercase();
-                    if !self.sims.values().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+                    if self.region_by_name(&name).is_none() {
                         if self.names_not_found.len() > 256 {
                             self.names_not_found.clear();
                         }
@@ -1031,22 +1025,23 @@ impl WorldMap {
         });
     }
 
-    /// Ask for a tracked region by name no more than once a minute.
-    pub fn want_named_region(&mut self, name: &str) {
+    /// Ask for a tracked region by name no more than once a minute. When the
+    /// request was sent whose answer counts: now, or within the last minute
+    /// (None for an empty name).
+    pub fn want_named_region(&mut self, name: &str) -> Option<Instant> {
         let lower = name.trim().to_lowercase();
         if lower.is_empty() {
-            return;
+            return None;
         }
         let now = Instant::now();
-        if self
-            .named_region_asked
-            .get(&lower)
-            .is_some_and(|t| now.duration_since(*t) < AGENTS_UPDATE)
+        if let Some(t) = self.named_region_asked.get(&lower)
+            && now.duration_since(*t) < AGENTS_UPDATE
         {
-            return;
+            return Some(*t);
         }
         self.named_region_asked.insert(lower.clone(), now);
         self.out.push(NetCommand::MapNameRequest { name: lower });
+        Some(now)
     }
 
     /// Whether the region of a place may be looked up now
@@ -1488,9 +1483,22 @@ mod tests {
     #[test]
     fn named_region_tracker_refresh_is_limited_to_once_per_minute() {
         let mut map = WorldMap::default();
-        map.want_named_region(" Ahern ");
-        map.want_named_region("ahern");
+        let sent = map.want_named_region(" Ahern ");
+        assert!(sent.is_some());
+        assert_eq!(map.want_named_region("ahern"), sent, "the first request answers both");
         assert!(matches!(map.take_commands().as_slice(), [NetCommand::MapNameRequest { name }] if name == "ahern"));
+        assert_eq!(map.want_named_region("  "), None);
+        // a minute later it is asked again, and only that answer counts: not
+        // a "no such region" of the first request that came late
+        let Some(first) = Instant::now().checked_sub(AGENTS_UPDATE) else {
+            return;
+        };
+        map.named_region_asked.insert("ahern".into(), first);
+        map.names_not_found.insert("ahern".into(), first + Duration::from_secs(1));
+        let again = map.want_named_region("Ahern").expect("asked");
+        assert!(again > first);
+        assert!(!map.name_not_found_since("ahern", again));
+        assert_eq!(map.take_commands().len(), 1);
     }
 
     fn named(x: u16, y: u16, name: &str, access: u8) -> MapBlock {
@@ -1539,11 +1547,15 @@ mod tests {
         map.apply_blocks(vec![named(1000, 1000, "Harbourmoor", 13), named(0, 0, "harbormor", 255)]);
         assert!(map.name_not_found_since("Harbormor", asked));
         assert!(!map.name_not_found_since("harbourmoor", asked));
-        assert_eq!(map.named_square("HARBOURMOOR"), Some((1000, 1000)));
-        assert_eq!(map.named_square("harbour"), None, "exact names only");
+        assert_eq!(map.region_by_name("HARBOURMOOR"), Some((1000, 1000)));
+        assert_eq!(map.region_by_name("harbour"), None, "exact names only");
         // a found region is never "not found", even from its own terminator
         map.apply_blocks(vec![named(1000, 1000, "Harbourmoor", 13), named(0, 0, "harbourmoor", 255)]);
         assert!(!map.name_not_found_since("harbourmoor", asked));
+        // nor in another case, outside ASCII too (an OpenSim grid's names)
+        map.apply_blocks(vec![named(1001, 1000, "ÎLE DE NÉRÉE", 13), named(0, 0, "île de nérée", 255)]);
+        assert!(!map.name_not_found_since("Île de Nérée", asked));
+        assert_eq!(map.region_by_name("île de nérée"), Some((1001, 1000)));
         // a short name's '#' is not part of it
         map.apply_blocks(vec![named(0, 0, "zq#", 255)]);
         assert!(map.name_not_found_since("zq", asked));

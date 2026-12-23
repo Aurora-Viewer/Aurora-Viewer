@@ -232,7 +232,10 @@ impl Text {
 /// What was typed, folded.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Query {
+    /// All that was typed, the words joined by one space: a name is exactly
+    /// the text only with its little words ("The Example" is not "Example").
     pub folded: String,
+    /// The words searched.
     pub words: Vec<String>,
     /// Each word's alternatives, the word itself first (`themes`): a text
     /// matches the word when it matches one of them.
@@ -251,18 +254,34 @@ impl Query {
 
     /// The query read with the dictionary of themes (`themes.rs`) when it
     /// reads as a sentence or names a theme: the little words dropped, each
-    /// theme word standing for the words places use.
+    /// theme word standing for the words places use. A theme named in several
+    /// words ("sci-fi") is one of them.
     pub fn smart(text: &str) -> Query {
-        let all = words(text);
-        if !super::themes::applies(&all) {
-            return Query::new(text);
+        use super::themes;
+        let plain = Query::new(text);
+        if !themes::applies(&plain.words) {
+            return plain;
         }
-        let kept: Vec<String> = all.iter().filter(|w| !super::themes::is_stop(w)).cloned().collect();
-        let words = if kept.is_empty() { all } else { kept };
+        let mut alts: Vec<Vec<String>> = Vec::new();
+        let mut rest = plain.words.as_slice();
+        while let Some(word) = rest.first() {
+            if let Some((n, means)) = themes::phrase(rest) {
+                alts.push(means);
+                rest = &rest[n..];
+                continue;
+            }
+            if !themes::is_stop(word) {
+                alts.push(themes::alternatives(word));
+            }
+            rest = &rest[1..];
+        }
+        if alts.is_empty() {
+            return plain;
+        }
         Query {
-            folded: words.join(" "),
-            alts: words.iter().map(|w| super::themes::alternatives(w)).collect(),
-            words,
+            words: alts.iter().filter_map(|a| a.first().cloned()).collect(),
+            alts,
+            folded: plain.folded,
         }
     }
 

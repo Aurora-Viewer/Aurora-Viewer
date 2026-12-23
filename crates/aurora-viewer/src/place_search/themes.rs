@@ -236,20 +236,42 @@ const STOP: &[&str] = &[
     "の", "が", "で",
 ];
 
+/// Adds the words a theme stands for, each once.
+fn add_means(out: &mut Vec<String>, theme: &Theme) {
+    for m in theme.means {
+        let m = crate::place_search::fuzzy::fold(m);
+        if !out.contains(&m) {
+            out.push(m);
+        }
+    }
+}
+
 /// A word of a search and the words it stands for (itself first).
 pub fn alternatives(folded: &str) -> Vec<String> {
     let mut out = vec![folded.to_owned()];
     for theme in THEMES {
         if theme.names.iter().any(|n| crate::place_search::fuzzy::fold(n) == folded) {
-            for m in theme.means {
-                let m = crate::place_search::fuzzy::fold(m);
-                if !out.contains(&m) {
-                    out.push(m);
-                }
-            }
+            add_means(&mut out, theme);
         }
     }
     out
+}
+
+/// A theme named in several words at the start of `words` ("sci-fi", "jeu de
+/// rôle"): how many they are, and the words it stands for, its name written
+/// as one word first (which finds the words apart too, `match_word`).
+pub fn phrase(words: &[String]) -> Option<(usize, Vec<String>)> {
+    THEMES.iter().find_map(|theme| {
+        let mut names = theme.names.iter().filter(|n| n.contains([' ', '-']));
+        names.find_map(|name| {
+            let name = crate::place_search::fuzzy::words(name);
+            words.starts_with(&name).then(|| {
+                let mut out = vec![name.concat()];
+                add_means(&mut out, theme);
+                (name.len(), out)
+            })
+        })
+    })
 }
 
 /// Whether a folded word is a little word of a sentence (dropped when the
@@ -261,7 +283,7 @@ pub fn is_stop(folded: &str) -> bool {
 /// Whether the search reads as a sentence or names a theme: then it is
 /// read with the dictionary.
 pub fn applies(words: &[String]) -> bool {
-    words.iter().any(|w| is_stop(w) || alternatives(w).len() > 1)
+    words.iter().any(|w| is_stop(w) || alternatives(w).len() > 1) || (0..words.len()).any(|i| phrase(&words[i..]).is_some())
 }
 
 #[cfg(test)]
@@ -275,9 +297,41 @@ mod tests {
         assert!(q.alts[0].contains(&"japanese".to_owned()));
         assert!(q.alts[1].contains(&"urban".to_owned()));
         assert!(q.alts[2].contains(&"shopping".to_owned()), "{:?}", q.alts[2]);
-        // a plain name is read as it is
+        // the whole text is kept: only it is a name to the letter
+        assert_eq!(q.folded, "japanische stadt mit vielen geschaften");
+        // a plain name is read as it is, and so are little words alone
         let plain = Query::smart("Lantern Isle");
         assert!(plain.alts.iter().all(|a| a.len() == 1));
+        assert_eq!(Query::smart("Des").words, vec!["des"]);
+    }
+
+    /// The names in several words mean what their short forms do.
+    #[test]
+    fn a_theme_named_in_several_words_is_one() {
+        let same = |a: &str, b: &str| {
+            let (a, b) = (Query::smart(a), Query::smart(b));
+            assert_eq!(a.words.len(), b.words.len(), "{a:?} {b:?}");
+            for (a, b) in a.alts.iter().zip(&b.alts) {
+                assert_eq!(a[1..].iter().filter(|w| !b.contains(w)).count(), 0, "{a:?} {b:?}");
+                assert!(a.len() > 1);
+            }
+        };
+        same("sci-fi", "scifi");
+        same("Science Fiction", "scifi");
+        same("ruhige sci-fi Stadt", "ruhige scifi Stadt");
+        same("role-play", "roleplay");
+        same("jeu de rôle", "rp");
+        // both forms find the theme, and the name written either way
+        let (night, club, lab) = (Text::new("Neon Harbour"), Text::new("Old Sci-Fi Lab"), Text::new("SciFi Lab"));
+        let cats = Text::new("Cyberpunk");
+        for q in ["sci-fi", "scifi", "sci fi"] {
+            let q = Query::smart(q);
+            assert!(match_fields(&q, &[Field::new(&night, 100, true), Field::new(&cats, 60, true)]).full);
+            assert!(match_fields(&q, &[Field::new(&club, 100, true)]).full);
+            assert!(match_fields(&q, &[Field::new(&lab, 100, true)]).full);
+        }
+        // "jeu" alone is the theme of games
+        assert!(Query::smart("jeu").alts[0].contains(&"arcade".to_owned()));
     }
 
     #[test]

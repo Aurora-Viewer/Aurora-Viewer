@@ -216,19 +216,23 @@ pub enum BarAction {
     /// item does, a landmark's teleport or an environment for the agent.
     InventoryItem(String),
     /// A place of the teleport history chosen in the location field's
-    /// suggestions (teleportViaLocation: the history does not move).
+    /// suggestions (teleportViaLocation: the history does not move). `grid`
+    /// is the OpenSim grid it is on: the handle is that grid's
+    /// (LLTeleportHistory::goToItem).
     TeleportPlace {
         region: String,
         handle: aurora_net::RegionHandle,
         position: glam::Vec3,
+        grid: Option<String>,
     },
     /// The exact visit selected in the place menu, including its grid.
     TeleportSavedPlace(HistoryItem),
     /// Discover (the Destinations window) opened on a search, from the
     /// Aurora style's location field or the quick place search.
     Discover(String),
-    /// Enter on a name in the place search: the region of that name is
-    /// looked up once and teleported to, else Discover opens on the text
+    /// Enter in the place search: a SLURL or coordinates are teleported to;
+    /// the region of any other name is looked up once and teleported to,
+    /// else Discover opens on the text
     /// (LLNavigationBar::onLocationSelection / onRegionNameResponse).
     LookUpPlace(String),
     /// "Find regions named …": one region lookup by name (MapNameRequest,
@@ -2867,7 +2871,7 @@ fn location_field_scoped(
 /// Ported from MCD Next (MCDUnreal/Source/MCDNext/MCDPlaceSuggest.cpp, the
 /// user's own logic).
 fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, w: f32, id: egui::Id) -> Option<BarAction> {
-    use crate::ui::place_search::{Pick, Picker, bar_action, enter_pick, gate, mark_active};
+    use crate::ui::place_search::{Pick, Picker, bar_action, mark_active};
     let ctx = ui.ctx().clone();
     let slurl = st.slurl.clone();
     let mut text = panels.nav_edit.clone().unwrap_or_default();
@@ -2878,12 +2882,13 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
     let limits = crate::place_search::Limits::default();
     let (list_id, picker_key) = (id.with("mcd_list"), id.with("mcd_picker"));
     let mut picker = Picker::load(&ctx, picker_key).with_region_lookup();
-    picker.refresh(&index, &query(&text), &limits);
-    let mut take = if !panels.nav_edit_new && ui.memory(|m| m.has_focus(id)) {
-        picker.keys(ui, id, &index, &query(&text))
-    } else {
-        None
-    };
+    let q = query(&text);
+    picker.refresh(&index, &q, &limits);
+    // no list before something is typed: the arrows would choose a place
+    // nobody sees, and Enter go there
+    if !panels.nav_edit_new && !q.trim().is_empty() && ui.memory(|m| m.has_focus(id)) {
+        picker.arrows(ui, id);
+    }
     let resp = ui.add(
         egui::TextEdit::singleline(&mut text)
             .id(id)
@@ -2909,10 +2914,16 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
     }
     let q = query(&text);
     picker.refresh(&index, &q, &limits);
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut take = if enter { picker.enter(&ctx, &q) } else { None };
     mark_active(&ctx);
-    // the list under the field, as wide as the place island at least
+    // the list under the field, as wide as the place island at least; laid
+    // out in the bars' own points, like the field (Preferences › Interface ›
+    // Bar scale)
     let mut footer = None;
+    crate::ui::bar_scale::mark_local(&ctx, egui::LayerId::new(egui::Order::Foreground, list_id));
     let shown = egui::Area::new(list_id)
+        .constrain_to(crate::ui::bar_scale::screen(&ctx))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_TOP)
@@ -2924,7 +2935,7 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
                 ui.set_max_width(width);
                 let mut picked = None;
                 if !q.trim().is_empty() && !picker.is_empty() {
-                    picked = picker.show(ui, p, &index, &q, 420.0);
+                    picked = picker.show(ui, p, &q, 420.0);
                 } else {
                     ui.label(
                         RichText::new(aurora_i18n::tr!("place-search-quick-empty"))
@@ -2946,7 +2957,6 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
     if let Some(pick) = shown.inner {
         take = Some(pick);
     }
-    let results = picker.results().clone();
     picker.store(&ctx, picker_key);
     let close = |panels: &mut Panels, ui: &mut egui::Ui| {
         panels.nav_edit = None;
@@ -2956,6 +2966,7 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
         // "Find regions named …" keeps the field and its list for the answers
         if let Pick::FindRegions(name) = pick {
             panels.nav_edit = Some(text);
+            resp.request_focus();
             return Some(BarAction::FindRegions(name));
         }
         close(panels, ui);
@@ -2976,21 +2987,17 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
     }
     let on_list =
         ctx.pointer_interact_pos().and_then(|pos| ctx.layer_id_at(pos)) == Some(egui::LayerId::new(egui::Order::Foreground, list_id));
-    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if enter {
-        close(panels, ui);
-        if text == slurl {
-            return None;
-        }
-        return enter_pick(&index, &results, &text)
-            .and_then(|p| gate(&ctx).filter(p))
-            .map(bar_action);
+    // Enter on a place RLVa refuses leaves the field as it is
+    let nothing_typed = q.trim().is_empty();
+    if enter && !nothing_typed {
+        resp.request_focus();
     }
-    // a click elsewhere in the viewer closes it (not the window losing the
-    // system's focus, nor the frame the field is still taking the keyboard)
+    // Enter with nothing typed, or a click elsewhere in the viewer, closes
+    // it (not the window losing the system's focus, nor the frame the field
+    // is still taking the keyboard)
     let window_focused = ctx.input(|i| i.focused);
-    if escape || (window_focused && !panels.nav_edit_new && !resp.has_focus() && !on_list) {
+    if escape || (enter && nothing_typed) || (window_focused && !panels.nav_edit_new && !resp.has_focus() && !on_list) {
         close(panels, ui);
         return None;
     }

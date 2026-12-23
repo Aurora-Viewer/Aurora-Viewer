@@ -221,21 +221,54 @@ fn combined_search_sections_and_top_hit() {
     let r = search(&all, "london city", &Limits::default());
     let top = &all[r.hits[r.top.expect("top")].index];
     assert_eq!((top.name.as_str(), top.source), ("London City", Region));
-    let r = search(
-        &all,
-        "lon",
-        &Limits {
-            region: 1,
-            ..Limits::default()
-        },
-    );
-    assert_eq!(r.count(Region, &all), 1);
+    let one = Limits {
+        region: 1,
+        ..Limits::default()
+    };
+    assert_eq!(search(&all, "lon", &one).count(Region, &all), 1);
     let r = search(&all, "", &Limits::default());
     assert_eq!(
         names(&r, &all),
         vec!["My Shop", "Tea House"],
         "an empty text: recent and saved only"
     );
+}
+
+/// The best match is the region named like the whole text, which Enter
+/// teleports to: never the one left without the little words.
+#[test]
+fn a_region_named_with_a_little_word_is_itself() {
+    use Source::Region;
+    let region = |name: &str, people: u32| cand(Region, name, name, None, Some(people));
+    let all = vec![
+        region("Example", 200),
+        region("Example Isle", 90),
+        region("Examples", 80),
+        region("The Example", 0),
+        region("La Plage", 0),
+        region("Love", 0),
+    ];
+    let one = Limits {
+        region: 1,
+        ..Limits::default()
+    };
+    let top = |all: &[Candidate], text: &str| {
+        let r = search(all, text, &one);
+        r.top.map(|i| all[r.hits[i].index].name.clone())
+    };
+    // kept however few rows there are, and however busy the others
+    assert_eq!(top(&all, "the example").as_deref(), Some("The Example"));
+    assert_eq!(top(&all, "Example").as_deref(), Some("Example"));
+    assert_eq!(top(&all, "la plage").as_deref(), Some("La Plage"));
+    assert_eq!(top(&all, "love").as_deref(), Some("Love"), "a theme's name");
+    // "The Example" is not known: no region is named so, the grid is asked
+    assert_eq!(top(&all[..3], "The Example"), None);
+    // two names that fold to one: the one typed to the letter
+    let all = vec![region("Cafe", 50), region("Café", 0)];
+    for (typed, name) in [("café", "Café"), ("CAFE", "Cafe")] {
+        let r = search(&all, typed, &Limits::default());
+        assert_eq!(r.top.map(|i| all[r.hits[i].index].name.as_str()), Some(name));
+    }
 }
 
 #[test]
@@ -303,24 +336,101 @@ fn recent_places_merge_history_and_back_forward_list() {
     assert_eq!((r[0].visits, r[1].visits, r[3].visits), (3, 1, 1));
     assert!(matches!(r[3].target, Target::Session { .. }));
     assert_eq!(recent_places(&history, &session, 2).len(), 2);
+    // the visits of the whole history count, whatever the number shown
+    assert_eq!(recent_places(&history, &session, 1)[0].visits, 3);
+    // names outside ASCII are one in any case (an OpenSim grid's)
+    let history = vec![item("ÎLE DE NÉRÉE", 10.0, 10.0, 1.0), item("Île de Nérée", 12.0, 9.0, 2.0)];
+    let r = recent_places(&history, &[], 30);
+    assert_eq!((r.len(), r[0].visits), (1, 2));
+}
+
+/// On OpenSim two grids may have a region of the same name at the same
+/// square: two places, each with its own visits and its own grid to go to.
+#[test]
+fn a_place_of_another_grid_is_another_place() {
+    let on = |grid: &str, title: &str, date: f64| HistoryItem {
+        slurl: format!("hop://{grid}/Plaza/100/100/20"),
+        ..item(title, 100.0, 100.0, date)
+    };
+    let history = vec![
+        on("one.example:8002", "Plaza", 1.0),
+        on("two.example:8002", "Plaza", 2.0),
+        on("one.example:8002", "Plaza", 3.0),
+        // the same grid, its address written another way
+        on("ONE.example:8002", "Hall, Plaza", 4.0),
+    ];
+    let there = |grid: Option<&str>| TpEntry {
+        grid: grid.map(str::to_owned),
+        ..entry("Plaza", 101.0, 99.0)
+    };
+    let grids = |r: &[RecentPlace]| r.iter().map(|p| p.grid.clone().unwrap_or_default()).collect::<Vec<_>>();
+    let r = recent_places(&history, &[], 30);
+    assert_eq!(grids(&r), vec!["one.example:8002", "two.example:8002"]);
+    assert_eq!((r[0].visits, r[1].visits), (3, 1));
+    // the session's list: a third grid is one more place, the two others and
+    // an arrival whose grid is not known yet are those of the history
+    let session = vec![
+        there(Some("three.example:8002")),
+        there(Some("two.example:8002")),
+        there(Some("one.example:8002")),
+        there(None),
+    ];
+    let r = recent_places(&history, &session, 30);
+    assert_eq!(grids(&r), vec!["one.example:8002", "two.example:8002", "three.example:8002"]);
+    assert!(matches!(&r[2].target, Target::Session { grid: Some(g), .. } if g == "three.example:8002"));
 }
 
 #[test]
 fn location_field_direct_or_search() {
+    // what is taken as a place is read as that place
+    let ahern = |x: f32, y: f32, z: f32| {
+        Some(Direct::Place(Location {
+            region: "Ahern".into(),
+            pos: Vec3::new(x, y, z),
+            grid: None,
+        }))
+    };
     for direct in [
-        "secondlife://Ahern/128/128/30",
-        "http://maps.secondlife.com/secondlife/Ahern/128/128/30",
-        "https://slurl.com/secondlife/Ahern/1/2/3",
-        "Ahern/128/128/30",
-        "Ahern (128, 128, 30)",
-        "Ahern, 128, 128, 30",
-        "Ahern 128 128 30",
-        "128, 64, 22",
-        "<128, 64, 22>",
+        "secondlife://Ahern/128/64/30",
+        "http://maps.secondlife.com/secondlife/Ahern/128/64/30",
+        "https://slurl.com/secondlife/Ahern/128/64/30",
+        "Ahern/128/64/30",
+        "Ahern/128/64/30/",
+        " Ahern (128, 64, 30) ",
+        "Plaza, Ahern (128, 64, 30) - Moderate",
+        "Ahern, 128, 64, 30",
+        "Ahern 128 64 30",
+        "Ahern, 128 64 30",
     ] {
-        assert!(is_direct_location(direct), "{direct}");
+        assert_eq!(direct_location(direct), ahern(128.0, 64.0, 30.0), "{direct}");
     }
-    for name in ["London", "bay of dreams", "londn", "   ", "Route 66"] {
+    for direct in ["Ahern/12/34", "Ahern (12, 34)", "Ahern, 12, 34"] {
+        assert_eq!(direct_location(direct), ahern(12.0, 34.0, 0.0), "{direct}");
+    }
+    match direct_location("Bay%20City/1/2/3") {
+        Some(Direct::Place(l)) => assert_eq!(l.region, "Bay City"),
+        other => panic!("{other:?}"),
+    }
+    // numbers alone: where the agent is
+    for here in ["128, 64, 22", "<128, 64, 22>", "128,64,22"] {
+        assert_eq!(direct_location(here), Some(Direct::Here(Vec3::new(128.0, 64.0, 22.0))), "{here}");
+    }
+    assert_eq!(direct_location("secondlife:///"), Some(Direct::Unknown));
+    for name in [
+        "London",
+        "bay of dreams",
+        "londn",
+        "   ",
+        "Route 66",
+        "Club 24/7",
+        "Shop (2)",
+        "128, 64",
+        "Ahern, 128",
+        "/1/2/3",
+        "(1, 2, 3)",
+        "1 2 3",
+        "Ahern nan inf 3",
+    ] {
         assert!(!is_direct_location(name), "{name}");
     }
 }
