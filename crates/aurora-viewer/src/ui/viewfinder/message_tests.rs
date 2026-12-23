@@ -176,4 +176,13 @@ fn a_refusal_gives_back_a_notice_but_no_progress() {
     vf.say_refusal(refusal, 30.2);
     vf.unsay(refusal, None, 31.0);
     assert_eq!(line(&vf), None, "written again by itself while it lasts");
+    // a notice that comes while the refusal is said waits under it, and the
+    // refusal is still held
+    vf.say_refusal(refusal, 40.0);
+    vf.note(notice, 40.5, 4.0);
+    assert_eq!(line(&vf), Some(refusal.to_owned()));
+    vf.hold(refusal, 50.0);
+    assert_eq!(line(&vf), Some(refusal.to_owned()));
+    vf.unsay(refusal, None, 50.1);
+    assert_eq!(line(&vf), Some(notice.to_owned()));
 }

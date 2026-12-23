@@ -549,10 +549,19 @@ impl Viewfinder {
     }
 
     /// A notice shown for a time of its own, which a work in progress
-    /// replaces at once (unlike `say`).
+    /// replaces at once (unlike `say`). Like an outcome (`say_outcome`), it
+    /// does not put away a refusal still on the line: it comes after it, in
+    /// place of what the refusal covered, as it would replace that line
+    /// without the refusal.
     pub fn note(&mut self, text: impl Into<String>, now: f64, seconds: f64) {
-        self.message = Some((text.into(), false, now + seconds));
-        self.progress = false;
+        let text = text.into();
+        match self.under_refusal() {
+            Some(line) => *line = Some((text, false)),
+            None => {
+                self.message = Some((text, false, now + seconds));
+                self.progress = false;
+            }
+        }
     }
 
     /// A refusal on the line, held while what it tells of lasts (`hold`).
