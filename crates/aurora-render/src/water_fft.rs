@@ -919,6 +919,11 @@ mod tests {
                     let want = reference_field(&ocean.h0, c, f, time, 0.9, 1.3);
                     let peak = want.iter().map(|v| v.0.abs().max(v.1.abs())).fold(0.0f32, f32::max);
                     assert!(peak > 0.0, "cascade {c} field {f} is flat");
+                    // (a NaN would pass the comparison below: f32::max drops it)
+                    assert!(
+                        got.iter().all(|v| v.0.is_finite() && v.1.is_finite()),
+                        "cascade {c} field {f} is not finite"
+                    );
                     let off = got
                         .iter()
                         .zip(&want)
