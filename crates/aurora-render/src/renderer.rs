@@ -2007,6 +2007,15 @@ struct GpuTimer {
     /// The world pixels of the frame `last_ms` measures (a photo frame's are
     /// the photo's): the cost of a pixel, which plans the photo's tiles.
     last_pixels: u64,
+    /// The photo or capture frame last measured, and its `slot_sent`.
+    last_snapshot: Option<(u64, crate::SnapshotTime)>,
+    /// The order of each readback slot's frame among those timed (the slots
+    /// are read by their index, and a busy one is skipped).
+    slot_sent: [u64; 3],
+    sent: u64,
+    /// The photo (`SnapshotSpec::id`) and the size of each readback slot's
+    /// photo or capture frame; None for the view's own.
+    slot_snapshot: [std::cell::Cell<Option<(u32, (u32, u32))>>; 3],
     /// The world pixels of each readback slot's frame.
     slot_pixels: [std::cell::Cell<u64>; 3],
     /// What a photo of `last_pixels` is planned by: `last_ms` and the
@@ -2513,6 +2522,10 @@ impl GpuTimer {
             period_ns: queue.get_timestamp_period(),
             last_ms: None,
             last_pixels: 0,
+            last_snapshot: None,
+            slot_sent: [0; 3],
+            sent: 0,
+            slot_snapshot: Default::default(),
             slot_pixels: Default::default(),
             last_photo_ms: None,
             slot_rounds: Default::default(),
@@ -2579,6 +2592,10 @@ impl GpuTimer {
                         let all = ms(0, 1);
                         self.last_ms = Some(all);
                         self.last_pixels = self.slot_pixels[slot].get();
+                        if let Some((id, size)) = self.slot_snapshot[slot].get() {
+                            let time = crate::SnapshotTime { id, size, ms: all };
+                            self.last_snapshot = newest_snapshot(self.last_snapshot, (self.slot_sent[slot], time));
+                        }
                         // the traced passes are in the contact shadows'
                         // range, with the levels' builds, which a photo
                         // does once: counted with them, the estimate errs
@@ -2668,6 +2685,8 @@ impl GpuTimer {
             let idx = (self.next + i) % self.readback.len();
             if !self.readback[idx].2 {
                 self.next = (idx + 1) % self.readback.len();
+                self.sent += 1;
+                self.slot_sent[idx] = self.sent;
                 if let Some(set) = self.slot_sets.get(idx) {
                     self.query_set = set.clone();
                 }
@@ -2675,6 +2694,34 @@ impl GpuTimer {
             }
         }
         None
+    }
+}
+
+/// The photo frame to tell of, `read` coming after `last`, each with the order
+/// it was sent in: the last sent, whichever was read first. A film's frame
+/// (id 0) would hide the photo part's read with it.
+fn newest_snapshot(last: Option<(u64, crate::SnapshotTime)>, read: (u64, crate::SnapshotTime)) -> Option<(u64, crate::SnapshotTime)> {
+    let (sent, time) = read;
+    if time.id == 0 || last.is_some_and(|(before, _)| before > sent) {
+        return last;
+    }
+    Some(read)
+}
+
+#[cfg(test)]
+mod snapshot_time_tests {
+    use super::newest_snapshot;
+    use crate::SnapshotTime;
+
+    #[test]
+    fn the_last_part_sent_is_told_whatever_the_order_read() {
+        let part = |sent, id, ms| (sent, SnapshotTime { id, size: (64, 64), ms });
+        let (older, newer, film) = (part(4, 7, 10.0), part(5, 7, 20.0), part(6, 0, 3.0));
+        assert_eq!(newest_snapshot(None, older), Some(older));
+        assert_eq!(newest_snapshot(Some(older), newer), Some(newer));
+        assert_eq!(newest_snapshot(Some(newer), older), Some(newer));
+        assert_eq!(newest_snapshot(Some(newer), film), Some(newer));
+        assert_eq!(newest_snapshot(None, film), None);
     }
 }
 
@@ -3163,6 +3210,8 @@ pub(crate) struct Backend {
     /// The window's size while a photo frame draws at its own size in
     /// `config` (`Capture::Snapshot`); put back by `result`.
     snapshot_window: Option<(u32, u32)>,
+    /// `SnapshotSpec::id` of the snapshot `snapshot_window` stands for.
+    snapshot_id: u32,
     /// Video memory the size-dependent render targets took when last made,
     /// and their pixels (`RenderStats::target_bytes_per_pixel`); the TAA
     /// history, made apart, in `taa_bytes`.
@@ -7849,6 +7898,7 @@ impl Backend {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             xr_polled: std::time::Instant::now(),
             snapshot_window: None,
+            snapshot_id: 0,
             target_bytes: None,
             taa_bytes: 0,
             water_copy_idle: None,
@@ -14052,6 +14102,7 @@ impl Backend {
     /// made for the first face and kept until the frame after the last.
     fn begin_snapshot(&mut self, s: SnapshotSpec) {
         let held = self.cube_hold && self.snapshot_window.is_some();
+        self.snapshot_id = s.id;
         if !held {
             self.snapshot_window = Some((self.config.width, self.config.height));
         }
@@ -17536,6 +17587,8 @@ impl Backend {
         };
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_pixels[slot].set(u64::from(world_size.0) * u64::from(world_size.1));
+            let snapshot = (self.snapshot_id, (self.config.width, self.config.height));
+            t.slot_snapshot[slot].set(self.snapshot_window.is_some().then_some(snapshot));
             let rounds = match (self.rt_now && !rt_still, &self.rt, &self.targets.rt) {
                 (true, Some(rt), Some(targets)) => rt.still_rounds(targets) - 1,
                 _ => 0,
@@ -23074,6 +23127,7 @@ impl Backend {
 
         stats.gpu_ms = self.timer.as_ref().and_then(|t| t.last_ms);
         stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
+        stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
         stats.gpu_photo_ms = self.timer.as_ref().and_then(|t| t.last_photo_ms);
         stats.target_bytes_per_pixel = self
             .target_bytes

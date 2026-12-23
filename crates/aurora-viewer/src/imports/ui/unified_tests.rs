@@ -166,6 +166,67 @@ fn text_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("visible {label}"))
 }
 
+/// While an upload runs, its bar is on the line of the count, right beside
+/// "Cancel remaining", and a long name stops before it.
+#[test]
+fn the_upload_bar_is_beside_its_cancel_button_on_the_line_of_the_text() {
+    for name in ["short", "a very long material name ".repeat(12).as_str()] {
+        let mut f = Fixture::new();
+        f.imports.entries[1].name = name.to_owned();
+        f.imports.entries[1].status = Status::Uploading;
+        let entry = &f.imports.entries[1];
+        let step = crate::imports::tests::step_of(entry);
+        f.imports.current = Some((Uuid::new_v4(), step));
+        f.imports.batch = 4;
+        let output = f.settle();
+        let text = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("visible {label}"))
+        };
+        let count = text(&aurora_i18n::tr!("import-uploading-count", done = 4, all = 4));
+        let cancel = text(aurora_i18n::tr!("import-cancel-remaining"));
+        let track = f.theme.palette().raised;
+        let bar = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == track && r.rect.height() == 6.0 && r.rect.width() == 220.0 => Some(r.rect),
+                _ => None,
+            })
+            .expect("the bar is drawn");
+        assert!(
+            (bar.center().y - count.center().y).abs() <= 1.5,
+            "on the text's line: {bar:?} / {count:?}"
+        );
+        assert!(
+            (bar.center().y - cancel.center().y).abs() <= 1.5,
+            "on the button's line: {bar:?} / {cancel:?}"
+        );
+        let gap = cancel.left() - bar.right();
+        assert!((0.0..=32.0).contains(&gap), "beside the button: {gap}");
+        // (the queue's row has the name too: the one of the footer is on the bar's line)
+        let shown = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            })
+            .find(|r| (r.center().y - bar.center().y).abs() <= 1.5)
+            .expect("the name is on the line");
+        assert!(
+            shown.left() > count.right() && shown.right() <= bar.left(),
+            "between them: {shown:?} / {bar:?}"
+        );
+    }
+}
+
 #[test]
 fn unified_import_selects_the_first_entry_and_opens_one_window() {
     let mut f = Fixture::new();

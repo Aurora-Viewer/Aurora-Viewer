@@ -529,7 +529,9 @@ impl Draft {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.progress = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        self.pending = None;
+        // the session keeps an offer under its request's id: a request still
+        // waiting for its turn is not sent any more
+        self.discarded_quotes.extend(self.pending.take());
         self.quote_error = None;
         if let Some(quote) = self.quote.take() {
             self.previous_quote = Some(quote.data);
@@ -1062,6 +1064,7 @@ impl Imports {
             self.message = aurora_i18n::tr!("import-invalid-request").into();
             return;
         }
+        self.clear_quote_message(id);
         let planned_folder = if self.folders.active() {
             self.entries
                 .iter()
@@ -1146,7 +1149,7 @@ impl Imports {
                 log::info!(
                     "import fee: {} answered ({request}): {}",
                     entry.name,
-                    if result.is_ok() { "ok" } else { "error" }
+                    result.as_ref().map_or_else(ToString::to_string, |_| "ok".to_owned())
                 );
                 draft.pending = None;
                 match result {
@@ -1159,7 +1162,8 @@ impl Imports {
                         if matches!(error, Error::MeshPermission) {
                             self.mesh_permission_denied = true;
                         }
-                        self.message = ui::error(error);
+                        self.message = ui::quote_error(&entry.name, error);
+                        self.message_quote = Some((entry.id, self.message.clone()));
                         draft.quote_error = Some(self.message.clone());
                         draft.inspector.push(&self.message, true);
                     }

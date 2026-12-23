@@ -11,6 +11,14 @@ People and Conversations start closed in ordinary demos. Open either
 from the toolbar, or choose a scenario that uses it. `AURORA_DEMO_UI=1`
 opens both and the inventory.
 
+**A variable is for its launch alone.** The viewer runs with the value it
+gives, and settings.json keeps the user's own, whatever saves it; the next
+launch without the variable is as before. A setting changed by hand
+meanwhile (Preferences, a graphics level, Debug Settings) is saved, also one
+the variable had changed. A capture's window is not remembered either
+(`settings/test_hold.rs`). Many demo scenarios change settings while the
+viewer runs, after the start: those still stay in the demo's own settings.
+
 ```powershell
 $env:AURORA_DEMO = "1"
 $env:AURORA_DEMO_MAP = "1"          # a scenario, if needed
@@ -370,12 +378,12 @@ height: between 2048 and 4096 m, a position only varies in steps of
 
 `AURORA_GRAPHICS_PRESET` writes the quality settings of a level of
 Preferences › Graphics › Presets (`graphics_presets.rs`) at start, as a
-click on it would, and they are saved with the profile; the single
-overrides of the table then still apply on top (`AURORA_AA=3` with a level
-reads as "Custom" in the page).
+click on it would, for that launch alone; the single overrides of the table
+then still apply on top (`AURORA_AA=3` with a level reads as "Custom" in the
+page).
 
 `AURORA_HDR=0` turns "HDR and Emissive" off, as Potato and Low do (the
-Legacy Viewer's RenderDisableVintageMode), and is saved with the profile:
+Second Life viewer's RenderDisableVintageMode), for that launch alone:
 no automatic or manual exposure, no tone mapping nor sharpening, the opaque
 and alpha-masked PBR faces and the PBR terrain without their emissive (the
 blended ones and the HUDs keep it), reflection probes clamped to 1 in 8-bit
@@ -402,10 +410,7 @@ Shadows switch follows it, as in Preferences: 0 turns it off, 1 to 4 on;
 with the switch off no object or avatar casts a shadow, whatever the
 quality. `AURORA_DEMO_SOFT_SHADOWS` comes after it: the scenario turns the
 switch on and raises a lower quality to High (3), over `AURORA_SHADOWS=0`
-too. Like the other overrides of settings, the values are saved with the
-profile of the run: the next run without the variable keeps them. On a grid
-launch that profile is the tester's own: set Shadows back in Preferences
-after the test.
+too.
 
 `AURORA_BLEND_ORDER`: the setting Preferences › Graphics › Image ›
 Transparency, "Order of transparent surfaces" (a list of Standard, Exact
@@ -418,9 +423,7 @@ the default): a coarser level mixes the fainter layers (up to 25 %, 13 %,
 6 % and 3 % of alpha) with their neighbours instead of placing them one by
 one. Standard is drawn under MSAA and on a device without the depth test
 before the shader. `AURORA_RIGGED_BLEND`, when set, chooses the order
-instead of the setting, which then only gives the precision. Like the other
-overrides of settings, the value is saved with the profile of the run
-(the demo's): the next run without the variable keeps it.
+instead of the setting, which then only gives the precision.
 
 `AURORA_RENDER_SCALE`: the world's linear resolution percentage (50–100),
 before spatial upscaling. HUDs, labels and controls stay at native
@@ -433,8 +436,7 @@ display of another scale recomputes the percentage without a restart. With
 FSR as the anti-aliasing, FSR's mode sets the world's size instead. RLVa's
 resolution divisor takes precedence; saved photos ignore the user scale.
 `AURORA_TEXTURE_BUDGET_MB` selects a manual texture budget (256–32768 MB).
-Both follow the normal saved graphics settings path; use `AURORA_DEMO=1` for
-isolated comparisons. A Retina comparison can use
+Use `AURORA_DEMO=1` for isolated comparisons. A Retina comparison can use
 `AURORA_WINDOW_SIZE=1440,900`, `AURORA_GRAPHICS_PRESET=high`,
 `AURORA_DEMO_TEXTURES=9000`, `AURORA_DEMO_CROWD=20` and the same capture
 frame, changing only `AURORA_RENDER_SCALE` between 100, 67 and 50. Without
@@ -443,10 +445,10 @@ the automatic scale: the log's `world resolution` line shows half the
 window's physical size on a 2× display.
 
 `AURORA_MAX_TEXTURE_RES` sets Preferences › Graphics › Maximum texture
-resolution (the Legacy Viewer's RenderMaxTextureResolution), saved with the
-profile like a change in the page; another value takes the choice just below
-it. World textures load no larger than that on their largest side, and those
-loaded larger are lowered on the GPU within a few frames (the log tells each
+resolution (the Second Life viewer's RenderMaxTextureResolution) for that
+launch; another value takes the choice just below it. World textures load no
+larger than that on their largest side, and those loaded larger are lowered
+on the GPU within a few frames (the log tells each
 change: `textures: maximum resolution 2048 -> 512 px`); our own bakes, HUDs,
 the sky and the texture and profile picture windows keep their full size.
 The demo's own textures are drawn, not streamed, and never pass 512 px:
@@ -9162,7 +9164,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   Cancel. Cancel takes the two files out of the queue; Upload sends them.
 - **`AURORA_DEMO_IMPORTS=inspectors`** loads every type, including local
   previews, in the same window. Queue selection replaces the former type tabs.
-- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-maps|material-loading|material-texture-zoom|mesh|mesh-normals|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-avatar-joints|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
+- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-maps|material-loading|material-texture-zoom|mesh|mesh-normals|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-avatar-joints|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-mesh-refused|bulk-upload|bulk-slow|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
   writes files specific to this launch into `.scratch/import-demo/<uuid>/`
   then opens the chosen flow: RGBA image, PBR material, Collada cube,
   BVH / `.anim` animations and synthetic WAV sound. Check the settings, the
@@ -9308,6 +9310,9 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   rights, with a mesh and a texture selected. The footer reports the
   mesh refusal; deselecting the mesh allows the texture upload.
   Recalculating fees simulates the same refusal.
+  `bulk-mesh-refused` refuses the first price asked (HTTP 500), then accepts:
+  press Calculate price once, the footer names the mesh that has no price;
+  press it again, the message goes and the price comes.
   `mesh-low` shows Lowest to really compare the geometries and
   their counters. Choosing "File" for a generated LOD must open the
   file picker; cancelling keeps the LOD, choosing a valid file restarts
@@ -9330,6 +9335,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   of 51 fictitious L$. Uploaded files leave the list after acknowledgement;
   reopening stays empty. Local previews and unselected / failed /
   cancelled drafts remain; no real transfer or payment.
+  `bulk-slow` is the same batch on a server that answers each upload after
+  4 seconds and the last file never: the footer shows the upload under way.
+  The count goes up to 5 of 5, its bar moves with it, on the line of the text
+  and right beside "Cancel remaining".
   `bulk-failed` is `bulk` on a server that leaves the first upload without
   an answer once, as after an HTTP 500: untick `mesh-demo` (or calculate its
   fee), press Upload and confirm. The failed
@@ -11743,6 +11752,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   session log` in demo), `OS GPU reset records` and `Vulkan layers
   installed`: read it in the session's
   `public-report.md` under the crash folder of `%LOCALAPPDATA%\Aurora`.
+  With `AURORA_DEMO_SNAPSHOT=save:3840x2160:png:<folder>`,
+  `AURORA_DEMO_SNAPSHOT_TILE=1024` (a photo in many parts),
+  `AURORA_DEMO_SNAPSHOT_FRAME=700` and the loss at frame 705, the first
+  table also has the `Photo`, `Photo cost` and `Photo video memory (MB)`
+  rows: `photo to disk, 3840 x 2160: part <n> of <m> under way when the card
+  was lost, …`.
 - **`AURORA_DEMO_GPU_LOST_UPLOAD=<frame>`**, with `AURORA_DEMO=1`: at that
   frame, once in the run, the world frame loses its device inside its
   interface upload, after every check of the frame, right before
@@ -21508,3 +21523,19 @@ Double-click the edge to reset it. Shrinking the window fits the columns
 without discarding the preferred queue width.
 The human checks the same document in the online PBR importer and confirms
 the ordinary price/permission dialog before uploading.
+
+## Chat web hyperlink context menu (#6231)
+
+Send or receive a plain HTTPS link, a labeled web link and a `www.example.org`
+link in a conversation. Right-click the hyperlink itself, not its preview.
+Open follows the same trust policy as a left click. Copy link places the
+resolved URL on the clipboard, including the scheme for a scheme-less link.
+Repeat with previews enabled and disabled, in nearby chat, private IMs and
+group conversations, using the available chat styles. Ordinary left clicks,
+text selection and the surrounding message menu remain unchanged.
+
+Display a script dialog containing `https://example.org` and right-click
+the hyperlink. The same Open and Copy link actions are available through
+the shared `text_with_links` / `text_with_links_emoji` renderer.
+Incoming IM person-card toasts render their bodies as ordinary text and
+are outside this hyperlink menu's scope.

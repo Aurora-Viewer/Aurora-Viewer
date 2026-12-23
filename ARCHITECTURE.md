@@ -1149,7 +1149,7 @@ only until initial agent-parcel properties arrive and is cleared on region chang
 
 Chat message menus retain the selected transcript text alongside their target
 (`ui/chat/line_menu.rs`), so Copy agrees with the keyboard through message arrival
-and eviction. `ui/chat/input.rs` shares a wrapping paragraph editor across
+and eviction. Web hyperlinks (`ui/chat.rs::web_link`, #6231) use the shared context menu independently of preview cards: Open follows the existing URL trust policy, Copy uses `web_target`, and `line_menu::inline` retains the transcript's reading pause and row highlight. `ui/chat/input.rs` shares a wrapping paragraph editor across
 conversation panes and nearby-chat bars. Native paste/undo preserves line breaks;
 The New line shortcut (Shift+Enter and Ctrl+Shift+Enter by default) inserts one
 before completion or sending handles Enter, in every conversation. The chat
@@ -3776,6 +3776,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `grid_status.rs`, `grid_status/tests.rs`, `ui/grid_status.rs`, `app/grid_status.rs`, `demo_grid_status.rs` | Help › Grid status and the toolbar's Grid status command (LLFloaterGridStatus): the grid's status feed (Second Life's Atom feed, an OpenSim grid's `OpenSimExtras` `GridStatusRSS`), fetched off the frame every 60 s while the command stands on a toolbar or the window is open, read as entries and updates (Atom or RSS 2.0, the status page's HTML), and the new or changed entries that flash the button (`grid_status.rs`); the native window listing them (`ui/grid_status.rs`); the polling, the flash and the window in the frame (`app/grid_status.rs`); the demo feed (`AURORA_DEMO_GRID_STATUS`) |
 | `pose_stand.rs`, `ui/pose_stand.rs`, `app/pose_stand.rs`, `demo_pose_stand.rs` | The toolbar's pose stand (FSFloaterPoseStand, FSPose): the eleven poses of posestand.xml, the opening and closing rules as ordered effects (the AO paused, the optional ground lock, every animation stopped, the pose started and stopped through AgentAnimation), the FSPoseStandLock / FSPoseStandLastSelectedPose settings (`pose_stand.rs`); the window, a list of poses and the lock (`ui/pose_stand.rs`); the effects sent and the window's opening / closing followed each frame (`app/pose_stand.rs`); the offline scenario (`AURORA_DEMO_POSE_STAND`) |
 | `settings/autoresponse_account.rs` | The automatic responses of each account (#5024, the Legacy Viewer's settings_per_account.xml): the modes, rejections and texts of `Settings::autoresponse` are bound at login to `accounts/<id>/autoresponse.json`, written only by the viewer logged in to that account, while settings.json keeps the values of before the login; the first account takes the former shared values, the next ones their texts with every mode off |
+| `settings/test_hold.rs` | The user's own settings while the test variables of a launch (`AURORA_*`) hold others: found by comparing the settings before and after them (`Settings::for_this_launch`), written to the file in their place (`to_saved`), let go when the user changes them; a choice that writes several settings goes through `Settings::choose` |
 | `settings/registry.rs` | The settings by name (`camera.fov`), read from their serialised form so that the list cannot drift: kind, value, default, and a change that goes back through the settings' deserialisation and `sanitized`. Keeps out the login, this PC's values, service keys and any text holding a UUID; `Locks` is the rule for what RLVa holds |
 | `ui/camera_position.rs` | The camera position window (LLFloaterPreferenceViewAdvanced) of the Controls window's Position button: the live camera and focus offsets and the distance, Reset angles, save as a camera position; its offset fields are also Preferences › Camera's, and keep a value set past their range |
 | `ui/debug_settings.rs`, `app/debug_settings.rs` | The Debug Settings window (LLFloaterSettingsDebug) over `settings/registry.rs`: search, changed only, the editor of each kind, Copy name, Reset, the warning; a setting's comment is what Preferences says of it (`options::describe_settings`) |
@@ -5573,7 +5574,10 @@ in the 5 minutes before it), the state kept at the loss is written to
 "State at the GPU loss" and takes the Risk factors from: after a recovery,
 `alive.txt` follows the new renderer; a loss seen only at the close more than
 5 minutes after the last one the viewer saw drops it, and the report takes
-`alive.txt`. Each known overlay hook that arrives in the
+`alive.txt`. `crash/photo.rs` notes each part of a photo in `photo.txt`
+before its frame is asked of the renderer (size, part, time and memory
+planned), then how it ended, for the report's Photo rows; the same loss copies
+it to `photo-at-loss.txt`. Each known overlay hook that arrives in the
 process (`overlay_hooks.rs`) is added to `overlay-hooks.txt`, which the report
 names as "Overlay hooks" (checked again against the fixed list). A session ended with one of these files, or a
 GPU device loss in its log, leaves a `gpu-trouble` mark in the crash root, consumed by
