@@ -13117,7 +13117,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   tab's section of "Manage", scrolled to and unfolded (`options` on "What
   visitors can do", `general` on "Sale and ownership", `covenant` on the
   overview); `people-allowed` opens People on the allowed list (the
-  list a compact window shows first); `visibility` opens "Visibility and search" with its
+  list a compact window shows first), `people-picker` with the resident
+  picker its Choose button opens, `people-typed` with the start of a
+  friend's name typed and the friend suggested (both with `:owner`); `visibility` opens "Visibility and search" with its
   advanced rows unfolded and a five-paragraph parcel description (the
   description field taller than its label, #4647; with `:owner`, since a
   member sees the field greyed); `people` asks for the
