@@ -1196,6 +1196,11 @@ pub fn demo_refused_memory() {
         Some("oom-full") => true,
         _ => return,
     };
+    // once a session: a recovery's new window comes through here too
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
     use crate::allocator::refused::demo;
     demo(Some(Duration::from_millis(600)));
     let _ = std::thread::Builder::new().name("aurora-demo-oom".into()).spawn(move || {

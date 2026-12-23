@@ -633,9 +633,11 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                 }
             }
         }
-        // told here: the allocator itself can't log
+        // told here: the allocator itself can't log. Not during a freeze: the
+        // frozen thread may hold the logger, and the stacks still to come
+        // would wait with it; `alive.txt` has the counts meanwhile
         let now = crate::allocator::refused::counts();
-        if now != refused {
+        if now != refused && hung_since.is_none() {
             refused = now;
             log::warn!(
                 "the system refused memory {} times so far, {} of them given after a wait; longest wait {} ms",

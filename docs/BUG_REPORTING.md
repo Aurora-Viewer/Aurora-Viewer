@@ -88,7 +88,9 @@ What each part tells the one who fixes it:
   allocator itself before the abort; the row "Waited for that memory" says
   how long the viewer had asked again for it, up to 2 s, 0 when it did not
   wait: a size no block has, a sound device's thread, or a thread that had
-  just waited) or `Unexpected shutdown` (the process
+  just waited. Size, wait and stack are those of the request written down:
+  when several fail at the same moment, the one that ended the viewer may be
+  another) or `Unexpected shutdown` (the process
   vanished with no word: killed, or a fast fail other than out of memory).
   A stack overflow is a `Native exception 0xC00000FD` with its stack,
   written by a vectored handler on the stack Windows keeps for it.
@@ -295,11 +297,13 @@ What each part tells the one who fixes it:
   rest comes from outside that allocator, such as the
   graphics driver, the libraries, thread stacks and mapped files, and the
   report doesn't say how much each has),
-  the memory requests the system refused this session (how many, how many of
-  them were given after the viewer waited and asked again, and the longest
-  wait in ms; `0/0/0`: none. A report without the row comes from a viewer
-  that did not wait, and refusals that were all given say the wait kept the
-  session going),
+  the memory requests the system refused, up to that last state (how many,
+  how many of them were given after the viewer waited and asked again, and
+  the longest wait in ms; `0/0/0`: none by then, a later one can be missing.
+  A report without the row comes from a viewer from before the wait, or from
+  one that ended before its first state was written. A request given after a
+  wait would not always have ended the viewer: some callers go on without the
+  memory, an image import for example),
   the mesh assets in memory (how many, their MB, and the MB of those nothing
   uses any more; "not counted yet" when the session ended before the first
   count of them was finished. They are counted in passes, 2 seconds and 2
