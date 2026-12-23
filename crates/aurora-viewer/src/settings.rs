@@ -13,7 +13,7 @@
 //   newview/llscreenchannel.h, newview/llvieweraudio.cpp,
 //   newview/llviewerinput.cpp, newview/llviewerjoystick.cpp,
 //   newview/llviewerjoystick.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
-//   newview/llweb.cpp, newview/llweb.h
+//   newview/llvovolume.h, newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2001-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/fsfloaternearbychat.cpp, newview/fsnearbychatcontrol.cpp,

@@ -1035,12 +1035,12 @@ impl SnapshotUi {
         let response = Modal::new(egui::Id::unique("photo_quality_warning")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.label(
-                RichText::new(aurora_i18n::tr!("photo-quality-warning-title"))
+                RichText::new(aurora_i18n::tr!("photo-quality-warning-title-raise-graphics"))
                     .size(17.0)
                     .color(p.ink),
             );
             ui.add_space(8.0);
-            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-quality-warning-text"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-quality-warning-text-lod-up-to-four"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = aurora_i18n::tr!("photo-quality-warning-ok");
