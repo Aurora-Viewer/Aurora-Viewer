@@ -877,11 +877,10 @@ fn mesh_limb_min(
             {
                 continue;
             }
-            let mut vertex = SkinVertex::default();
-            for k in 0..4 {
-                vertex.joints[k] = (face.joints[i][k] as usize).min(skin.joint_names.len() - 1) as u8;
-                vertex.weights[k] = aurora_render::pack_skin_weight(face.weights[i][k]);
-            }
+            let vertex = SkinVertex {
+                joints: face.joints[i].map(|j| (j as usize).min(skin.joint_names.len() - 1) as u8),
+                weights: aurora_render::pack_skin_weights(face.weights[i]),
+            };
             if let Some(point) = skinned_point(
                 skin.bind_shape.transform_point3(Vec3::from_array(*position)),
                 &vertex,

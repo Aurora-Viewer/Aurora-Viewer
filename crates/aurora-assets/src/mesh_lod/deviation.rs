@@ -110,9 +110,8 @@ pub(super) fn closest(p: V3, t: &[V3; 3]) -> (f32, f32, f32) {
 struct Mapping {
     /// The face of the mesh it belongs to: a face has its own texture.
     face: u32,
-    /// The texture coordinates of its corners; None for a face without any,
-    /// or for values that are not numbers.
-    uv: Option<[[f32; 2]; 3]>,
+    vertices: [u16; 3],
+    textured: bool,
     /// Lengths of the surface that one unit of the texture covers on it, by
     /// the ratio of the two areas (as the simplifier counts a slide of the
     /// texture). 0 without a texture, or for one squeezed to nothing.
@@ -120,6 +119,15 @@ struct Mapping {
 }
 
 impl Mapping {
+    fn uv(&self, surface: &Surface) -> Option<[[f32; 2]; 3]> {
+        self.textured
+            .then(|| {
+                let values = &surface.points[surface.first[self.face as usize]..];
+                self.vertices.map(|i| values[usize::from(i)].1)
+            })
+            .filter(|uv| uv.iter().flatten().all(|v| v.is_finite()))
+    }
+
     fn at(uv: &[[f32; 2]; 3], v: f32, w: f32) -> [f32; 2] {
         std::array::from_fn(|k| uv[0][k] + (uv[1][k] - uv[0][k]) * v + (uv[2][k] - uv[0][k]) * w)
     }
@@ -136,7 +144,11 @@ struct Sample {
 /// The triangles of a surface, in the frame of the high level: its box
 /// centred on the origin, its largest dimension 1.
 struct Surface {
-    triangles: Vec<[V3; 3]>,
+    // Normalize shared vertices once. Each mapping uses the original
+    // face-local indices, relative to the start of that face in points.
+    points: Vec<(V3, [f32; 2])>,
+    first: Vec<usize>,
+    samples: Vec<Sample>,
     /// The texture of each triangle.
     mappings: Vec<Mapping>,
     /// The triangles of each cell: `cells[starts[c]..starts[c + 1]]`.
@@ -144,6 +156,7 @@ struct Surface {
     cells: Vec<u32>,
     /// What tells, without measuring it, that a triangle is far from a point.
     bounds: Vec<Bound>,
+    groups: CellBounds,
 }
 
 /// What tells that a triangle is farther from a point than a distance,
@@ -158,10 +171,9 @@ struct Surface {
 /// same to the bit with or without the bound: the levels kept depend on it.
 #[derive(Clone, Copy)]
 struct Bound {
-    lo: V3,
-    hi: V3,
-    side: f32,
-    slack: f32,
+    // xyz hold the box, w holds the longest side in lo and slack in hi.
+    lo: glam::Vec4,
+    hi: glam::Vec4,
 }
 
 impl Bound {
@@ -171,29 +183,47 @@ impl Bound {
         let n = cross(ab, ac);
         let side = dot(ab, ab).max(dot(ac, ac)).max(dot(bc, bc)).sqrt();
         Bound {
-            lo: std::array::from_fn(|k| a[k].min(b[k]).min(c[k])),
-            hi: std::array::from_fn(|k| a[k].max(b[k]).max(c[k])),
-            side,
-            slack: 2e-5 * side * side * side / dot(n, n),
+            lo: glam::Vec3::from_array(std::array::from_fn(|k| a[k].min(b[k]).min(c[k]))).extend(side),
+            hi: glam::Vec3::from_array(std::array::from_fn(|k| a[k].max(b[k]).max(c[k]))).extend(2e-5 * side * side * side / dot(n, n)),
         }
     }
 
+    /// A larger box decreases the nearest possible distance and increases
+    /// the farthest one. Taking the smallest side and greatest slack in
+    /// the same min/max operations keeps the distance floor no higher than
+    /// the floor of any member. A degenerate triangle disables pruning.
+    fn covering(mut group: impl Iterator<Item = Self>) -> Self {
+        let mut whole = group.next().expect("a dense cell contains triangles");
+        if !whole.hi.w.is_finite() {
+            whole.hi.w = f32::INFINITY;
+        }
+        for b in group {
+            whole.lo = whole.lo.min(b.lo);
+            whole.hi = whole.hi.max(b.hi);
+            if !b.hi.w.is_finite() {
+                whole.hi.w = f32::INFINITY;
+            }
+        }
+        whole
+    }
+
     /// A squared distance that what [`closest`] gives for `p` and the
-    /// triangle is not under; 0 when none can be told.
+    /// triangle is not under. Zero when no bound is available.
     #[inline]
     fn floor(&self, p: V3) -> f32 {
-        let (mut near, mut far) = (0f32, 0f32);
-        for k in 0..3 {
-            let (below, above) = (self.lo[k] - p[k], p[k] - self.hi[k]);
-            let gap = below.max(above).max(0.0);
-            let reach = (-below).max(-above);
-            near += gap * gap;
-            far += reach * reach;
-        }
-        let drift = self.slack * far;
+        let p = glam::Vec3::from_array(p).extend(0.);
+        let below = self.lo - p;
+        let above = p - self.hi;
+        let gap = below.max(above).max(glam::Vec4::ZERO);
+        let reach = (-below).max(-above);
+        let n = gap * gap;
+        let f = reach * reach;
+        let near = n.x + n.y + n.z;
+        let far = f.x + f.y + f.z;
+        let drift = self.hi.w * far;
         // (a triangle too thin for the distance, or numbers that are not:
         // nothing is told)
-        if drift.partial_cmp(&(0.2 * self.side)) != Some(std::cmp::Ordering::Less) {
+        if drift.partial_cmp(&(0.2 * self.lo.w)) != Some(std::cmp::Ordering::Less) {
             return 0.0;
         }
         let d = near.sqrt() - drift - 2e-6;
@@ -201,25 +231,72 @@ impl Bound {
     }
 }
 
+/// A bound on a dense cell can skip a whole span of references. Sparse
+/// cells already take fewer operations to check one triangle at a time.
+const CELL_MIN_TRIANGLES: usize = 8;
+const SURFACE_MIN_TRIANGLES: usize = 12_000;
+
+#[derive(Default)]
+struct CellBounds {
+    /// Index in `bounds`, or u16::MAX for a sparse cell. Both arrays stay
+    /// empty on small meshes.
+    slots: Vec<u16>,
+    bounds: Vec<Bound>,
+}
+
+impl CellBounds {
+    fn build(starts: &[u32], cells: &[u32], bounds: &[Bound]) -> Self {
+        const { assert!(GRID * GRID * GRID < u16::MAX as usize) }
+        if bounds.len() < SURFACE_MIN_TRIANGLES {
+            return Self::default();
+        }
+        let dense = starts.windows(2).filter(|w| (w[1] - w[0]) as usize >= CELL_MIN_TRIANGLES).count();
+        if dense == 0 {
+            return Self::default();
+        }
+        let mut groups = Vec::with_capacity(dense);
+        let mut slots = Vec::with_capacity(starts.len() - 1);
+        for span in starts.windows(2) {
+            let triangles = &cells[span[0] as usize..span[1] as usize];
+            if triangles.len() < CELL_MIN_TRIANGLES {
+                slots.push(u16::MAX);
+                continue;
+            }
+            slots.push(groups.len() as u16);
+            groups.push(Bound::covering(triangles.iter().map(|&i| bounds[i as usize])));
+        }
+        Self { slots, bounds: groups }
+    }
+
+    #[inline]
+    fn at(&self, cell: usize) -> Option<&Bound> {
+        self.bounds.get(usize::from(*self.slots.get(cell)?))
+    }
+}
+
 /// The triangles of a surface that the point being measured has dealt with:
 /// a triangle is in every cell its box touches, and a point looks through
 /// many cells.
 struct Seen {
-    by: Vec<u32>,
-    point: u32,
+    by: Vec<u16>,
+    point: u16,
+    /// Candidate UV matches, cleared and reused between sample points.
+    found: Vec<(f32, u32, f32, f32)>,
 }
 
 impl Seen {
     fn of(surface: &Surface) -> Seen {
         Seen {
-            by: vec![0; surface.triangles.len()],
+            by: vec![0; surface.mappings.len()],
             point: 0,
+            found: Vec::new(),
         }
     }
 }
 
 /// The frame of the high level: the creator's proportions, the centre of
 /// the box and the inverse of its largest dimension (as the simplifier).
+#[derive(Clone, Copy)]
 struct Frame {
     scale: V3,
     center: V3,
@@ -266,57 +343,102 @@ fn cell_size() -> f32 {
 impl Surface {
     /// None for a surface too large for the grid (`MAX_ENTRIES`); one with
     /// nothing to draw has no triangle.
-    fn build(faces: &[MeshFace], frame: &Frame) -> Option<Surface> {
-        let (mut triangles, mut mappings) = (Vec::new(), Vec::new());
+    fn build(faces: &[MeshFace], frame: &Frame, high: bool) -> Option<Self> {
+        // Limit speculative reservations when the input contains invalid
+        // indices or more triangles than the grid can represent.
+        const RESERVE: usize = 1 << 18;
+        const ADDRESSABLE: usize = u16::MAX as usize + 1;
+        let count = faces.iter().map(|f| f.indices.len() / 3).sum::<usize>().min(RESERVE);
+        let mut bounds = Vec::with_capacity(count);
+        let mut areas = Vec::with_capacity(count);
+        let mut mappings = Vec::with_capacity(count);
+        let capacity = faces
+            .iter()
+            .filter(|f| f.indices.len() >= 3)
+            .map(|f| f.positions.len().min(ADDRESSABLE))
+            .sum::<usize>()
+            .min(RESERVE);
+        let mut points = Vec::with_capacity(capacity.min(count * 3));
+        let mut first = Vec::with_capacity(faces.len());
         for (face, f) in faces.iter().enumerate() {
+            first.push(points.len());
+            if f.indices.len() < 3 {
+                continue;
+            }
             let textured = f.uvs.len() == f.positions.len();
+            let start = points.len();
+            let limit = if f.positions.len() > f.indices.len() {
+                1 + usize::from(f.indices.iter().copied().max().unwrap_or(0))
+            } else {
+                ADDRESSABLE
+            };
+            points.extend(
+                f.positions
+                    .iter()
+                    .take(limit)
+                    .enumerate()
+                    .map(|(i, &point)| (frame.point(point), if textured { f.uvs[i] } else { [0.; 2] })),
+            );
+            let vals = &points[start..];
             for t in f.indices.as_chunks::<3>().0 {
-                let corner = |i: u16| f.positions.get(usize::from(i)).map(|p| frame.point(*p));
+                let corner = |i: u16| vals.get(usize::from(i)).map(|p| p.0);
                 let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else {
                     continue;
                 };
-                if ![a, b, c].iter().flatten().all(|v| v.is_finite()) {
+                if ![a, b, c].as_flattened().iter().fold(true, |v, x| v & x.is_finite()) {
                     continue;
                 }
-                let uv = textured
+                let n = cross(sub(b, a), sub(c, a));
+                let size = dot(n, n).sqrt();
+                let area = 0.5 * size;
+                areas.push(if area.is_finite() { area } else { 0. });
+                // Only the high surface measures UV distances in world units.
+                let uv = (high && textured)
                     .then(|| t.map(|i| f.uvs[usize::from(i)]))
-                    .filter(|uv| uv.iter().flatten().all(|v| v.is_finite()));
+                    .filter(|uv| uv.as_flattened().iter().fold(true, |v, x| v & x.is_finite()));
                 let density = uv.map_or(0.0, |uv| {
-                    let n = cross(sub(b, a), sub(c, a));
                     let (s, t) = (
                         [uv[1][0] - uv[0][0], uv[1][1] - uv[0][1]],
                         [uv[2][0] - uv[0][0], uv[2][1] - uv[0][1]],
                     );
-                    let density = (dot(n, n).sqrt() / (s[0] * t[1] - s[1] * t[0]).abs()).sqrt();
+                    let density = (size / (s[0] * t[1] - s[1] * t[0]).abs()).sqrt();
                     if density.is_finite() { density } else { 0.0 }
                 });
-                triangles.push([a, b, c]);
+                // Even a point occupies at least one grid entry.
+                if bounds.len() == MAX_ENTRIES {
+                    return None;
+                }
+                bounds.push(Bound::of(&[a, b, c]));
                 mappings.push(Mapping {
                     face: face as u32,
-                    uv,
+                    vertices: *t,
+                    textured,
                     density,
                 });
             }
         }
-        // the cells the box of each triangle touches: counted, then filled
-        let range = |t: &[V3; 3], k: usize| {
-            let (lo, hi) = t
-                .iter()
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[k]), hi.max(p[k])));
-            cell(lo)..=cell(hi)
-        };
-        let index = |x: i32, y: i32, z: i32| (x as usize * GRID + y as usize) * GRID + z as usize;
-        let mut starts = vec![0u32; GRID * GRID * GRID + 1];
-        let mut entries = 0usize;
-        for t in &triangles {
-            for x in range(t, 0) {
-                for y in range(t, 1) {
-                    for z in range(t, 2) {
-                        starts[index(x, y, z) + 1] += 1;
-                        entries += 1;
-                    }
+        // Use the same triangle boxes to count cells and to prune probes.
+        #[inline]
+        fn visit(b: &Bound, mut row: impl FnMut(usize, usize)) {
+            let [x0, y0, z0] = b.lo.truncate().to_array().map(cell);
+            let [x1, y1, z1] = b.hi.truncate().to_array().map(cell);
+            let width = (z1 - z0 + 1) as usize;
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    let i = (x as usize * GRID + y as usize) * GRID + z0 as usize;
+                    row(i, width);
                 }
             }
+        }
+        let mut starts = vec![0u32; GRID * GRID * GRID + 1];
+        let mut entries = 0usize;
+        for b in &bounds {
+            visit(b, |i, n| {
+                for v in &mut starts[i + 1..][..n] {
+                    *v += 1;
+                }
+                entries += n;
+            });
             if entries > MAX_ENTRIES {
                 return None;
             }
@@ -324,27 +446,38 @@ impl Surface {
         for c in 1..starts.len() {
             starts[c] += starts[c - 1];
         }
-        let mut next = starts.clone();
         let mut cells = vec![0u32; entries];
-        for (i, t) in triangles.iter().enumerate() {
-            for x in range(t, 0) {
-                for y in range(t, 1) {
-                    for z in range(t, 2) {
-                        let slot = &mut next[index(x, y, z)];
-                        cells[*slot as usize] = i as u32;
-                        *slot += 1;
-                    }
+        for (i, b) in bounds.iter().enumerate() {
+            visit(b, |c, n| {
+                for at in &mut starts[c..][..n] {
+                    cells[*at as usize] = i as u32;
+                    *at += 1;
                 }
-            }
+            });
         }
-        let bounds = triangles.iter().map(Bound::of).collect();
-        Some(Surface {
-            triangles,
+        // Each cursor now points to the start of the next cell.
+        starts.copy_within(..GRID * GRID * GRID, 1);
+        starts[0] = 0;
+
+        let groups = CellBounds::build(&starts, &cells, &bounds);
+        let mut surface = Surface {
+            groups,
+            first,
+            points,
+            samples: Vec::new(),
             mappings,
             starts,
             cells,
             bounds,
-        })
+        };
+        surface.samples = surface.samples(&areas);
+        Some(surface)
+    }
+
+    fn triangle(&self, index: usize) -> [V3; 3] {
+        let map = &self.mappings[index];
+        let v = &self.points[self.first[map.face as usize]..];
+        map.vertices.map(|k| v[usize::from(k)].0)
     }
 
     /// Distance from `p` to the surface, `REACH` cells at most.
@@ -367,6 +500,7 @@ impl Surface {
     /// which is looked for no farther than twice the closest triangle of
     /// the face.
     fn probe(&self, p: V3, texture: Option<(u32, [f32; 2])>, seen: &mut Seen) -> (f32, Option<f32>) {
+        const { assert!(SAMPLES <= u16::MAX as usize) }
         seen.point += 1;
         let found = self.probe_with(p, texture, Some(seen));
         // (every measure the tests make is made again with every triangle)
@@ -388,7 +522,7 @@ impl Surface {
         let at = [cell(p[0]), cell(p[1]), cell(p[2])];
         // the closest triangle, and the closest one of the face
         let (mut best, mut best_face) = (far * far, far * far);
-        let mut found: Vec<(f32, u32, f32, f32)> = Vec::new();
+        let mut found = seen.as_deref_mut().map(|s| std::mem::take(&mut s.found)).unwrap_or_default();
         let grid = GRID as i32;
         // past this squared distance a triangle of the face is no place for
         // the texture, whatever comes closer later
@@ -413,7 +547,17 @@ impl Surface {
                             continue;
                         }
                         let c = (x as usize * GRID + y as usize) * GRID + z as usize;
-                        for &t in &self.cells[self.starts[c] as usize..self.starts[c + 1] as usize] {
+                        let cell = &self.cells[self.starts[c] as usize..self.starts[c + 1] as usize];
+                        if cell.len() >= CELL_MIN_TRIANGLES
+                            && seen.is_some()
+                            && let Some(bound) = self.groups.at(c)
+                        {
+                            let floor = bound.floor(p);
+                            if floor >= best && (floor > placed_within || texture.is_none()) {
+                                continue;
+                            }
+                        }
+                        for &t in cell {
                             let of_face = || {
                                 let m = &self.mappings[t as usize];
                                 texture.is_some_and(|(face, _)| m.face == face) && m.density > 0.0
@@ -429,7 +573,7 @@ impl Surface {
                                     continue;
                                 }
                             }
-                            let (d2, v, w) = closest(p, &self.triangles[t as usize]);
+                            let (d2, v, w) = closest(p, &self.triangle(t as usize));
                             best = best.min(d2);
                             if d2 < far * far && of_face() {
                                 if d2 < best_face {
@@ -445,9 +589,12 @@ impl Surface {
         }
         let within = 2.0 * best_face.sqrt() + SEAM;
         let mut slide: Option<f32> = None;
-        for (d2, t, v, w) in found {
+        for &(d2, t, v, w) in &found {
             let m = &self.mappings[t as usize];
-            let (Some(corners), Some((_, uv))) = (m.uv.filter(|_| d2.sqrt() <= within), texture) else {
+            if d2.sqrt().partial_cmp(&within).is_none_or(|order| order.is_gt()) {
+                continue;
+            }
+            let (Some(corners), Some((_, uv))) = (m.uv(self), texture) else {
                 continue;
             };
             let here = Mapping::at(&corners, v, w);
@@ -460,30 +607,26 @@ impl Surface {
                 slide = Some(slide.map_or(length, |s| s.min(length)));
             }
         }
+        if let Some(seen) = seen {
+            found.clear();
+            seen.found = found;
+        }
         (best.sqrt().min(far), slide)
     }
 
     /// `SAMPLES` points spread over the surface by area.
-    fn samples(&self) -> Vec<Sample> {
-        let areas: Vec<f32> = self
-            .triangles
-            .iter()
-            .map(|[a, b, c]| {
-                let n = cross(sub(*b, *a), sub(*c, *a));
-                let area = dot(n, n).sqrt() * 0.5;
-                if area.is_finite() { area } else { 0.0 }
-            })
-            .collect();
+    fn samples(&self, areas: &[f32]) -> Vec<Sample> {
         let total: f32 = areas.iter().sum();
         if total <= 0.0 || !total.is_finite() {
             // (no area at all: its corners stand for it)
-            let corner = |(triangle, t): (usize, &[V3; 3])| Sample {
-                p: t[0],
-                triangle,
-                v: 0.0,
-                w: 0.0,
-            };
-            return self.triangles.iter().enumerate().take(SAMPLES).map(corner).collect();
+            return (0..self.mappings.len().min(SAMPLES))
+                .map(|triangle| Sample {
+                    p: self.triangle(triangle)[0],
+                    triangle,
+                    v: 0.0,
+                    w: 0.0,
+                })
+                .collect();
         }
         let mut out = Vec::with_capacity(SAMPLES);
         let (mut i, mut before) = (0usize, 0f32);
@@ -498,7 +641,7 @@ impl Surface {
             if u + v > 1.0 {
                 (u, v) = (1.0 - u, 1.0 - v);
             }
-            let [a, b, c] = self.triangles[i];
+            let [a, b, c] = self.triangle(i);
             out.push(Sample {
                 p: mix(a, sub(b, a), sub(c, a), u, v),
                 triangle: i,
@@ -511,7 +654,7 @@ impl Surface {
 
     /// Mean distance from this surface to `other`.
     fn mean_to(&self, other: &Surface) -> f32 {
-        let samples = self.samples();
+        let samples = &self.samples;
         let mut seen = Seen::of(other);
         samples.iter().map(|s| other.distance(s.p, &mut seen)).sum::<f32>() / samples.len().max(1) as f32
     }
@@ -530,14 +673,15 @@ impl Surface {
             }
             textured[face] = true;
         }
-        let samples = self.samples();
+        let samples = &self.samples;
         let mut seen = Seen::of(other);
         let (mut distance, mut slid, mut measured) = (0f32, 0f32, 0usize);
-        for s in &samples {
+        for s in samples {
             let m = &self.mappings[s.triangle];
-            let texture =
-                m.uv.filter(|_| textured.get(m.face as usize).copied().unwrap_or(false))
-                    .map(|uv| (m.face, Mapping::at(&uv, s.v, s.w)));
+            let texture = m
+                .uv(self)
+                .filter(|_| textured.get(m.face as usize).copied().unwrap_or(false))
+                .map(|uv| (m.face, Mapping::at(&uv, s.v, s.w)));
             let (d, slide) = other.probe(s.p, texture, &mut seen);
             distance += d;
             if let Some(slide) = slide {
@@ -584,16 +728,16 @@ pub struct Reference {
 
 impl Reference {
     /// None when nothing can be measured against `high` ([`measure`]).
-    pub fn of(high: &[MeshFace]) -> Option<Reference> {
+    pub fn of(high: &[MeshFace]) -> Option<Self> {
         let frame = Frame::of(high)?;
-        let high = Surface::build(high, &frame).filter(|s| !s.triangles.is_empty())?;
+        let high = Surface::build(high, &frame, true).filter(|s| !s.mappings.is_empty())?;
         Some(Reference { frame, high })
     }
 
     /// [`measure`] of `level` against the high level.
     pub fn measure(&self, level: &[MeshFace]) -> Option<Deviation> {
-        let level = Surface::build(level, &self.frame)?;
-        if level.triangles.is_empty() {
+        let level = Surface::build(level, &self.frame, false)?;
+        if level.mappings.is_empty() {
             return Some(Deviation {
                 shape: REACH as f32 * cell_size(),
                 texture: None,
@@ -634,6 +778,44 @@ mod tests {
             }
         }
         face
+    }
+
+    #[test]
+    fn dense_cells_skip_only_triangles_the_individual_bounds_could_skip() {
+        let faces = [sheet(80, 0.0)];
+        let reference = Reference::of(&faces).expect("sheet");
+        let s = &reference.high;
+        assert!(!s.groups.bounds.is_empty());
+        for (i, range) in s.starts.windows(2).enumerate() {
+            let triangles = &s.cells[range[0] as usize..range[1] as usize];
+            let Some(group) = s.groups.at(i) else {
+                assert!(triangles.len() < CELL_MIN_TRIANGLES);
+                continue;
+            };
+            for p in [[0.35, -0.5, 0.01], [0.2; 3], [-0.45, 0.33, -0.04]] {
+                let floor = group.floor(p);
+                for &t in triangles {
+                    assert!(floor <= s.bounds[t as usize].floor(p));
+                }
+            }
+        }
+        // Every probe also runs the exhaustive path under cfg(test).
+        let mut shifted = sheet(12, 0.01);
+        shifted.uvs.iter_mut().for_each(|p| p[0] += 0.07);
+        let measured = reference.measure(&[shifted]).expect("offset sheet");
+        assert!((measured.shape - 0.01).abs() < 1e-5);
+        assert!(measured.texture.is_some_and(|s| s > 0.01));
+    }
+
+    #[test]
+    fn a_degenerate_member_keeps_the_whole_cell_in_the_search() {
+        let valid = Bound::of(&[[0.0; 3], [0.0, 0.02, 0.0], [0.02, 0.0, 0.0]]);
+        let point = Bound::of(&[[0.0; 3]; 3]);
+        let away = [0.06; 3];
+        assert!(valid.floor(away) > 0.0);
+        for members in [[valid, point], [point, valid]] {
+            assert_eq!(Bound::covering(members.into_iter()).floor(away), 0.0);
+        }
     }
 
     #[test]
