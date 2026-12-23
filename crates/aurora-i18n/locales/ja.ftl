@@ -14767,6 +14767,7 @@ poser-file-filter = Auroraまたはレガシービューアのポーズ、ネイ
 poser-import-legacy = レガシービューアまたはAlchemyのポーズを読み込む…
 poser-import-legacy-title = レガシービューアまたはAlchemyのポーズのフォルダ
 poser-legacy-invalid = このファイルはレガシービューアまたはAlchemyのポーズではありません。
+poser-load-refused = このポーズは読み込まれませんでした。このアバターでは範囲外になる値があります。
 poser-imported = ライブラリに追加したポーズ：{ $added }。すでにあるため残したポーズ：{ $kept }。読み込めないファイル：{ $unreadable }。
 poser-saved-to = ポーズを{ $path }に保存しました。
 poser-saved-with-bvh = ポーズを{ $path }に、.bvhを{ $bvh }に保存しました。

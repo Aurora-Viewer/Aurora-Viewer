@@ -233,7 +233,14 @@ impl Document {
                     Channels::LegacyAbsolute if bone == rig.pelvis => (base.0 + translation, scale),
                     Channels::LegacyAbsolute => (translation, scale),
                 };
-                pose.positions[bone] = position;
+                // the bound the file met can be passed once added to this
+                // body's place: a joint left out of the posing then keeps the
+                // body's, rather than refusing the pose of the others
+                pose.positions[bone] = if joint.enabled || data::position_valid(position) {
+                    position
+                } else {
+                    base.0
+                };
                 // the offset of another body's bone, not a place of this one's
                 if matches!(self.channels, Channels::LegacyAbsolute) && bone != rig.pelvis {
                     foreign.push(bone);

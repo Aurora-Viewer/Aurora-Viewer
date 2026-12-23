@@ -189,9 +189,11 @@ impl Editor {
             Operation::WorldLock => {
                 // one state for all: the selected joint's decides
                 let lock = self.selected.is_some_and(|b| !pose.locks.contains_key(&b));
-                for &b in &chosen {
+                // read before any is set
+                let targets: Vec<_> = chosen.iter().map(|&b| (b, pose.pin_target(rig, frame, b))).collect();
+                for (b, target) in targets {
                     if lock {
-                        pose.locks.insert(b, frame.joints[b]);
+                        pose.locks.insert(b, target);
                     } else {
                         pose.locks.remove(&b);
                     }

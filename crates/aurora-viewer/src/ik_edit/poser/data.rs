@@ -61,7 +61,7 @@ impl Pose {
                 .iter()
                 .chain(&self.origin)
                 .all(|q| q.is_finite() && (0.99..=1.01).contains(&q.length_squared()))
-            && self.positions.iter().all(|p| p.is_finite() && p.abs().max_element() <= 100.0)
+            && self.positions.iter().all(|p| position_valid(*p))
             && self.scales.iter().all(|s| scale_valid(*s))
             && self.locks.iter().all(|(b, m)| *b < rig.len() && m.is_finite())
     }
@@ -294,6 +294,11 @@ pub(super) fn reference_drawn(base: &Pose, pose: &Pose, rig: &Rig, frame: &Frame
         }
     }
     reference.matrices(rig, frame.model)
+}
+
+/// A joint place the poser keeps.
+pub(super) fn position_valid(position: Vec3) -> bool {
+    position.is_finite() && position.abs().max_element() <= 100.0
 }
 
 /// A joint scale the poser keeps. Its sign is the shape's: some sliders

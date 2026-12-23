@@ -710,6 +710,10 @@ impl Editor {
                     if document.apply(&world.avatar_lib.rig, session, mode, model) {
                         self.poser.name = document.name;
                         self.poser.priority = document.priority;
+                    } else {
+                        // read well, but a value leaves the poser's bounds on
+                        // this body: nothing changed, say so
+                        self.poser.storage.message = Some(aurora_i18n::tr!("poser-load-refused").to_string());
                     }
                 }
                 storage::Loaded::Animation(animation, mode) => {

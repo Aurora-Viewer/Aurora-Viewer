@@ -96,11 +96,9 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
         let enabled = !value.has("enabled") || value.get("enabled").as_bool();
         // one joint under two of its names: the first, but a posed one
         // before one left out of the posing
-        if let Some(at) = joints.iter().position(|(b, _)| *b == bone) {
-            if joints[at].1.enabled() || !enabled {
-                continue;
-            }
-            joints.remove(at);
+        let other = joints.iter().position(|(b, _)| *b == bone);
+        if other.is_some_and(|at| joints[at].1.enabled() || !enabled) {
+            continue;
         }
         let vector = |field: &str| value.has(field).then(|| Vec3::from_array(value.get(field).as_vec3()));
         let euler = vector("rotation").unwrap_or(Vec3::ZERO);
@@ -141,6 +139,10 @@ pub(super) fn document(bytes: &[u8], name: String, rig: &Rig) -> Result<Document
         };
         let collision_volume = !rig.canonical_names[bone].starts_with('m');
         let locked = value.get("worldLocked").as_bool();
+        // only now: values that are no numbers leave the other name's
+        if let Some(at) = other {
+            joints.remove(at);
+        }
         joints.push((
             bone,
             Joint::new(
@@ -514,7 +516,41 @@ mod tests {
             let head = find(&pose, "mHead").expect("head");
             assert!(head.enabled());
             assert!(head.rotation().angle_between(Quat::from_rotation_x(0.3)) < 1e-5);
+            // a posed one that is no number does not take its place
+            let bytes = file(
+                8,
+                Some(true),
+                &(joint(left_out, false, [0.9, 0.0, 0.0], [0.0; 3], [0.0; 3], "")
+                    + &joint(posed, true, [f32::NAN, 0.0, 0.0], [0.0; 3], [0.0; 3], "")),
+            );
+            let pose = document(&bytes, "Head".into(), &rig).expect("pose");
+            assert_eq!(pose.joints.len(), 1);
+            assert!(!find(&pose, "mHead").expect("head").enabled());
         }
+    }
+
+    /// A place within the file's bound that leaves the poser's once added to
+    /// the subject's own: it refuses the pose of a posed joint, not that of
+    /// the others when its joint is left out.
+    #[test]
+    fn a_disabled_joint_out_of_bounds_on_this_body_does_not_refuse_the_pose() {
+        let rig = rig();
+        let far = |enabled| {
+            let pelvis = joint("mPelvis", enabled, [0.0; 3], [0.0, 0.0, 99.99], [0.0; 3], "");
+            let chest = joint("mChest", true, [0.2, 0.0, 0.0], [0.0; 3], [0.0; 3], "");
+            document(&file(8, Some(true), &(pelvis + &chest)), "Far".into(), &rig).expect("pose")
+        };
+        let (pelvis, chest) = (rig.pelvis, rig.names["mChest"]);
+        let mut session = self::session(&rig);
+        let own = session.base.positions[pelvis];
+        assert!(own.z > 0.01, "the sum leaves the bound");
+        for mode in [document::LoadMode::All, document::LoadMode::Selective] {
+            let mut session = self::session(&rig);
+            assert!(far(false).apply(&rig, &mut session, mode, Mat4::IDENTITY));
+            assert_eq!(session.pose.positions[pelvis], own);
+            assert!(session.pose.rotations[chest].angle_between(session.base.rotations[chest]) > 0.1);
+        }
+        assert!(!far(true).apply(&rig, &mut session, document::LoadMode::All, Mat4::IDENTITY));
     }
 
     #[test]

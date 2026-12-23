@@ -714,6 +714,30 @@ fn poser_joint_rework_live_ancestor_keeps_animation_priority_over_child_pin() {
     assert!(actual[head].is_finite());
 }
 
+/// Pinning a joint below one switched off leaves it where it shows, whatever
+/// the animation does above it.
+#[test]
+fn pinning_below_a_switched_off_joint_does_not_move_the_joint() {
+    let (mut world, mut editor) = fixture();
+    let lib = world.avatar_lib.clone();
+    let rig = &lib.rig;
+    let (neck, head) = (rig.names["mNeck"], rig.names["mHead"]);
+    editor.mirrors.initialize(rig);
+    editor.toggle_pose_joint(neck);
+    let stored = editor.poser.sessions[&world.agent_id].pose.clone();
+    let mut live = stored.rotations.clone();
+    live[neck] = (live[neck] * Quat::from_rotation_z(0.6)).normalize();
+    let shown = render_live(&mut world, &editor, &live, &stored.positions);
+    let frame = Frame::new(&world).unwrap();
+    editor.select(head, rig, &frame);
+    editor.pose_operation(rig, &frame, controls::Operation::WorldLock);
+    assert!(editor.poser.sessions[&world.agent_id].pose.locks.contains_key(&head));
+    let pinned = render_live(&mut world, &editor, &live, &stored.positions);
+    for bone in 0..rig.len() {
+        assert!(pinned[bone].abs_diff_eq(shown[bone], 1e-4), "{}", rig.canonical_names[bone]);
+    }
+}
+
 /// Whether `bone`'s rotation, position, scale or pin differ between two poses.
 fn differs(a: &SubjectPose, b: &SubjectPose, bone: usize) -> bool {
     !a.rotations[bone].abs_diff_eq(b.rotations[bone], 1e-6)

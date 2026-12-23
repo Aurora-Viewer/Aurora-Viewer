@@ -201,7 +201,9 @@ direction. The axis rings win where they are close; locks, Mirror and undo
 apply as for the axis rings.
 
 A pin below a joint that follows animation can move with that animation:
-the live channels take priority over the pin.
+the live channels take priority over the pin. Setting or loading such a pin
+does not move the joint: it holds the place the joint has in the stored pose,
+where it returns once the joints above are switched on again.
 Scale has local X/Y/Z cube handles and a central uniform-scale cube. Drag an
 axis cube outward to enlarge that channel, or drag the central cube right/up
 to enlarge all three channels. Scale values stay bounded and keep their

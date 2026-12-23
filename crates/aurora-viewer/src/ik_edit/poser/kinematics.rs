@@ -193,6 +193,20 @@ impl SubjectPose {
         }
         Some(pose)
     }
+    /// Where a world pin of `bone` holds it from now on: where it shows, or,
+    /// below a joint switched off, its place in the stored pose. The pins are
+    /// solved in the stored pose before the animation's channels replace
+    /// those joints' (`Pose::matrices_with_animation`), so a pin on the place
+    /// shown would bend the chain and move the joint when it is set. A loaded
+    /// pin starts the same way (`Document::apply`).
+    pub(super) fn pin_target(&self, rig: &Rig, frame: &Frame, bone: usize) -> Mat4 {
+        let below_off = std::iter::successors(rig.parent[bone], |b| rig.parent[*b]).any(|b| !self.enabled[b]);
+        if below_off {
+            frame.model * self.matrices(rig, frame.model)[bone]
+        } else {
+            frame.joints[bone]
+        }
+    }
     /// The joints' places as drawn (`drawn`), without the avatar's model.
     pub(super) fn drawn_matrices(&self, rig: &Rig, frame: &Frame) -> Vec<Mat4> {
         let pose = self.drawn(rig, frame);

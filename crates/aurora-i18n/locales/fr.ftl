@@ -14989,6 +14989,7 @@ poser-file-filter = Pose Aurora ou Legacy Viewer, animation native ou BVH
 poser-import-legacy = Importer des poses du Legacy Viewer ou d'Alchemy…
 poser-import-legacy-title = Dossier de poses du Legacy Viewer ou d'Alchemy
 poser-legacy-invalid = Ce fichier n'est pas une pose du Legacy Viewer ou d'Alchemy.
+poser-load-refused = Cette pose n'a pas été chargée : une de ses valeurs est hors limites sur cet avatar.
 poser-imported = Poses ajoutées à la bibliothèque : { $added }. Déjà présentes, conservées : { $kept }. Illisibles : { $unreadable }.
 poser-saved-to = Pose enregistrée dans { $path }.
 poser-saved-with-bvh = Pose enregistrée dans { $path }, et le .bvh dans { $bvh }.
