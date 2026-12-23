@@ -4135,12 +4135,6 @@ ui-friend-prompt-more = { $count ->
     [one] もう一つのフレンド申請のオファーが来ています
    *[other] ほか{ $count }件のフレンド申請のオファーが来ています
     }
-ui-options-gift-moment = 画面中央にギフトを表示
-ui-options-gift-moment-hint = ほかの住人からのギフトを、トースト通知の代わりに光の線の上に表示します。「後で」を選ぶとベルの下に残ります。
-ui-options-gift-moment-colors = ギフトの色
-ui-options-gift-moment-colors-hint = 光がギフトの画像の色になります。オフのとき、または画像がないときは、Auroraの色のままです。
-ui-options-gift-moment-light = 周囲を照らす光
-ui-options-gift-moment-light-hint = ギフトの光があなたのアバターと周囲も照らします。あなたの画面だけに表示され、ローカルライトが必要です。
 ui-gift-moment-from = { $name }さんからのギフト
 ui-gift-moment-from-several = { $count ->
    *[other] { $name }さんからのギフト{ $count }件
@@ -4153,7 +4147,15 @@ ui-gift-moment-kept-more = { $count ->
    *[other] { $name }ほか{ $count }件
     }
 ui-gift-moment-open-inventory = インベントリを開く
-ui-gift-moment-say-thanks = お礼を言う
+ui-options-gifts = ギフト
+ui-options-gift-moment = ギフトを画面中央に表示
+ui-options-gift-moment-hint = ほかの住人からのギフトを、トースト通知の代わりに画面中央に表示します。
+ui-options-gift-moment-colors = アイテムの色に合わせる
+ui-options-gift-moment-colors-hint = エフェクトにアイテムの画像の色を使います。
+ui-options-gift-moment-sent = ギフトを送るときにエフェクトを表示
+ui-options-gift-moment-sent-hint = あなたのアバターから相手へ光が移動し、相手が受け取ると戻ってきます。あなたにだけ見えます。
+ui-options-gift-moment-light = 近くのオブジェクトを照らす
+ui-options-gift-moment-light-hint = エフェクトの光が周囲のアバターとオブジェクトも照らします。あなたにだけ見えます。ローカルライトが必要です。
 ui-options-region-message-prompt = 画面中央にリージョンメッセージを表示
 ui-options-region-message-prompt-hint = トースト通知の代わりに「OK」で閉じるカードを表示します。メッセージは近くのチャットにも記録されます。
 ui-region-message-prompt-sent = さんがリージョンにメッセージを送信しました

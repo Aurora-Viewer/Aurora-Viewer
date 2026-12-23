@@ -749,6 +749,11 @@ fn same_callback(a: &egui::PaintCallback, b: &egui::PaintCallback) -> bool {
     ) {
         return a == b;
     }
+    // (what lies under it may move)
+    let over_the_view = |c: &egui::PaintCallback| c.callback.is::<crate::ui_soft::Soft>() || c.callback.is::<crate::ui_pulse::Pulse>();
+    if over_the_view(a) || over_the_view(b) {
+        return false;
+    }
     if crate::look_thumbs::is(a) || crate::look_thumbs::is(b) {
         return false;
     }

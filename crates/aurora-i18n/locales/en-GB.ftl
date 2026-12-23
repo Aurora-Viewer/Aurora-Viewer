@@ -934,5 +934,7 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
-ui-options-gift-moment-colors = Gift colours
-ui-options-gift-moment-colors-hint = The light takes the colours of the gift’s picture. Off, or without a picture, it keeps Aurora’s own colours.
+ui-options-gift-moment = Show gifts in the centre of the screen
+ui-options-gift-moment-hint = Gifts from other residents appear in the centre of the screen instead of as a toast.
+ui-options-gift-moment-colors = Match item colours
+ui-options-gift-moment-colors-hint = The effect uses the colours of the item’s picture.

@@ -1538,6 +1538,9 @@ pub struct Settings {
     pub gift_moment_colours: bool,
     /// Its light falls on the world around us (on).
     pub gift_moment_light: bool,
+    /// A light goes from us to who we give something to, and comes back
+    /// when they keep it, on this screen only (on).
+    pub gift_moment_sent: bool,
     /// Toast of an IM or conference message out of sight (EnableIMChatPopups, on).
     pub toast_im: bool,
     /// Toast of a group chat message (EnableGroupChatPopups, off).
@@ -3267,6 +3270,7 @@ impl Default for Settings {
             gift_moment: true,
             gift_moment_colours: true,
             gift_moment_light: true,
+            gift_moment_sent: true,
             toast_im: true,
             toast_group_im: false,
             ims_in_notification_center: false,

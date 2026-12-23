@@ -3470,6 +3470,10 @@ pub(crate) struct Backend {
     ui_kept: crate::ui_kept::UiKept,
     /// The light of a gift that opens in the middle of the view.
     ui_moment: crate::ui_moment::UiMoment,
+    /// The pulse it sends over the world (ui_pulse.rs).
+    ui_pulse: crate::ui_pulse::UiPulse,
+    /// What lies behind it, softened (ui_soft.rs).
+    ui_soft: crate::ui_soft::UiSoft,
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
@@ -7739,6 +7743,8 @@ impl Backend {
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         let ui_kept = crate::ui_kept::UiKept::new(&device, format);
         let ui_moment = crate::ui_moment::UiMoment::new(&device, format);
+        let ui_pulse = crate::ui_pulse::UiPulse::new(&device, format);
+        let ui_soft = crate::ui_soft::UiSoft::new(&device, format);
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
@@ -7942,6 +7948,8 @@ impl Backend {
             label_depth,
             ui_kept,
             ui_moment,
+            ui_pulse,
+            ui_soft,
             impostors,
             motion_history,
             skin_products,
@@ -13860,6 +13868,8 @@ impl Backend {
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
             crate::ui_kept::flatten(&mut ui.primitives);
             crate::ui_moment::skip(&mut ui.primitives);
+            crate::ui_pulse::skip(&mut ui.primitives);
+            crate::ui_soft::skip(&mut ui.primitives);
             self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
@@ -21980,6 +21990,7 @@ impl Backend {
         let mut window_glass = false;
         // the menus over an opaque part of a window blur what is under them
         let mut glass_over = None;
+        let mut softened: Option<(usize, [u32; 4])> = None;
         let mut meshes_uploaded = false;
         // a loss reported since the frame began: the interface waits for
         // the new renderer (no glass, previews or labels made for it); one
@@ -22108,6 +22119,39 @@ impl Backend {
             // their own, uploaded when they change and not every frame
             self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
             self.ui_moment.resolve(&self.device, &self.queue, &mut ui.primitives, scale);
+            self.ui_pulse.resolve(
+                &self.device,
+                &self.queue,
+                &mut ui.primitives,
+                &self.targets.depth_ss,
+                unjittered_vp,
+                size,
+            );
+            // (not under a modal, whose blur already covers the view)
+            if self.ui_blur.is_none()
+                && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
+                && crate::ui_soft::requested(&ui.primitives)
+            {
+                let now = Instant::now();
+                if !self.ui_soft.holds(size) && self.ui_targets_backoff.ready(now) {
+                    self.ui_soft.keep(None);
+                    let (pyramid, refused) = crate::gpu_alloc::scoped(&self.device, || self.ui_soft.make(&self.device, size));
+                    if self.memory_refused(refused) {
+                        log::warn!("softened view: out of video memory, it stays sharp for now");
+                        self.ui_targets_backoff.failed(now);
+                    } else {
+                        self.ui_targets_backoff.made();
+                        self.ui_soft.keep(Some(pyramid));
+                    }
+                }
+                if !self.ui_soft.holds(size) {
+                    self.ui_soft.keep(None);
+                }
+                softened = self.ui_soft.resolve(&self.queue, &mut ui.primitives, scale);
+            } else {
+                self.ui_soft.keep(None);
+                crate::ui_soft::skip(&mut ui.primitives);
+            }
             // a kept mesh without buffers comes back a mesh of the frame,
             // the mini-map's with the font atlas (ui_textures.rs)
             self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
@@ -22419,15 +22463,23 @@ impl Backend {
                     primitive.clip_rect = egui::Rect::NOTHING;
                 }
                 draw_ui(&mut encoder, &present_view, &ui.primitives);
-            } else if let (Some((first, area)), Some(glass)) = (glass_over, &self.ui_glass) {
-                draw_ui(&mut encoder, &surface_view, &ui.primitives[..first]);
-                glass.encode_over(&mut encoder, surface_tex.texture(), area);
-                // (as under a modal: drawn already, their buffers passed)
-                for primitive in &mut ui.primitives[..first] {
-                    primitive.clip_rect = egui::Rect::NOTHING;
-                }
-                draw_ui(&mut encoder, &surface_view, &ui.primitives);
             } else {
+                // what shows the interface under it: a menu over a window, the
+                // softened middle of a moment. Each blurs what is drawn so far
+                let mut parts = [glass_over.map(|part| (part, false)), softened.map(|part| (part, true))];
+                parts.sort_by_key(|part| part.map(|((first, _), _)| first));
+                for ((first, area), soft) in parts.into_iter().flatten() {
+                    draw_ui(&mut encoder, &surface_view, &ui.primitives[..first]);
+                    if soft {
+                        self.ui_soft.encode(&mut encoder, surface_tex.texture(), area);
+                    } else if let Some(glass) = &self.ui_glass {
+                        glass.encode_over(&mut encoder, surface_tex.texture(), area);
+                    }
+                    // (as under a modal: drawn already, their buffers passed)
+                    for primitive in &mut ui.primitives[..first] {
+                        primitive.clip_rect = egui::Rect::NOTHING;
+                    }
+                }
                 draw_ui(&mut encoder, &surface_view, &ui.primitives);
             }
         }

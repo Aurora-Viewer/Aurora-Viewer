@@ -1109,24 +1109,6 @@ fn notifications(cx: &mut Cx) {
             tr!("ui-options-region-message-prompt-hint"),
             &field!(region_message_prompt),
         );
-        // a resident's gift there too, on its line of light
-        cx.toggle(
-            tr!("ui-options-gift-moment"),
-            tr!("ui-options-gift-moment-hint"),
-            &field!(gift_moment),
-        );
-        if cx.s.gift_moment {
-            cx.toggle(
-                tr!("ui-options-gift-moment-colors"),
-                tr!("ui-options-gift-moment-colors-hint"),
-                &field!(gift_moment_colours),
-            );
-            cx.toggle(
-                tr!("ui-options-gift-moment-light"),
-                tr!("ui-options-gift-moment-light-hint"),
-                &field!(gift_moment_light),
-            );
-        }
         cx.toggle(tr!("ui-options-toast-im"), tr!("ui-options-toast-im-hint"), &field!(toast_im));
         cx.toggle(tr!("ui-options-toast-group-im"), "", &field!(toast_group_im));
         // only what toasts can stay under the bell
@@ -1139,6 +1121,32 @@ fn notifications(cx: &mut Cx) {
             |ui, s| ui.add_enabled_ui(any, |ui| toggle(ui, &p, &mut s.ims_in_notification_center)).inner,
         );
         cx.slider(tr!("ui-options-toast-duration"), "", &field!(im_toast_seconds), 3.0..=60.0, " s");
+    });
+    // the gifts between residents (`ui::gift_moment`)
+    cx.group(tr!("ui-options-gifts"), |cx| {
+        cx.toggle(
+            tr!("ui-options-gift-moment"),
+            tr!("ui-options-gift-moment-hint"),
+            &field!(gift_moment),
+        );
+        let off = !cx.s.gift_moment;
+        cx.subs(off, |cx| {
+            cx.toggle(
+                tr!("ui-options-gift-moment-colors"),
+                tr!("ui-options-gift-moment-colors-hint"),
+                &field!(gift_moment_colours),
+            );
+        });
+        cx.toggle(
+            tr!("ui-options-gift-moment-sent"),
+            tr!("ui-options-gift-moment-sent-hint"),
+            &field!(gift_moment_sent),
+        );
+        cx.toggle(
+            tr!("ui-options-gift-moment-light"),
+            tr!("ui-options-gift-moment-light-hint"),
+            &field!(gift_moment_light),
+        );
     });
     // ScriptDialogLimitations, the Legacy Viewer's User Interface › 2D
     // Overlay › "Script Dialogs per Object" (panel_preferences_UI.xml)

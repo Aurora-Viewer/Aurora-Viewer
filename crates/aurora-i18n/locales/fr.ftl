@@ -4218,12 +4218,6 @@ ui-friend-prompt-more = { $count ->
     [one] Une autre offre d'amitié attend
    *[other] { $count } autres offres d'amitié attendent
     }
-ui-options-gift-moment = Cadeaux au milieu de la vue
-ui-options-gift-moment-hint = Le cadeau d'un autre résident s'ouvre sur une ligne de lumière au lieu d'un toast ; Plus tard le laisse sous la cloche
-ui-options-gift-moment-colors = Couleurs du cadeau
-ui-options-gift-moment-colors-hint = La lumière prend les couleurs de l'image du cadeau. Désactivé, ou sans image, elle garde celles d'Aurora
-ui-options-gift-moment-light = Lumière sur le monde
-ui-options-gift-moment-light-hint = Le cadeau éclaire aussi votre avatar et ce qui l'entoure, sur votre écran seulement. Il faut les lumières locales
 ui-gift-moment-from = Un cadeau de { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } cadeau de { $name }
@@ -4238,7 +4232,15 @@ ui-gift-moment-kept-more = { $count ->
    *[other] { $name } et { $count } autres
     }
 ui-gift-moment-open-inventory = Ouvrir l'inventaire
-ui-gift-moment-say-thanks = Dire merci
+ui-options-gifts = Cadeaux
+ui-options-gift-moment = Afficher les cadeaux au centre de l'écran
+ui-options-gift-moment-hint = Les cadeaux des autres résidents s'affichent au centre de l'écran au lieu d'un toast
+ui-options-gift-moment-colors = Utiliser les couleurs de l'objet
+ui-options-gift-moment-colors-hint = L'effet reprend les couleurs de l'image de l'objet
+ui-options-gift-moment-sent = Afficher un effet à l'envoi d'un cadeau
+ui-options-gift-moment-sent-hint = Une lumière va de votre avatar au destinataire, et revient quand il accepte. Vous seul la voyez
+ui-options-gift-moment-light = Éclairer les objets proches
+ui-options-gift-moment-light-hint = L'effet éclaire aussi les avatars et les objets autour. Vous seul le voyez. Nécessite les lumières locales
 ui-options-region-message-prompt = Messages de région au milieu de l'écran
 ui-options-region-message-prompt-hint = Une carte que l'on ferme avec OK au lieu d'un toast ; le message reste écrit dans le chat local
 ui-region-message-prompt-sent = a envoyé un message à la région

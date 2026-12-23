@@ -4,9 +4,10 @@
 //! `FIRST_AT`. `far`: the giver is not around, the spark comes from the
 //! edge of the screen. `plain`: the gift has no picture. `several`: two
 //! more come while the first is open. `accept`, `later`, `decline` and
-//! `all` (with two more gifts) answer at `ANSWER_AT`; `thanks` accepts,
-//! then thanks the giver at `THANKS_AT`. `plain-light` leaves the light
-//! Aurora's colours and off the world.
+//! `all` (with two more gifts) answer at `ANSWER_AT`. `look`: the details of
+//! the gift show as if the pointer were on it. `sent`: we give to that
+//! resident at `FIRST_AT`, who keeps it at `KEPT_AT`. `plain-light` leaves
+//! the light Aurora's colours and off the world.
 
 use aurora_net::NetEvent;
 use aurora_net::inventory::InvItem;
@@ -19,7 +20,7 @@ pub fn mode() -> Option<String> {
 pub const FIRST_AT: u64 = 700;
 const MORE_AT: [u64; 2] = [960, 1000];
 pub const ANSWER_AT: u64 = 1300;
-pub const THANKS_AT: u64 = 1450;
+pub const KEPT_AT: u64 = 900;
 
 /// Someone who is not in the plaza ("Nova ♪", `demo_friend_prompt.rs`).
 const FAR: Uuid = Uuid::from_u128(0xF41E_0000_0000_0000_0000_0000_0000_0004);
@@ -91,6 +92,22 @@ pub fn event(mode: &str, frame: u64, agent: Uuid, folder: Uuid, near: Option<Uui
         timestamp: 0,
     });
     Some((item, offer))
+}
+
+/// `who` keeps what we gave.
+pub fn kept(who: Uuid, agent: Uuid) -> NetEvent {
+    NetEvent::InstantMessage(aurora_net::InstantMessage {
+        from_agent_id: who,
+        from_name: "Orion Example".into(),
+        to_agent_id: agent,
+        dialog: crate::world::notifications::im::INVENTORY_ACCEPTED,
+        session_id: id(3, 9),
+        message: String::new(),
+        offline: false,
+        from_group: false,
+        binary_bucket: Vec::new(),
+        timestamp: 0,
+    })
 }
 
 /// A knit in the colours of the `n`th gift.

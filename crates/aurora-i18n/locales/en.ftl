@@ -4212,12 +4212,6 @@ ui-friend-prompt-more = { $count ->
     [one] One more friendship offer is waiting
    *[other] { $count } more friendship offers are waiting
     }
-ui-options-gift-moment = Gifts in the middle of the view
-ui-options-gift-moment-hint = A gift from another resident opens on a line of light instead of a toast; Later leaves it under the bell.
-ui-options-gift-moment-colors = Gift colors
-ui-options-gift-moment-colors-hint = The light takes the colors of the gift’s picture. Off, or without a picture, it keeps Aurora’s own colors.
-ui-options-gift-moment-light = Light on the world
-ui-options-gift-moment-light-hint = The gift also lights your avatar and what is around you, on your screen only. It needs local lights.
 ui-gift-moment-from = A gift from { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } gift from { $name }
@@ -4232,7 +4226,15 @@ ui-gift-moment-kept-more = { $count ->
    *[other] { $name } and { $count } more
     }
 ui-gift-moment-open-inventory = Open inventory
-ui-gift-moment-say-thanks = Say thanks
+ui-options-gifts = Gifts
+ui-options-gift-moment = Show gifts in the center of the screen
+ui-options-gift-moment-hint = Gifts from other residents appear in the center of the screen instead of as a toast.
+ui-options-gift-moment-colors = Match item colors
+ui-options-gift-moment-colors-hint = The effect uses the colors of the item’s picture.
+ui-options-gift-moment-sent = Show effect when sending gifts
+ui-options-gift-moment-sent-hint = A light moves from your avatar to the recipient, and back when they accept. Only you can see it.
+ui-options-gift-moment-light = Light nearby objects
+ui-options-gift-moment-light-hint = The effect also lights avatars and objects around it. Only you can see it. Requires local lights.
 ui-options-region-message-prompt = Region messages in the middle of the screen
 ui-options-region-message-prompt-hint = Show a card you close with OK instead of a toast; the message is still written in nearby chat.
 ui-region-message-prompt-sent = sent a message to the region

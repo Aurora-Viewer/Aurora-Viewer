@@ -12,7 +12,7 @@ use glam::Vec3;
 
 /// How far its light reaches (m), and how strong it is at its middle.
 const LIGHT_RADIUS: f32 = 11.0;
-const LIGHT: f32 = 16.0;
+const LIGHT: f32 = 4.0;
 
 impl App {
     /// The gifts waiting for an answer, drawn in the middle of the view
@@ -23,6 +23,11 @@ impl App {
         let on = self.settings.gift_moment || demo.is_some();
         let allowed = allowed && !taken;
         let ids = self.gift_moment.next(&mut self.world.notifications, on, allowed);
+        for (with, kept) in std::mem::take(&mut self.world.inventory_offers.given) {
+            if self.settings.gift_moment_sent || demo.is_some() {
+                self.gift_moment.given(with, kept);
+            }
+        }
         if ids.is_empty() && !self.gift_moment.active() {
             return Vec::new();
         }
@@ -31,10 +36,27 @@ impl App {
             pics: &self.avatar_pics,
             images: &self.ui_images,
             motion: !self.settings.reduce_motion,
+            me: self.world.agent_id,
             colours: self.settings.gift_moment_colours && demo.as_deref() != Some("plain-light"),
             bell: self.notif_ui.bell,
         };
         let actions = self.gift_moment.show(ctx, p, &self.skin.icons, &shown, allowed, &env);
+        // each goes down our body, then over the world; under every window
+        let waves = self.gift_moment.waves(env.colours);
+        if !waves.is_empty()
+            && self.settings.gift_moment_light
+            && let Some(at) = crate::ui::context::avatar_position(&self.world, &env.me)
+        {
+            let up = (self.scene.name_tag_anchor(&env.me, at).z - at.z - 0.15).clamp(0.4, 2.5);
+            let pulse = aurora_render::ui_pulse::Pulse {
+                feet: at - Vec3::Z * up,
+                height: up * 2.0,
+                strength: 0.62,
+                waves,
+            };
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            aurora_render::ui_pulse::paint(&painter, ctx.content_rect(), pulse);
+        }
         let mut answers = Vec::new();
         for action in actions {
             match action {
@@ -42,12 +64,6 @@ impl App {
                 Action::Show(object) => {
                     self.inventory_ui.show_notified(&self.world.inventory, object);
                     crate::ui::widgets::open_floater(ctx, "inventory", &mut self.panels.inventory);
-                }
-                Action::Thank(giver) => {
-                    // (RLVa may forbid starting a conversation)
-                    if self.world.rlva_start_ims(&[giver]) {
-                        self.show_conversation_to_type(giver);
-                    }
                 }
                 Action::Profile(giver) => self
                     .profile_ui
@@ -58,8 +74,9 @@ impl App {
     }
 
     /// The frame's lights with the ones of the moment: past us as the camera
-    /// sees us, so that it edges our avatar without washing it out, and at the giver as the spark leaves them. None while
-    /// local lights are off or the option is.
+    /// sees us, so that it edges our avatar without washing it out, and at
+    /// the resident a spark leaves or reaches. None while local lights are
+    /// off or the option is.
     pub(super) fn with_gift_light(
         &self,
         mut lights: Vec<PointLight>,
@@ -75,10 +92,11 @@ impl App {
                 continue;
             };
             let toward = (self.camera.position - at).with_z(0.0).normalize_or_zero();
-            let (toward, height, strength) = if light.around.is_some() {
-                (toward * 0.6, 0.4, LIGHT * 0.35)
-            } else {
-                (toward * -1.2, 1.4, LIGHT)
+            let (toward, height, strength) = match light.around {
+                // (on our side of them: their front is lit)
+                Some(who) if who != self.world.agent_id => (toward * 0.9, 0.5, LIGHT * 0.3),
+                Some(_) => (toward * -1.2, 1.0, LIGHT * 0.4),
+                None => (toward * -1.2, 1.4, LIGHT),
             };
             // the frame's list is full: its last light, the least of them, goes
             lights.truncate(crate::scene::lights::MAX_LIGHTS - 1);
@@ -113,6 +131,23 @@ impl App {
             .filter(|(_, at)| (*at - eye).normalize_or_zero().dot(forward) > 0.8)
             .min_by(|a, b| a.1.distance(eye).total_cmp(&b.1.distance(eye)))
             .map(|(id, _)| id);
+        if mode == "sent" {
+            // ours: it leaves, then they keep it
+            let Some(to) = near else { return };
+            if self.frame_count == crate::demo::gift::FIRST_AT {
+                if let Some(blocked) = self.world.mutes.get(&to).cloned() {
+                    self.world.mutes.remove(&blocked.id, &blocked.name, 0);
+                }
+                self.world
+                    .inventory_offer_sent(to, aurora_i18n::tr!("demo-gift-cardigan"), false, false, None);
+            } else if self.frame_count == crate::demo::gift::KEPT_AT
+                && let Some(e) = self.world.apply(crate::demo::gift::kept(to, agent))
+            {
+                self.on_app_event(e);
+            }
+            return;
+        }
+        self.gift_moment.look = mode == "look";
         let folder = self.world.inventory.root;
         if let Some((item, offer)) = crate::demo::gift::event(&mode, self.frame_count, agent, folder, near) {
             log::info!("demo gift: \u{ab}{}\u{bb} at frame {}, from {near:?}", item.name, self.frame_count);
@@ -141,15 +176,12 @@ impl App {
         }
         if self.frame_count == crate::demo::gift::ANSWER_AT {
             match mode.as_str() {
-                "accept" | "thanks" => self.gift_moment.press(Press::Accept),
+                "accept" => self.gift_moment.press(Press::Accept),
                 "later" => self.gift_moment.press(Press::Later),
                 "decline" => self.gift_moment.press(Press::Decline),
                 "all" => self.gift_moment.press(Press::All),
                 _ => {}
             }
-        }
-        if self.frame_count == crate::demo::gift::THANKS_AT && mode == "thanks" {
-            self.gift_moment.press(Press::Thanks);
         }
     }
 }

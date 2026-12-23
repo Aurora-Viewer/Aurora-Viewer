@@ -122,6 +122,7 @@ pub mod media_filter;
 pub mod media_pack;
 pub mod menu;
 pub mod minimap;
+pub mod moment;
 pub mod money_tracker;
 pub mod monitor;
 pub mod mouselook_combat;

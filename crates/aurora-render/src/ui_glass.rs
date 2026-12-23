@@ -17,9 +17,6 @@ struct Region {
     shade: f32,
     /// A 45° square inside the rectangle, `radius` unused.
     diamond: bool,
-    /// An ellipse in the rectangle that fades from its middle to its edge
-    /// (`glass_soft`), `radius` unused.
-    soft: bool,
     /// It shows the interface drawn under it too (`glass_panel_over`), and
     /// is this plain face where that blur cannot be made.
     over: Option<egui::Color32>,
@@ -67,26 +64,6 @@ pub fn glass_diamond(rect: egui::Rect, opacity: f32, shade: f32) -> egui::Shape 
     region(rect, 0.0, opacity, shade, true)
 }
 
-/// The blur alone in an ellipse filling `rect`, whole in its middle and gone
-/// at its edge: what lies behind a moment (`ui_moment`) softens with no
-/// outline of its own.
-pub fn glass_soft(rect: egui::Rect, opacity: f32) -> egui::Shape {
-    if !super::ui_blur::enabled() {
-        return egui::Shape::Noop;
-    }
-    egui::Shape::Callback(egui::PaintCallback {
-        rect,
-        callback: Arc::new(Region {
-            radius: 0.0,
-            opacity: opacity.clamp(0.0, 1.0),
-            shade: 1.0,
-            diamond: false,
-            soft: true,
-            over: None,
-        }),
-    })
-}
-
 fn region(rect: egui::Rect, radius: f32, opacity: f32, shade: f32, diamond: bool) -> egui::Shape {
     blur_region(super::ui_blur::enabled(), rect, radius, opacity, shade, diamond, None)
 }
@@ -111,7 +88,6 @@ fn blur_region(
             opacity: opacity.clamp(0.0, 1.0),
             shade: shade.clamp(0.0, 1.0),
             diamond,
-            soft: false,
             over,
         }),
     })
@@ -357,9 +333,7 @@ impl Glass {
             {
                 let level = (region.shade * 255.0).round() as u8;
                 let color = egui::Color32::from_gray(level).gamma_multiply(region.opacity);
-                primitive.primitive = egui::epaint::Primitive::Mesh(if region.soft {
-                    soft_mesh(callback.rect, texture, screen, color)
-                } else if region.diamond {
+                primitive.primitive = egui::epaint::Primitive::Mesh(if region.diamond {
                     diamond_mesh(callback.rect, texture, screen, color)
                 } else {
                     rounded_mesh(callback.rect, region.radius, texture, screen, color)
@@ -367,43 +341,6 @@ impl Glass {
             }
         }
     }
-}
-
-/// Rings around the middle of `rect`, each fainter than the one inside it.
-fn soft_mesh(rect: egui::Rect, texture: egui::TextureId, screen: egui::Vec2, color: egui::Color32) -> egui::Mesh {
-    const RINGS: u32 = 10;
-    const SIDES: u32 = 64;
-    let mut mesh = egui::Mesh::with_texture(texture);
-    let mut vertex = |pos: egui::Pos2, color| {
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos,
-            uv: egui::pos2(pos.x / screen.x, pos.y / screen.y),
-            color,
-        });
-    };
-    vertex(rect.center(), color);
-    for ring in 1..=RINGS {
-        let out = ring as f32 / RINGS as f32;
-        // whole up to 0.4 of the way, then an even slope at both ends
-        let t = ((1.0 - out) / 0.6).clamp(0.0, 1.0);
-        let faded = color.gamma_multiply(t * t * (3.0 - 2.0 * t));
-        for side in 0..SIDES {
-            let angle = side as f32 / SIDES as f32 * std::f32::consts::TAU;
-            vertex(
-                rect.center() + rect.size() * 0.5 * out * egui::vec2(angle.cos(), angle.sin()),
-                faded,
-            );
-        }
-    }
-    let at = |ring: u32, side: u32| 1 + (ring - 1) * SIDES + side % SIDES;
-    for side in 0..SIDES {
-        mesh.add_triangle(0, at(1, side), at(1, side + 1));
-        for ring in 1..RINGS {
-            mesh.add_triangle(at(ring, side), at(ring + 1, side), at(ring + 1, side + 1));
-            mesh.add_triangle(at(ring, side), at(ring + 1, side + 1), at(ring, side + 1));
-        }
-    }
-    mesh
 }
 
 fn diamond_mesh(rect: egui::Rect, texture: egui::TextureId, screen: egui::Vec2, color: egui::Color32) -> egui::Mesh {
@@ -499,21 +436,6 @@ mod tests {
                 assert!((vertex.uv.y * screen.y - vertex.pos.y).abs() < 0.001);
             }
             assert!(!mesh.vertices.iter().any(|v| v.pos == rect.min));
-        }
-    }
-
-    #[test]
-    fn soft_glass_is_whole_in_its_middle_and_gone_at_its_edge() {
-        let rect = egui::Rect::from_center_size(egui::pos2(500.0, 300.0), egui::vec2(600.0, 400.0));
-        let mesh = soft_mesh(rect, egui::TextureId::User(7), egui::vec2(1920.0, 1080.0), egui::Color32::WHITE);
-        assert!(mesh.is_valid());
-        for v in &mesh.vertices {
-            let off = (v.pos - rect.center()) / (rect.size() * 0.5);
-            match off.length() {
-                d if d > 0.99 => assert_eq!(v.color.a(), 0),
-                d if d < 0.39 => assert_eq!(v.color.a(), 255),
-                _ => {}
-            }
         }
     }
 

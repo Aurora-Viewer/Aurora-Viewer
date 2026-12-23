@@ -17,15 +17,16 @@
 //! for the light): nothing is sent but the answers.
 
 use super::icons::Icons;
+use super::moment::*;
 use super::widgets::{self, ActionKind};
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::names::NameScope;
 use crate::world::notifications::{Data, Notifications, Response};
 use aurora_render::ui_moment::{self, Moment};
-use egui::{Align2, Color32, FontId, Pos2, Rect, Vec2, pos2, vec2};
+use aurora_render::ui_pulse::Wave;
+use egui::{Align2, Color32, Pos2, Rect, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use uuid::Uuid;
 
 mod tint;
@@ -43,14 +44,6 @@ const HALF_LINE: f32 = 306.0;
 const SHOWN: usize = 4;
 const BUTTON: Vec2 = vec2(106.0, 34.0);
 
-/// Seconds: the spark gathers at the giver, then flies.
-const GATHER: f64 = 0.43;
-const FLY: f64 = 1.05;
-const REST: f64 = 0.3;
-/// The line runs from its middle to its ends; the northern lights rise.
-const SPLIT: f64 = 1.25;
-const RISE: f64 = 1.9;
-const LEAVE: f64 = 0.6;
 /// Nothing is answered this long after what the buttons answer changed.
 const SETTLE: f64 = 0.55;
 /// "In your inventory" stays this long.
@@ -83,8 +76,6 @@ pub enum Action {
     Answer(u64, Response),
     /// Show what was kept in the inventory.
     Show(Uuid),
-    /// Open the conversation with the giver, for our own words.
-    Thank(Uuid),
     Profile(Uuid),
 }
 
@@ -94,40 +85,11 @@ pub struct Env<'a> {
     pub images: &'a HashMap<Uuid, egui::TextureHandle>,
     /// Preferences › Interface › Reduce animations off.
     pub motion: bool,
+    pub me: Uuid,
     /// The light takes the colours of the gift.
     pub colours: bool,
     /// The bell, where "Later" goes.
     pub bell: Option<Rect>,
-}
-
-/// A spark on its way.
-#[derive(Clone, Copy, Debug)]
-struct Flight {
-    from: Pos2,
-    to: Pos2,
-    bend: Vec2,
-    start: f64,
-    /// Seconds it gathers before it leaves.
-    wait: f64,
-    dur: f64,
-}
-
-impl Flight {
-    fn end(&self) -> f64 {
-        self.start + self.wait + self.dur
-    }
-
-    /// How far it is and how bright; None once it is gone.
-    fn at(&self, now: f64) -> Option<(f32, f32)> {
-        let t = now - self.start;
-        if t < 0.0 || now > self.end() + REST {
-            return None;
-        }
-        let travel = ease_in_out(((t - self.wait) / self.dur).clamp(0.0, 1.0) as f32);
-        let on = (t / 0.3).min(1.0) as f32;
-        let off = 1.0 - ((now - self.end()) / REST).clamp(0.0, 1.0) as f32;
-        Some((travel, on * off))
-    }
 }
 
 /// A gift in its place on the line, since when.
@@ -137,14 +99,6 @@ struct Placed {
     since: f64,
 }
 
-/// The line, from the spark that opens it to its end.
-#[derive(Clone, Copy, Debug)]
-struct Stage {
-    /// When the line opens (the spark has arrived).
-    open: f64,
-    close: Option<f64>,
-}
-
 /// A picture that leaves the middle.
 #[derive(Clone, Debug)]
 struct Gone {
@@ -152,16 +106,14 @@ struct Gone {
     at: f64,
 }
 
-/// What was kept, for "Open inventory" and "Say thanks".
+/// What was kept, for "Open inventory".
 #[derive(Clone, Debug)]
 struct Kept {
     item: String,
     count: usize,
     object: Uuid,
-    from: Option<Uuid>,
     show: f64,
     until: f64,
-    thanked: bool,
 }
 
 /// The buttons, for the demo.
@@ -171,7 +123,6 @@ pub enum Press {
     Later,
     Decline,
     All,
-    Thanks,
 }
 
 #[derive(Default)]
@@ -196,8 +147,16 @@ pub struct GiftMomentUi {
     /// Where the givers looked for stand on the screen.
     givers: HashMap<Uuid, Pos2>,
     sought: HashSet<Uuid>,
+    /// Our own gifts to show: to whom, and whether they kept it. One
+    /// spark at a time, once both of us were looked for.
+    given: Vec<(Uuid, bool)>,
     /// The giver the spark leaves or comes back to, and when.
     glow: Option<(Uuid, f64)>,
+    /// The pulse of each gift over the world: when it leaves, and the
+    /// gift's picture, whose colours it takes.
+    pulses: Vec<(f64, Option<Uuid>)>,
+    /// The details show without the pointer (AURORA_DEMO_GIFT=look).
+    pub look: bool,
     now: f64,
     /// The picture in the middle at the last frame: the one that leaves.
     seen: Option<Uuid>,
@@ -252,13 +211,49 @@ impl GiftMomentUi {
         if allowed { waiting } else { Vec::new() }
     }
 
+    /// A gift of ours left for `with`, or came to them (`kept`): a spark
+    /// goes from us to them, or back.
+    pub fn given(&mut self, with: Uuid, kept: bool) {
+        self.given.push((with, kept));
+    }
+
+    /// The next spark of our own gifts, once nothing else is on screen.
+    fn give(&mut self, me: Uuid, now: f64, screen: Rect, looked: &HashSet<Uuid>) {
+        if self.stage.is_some() || self.flight.is_some() || self.given.is_empty() || !looked.contains(&self.given[0].0) {
+            return;
+        }
+        let (with, kept) = self.given.remove(0);
+        let place = |id: &Uuid| self.givers.get(id).copied();
+        // someone out of view is past the edge of the screen; we stand at
+        // its foot when the camera does not see us
+        let ours = place(&me).unwrap_or(pos2(screen.center().x, screen.bottom() - 90.0));
+        let theirs = place(&with);
+        let edge = pos2(screen.right() + 20.0, screen.top() + screen.height() * 0.4);
+        let away = theirs.unwrap_or(edge);
+        let (from, to) = if kept { (away, ours) } else { (ours, away) };
+        let flight = Flight {
+            from,
+            to,
+            bend: vec2(0.0, -screen.height() * 0.16),
+            start: now,
+            wait: GATHER * 0.6,
+            dur: FLY,
+        };
+        // Aurora's own colours: the picture is not shown
+        self.coloured = 0.0;
+        // it lights who receives it, us or them
+        let lit = if kept { Some(me) } else { theirs.map(|_| with) };
+        self.glow = lit.map(|id| (id, flight.end() - 0.2));
+        self.flight = Some(flight);
+    }
+
     pub fn press(&mut self, button: Press) {
         self.press = Some(button);
     }
 
     /// Whether anything of it is on screen.
     pub fn active(&self) -> bool {
-        self.stage.is_some() || self.flight.is_some() || self.kept.is_some()
+        self.stage.is_some() || self.flight.is_some() || self.kept.is_some() || !self.pulses.is_empty() || !self.given.is_empty()
     }
 
     /// Where the givers stand on the screen this frame; `find` answers for
@@ -303,8 +298,33 @@ impl GiftMomentUi {
         out
     }
 
+    /// `gift` sends its pulse over the world at `at`, as it lands on the line.
+    fn pulse(&mut self, gift: &Gift, at: f64, motion: bool) {
+        if motion {
+            self.pulses.push((at, gift.picture));
+        }
+    }
+
+    /// The pulses on their way, the latest first; `coloured`: in the colours
+    /// of their gifts.
+    pub fn waves(&self, coloured: bool) -> Vec<Wave> {
+        self.pulses
+            .iter()
+            .rev()
+            .filter(|(at, _)| *at <= self.now)
+            .map(|(at, picture)| Wave {
+                time: (self.now - at) as f32,
+                colours: picture
+                    .filter(|_| coloured)
+                    .and_then(|id| self.tints.get(&id).copied().flatten())
+                    .unwrap_or([[0.37, 0.92, 0.83], [0.58, 0.36, 0.98]]),
+            })
+            .collect()
+    }
+
     /// Everything leaves the screen at once (mouselook, do not disturb).
     fn clear(&mut self) {
+        self.pulses.clear();
         self.stage = None;
         self.middle = None;
         self.beside.clear();
@@ -350,6 +370,10 @@ impl GiftMomentUi {
             let Some(first) = gifts.first() else {
                 return;
             };
+            // a spark of ours on its way lands first
+            if self.flight.is_some() {
+                return;
+            }
             self.kept = None;
             let open = if motion {
                 self.send_from(first, line, now, screen).end()
@@ -357,6 +381,7 @@ impl GiftMomentUi {
                 now
             };
             self.stage = Some(Stage { open, close: None });
+            self.pulse(first, open, motion);
             self.middle = Some(Placed { id: first.id, since: open });
             self.settled = open + 0.9;
             return;
@@ -373,6 +398,7 @@ impl GiftMomentUi {
             } else {
                 now
             };
+            self.pulse(gift, since, motion);
             self.coming = Some(Placed { id: gift.id, since });
         }
     }
@@ -446,6 +472,7 @@ impl GiftMomentUi {
         let now = ctx.input(|i| i.time);
         let dt = (now - self.last).clamp(0.0, 0.1) as f32;
         (self.last, self.now) = (now, now);
+        self.pulses.retain(|(at, _)| now < at + f64::from(aurora_render::ui_pulse::LASTS));
         // a gift starts once its giver was looked for (`see`, a frame later):
         // the spark leaves them, not the edge of the screen
         let looked = std::mem::replace(&mut self.sought, gifts.iter().filter(|g| g.named).map(|g| g.from).collect());
@@ -453,8 +480,13 @@ impl GiftMomentUi {
         if ready < gifts.len() {
             ctx.request_repaint();
         }
-        if let Some(kept) = &self.kept {
-            self.sought.extend(kept.from);
+        if !allowed || !env.motion {
+            // (what could not be shown is not shown late)
+            self.given.clear();
+        }
+        if !self.given.is_empty() {
+            self.sought.extend(self.given.iter().map(|(with, _)| *with).chain([env.me]));
+            ctx.request_repaint();
         }
         if !allowed {
             self.clear();
@@ -463,6 +495,7 @@ impl GiftMomentUi {
         let screen = ctx.content_rect();
         let line = pos2(screen.center().x, (screen.center().y - 26.0).max(screen.top() + PIC + 70.0)).round();
         self.follow(now, &gifts[..ready], line, screen, env.motion);
+        self.give(env.me, now, screen, &looked);
         let mut out = Vec::new();
         if !self.active() {
             return out;
@@ -542,7 +575,7 @@ impl GiftMomentUi {
                 let over = ui.painter().with_clip_rect(screen);
                 if rise > 0.0 {
                     let soft = Rect::from_center_size(line + vec2(0.0, 18.0), vec2(half * 2.9, unit * 0.74));
-                    over.add(aurora_render::glass_soft(soft, rise * fade));
+                    over.add(aurora_render::soften(soft, rise * fade));
                 }
                 // the picture rises from behind the line, and sinks into it
                 let up = middle.map_or(0.0, |(m, _)| {
@@ -563,7 +596,9 @@ impl GiftMomentUi {
                     pointer: if still { line } else { pointer },
                     unit,
                     half_line: half / unit,
-                    time: if still { 40.0 } else { (now % 7200.0) as f32 },
+                    // (an hour in from the start: what only shows once the
+                    // viewer has run for a while shows at once)
+                    time: if still { 40.0 } else { ((now + 3600.0) % 7200.0) as f32 },
                     flight,
                     travel,
                     spark,
@@ -606,7 +641,7 @@ impl GiftMomentUi {
                 self.seen = gift.picture;
                 self.picture(&above, p, icons, env, gift.picture, at);
                 let look = ui.interact(pic, ui.scope_id().with("picture"), egui::Sense::hover());
-                self.details(ui, &over, p, gift, look.hovered() && up > 0.9, line, still);
+                self.details(ui, &over, p, gift, (look.hovered() || self.look) && up > 0.9, line, still);
                 self.waiting(ui, &above, &over, p, icons, gifts, env, line, now, still);
                 self.words(ui, &over, p, gifts, env, placed, gift, line, now, still, screen, out);
             });
@@ -661,10 +696,21 @@ impl GiftMomentUi {
             };
             let align = if side < 0.0 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
             let at = pos2(line.x + side * away, line.y - 14.0);
-            painter.text(at, align, text, semibold(ui, 14.0), p.ink);
-            let caps = spaced(ui, &title.to_uppercase(), 10.5, p.muted);
-            let x = if side < 0.0 { at.x - caps.size().x } else { at.x };
-            painter.galley(pos2(x, at.y - 36.0), caps, p.muted);
+            let text = painter.layout_no_wrap(text.clone(), semibold(ui, 15.0), p.ink);
+            let caps = spaced(ui, &title.to_uppercase(), 10.5, p.ink);
+            let whole = align.anchor_size(at, vec2(text.size().x.max(caps.size().x), text.size().y + caps.size().y + 3.0));
+            // the northern lights are at their brightest here: a shade under
+            // the words, which stops at the line
+            painter
+                .with_clip_rect(Rect::everything_above(line.y - 1.0).intersect(over.clip_rect()))
+                .add(soft_shade(whole.expand2(vec2(72.0, 52.0)), p.navy));
+            for (galley, y) in [(caps, whole.top()), (text, whole.bottom())] {
+                let size = galley.size();
+                let x = if side < 0.0 { whole.right() - size.x } else { whole.left() };
+                let at = pos2(x, if y == whole.top() { y } else { y - size.y });
+                painter.galley_with_override_text_color(at + vec2(0.0, 1.0), galley.clone(), p.navy);
+                painter.galley(at, galley, p.ink);
+            }
         }
     }
 
@@ -826,7 +872,7 @@ impl GiftMomentUi {
             let rect = Rect::from_min_size(pos2(left, row), vec2(widths[i], BUTTON.y));
             left += widths[i] + 8.0;
             let resp = button(ui, p, rect, icon, label, kind, a);
-            self.rim(&faded(a), ui, rect, p, i == 0, tones, now, still);
+            rim(&faded(a), ui, rect, p, i == 0, tones, now, still);
             let resp = if i == 1 {
                 resp.on_hover_text(aurora_i18n::tr!("ui-friend-prompt-later-hint"))
             } else {
@@ -861,10 +907,8 @@ impl GiftMomentUi {
             item: item.to_owned(),
             count,
             object: gift.object,
-            from: gift.named.then_some(gift.from),
             show: landed,
             until: landed + KEPT,
-            thanked: false,
         };
         if every {
             out.push(Action::Answer(gift.id, Response::Accept));
@@ -899,32 +943,6 @@ impl GiftMomentUi {
         own.lerp_to_gamma(Color32::from_rgb(r, g, b), self.coloured)
     }
 
-    /// Light on the border of a button: two highlights that turn to the
-    /// pointer on the main one, the part nearest to it on all of them.
-    #[allow(clippy::too_many_arguments)]
-    fn rim(&self, painter: &egui::Painter, ui: &egui::Ui, rect: Rect, p: &Palette, main: bool, tones: [Color32; 2], now: f64, still: bool) {
-        let pointer = ui.ctx().pointer_latest_pos().filter(|_| !still);
-        let toward = pointer.map_or(now as f32 * if still { 0.0 } else { 0.5 }, |at| (at - rect.center()).angle());
-        let radius = f32::from(ui.visuals().widgets.inactive.corner_radius.nw);
-        let ink = p.on_accent;
-        edge(painter, rect, radius, |at| {
-            let near = pointer.map_or(0.0, |to| (1.0 - (to - at).length() / 92.0).max(0.0).powi(2));
-            let mut alpha = near * 0.7;
-            let mut colour = ink;
-            if main {
-                // the angle as on a square, so that the long sides get their share
-                let from = (at - rect.center()) / rect.size();
-                let to = Vec2::angled(toward);
-                let facing = from.normalized().dot(to);
-                let lobe = facing.max(0.0).powi(3) + 0.6 * (-facing).max(0.0).powi(4);
-                alpha = (0.16 + lobe * 0.84).max(alpha);
-                let side = from.normalized().dot(to.rot90());
-                colour = ink.lerp_to_gamma(if side > 0.0 { tones[0] } else { tones[1] }, side.abs() * 0.75);
-            }
-            colour.gamma_multiply(alpha)
-        });
-    }
-
     /// "In your inventory", once the gift got there.
     fn draw_kept(&mut self, ctx: &egui::Context, p: &Palette, env: &Env<'_>, out: &mut Vec<Action>) {
         let now = self.now;
@@ -949,63 +967,67 @@ impl GiftMomentUi {
             1.0
         };
         let mut done = now >= kept.until;
+        // it stands on the inventory's button, where the gift went, and
+        // hangs from it on a bar at the top
+        let screen = ctx.content_rect();
+        let bag = ctx.read_response(super::bars::tool_button_id("inventory")).map_or(
+            Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 30.0), Vec2::splat(30.0)),
+            |r| r.rect,
+        );
+        let below = bag.center().y < screen.center().y;
+        let slide = (1.0 - shown) * 10.0;
+        let (pivot, at) = if below {
+            (Align2::CENTER_TOP, bag.center_bottom() + vec2(0.0, 24.0 - slide))
+        } else {
+            (Align2::CENTER_BOTTOM, bag.center_top() + vec2(0.0, slide - 24.0))
+        };
         let area = egui::Area::new(egui::Id::unique("gift_moment_kept"))
             .fade_in(false)
             .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -76.0 + (1.0 - shown) * 10.0))
+            .pivot(pivot)
+            .fixed_pos(at)
+            .constrain_to(screen.shrink(12.0))
             .show(ctx, |ui| {
                 ui.multiply_opacity(shown);
-                widgets::overlay(ui, p, egui::Margin::symmetric(16, 12), |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.set_max_width(320.0);
-                        let caps = spaced(ui, &aurora_i18n::tr!("ui-gift-moment-kept").to_uppercase(), 10.5, p.teal);
-                        ui.label(caps);
-                        let name = if kept.count > 1 {
-                            aurora_i18n::tr!("ui-gift-moment-kept-more", name = kept.item.clone(), count = kept.count - 1)
-                        } else {
-                            kept.item.clone()
-                        };
-                        ui.add(egui::Label::new(egui::RichText::new(name).font(semibold(ui, 14.0)).color(p.ink)).truncate());
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let open = aurora_i18n::tr!("ui-gift-moment-open-inventory");
-                            let thanks = aurora_i18n::tr!("ui-gift-moment-say-thanks");
-                            let size = |ui: &egui::Ui, icon, label| vec2(widgets::action_button_fit(ui, icon, label), 30.0);
-                            let (a, b) = (size(ui, "briefcase-filled", open), size(ui, "heart-filled", thanks));
-                            let row = a.x + if kept.from.is_some() { b.x + 8.0 } else { 0.0 };
-                            ui.add_space(((ui.available_width() - row) * 0.5).max(0.0));
-                            if widgets::action_button(ui, p, "briefcase-filled", open, ActionKind::Flat, a).clicked() {
-                                out.push(Action::Show(kept.object));
-                                done = true;
-                            }
-                            if let Some(from) = kept.from {
-                                let resp = widgets::action_button(ui, p, "heart-filled", thanks, ActionKind::Flat, b);
-                                let pressed = self.press.take_if(|b| *b == Press::Thanks).is_some();
-                                if (resp.clicked() || pressed) && !kept.thanked {
-                                    kept.thanked = true;
-                                    kept.until = now + 1.4;
-                                    out.push(Action::Thank(from));
-                                    // it goes back the way the gift came
-                                    if let Some(to) = self.givers.get(&from).copied().filter(|_| env.motion) {
-                                        let flight = Flight {
-                                            from: resp.rect.center(),
-                                            to,
-                                            bend: vec2(0.0, -140.0),
-                                            start: now,
-                                            wait: 0.1,
-                                            dur: 0.9,
-                                        };
-                                        self.glow = Some((from, flight.end() - 0.2));
-                                        self.flight = Some(flight);
-                                    }
-                                }
-                            }
-                        });
-                    });
-                });
+                let over = ui.painter().with_clip_rect(screen);
+                let shade = over.add(egui::Shape::Noop);
+                let caps = spaced(ui, &aurora_i18n::tr!("ui-gift-moment-kept").to_uppercase(), 10.5, p.teal);
+                let name = if kept.count > 1 {
+                    aurora_i18n::tr!("ui-gift-moment-kept-more", name = kept.item.clone(), count = kept.count - 1)
+                } else {
+                    kept.item.clone()
+                };
+                let mut job = egui::text::LayoutJob::simple_singleline(name, semibold(ui, 17.0), p.ink);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(340.0);
+                let name = ui.painter().layout_job(job);
+                let open = aurora_i18n::tr!("ui-gift-moment-open-inventory");
+                let face = vec2(widgets::action_button_fit(ui, "briefcase-filled", open), 32.0);
+                let width = face.x.max(name.size().x).max(caps.size().x);
+                let tall = caps.size().y + 3.0 + name.size().y + 8.0 + 13.0 + face.y;
+                let (whole, _) = ui.allocate_exact_size(vec2(width, tall), egui::Sense::hover());
+                over.set(shade, soft_shade(whole.expand2(vec2(150.0, 46.0)), p.navy));
+                let mut y = whole.top();
+                for (galley, gap) in [(caps, 3.0), (name, 8.0)] {
+                    let left = pos2(whole.center().x - galley.size().x * 0.5, y);
+                    y += galley.size().y + gap;
+                    over.galley_with_override_text_color(left + vec2(0.0, 1.0), galley.clone(), p.navy.gamma_multiply(0.7));
+                    over.galley(left, galley, p.ink);
+                }
+                // the line of light, drawn from its middle
+                let drawn = if env.motion {
+                    ease_out(progress(now, kept.show + 0.1, 0.7))
+                } else {
+                    1.0
+                };
+                hair(&over, pos2(whole.center().x, y), width * 0.5 * drawn, p.ink);
+                y += 13.0;
+                let rect = Rect::from_min_size(pos2(whole.center().x - face.x * 0.5, y), face);
+                if button(ui, p, rect, "briefcase-filled", open, ActionKind::Flat, 1.0).clicked() {
+                    out.push(Action::Show(kept.object));
+                    done = true;
+                }
             });
-        if area.response.contains_pointer() && !kept.thanked {
+        if area.response.contains_pointer() {
             // looked at: it stays
             kept.until = kept.until.max(now + 2.0);
         }
@@ -1084,136 +1106,6 @@ pub fn gifts(world: &World, ids: &[u64]) -> Vec<Gift> {
 fn slot(i: usize, line: Pos2) -> Rect {
     let left = line.x + PIC * 0.5 + 24.0 + i as f32 * (SMALL + 10.0);
     Rect::from_min_size(pos2(left, line.y - GAP - SMALL), Vec2::splat(SMALL))
-}
-
-fn stage_rise(stage: &Stage, now: f64) -> f32 {
-    ease_out(progress(now, stage.open + 0.18, RISE))
-}
-
-fn stage_fade(stage: &Stage, now: f64) -> f32 {
-    stage.close.map_or(1.0, |close| 1.0 - ease_in_out(progress(now, close, LEAVE)))
-}
-
-fn button(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, label: &str, kind: ActionKind, shown: f32) -> egui::Response {
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.multiply_opacity(shown);
-        widgets::action_button(ui, p, icon, label, kind, rect.size())
-    })
-    .inner
-}
-
-fn semibold(ui: &egui::Ui, size: f32) -> FontId {
-    FontId::new(size, super::fonts::semibold(ui.ctx()))
-}
-
-/// Small spaced capitals.
-fn spaced(ui: &egui::Ui, text: &str, size: f32, color: Color32) -> Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::default();
-    let format = egui::TextFormat {
-        font_id: semibold(ui, size),
-        color,
-        extra_letter_spacing: size * 0.16,
-        ..Default::default()
-    };
-    job.append(text, 0.0, format);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(520.0);
-    ui.painter().layout_job(job)
-}
-
-/// The gift's name: large, smaller when long, then on two lines.
-fn title(ui: &egui::Ui, text: &str, width: f32, color: Color32) -> Arc<egui::Galley> {
-    let text = text.to_uppercase();
-    let mut galley = None;
-    for size in [32.0, 27.0, 23.0] {
-        let laid = ui.painter().layout_no_wrap(text.clone(), semibold(ui, size), color);
-        if laid.size().x <= width {
-            return laid;
-        }
-        galley = Some(size);
-    }
-    let mut job = egui::text::LayoutJob::simple(text, semibold(ui, galley.unwrap_or(23.0)), color, width);
-    job.halign = egui::Align::LEFT;
-    job.wrap.max_rows = 2;
-    ui.painter().layout_job(job)
-}
-
-/// `galley` with a band of light on its letters: `sweep` is its middle, 0
-/// at the first letter and 1 at the last.
-fn shimmer(galley: &Arc<egui::Galley>, ink: Color32, tones: [Color32; 2], sweep: f32) -> Arc<egui::Galley> {
-    let mut lit = (**galley).clone();
-    let width = lit.size().x.max(1.0);
-    for placed in &mut lit.rows {
-        let left = placed.pos.x;
-        for vertex in &mut Arc::make_mut(&mut placed.row).visuals.mesh.vertices {
-            let off = (left + vertex.pos.x) / width - sweep;
-            let near = (1.0 - (off / 0.27).powi(2)).max(0.0);
-            let tone = if off < 0.0 { tones[1] } else { tones[0] };
-            // white in the middle of the band, its colours on both sides
-            let strength = near * (off.abs() / 0.1).min(1.0) * 0.85;
-            vertex.color = ink.lerp_to_gamma(tone, strength);
-        }
-    }
-    Arc::new(lit)
-}
-
-/// A hair of light round `rect`, `color` giving it at each point.
-fn edge(painter: &egui::Painter, rect: Rect, radius: f32, color: impl Fn(Pos2) -> Color32) {
-    const CORNER_STEPS: usize = 5;
-    const SIDE_STEPS: usize = 14;
-    let mut path: Vec<(Pos2, Vec2)> = Vec::new();
-    let inner = rect.shrink(radius);
-    let quarter = std::f32::consts::FRAC_PI_2;
-    for (i, corner) in [inner.right_top(), inner.right_bottom(), inner.left_bottom(), inner.left_top()]
-        .into_iter()
-        .enumerate()
-    {
-        for step in 0..=CORNER_STEPS {
-            let out = Vec2::angled((i as f32 - 1.0 + step as f32 / CORNER_STEPS as f32) * quarter);
-            path.push((corner + out * radius, out));
-        }
-        let next = [inner.right_bottom(), inner.left_bottom(), inner.left_top(), inner.right_top()][i];
-        let out = Vec2::angled(i as f32 * quarter);
-        for step in 1..SIDE_STEPS {
-            path.push((corner.lerp(next, step as f32 / SIDE_STEPS as f32) + out * radius, out));
-        }
-    }
-    let mut mesh = egui::Mesh::default();
-    let count = path.len() as u32;
-    for (at, out) in &path {
-        let full = color(*at);
-        // a soft pixel on each side of a solid one
-        for (away, color) in [(-1.5, Color32::TRANSPARENT), (-0.7, full), (0.2, full), (1.0, Color32::TRANSPARENT)] {
-            mesh.colored_vertex(*at + *out * away, color);
-        }
-    }
-    for i in 0..count {
-        let (a, b) = (i * 4, (i + 1) % count * 4);
-        for k in 0..3 {
-            mesh.add_triangle(a + k, a + k + 1, b + k);
-            mesh.add_triangle(a + k + 1, b + k + 1, b + k);
-        }
-    }
-    painter.add(mesh);
-}
-
-fn progress(now: f64, start: f64, seconds: f64) -> f32 {
-    ((now - start) / seconds).clamp(0.0, 1.0) as f32
-}
-
-fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-
-fn ease_in_out(t: f32) -> f32 {
-    if t < 0.5 {
-        4.0 * t * t * t
-    } else {
-        1.0 - (2.0 - 2.0 * t).powi(3) * 0.5
-    }
-}
-
-fn linear(c: [f32; 3]) -> [f32; 3] {
-    c.map(|v| v.max(0.0).powf(2.2))
 }
 
 #[cfg(test)]
@@ -1329,6 +1221,64 @@ mod tests {
         assert!(ui.givers.is_empty());
         ui.see(|_| Some((LINE, NEAR - 1.0)));
         assert_eq!(ui.givers.len(), 1);
+    }
+
+    #[test]
+    fn our_gift_goes_to_them_and_its_answer_comes_back() {
+        let me = Uuid::from_u128(1);
+        let looked = HashSet::from([me, NOVA]);
+        let mut ui = GiftMomentUi::default();
+        ui.givers.extend([(me, pos2(800.0, 700.0)), (NOVA, pos2(300.0, 500.0))]);
+        ui.given(NOVA, false);
+        ui.given(NOVA, true);
+        // not before both were looked for
+        ui.give(me, 1.0, screen(), &HashSet::new());
+        assert!(ui.flight.is_none() && ui.active());
+        ui.give(me, 1.0, screen(), &looked);
+        let out = ui.flight.expect("a spark");
+        assert_eq!(
+            (out.from, out.to, ui.glow.map(|g| g.0)),
+            (pos2(800.0, 700.0), pos2(300.0, 500.0), Some(NOVA))
+        );
+        // one at a time, and a gift that comes meanwhile waits for it
+        ui.give(me, 1.1, screen(), &looked);
+        ui.follow(1.1, &[gift(1)], LINE, screen(), true);
+        assert!(ui.given.len() == 1 && ui.stage.is_none());
+        ui.flight = None;
+        ui.give(me, 4.0, screen(), &looked);
+        let back = ui.flight.expect("a spark");
+        assert_eq!((back.from, back.to, ui.glow.map(|g| g.0)), (out.to, out.from, Some(me)));
+    }
+
+    #[test]
+    fn our_gift_to_someone_away_leaves_the_screen_and_lights_no_one() {
+        let me = Uuid::from_u128(1);
+        let mut ui = GiftMomentUi::default();
+        ui.given(NOVA, false);
+        ui.give(me, 1.0, screen(), &HashSet::from([me, NOVA]));
+        assert!(ui.flight.is_some_and(|f| f.to.x > 1600.0) && ui.glow.is_none());
+    }
+
+    #[test]
+    fn each_gift_sends_its_own_pulse_as_it_lands() {
+        let mut ui = GiftMomentUi::default();
+        ui.follow(1.0, &[gift(1)], LINE, screen(), true);
+        let open = ui.stage.unwrap().open;
+        ui.now = open - 0.1;
+        assert!(ui.waves(true).is_empty());
+        ui.now = open + 0.5;
+        assert!((ui.waves(true)[0].time - 0.5).abs() < 1e-3);
+        // the second one, while the first is still on its way
+        let both = [gift(1), gift(2)];
+        ui.follow(open + 1.3, &both, LINE, screen(), true);
+        ui.follow(open + 1.4, &both, LINE, screen(), true);
+        ui.now = ui.coming.unwrap().since + 0.2;
+        let times: Vec<f32> = ui.waves(true).iter().map(|w| w.time).collect();
+        assert!(times.len() == 2 && (times[0] - 0.2).abs() < 1e-3 && times[1] > 1.0, "{times:?}");
+        // Reduce animations
+        let mut ui = GiftMomentUi::default();
+        ui.follow(1.0, &[gift(1)], LINE, screen(), false);
+        assert!(ui.pulses.is_empty());
     }
 
     #[test]
