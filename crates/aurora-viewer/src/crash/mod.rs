@@ -992,18 +992,36 @@ fn claim_quiet_end(dir: &Path) -> bool {
 /// the path it holds (no marker to create, no note or window to write);
 /// then its record (`session.json`) goes, before the claim it holds is
 /// removed with the rest, so a recovery reading the root meanwhile never
-/// loads it. A session that cannot be moved is removed in place, in the same
-/// order.
+/// loads it. A session that cannot be moved (an antivirus, the search
+/// indexer or an Explorer window holding it open) keeps its folder and its
+/// claim for good: only its record and its other files go. A recovery that
+/// read it before the claim then still finds `recovery-attempted` there and
+/// shows nothing, and what is left is a folder holding one empty file.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn remove_quiet_end(dir: &Path) {
+    remove_quiet_end_with(dir, |from, to| std::fs::rename(from, to));
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn remove_quiet_end_with(dir: &Path, rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) {
     let aside = dir.with_extension("removing");
-    let dir = if std::fs::rename(dir, &aside).is_ok() {
-        aside
-    } else {
-        dir.to_owned()
-    };
+    if rename(dir, &aside).is_ok() {
+        let _ = std::fs::remove_file(aside.join("session.json"));
+        let _ = std::fs::remove_dir_all(&aside);
+        return;
+    }
     let _ = std::fs::remove_file(dir.join("session.json"));
-    let _ = std::fs::remove_dir_all(&dir);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name() == "recovery-attempted" {
+            continue;
+        }
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// What a GPU loss leaves in the session, from its first moment on, even
@@ -1983,6 +2001,28 @@ mod tests {
                 .open(quiet.join("recovery-attempted"))
                 .is_err()
         );
+        // One that cannot be moved (held open by another program) keeps its
+        // folder and its claim: a recovery that loaded it before the claim
+        // cannot take it, and nothing else of it is left.
+        let held = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        std::fs::create_dir(held.join("sub")).unwrap();
+        std::fs::write(held.join("sub").join("trace.txt"), "x").unwrap();
+        assert!(claim_quiet_end(&held));
+        remove_quiet_end_with(&held, |_, _| Err(std::io::Error::other("held open")));
+        let left: Vec<_> = std::fs::read_dir(&held).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["recovery-attempted"]);
+        assert!(!held.with_extension("removing").exists());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(held.join("recovery-attempted"))
+                .is_err()
+        );
+        shown.clear();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert!(shown.is_empty(), "{shown:?}");
+        std::fs::remove_dir_all(&held).unwrap();
         // Halfway through, its record gone before its claim: never loaded.
         let halfway = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
         std::fs::remove_file(halfway.join("session.json")).unwrap();
