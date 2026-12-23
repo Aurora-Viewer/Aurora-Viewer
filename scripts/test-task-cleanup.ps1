@@ -138,12 +138,13 @@ try {
     # global or system setting (a pushDefault of the PC would change it).
     # The fixture is inside the real clone: the ceiling keeps git from looking
     # for a repository above it, should one of the fixture's be missing.
-    $savedCeiling = $env:GIT_CEILING_DIRECTORIES; $env:GIT_CEILING_DIRECTORIES = $fixture
     $repo = Join-Path $fixture 'repo'
     $savedGlobal = $env:GIT_CONFIG_GLOBAL; $savedNoSystem = $env:GIT_CONFIG_NOSYSTEM
-    $env:GIT_CONFIG_GLOBAL = Join-Path $fixture 'empty.gitconfig'; $env:GIT_CONFIG_NOSYSTEM = '1'
-    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
+    $savedCeiling = $env:GIT_CEILING_DIRECTORIES
     try {
+        $env:GIT_CEILING_DIRECTORIES = $fixture
+        $env:GIT_CONFIG_GLOBAL = Join-Path $fixture 'empty.gitconfig'; $env:GIT_CONFIG_NOSYSTEM = '1'
+        [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
         # a clone in a deep folder: the PC's own core.longpaths is hidden here
         git config --file $env:GIT_CONFIG_GLOBAL core.longpaths true
         git init -q $repo
