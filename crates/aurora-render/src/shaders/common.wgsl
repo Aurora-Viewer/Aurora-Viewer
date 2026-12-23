@@ -2393,10 +2393,7 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
         let atlas = vec2<f32>(textureDimensions(shadow_map));
         let tile_scale = vec2<f32>(0.5, atlas.x / (2.0 * atlas.y));
         let depth_per_metre = length(row_z);
-        var receiver_bias = 2.0 * texel * radius * 2.0 * depth_per_metre;
-        if ((frame_light_mode_z() & SHADOW_BIAS_LEGACY) != 0u) {
-            receiver_bias = 0.0005;
-        }
+        let receiver_bias = 2.0 * texel * radius * 2.0 * depth_per_metre;
         let t = clamp(uv, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
         return textureSampleCompareLevel(shadow_map, shadow_sampler, (t + tile) * tile_scale, ndc.z - receiver_bias);
     }

@@ -2017,15 +2017,21 @@ fn avatar_wet_lobes(w: WetLobes, v: vec3<f32>, l: vec3<f32>) -> f32 {
 //   sheen, with no beads.
 // It dries in patches. Under the water it only darkens (skin against water
 // hardly reflects). What lets light through stays as see-through as it was.
-fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
+struct WetDerivs {
+    drx: vec3<f32>,
+    dry: vec3<f32>,
+    dwx: vec3<f32>,
+    dwy: vec3<f32>,
+    dz: f32,
+};
+
+fn avatar_wet_on(m_in: Material, in: VsOut, wd: WetDerivs) -> Material {
     var m = m_in;
-    // (the screen derivatives the beads' domes need, taken before any
-    // branch)
-    let drx = dpdx(in.rest_wet.xyz);
-    let dry = dpdy(in.rest_wet.xyz);
-    let dwx = dpdx(in.world_pos);
-    let dwy = dpdy(in.world_pos);
-    let dz = fwidth(in.world_pos.z);
+    let drx = wd.drx;
+    let dry = wd.dry;
+    let dwx = wd.dwx;
+    let dwy = wd.dwy;
+    let dz = wd.dz;
     let rec = records[in.record];
     var live = 0.0;
     // in the air (1) or under the water (0)
@@ -2578,11 +2584,12 @@ fn eval_material(in: VsOut, front: bool) -> Material {
     // (the derivatives first, before the snow's own branches, which could
     // not take them)
     let d = SnowDerivs(dpdx(in.snow_at), dpdy(in.snow_at), dpdx(in.world_pos), dpdy(in.world_pos));
+    let wd = WetDerivs(dpdx(in.rest_wet.xyz), dpdy(in.rest_wet.xyz), dpdx(in.world_pos), dpdy(in.world_pos), fwidth(in.world_pos.z));
     let base = eval_material_base(in, front);
     if (in.snow <= 0.001 && in.rest_wet.w <= 0.002 && in.waterline.w <= 0.0) {
         return base;
     }
-    return avatar_snow_on(avatar_wet_on(base, in), in, front, d);
+    return avatar_snow_on(avatar_wet_on(base, in, wd), in, front, d);
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
@@ -5434,7 +5441,7 @@ struct PickOut {
 
 @vertex
 fn vs_pick(in: VsIn) -> PickOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     let model = eye_model(rec, in);
     let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PickOut;
@@ -5442,7 +5449,7 @@ fn vs_pick(in: VsIn) -> PickOut {
     let st = face_st(in, rec);
     out.st = st;
     out.uv = diffuse_uv(st, rec, frame.anim_clock.zw);
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     out.world_pos = ep.xyz + frame.eye.xyz;
     return out;
 }
@@ -5568,14 +5575,14 @@ fn layer_push(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> f32 {
 
 @vertex
 fn vs_shadow(in: VsIn) -> ShadowOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     let model = skinned_model(rec, in);
     let wp = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: ShadowOut;
     out.clip = shadow_params.vp * wp;
     out.clip.z += layer_push(rec, in, model);
     out.uv = diffuse_uv(face_st(in, rec), rec, shadow_params.anim_clock.zw);
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     out.world_pos = wp.xyz;
     return out;
 }
