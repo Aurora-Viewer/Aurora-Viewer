@@ -9068,11 +9068,16 @@ mod tests {
         // from the first line's time, then its name, into its text: the line
         // from its head, the name's profile not opened by the drag
         let (texts, _) = frame(&mut st, Vec::new());
+        // (the drag from the strip moved the window)
+        let first = painted(&texts, "hello there").rect;
         let on_row = |starts: &str| {
             texts
                 .iter()
                 .find(|t| t.source.starts_with(starts) && (t.rect.center().y - first.center().y).abs() < 3.0)
-                .expect("the first line's head")
+                .unwrap_or_else(|| {
+                    let drawn: Vec<_> = texts.iter().map(|t| (&t.source, t.rect)).collect();
+                    panic!("no {starts:?} on the first line, at {first:?}: {drawn:?}")
+                })
                 .rect
         };
         let end = egui::pos2(first.right() + 2.0, first.center().y);
