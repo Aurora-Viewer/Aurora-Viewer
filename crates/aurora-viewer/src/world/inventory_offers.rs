@@ -648,9 +648,14 @@ impl World {
         self.direct_offer_sent(to, context, name);
     }
 
-    /// A gift or a teleport offer of ours left for `with`, or they accepted
-    /// it. Nothing points at
-    /// someone whose name RLVa hides.
+    /// Our offer of friendship leaves for `to`.
+    pub fn friendship_offer_sent(&mut self, to: Uuid) {
+        self.note_given(to, false);
+    }
+
+    /// A gift, a teleport offer or an offer of friendship of ours left for
+    /// `with`, or they accepted it. Nothing points at someone whose name RLVa
+    /// hides.
     pub(super) fn note_given(&mut self, with: Uuid, kept: bool) {
         // (one light for several gifts at once, and none pile up unseen)
         let given = &self.inventory_offers.given;

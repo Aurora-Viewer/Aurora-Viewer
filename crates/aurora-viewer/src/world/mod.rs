@@ -6435,6 +6435,10 @@ impl World {
                     String::new(),
                     Data::None,
                 );
+                // (not for one accepted while we were away)
+                if !im.offline {
+                    self.note_given(im.from_agent_id, true);
+                }
             }
             d::INVENTORY_ACCEPTED | d::INVENTORY_DECLINED => {
                 let verb = if im.dialog == d::INVENTORY_ACCEPTED {

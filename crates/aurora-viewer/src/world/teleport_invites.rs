@@ -936,6 +936,25 @@ mod tests {
     }
 
     #[test]
+    fn an_offer_of_friendship_sends_a_light_and_one_back_when_accepted() {
+        let root = temp();
+        let mut w = world(&root);
+        w.friendship_offer_sent(JANE);
+        assert_eq!(w.inventory_offers.given, [(JANE, false)]);
+        w.inventory_offers.given.clear();
+        w.on_im(im(im::FRIENDSHIP_ACCEPTED, "", b""));
+        assert!(w.social.is_friend(&JANE));
+        assert_eq!(w.inventory_offers.given, [(JANE, true)]);
+        // accepted while we were away: a notice, no light at login
+        w.inventory_offers.given.clear();
+        let mut late = im(im::FRIENDSHIP_ACCEPTED, "", b"");
+        late.offline = true;
+        w.on_im(late);
+        assert!(w.inventory_offers.given.is_empty());
+        clean(&w, &root);
+    }
+
+    #[test]
     fn the_answer_to_our_offer_is_noted_with_the_resident() {
         let root = temp();
         let mut w = world(&root);

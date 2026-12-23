@@ -62,6 +62,9 @@ impl App {
         {
             self.world.mutes.remove(&blocked.id, &blocked.name, 0);
         }
+        if mode == "sent" && self.frame_count == demo::FIRST_AT {
+            self.world.friendship_offer_sent(demo::ORION);
+        }
         for event in demo::events(&mode, self.frame_count, self.world.agent_id) {
             if let Some(e) = self.world.apply(event) {
                 self.on_app_event(e);
