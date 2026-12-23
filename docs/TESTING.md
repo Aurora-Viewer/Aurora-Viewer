@@ -383,7 +383,7 @@ then still apply on top (`AURORA_AA=3` with a level reads as "Custom" in the
 page).
 
 `AURORA_HDR=0` turns "HDR and Emissive" off, as Potato and Low do (the
-Legacy Viewer's RenderDisableVintageMode), for that launch alone:
+Second Life viewer's RenderDisableVintageMode), for that launch alone:
 no automatic or manual exposure, no tone mapping nor sharpening, the opaque
 and alpha-masked PBR faces and the PBR terrain without their emissive (the
 blended ones and the HUDs keep it), reflection probes clamped to 1 in 8-bit
@@ -445,10 +445,10 @@ the automatic scale: the log's `world resolution` line shows half the
 window's physical size on a 2× display.
 
 `AURORA_MAX_TEXTURE_RES` sets Preferences › Graphics › Maximum texture
-resolution (the Legacy Viewer's RenderMaxTextureResolution) for that launch;
-another value takes the choice just below it. World textures load no larger
-than that on their largest side, and those loaded larger are lowered on the
-GPU within a few frames (the log tells each
+resolution (the Second Life viewer's RenderMaxTextureResolution) for that
+launch; another value takes the choice just below it. World textures load no
+larger than that on their largest side, and those loaded larger are lowered
+on the GPU within a few frames (the log tells each
 change: `textures: maximum resolution 2048 -> 512 px`); our own bakes, HUDs,
 the sky and the texture and profile picture windows keep their full size.
 The demo's own textures are drawn, not streamed, and never pass 512 px:
