@@ -212,12 +212,11 @@ impl App {
         }
         // `bulk-slow`: each upload is answered after a while, the last file
         // never, so that the footer stays as it is during an upload
-        let (done, all) = self.imports.upload_progress();
-        if done + 1 < all
-            && let Some((_, request, upload)) = self
-                .imports
-                .demo_slow_upload
-                .take_if(|(sent, ..)| sent.elapsed() >= std::time::Duration::from_secs(4))
+        if let Some((sent, ..)) = &self.imports.demo_slow_upload
+            && sent.elapsed() >= std::time::Duration::from_secs(4)
+            && let (done, all) = self.imports.upload_progress()
+            && done + 1 < all
+            && let Some((_, request, upload)) = self.imports.demo_slow_upload.take()
         {
             self.demo_upload_answer(request, upload);
         }
