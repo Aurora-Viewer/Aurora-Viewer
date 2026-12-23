@@ -247,8 +247,37 @@ static WRITES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (u64, u64)>
 pub(super) struct Queued {
     /// How many times the file was forgotten then.
     forgotten: u64,
+    /// How many times its cache was cleared then.
+    cleared: u64,
     /// Its place among the file's writes.
     order: u64,
+}
+
+/// How many times each cache was cleared (Clear cache), by its folder: what
+/// was queued before is not written after, as for a Forget.
+static CLEARED: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// The cache in `dir` is being cleared: no write queued so far puts a file
+/// back in it (`write_kept`).
+pub fn kept_cleared(dir: &Path) {
+    let mut caches = CLEARED.lock().unwrap_or_else(|e| e.into_inner());
+    match caches.iter_mut().find(|(d, _)| d == dir) {
+        Some((_, count)) => *count += 1,
+        None => caches.push((dir.to_owned(), 1)),
+    }
+}
+
+/// Waits for the write of a kept file under way, if any: called by the
+/// cache's thread before it deletes the files, once `kept_cleared` lets no
+/// other start.
+pub fn kept_settled() {
+    drop(KEPT_FILES.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
+/// How many times the cache a kept file is in was cleared so far.
+fn cleared(file: &Path) -> u64 {
+    let caches = CLEARED.lock().unwrap_or_else(|e| e.into_inner());
+    caches.iter().find(|(dir, _)| file.starts_with(dir)).map_or(0, |c| c.1)
 }
 
 /// How many times a kept file was forgotten so far.
@@ -259,11 +288,15 @@ fn forgotten(file: &Path) -> u64 {
 
 /// A write of a kept file queued now, for `write_kept`.
 pub(super) fn queue(file: &Path) -> Queued {
-    let forgotten = forgotten(file);
+    let (forgotten, cleared) = (forgotten(file), cleared(file));
     let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let write = writes.entry(file.to_owned()).or_default();
     write.0 += 1;
-    Queued { forgotten, order: write.0 }
+    Queued {
+        forgotten,
+        cleared,
+        order: write.0,
+    }
 }
 
 /// Whether a kept file was forgotten and not written since: nothing is
@@ -286,13 +319,13 @@ pub(super) fn forget_file(file: &Path) -> u64 {
     count.0
 }
 
-/// Writes a kept file, unless it was forgotten since the write was queued
-/// (`queue`), or a write queued after it has been written already. Whether
+/// Writes a kept file, unless it was forgotten, or its cache cleared, since
+/// the write was queued (`queue`), or a write queued after it has been written already. Whether
 /// it was written.
 pub(super) fn write_kept(file: &Path, queued: Queued, data: &[u8]) -> std::io::Result<bool> {
     let _files = KEPT_FILES.lock().unwrap_or_else(|e| e.into_inner());
     let was = queued.forgotten;
-    if forgotten(file) != was {
+    if forgotten(file) != was || cleared(file) != queued.cleared {
         return Ok(false);
     }
     let newer = |writes: &HashMap<PathBuf, (u64, u64)>| writes.get(file).is_some_and(|w| w.1 > queued.order);
@@ -494,6 +527,28 @@ mod tests {
             .map(|k| 20.0 + (k % SAMPLES) as f32 * 1.5 - (k / SAMPLES) as f32 * 0.5)
             .collect();
         RegionHeights::new(&heights, 20.0, 1_700_000_000).expect("heights")
+    }
+
+    #[test]
+    fn what_was_queued_before_the_cache_is_cleared_is_not_written_after() {
+        let root = std::env::temp_dir().join(format!("aurora-far-clear-{}", uuid::Uuid::new_v4()));
+        let cache = crate::cache::DiskCache::new(root.clone(), 100);
+        let file = path(&root, "agni", (1000, 1001), "survey");
+        assert!(write_kept(&file, queue(&file), b"old").expect("written"));
+        let (late, elsewhere) = (queue(&file), root.with_extension("other").join("terrain/x.survey"));
+        let other = queue(&elsewhere);
+        cache.clear();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while cache.is_clearing() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!file.exists(), "deleted with the cache");
+        assert!(!write_kept(&file, late, b"old").expect("left"), "queued before the clear");
+        assert!(!file.exists());
+        assert_eq!(cleared(&elsewhere), other.cleared, "another cache is not concerned");
+        assert!(write_kept(&file, queue(&file), b"new").expect("written"), "seen again since");
+        assert!(file.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

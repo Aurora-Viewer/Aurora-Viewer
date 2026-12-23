@@ -45,7 +45,10 @@ impl App {
             None if self.in_world() && !sure => ui::far_regions::Listed::Unsure,
             None => ui::far_regions::Listed::Offline,
         };
-        if let Some(grid) = &place {
+        if self.disk_cache.is_clearing() {
+            // (read once the files are gone)
+            self.far_regions_ui.listing.cleared();
+        } else if let Some(grid) = &place {
             self.far_regions_ui.listing.update(grid, &crate::settings::asset_cache_dir());
         }
         let mut open = true;
@@ -71,6 +74,18 @@ impl App {
                 self.map_tiles.surveys.forget(grid, cell);
             }
             log::info!("far terrain: saved region {cell:?} forgotten");
+        }
+    }
+
+    /// Clear cache takes what the far terrain and the maps' pictures hold,
+    /// not only their files: a region seen, or a picture added to, would be
+    /// written back from it.
+    pub(super) fn far_cache_cleared(&mut self) {
+        self.scene.set_void_water(None);
+        self.map_tiles.surveys.clear();
+        self.far_regions_ui.listing.cleared();
+        if self.far_terrain.take().is_some() {
+            log::info!("far terrain: what it held is let go with the cache");
         }
     }
 
@@ -106,6 +121,12 @@ impl App {
             if self.far_terrain.take().is_some() {
                 log::info!("far terrain off");
             }
+            return FarOut::default();
+        }
+        if self.disk_cache.is_clearing() {
+            // (started again once the files are gone: until then it would
+            // read those still to be deleted)
+            self.far_cache_cleared();
             return FarOut::default();
         }
         // (as the map's own tiles: `map_tiles.configure`; before the return

@@ -18,7 +18,7 @@ pub mod survey;
 pub mod tiles;
 pub mod tree;
 
-pub use heights::{Cell, RegionHeights, SAMPLES, STEP};
+pub use heights::{Cell, RegionHeights, SAMPLES, STEP, kept_cleared, kept_settled};
 
 use crate::world::World;
 use aurora_render::curvature::horizon_distance;

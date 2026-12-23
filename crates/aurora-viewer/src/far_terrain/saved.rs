@@ -147,6 +147,15 @@ impl Listing {
         self.place = None;
     }
 
+    /// Nothing listed, and read anew at the next update: the cache is being
+    /// cleared (called until it is).
+    pub fn cleared(&mut self) {
+        *self = Listing {
+            reading: true,
+            ..Listing::default()
+        };
+    }
+
     /// Takes a region off the list and deletes its files in the background.
     pub fn forget(&mut self, cell: Cell) {
         self.regions.retain(|r| r.cell != cell);
@@ -171,6 +180,26 @@ impl Listing {
 mod tests {
     use super::*;
     use crate::far_terrain::heights::{Kept, RegionHeights};
+
+    #[test]
+    fn a_cleared_cache_leaves_nothing_listed_and_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("aurora-saved-cleared-{}", uuid::Uuid::new_v4()));
+        let region = Saved {
+            cell: (1000, 1001),
+            seen: 10,
+            bytes: 100,
+            objects: false,
+        };
+        let mut listing = Listing {
+            place: Some(("agni".into(), dir.clone())),
+            regions: vec![region],
+            ..Listing::default()
+        };
+        listing.cleared();
+        assert!(listing.regions.is_empty() && listing.reading);
+        listing.update("agni", &dir);
+        assert!(listing.rx.is_some(), "the same grid is read again");
+    }
 
     #[test]
     fn the_saved_regions_of_a_grid_are_listed_and_forgotten() {
