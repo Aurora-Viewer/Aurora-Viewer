@@ -306,8 +306,11 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, _started: u64, process_s
         && output.status.success()
     {
         let xml = String::from_utf8_lossy(&output.stdout);
+        // the newest records only, when there are more
+        let complete = output.stdout.len() < MAX_COMMAND_OUTPUT as usize && windows_event_count(&xml) < 1000;
         end_records.extend(super::windows_end::app_records(
             &xml,
+            complete,
             pid,
             process_started,
             &exe,

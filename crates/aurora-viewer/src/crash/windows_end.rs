@@ -202,8 +202,18 @@ pub fn may_have_restarted(exit_seen: bool, boot: Option<u64>, last_seen: u64) ->
 /// fast fail's code from Windows Error Reporting's BEX record (1001),
 /// which names no process: it is taken only with the session's fault it
 /// follows, and when no other process of `exe` failed at the same place.
+/// `complete`: the log gave every record of the window. One cut short can
+/// lack another process's failure at that place: the code is left out.
 #[cfg(any(windows, test))]
-pub fn app_records(app_xml: &str, pid: u32, process_started: u64, exe: &str, end: u64, (since, until): (u64, u64)) -> Vec<String> {
+pub fn app_records(
+    app_xml: &str,
+    complete: bool,
+    pid: u32,
+    process_started: u64,
+    exe: &str,
+    end: u64,
+    (since, until): (u64, u64),
+) -> Vec<String> {
     let end = end.min(i64::MAX as u64) as i64;
     let (since, until) = (since.min(i64::MAX as u64) as i64, until.min(i64::MAX as u64) as i64);
     let events = events(app_xml);
@@ -232,7 +242,7 @@ pub fn app_records(app_xml: &str, pid: u32, process_started: u64, exe: &str, end
                 other_code == code && other_module.eq_ignore_ascii_case(module) && other_offset == offset
             })
             .count();
-        if code == "c0000409" && alike == 1 {
+        if complete && code == "c0000409" && alike == 1 {
             let mut codes: Vec<u32> = events
                 .iter()
                 .filter(|event| event.is(1001, "Windows Error Reporting"))
@@ -684,9 +694,14 @@ mod tests {
     }
 
     fn app(events: &[String]) -> Vec<String> {
+        app_of(events, true)
+    }
+
+    fn app_of(events: &[String], complete: bool) -> Vec<String> {
         let xml = format!("<Events>{}</Events>", events.concat());
         app_records(
             &xml,
+            complete,
             0x1ed0,
             (at(STARTED) + 11_644_473_600) * 10_000_000,
             "aurora-viewer.exe",
@@ -794,6 +809,15 @@ mod tests {
             rows_of(&records.join("\n")),
             "0xC0000409 in aurora-viewer.exe 0.9.15.50 at +0x9eb96c1, fast fail code 7 (fatal application exit), recorded 1 s before the end"
         );
+    }
+
+    /// A log cut short can lack the failure of another process at the same
+    /// place, whose code this would be: the session's fault alone is told.
+    #[test]
+    fn a_log_cut_short_gives_the_fault_without_a_fast_fail_code() {
+        let events = [fault(), wer("BEX64", "aurora-viewer.exe", "c0000409", "00000007")];
+        assert_eq!(app_of(&events, false), ["fault c0000409 aurora-viewer.exe 0.9.15.50 9eb96c1 -1"]);
+        assert_eq!(app_of(&events, true).len(), 2);
     }
 
     #[test]
