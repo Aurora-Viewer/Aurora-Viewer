@@ -1397,6 +1397,18 @@ pub struct SnapshotSpec {
     /// the GPU and answers nothing; the main thread does not wait for it, and
     /// the faces share one set of render targets (equirect.rs).
     pub cube: Option<u8>,
+    /// The photo this frame is of, which its GPU time comes back with
+    /// ([`SnapshotTime`]); 0 where nobody asks.
+    pub id: u32,
+}
+
+/// The GPU time of a photo or capture frame (`RenderStats::gpu_snapshot`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapshotTime {
+    /// `SnapshotSpec::id`.
+    pub id: u32,
+    pub size: (u32, u32),
+    pub ms: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3097,6 +3109,10 @@ pub struct RenderStats {
     /// the same with them (`ShaderPaths::photo_waits`): what a photo waits
     /// for.
     pub photo_settings: Option<RenderSettings>,
+    /// The frame wanted the stochastic order and drew the sorted one, its
+    /// pipelines being made or waiting for others to compile first. False
+    /// again once they are there, or cannot be made.
+    pub order_pending: bool,
     /// Pipelines are being made on a worker for a change of the settings
     /// (the scene's set, the ray tracer's), and whether the driver compiles
     /// them or loads them from the viewer's cache: the interface says so.
@@ -3131,6 +3147,9 @@ pub struct RenderStats {
     /// the rounds a photo's traced passes run that the view's frame does
     /// not (the ray-traced lamps' shadows and indirect light).
     pub gpu_photo_ms: Option<f32>,
+    /// The last photo or capture frame measured, the same until the next
+    /// one: the crash report's photo rows.
+    pub gpu_snapshot: Option<SnapshotTime>,
     /// Video memory the render targets that follow the image's size take
     /// for each of its pixels, with the MSAA samples, the effects and the
     /// TAA history of the current settings: measured with wgpu's counters

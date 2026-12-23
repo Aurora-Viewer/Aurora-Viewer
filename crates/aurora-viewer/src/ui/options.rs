@@ -2335,12 +2335,14 @@ fn reset_rows(
     r: &mut OptionsResult,
     page: Option<Page>,
 ) {
-    let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
-    for each in Page::ALL {
-        if page.is_none_or(|only| only == each) {
-            run_page(&mut cx, each, None);
+    s.choose(|s| {
+        let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Reset, "");
+        for each in Page::ALL {
+            if page.is_none_or(|only| only == each) {
+                run_page(&mut cx, each, None);
+            }
         }
-    }
+    });
 }
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {

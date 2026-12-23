@@ -1303,6 +1303,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = Vérifiez le nom, le dossier et les paramètres du fichier.
 import-service-unavailable = Cette région ne propose pas le service d’import nécessaire.
 import-rejected = Le serveur a refusé l’import. Le brouillon est conservé.
+import-price-failed = Pas de tarif pour « { $name } ». Rien n’a été envoyé, et le brouillon est conservé.
 import-error-http = Réponse HTTP { $status }
 import-error-code = Code : { $code }
 import-error-no-details = Le serveur n’a fourni aucun motif supplémentaire.
