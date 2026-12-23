@@ -210,6 +210,11 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     // Aurora's Avatar Studio has the view: the edits wait, one button
     // leads back
     if frame.suspended {
+        // (a comparison held when Avatar Studio took the view still ends
+        // when B is let go; the panel's button is not on screen here)
+        if !st.studio.compare_key && st.studio.history.set_compare(st.studio.demo_compare) {
+            changed = true;
+        }
         egui::Area::new(Id::unique("shape_studio_back"))
             .order(egui::Order::Middle)
             .pivot(Align2::CENTER_TOP)

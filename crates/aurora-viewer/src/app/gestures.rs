@@ -342,7 +342,7 @@ impl App {
         if !self.gesture_state.manager.has_playing() {
             return;
         }
-        let signaled = self.world.animations_of(&self.world.agent_id).iter().map(|a| a.id).collect();
+        let signaled = self.world.signaled_animations(&self.world.agent_id).iter().map(|a| a.id).collect();
         let effects = self.gesture_state.manager.tick_ready(Instant::now(), &signaled, |step| match step {
             Step::Animation { asset, flags, .. } => asset.is_nil() || flags & ANIM_STOP != 0 || self.scene.anims.asset_settled(asset),
             Step::Sound { asset, .. } => asset.is_nil() || self.scene.sounds.asset_settled(asset),

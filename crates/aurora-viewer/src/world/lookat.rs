@@ -462,6 +462,11 @@ pub struct LookAts {
     /// no target at all (PrivateLocalLookAtTarget), set by the app each
     /// frame (`gaze`).
     pub own_ahead: bool,
+    /// The Shape Studio holds our avatar's head and eyes ahead while it has
+    /// the view, set by the app each frame: on our viewer only, so that a
+    /// target of a higher priority (a focus, a conversation) does not keep
+    /// them turned. What is sent is left as it is.
+    pub studio_ahead: bool,
     /// The photo window's look at the camera, drawn on our viewer only
     /// (`PhotoLook`), set by the app each frame.
     pub photo: PhotoLook,
@@ -504,6 +509,7 @@ impl Default for LookAts {
             requests: Vec::new(),
             last_chatter: None,
             own_ahead: false,
+            studio_ahead: false,
             photo: PhotoLook::default(),
         }
     }
@@ -562,6 +568,14 @@ impl LookAts {
                     offset: at,
                 }),
                 false,
+            ),
+            None if avatar == me && self.studio_ahead => (
+                Some(Target {
+                    kind: IDLE,
+                    object: Some(me),
+                    offset: DVec3::X * 2.0,
+                }),
+                self.own_ahead,
             ),
             None if avatar == me => (Some(self.own.target), self.own_ahead),
             None => (self.remote.get(&avatar).copied(), false),
@@ -630,6 +644,22 @@ mod tests {
         assert_eq!(eyes.request(false), Some(false));
         eyes.on_arrival();
         assert_eq!(eyes.request(false), None);
+    }
+
+    #[test]
+    fn the_shape_studio_holds_our_head_ahead_on_our_viewer_only() {
+        let t0 = Instant::now();
+        let me = Uuid::from_u128(1);
+        let mut l = LookAts::default();
+        let focus = DVec3::new(130.0, 120.0, 25.0);
+        assert!(l.own.set(FOCUS, None, focus, t0));
+        l.studio_ahead = true;
+        let (target, ahead) = l.gaze_of(me, me);
+        assert_eq!((target.map(|t| (t.kind, t.object)), ahead), (Some((IDLE, Some(me))), false));
+        // what is sent stays, and the focus is back once the Studio lets go
+        assert_eq!(l.own.target.kind, FOCUS);
+        l.studio_ahead = false;
+        assert_eq!(l.gaze_of(me, me).0.map(|t| t.kind), Some(FOCUS));
     }
 
     /// The photo's camera turns our head even with "no look-at target, even

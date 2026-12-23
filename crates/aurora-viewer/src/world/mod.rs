@@ -7584,7 +7584,19 @@ impl World {
         (source != self.agent_id && source == target && is_avatar(&source)).then_some((target, animations))
     }
 
+    /// What `owner` is drawn playing.
     pub fn animations_of(&self, owner: &Uuid) -> &[PlayingAnimation] {
+        self.animations_under(owner, self.editor_pose.as_deref())
+    }
+
+    /// `animations_of` without the Shape Studio's pose, which is drawn on
+    /// this viewer only: what gestures wait for, so that a pose never ends
+    /// (or holds back) one of their steps.
+    pub fn signaled_animations(&self, owner: &Uuid) -> &[PlayingAnimation] {
+        self.animations_under(owner, None)
+    }
+
+    fn animations_under<'a>(&'a self, owner: &Uuid, pose: Option<&'a [PlayingAnimation]>) -> &'a [PlayingAnimation] {
         if let Some(playing) = self.mannequin_animations(owner) {
             return playing;
         }
@@ -7592,7 +7604,7 @@ impl World {
             return playing;
         }
         if *owner == self.agent_id {
-            if let Some(pose) = &self.editor_pose {
+            if let Some(pose) = pose {
                 return pose;
             }
             if let Some(pose) = &self.ao_pose {
@@ -12277,5 +12289,24 @@ mod region_size_order_tests {
         assert_eq!(edges.east[256], Some(5.0));
         assert!(world.regions[&here].dirty_chunks.contains(&56));
         assert!(world.regions[&here].dirty_chunks.contains(&63));
+    }
+}
+
+#[cfg(test)]
+mod editor_pose_tests {
+    use super::*;
+
+    #[test]
+    fn the_studio_pose_is_drawn_and_gestures_still_see_the_signals() {
+        let mut world = World::new(std::sync::Arc::new(AvatarLibrary::load()));
+        let me = Uuid::from_u128(1);
+        let (walk, pose) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        world.agent_id = me;
+        let playing = |id| PlayingAnimation::from_signal(id, 0, std::time::Instant::now(), None);
+        world.animations.insert(me, vec![playing(walk)]);
+        world.editor_pose = Some(vec![playing(pose)]);
+        let ids = |list: &[PlayingAnimation]| list.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(world.animations_of(&me)), [pose]);
+        assert_eq!(ids(world.signaled_animations(&me)), [walk]);
     }
 }

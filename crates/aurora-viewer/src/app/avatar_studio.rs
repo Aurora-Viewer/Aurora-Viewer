@@ -363,6 +363,9 @@ impl App {
                 // a plain backdrop reads as that colour in the photo
                 fp.sky.studio_aurora[1][0] = SOLID_GAIN;
                 fp.sky.star_brightness = 0.0;
+                // no water shows there, but a camera below its level would
+                // fog the colour
+                fp.hide_water = true;
             }
             if backdrop == Backdrop::Beach {
                 fp.sky.star_brightness = 0.0;

@@ -7252,6 +7252,7 @@ impl App {
             self.world.look_at.own.set(lookat::CLEAR, None, glam::DVec3::ZERO, now);
         }
         self.world.look_at.own_ahead = prefs.private_local;
+        self.world.look_at.studio_ahead = self.shape_studio_owns_camera();
         if self.look_at_privacy.is_some_and(|was| was != privacy) {
             if prefs.private && prefs.private_local {
                 // nothing is sent any more: the others stop showing our
