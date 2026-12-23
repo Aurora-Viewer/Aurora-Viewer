@@ -521,7 +521,7 @@ fn saved_photos_read_back_in_every_format() {
         assert_eq!(saved.thumb.2.len(), (saved.thumb.0 * saved.thumb.1 * 4) as usize);
     }
     let recent = gallery::recent(&dir, 10);
-    assert_eq!(recent.len(), 3);
+    assert_eq!(recent.len(), 4);
     assert!(gallery::load_thumbnail(&recent[0]).is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }

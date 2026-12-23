@@ -152,7 +152,7 @@ impl Resolution {
     }
 }
 
-/// File format on disk (SnapshotFormat: PNG, JPEG, BMP).
+/// File format on disk (SnapshotFormat: PNG, JPEG, BMP, WEBP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileFormat {
     Png,
