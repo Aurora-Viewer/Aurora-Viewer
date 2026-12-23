@@ -33,9 +33,9 @@ use uuid::Uuid;
 /// The picture of the place is this high and as wide as its own shape makes
 /// it: most are square, the sizes a snapshot is saved in for the inventory
 /// (panel_snapshot_inventory.xml), some twice as wide.
-const HEIGHT: f32 = 160.0;
+const HEIGHT: f32 = super::moment::PICTURE;
 /// The icon that stands for a picture.
-const ICON: f32 = 116.0;
+const ICON: f32 = 80.0;
 const CORNER: f32 = 4.0;
 /// The place's name is waited for this long before the line opens.
 const PATIENCE: f64 = 1.5;
@@ -439,7 +439,7 @@ impl TeleportMomentUi {
             .shown
             .as_ref()
             .map_or(standing(line, 1.0), |(offer, _)| frame_of(offer, env, line));
-        let unit = screen.height().clamp(640.0, 1000.0);
+        let unit = super::moment::unit(screen);
         let half = HALF_LINE.min(screen.width() * 0.42);
         egui::Area::new(egui::Id::unique("teleport_moment"))
             .fade_in(false)
@@ -480,7 +480,7 @@ impl TeleportMomentUi {
                         split: stage.map_or(0.0, |s| if still { 1.0 } else { progress(now, s.open, SPLIT) }),
                         rise,
                         fade,
-                        shade_reach: 150.0 / unit,
+                        shade_reach: 135.0 / unit,
                         shade: 0.8,
                         colours: TONES,
                         coloured: 0.0,
@@ -690,7 +690,7 @@ impl TeleportMomentUi {
         drop: f32,
         still: bool,
     ) -> f32 {
-        let title = title(ui, text, (screen.width() - 80.0).min(640.0), p.ink);
+        let title = title(ui, text, (screen.width() - 80.0).min(super::moment::NAME), p.ink);
         let at = pos2(line.x - title.size().x * 0.5, line.y + 44.0 + drop);
         let sweep = if still {
             -1.0
@@ -723,7 +723,7 @@ impl TeleportMomentUi {
             painter
         };
         faded(appear(0.2)).add(soft_shade(
-            Rect::from_center_size(line + vec2(0.0, 66.0), vec2(720.0, 190.0)),
+            Rect::from_center_size(line + vec2(0.0, 66.0), vec2(620.0, 180.0)),
             p.navy,
         ));
         let a = appear(0.35);

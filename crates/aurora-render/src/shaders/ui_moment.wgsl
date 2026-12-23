@@ -130,9 +130,9 @@ fn curtain(x: f32, y: f32, time: f32) -> vec4<f32> {
     if along <= 0.0 || l.stage.x <= 0.0 {
         return vec4<f32>(0.0);
     }
-    return (sheet(x, y, time, 0.2, 1.0, 1.0, 0.05, 1.0, along)
-        + sheet(x, y, time, 0.3, 0.55, 4.7, -0.035, 0.8, along)
-        + sheet(x, y, time, 0.13, 0.55, 9.1, 0.06, 1.35, along)) * smoothstep(0.0, 0.7, along);
+    return (sheet(x, y, time, 0.14, 1.0, 1.0, 0.05, 1.0, along)
+        + sheet(x, y, time, 0.2, 0.55, 4.7, -0.035, 0.8, along)
+        + sheet(x, y, time, 0.1, 0.55, 9.1, 0.06, 1.35, along)) * smoothstep(0.0, 0.7, along);
 }
 
 fn lit(px: vec2<f32>) -> vec4<f32> {
@@ -149,14 +149,14 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
         let y = -u.y;
         if y > 0.0 {
             let c = curtain(u.x, y, time);
-            light += c.rgb * 0.6 * gain;
+            light += c.rgb * 0.48 * gain;
             // (they take from what is behind: on a white wall light alone
             // would not show)
-            cover += (1.0 - exp(-c.a * 1.2)) * 0.6 * gain;
+            cover += (1.0 - exp(-c.a * 1.2)) * 0.5 * gain;
         }
         // specks of light floating up off the line: each wanders on its own,
         // the near ones larger, softer and quicker than the far ones
-        for (var k = 0; k < 26; k++) {
+        for (var k = 0; k < 18; k++) {
             let near = lattice(vec2<i32>(k, 3));
             let life = time * (0.022 + 0.03 * near) + lattice(vec2<i32>(k, 2));
             let age = fract(life);
@@ -165,7 +165,7 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
             let phase = lattice(which + vec2<i32>(100, 0)) * 6.2831853;
             let start = (lattice(which + vec2<i32>(200, 0)) * 2.0 - 1.0) * half_line * 0.82;
             let sway = 0.016 * sin(time * 0.31 + phase) + 0.009 * sin(time * 0.73 + phase * 2.3);
-            var at = vec2<f32>(start * (1.0 + 0.2 * age) + sway * (0.3 + age), -age * (0.2 + 0.26 * near) - 0.004 * sin(time * 0.57 + phase));
+            var at = vec2<f32>(start * (1.0 + 0.2 * age) + sway * (0.3 + age), -age * (0.17 + 0.2 * near) - 0.004 * sin(time * 0.57 + phase));
             // (they give way to the pointer a little, the near ones more)
             at += (l.centre.zw - l.centre.xy) / unit * -0.03 * near;
             let away = length(u - at) * unit;
@@ -181,7 +181,9 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
         let ax = abs(u.x) - reach;
         // the line itself, bright in its middle and gone at its ends
         let along = clamp(1.0 - abs(u.x) / max(reach, 0.0001), 0.0, 1.0);
-        let thin = exp(-pow(u.y * unit / 0.95, 2.0));
+        // (one pixel of the surface, whichever row it falls on)
+        let row = (floor(l.centre.y * l.scale.x) + 0.5) / l.scale.x;
+        let thin = exp(-pow((px.y - row) / 0.55, 2.0));
         light += mix(aurora(0.5 + u.x / half_line * 0.46), vec3<f32>(1.0), smoothstep(0.35, 1.0, along) * 0.75) * thin * smoothstep(0.0, 0.5, along) * 0.95;
         if split < 1.0 {
             // the spark splits and runs both ways along it
@@ -222,14 +224,17 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
         light += vec3<f32>(0.00006 / (r * r + 0.00003)) * 0.7 * l.bend.w;
         light += vec3<f32>(0.72, 0.86, 1.0) * l.bend.w * 0.6 * exp(-abs(e.y) * 420.0) * exp(-abs(e.x) * 18.0);
     }
-    // the shade: cast by the line, deepest right under it, gone where the
-    // line ends, with no edge of its own
-    let w = half_line * mix(0.16, 0.76, rise);
+    // the shade: cast by the line, deepest right under it, a little wider
+    // than it (a long name is), with no edge of its own
+    let w = half_line * mix(0.2, 1.05, rise);
     let across = exp(-pow(abs(u.x) / w, 2.0));
     var down = 0.0;
     if u.y > 0.0 {
         let d = max(u.y - l.shade.x * 0.45, 0.0) / (l.shade.x * 0.7);
-        down = l.shade.y * exp(-d * d);
+        // (past the ends of the line nothing hides the step to the lighter
+        // shade above it: it grows from there)
+        let under = smoothstep(0.0, 0.4, 1.0 - abs(u.x) / half_line);
+        down = l.shade.y * exp(-d * d) * mix(0.5 + 0.5 * smoothstep(0.0, 0.07, u.y), 1.0, under);
     } else {
         let d = u.y / 0.3;
         down = l.shade.y * 0.5 * exp(-d * d);

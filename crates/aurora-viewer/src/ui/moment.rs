@@ -13,10 +13,14 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Half the line, in points.
-pub(crate) const HALF_LINE: f32 = 306.0;
+pub(crate) const HALF_LINE: f32 = 210.0;
+/// How tall a picture stands on the line.
+pub(crate) const PICTURE: f32 = 96.0;
+/// The widest a name runs before it gets smaller, then takes two lines.
+pub(crate) const NAME: f32 = 580.0;
 /// How far above the line a picture stands.
 pub(crate) const GAP: f32 = 13.0;
-pub(crate) const BUTTON: Vec2 = vec2(106.0, 34.0);
+pub(crate) const BUTTON: Vec2 = vec2(96.0, 34.0);
 /// Nothing is answered this long after what the buttons answer changed.
 pub(crate) const SETTLE: f64 = 0.55;
 /// Farther than this from us (m), a resident is not looked for in the view.
@@ -514,18 +518,24 @@ pub(crate) fn spaced(ui: &egui::Ui, text: &str, size: f32, color: Color32) -> Ar
     ui.painter().layout_job(job)
 }
 
+/// What the light of a moment is measured in (points): the northern lights,
+/// the blur and the shade grow with the view, up to a point.
+pub(crate) fn unit(screen: Rect) -> f32 {
+    screen.height().clamp(640.0, 1000.0) * 0.686
+}
+
 /// The gift's name: large, smaller when long, then on two lines.
 pub(crate) fn title(ui: &egui::Ui, text: &str, width: f32, color: Color32) -> Arc<egui::Galley> {
     let text = text.to_uppercase();
     let mut galley = None;
-    for size in [32.0, 27.0, 23.0] {
+    for size in [31.0, 26.0, 22.0] {
         let laid = ui.painter().layout_no_wrap(text.clone(), semibold(ui, size), color);
         if laid.size().x <= width {
             return laid;
         }
         galley = Some(size);
     }
-    let mut job = egui::text::LayoutJob::simple(text, semibold(ui, galley.unwrap_or(23.0)), color, width);
+    let mut job = egui::text::LayoutJob::simple(text, semibold(ui, galley.unwrap_or(22.0)), color, width);
     job.halign = egui::Align::LEFT;
     job.wrap.max_rows = 2;
     ui.painter().layout_job(job)

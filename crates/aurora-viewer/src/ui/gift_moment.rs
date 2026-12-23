@@ -32,8 +32,8 @@ use uuid::Uuid;
 mod tint;
 
 /// Side of the picture in the middle, and of those that wait beside it.
-const PIC: f32 = 136.0;
-const SMALL: f32 = 56.0;
+const PIC: f32 = super::moment::PICTURE;
+const SMALL: f32 = 42.0;
 /// Radius of a picture's corners.
 const CORNER: f32 = 4.0;
 /// The gifts shown waiting beside the one in the middle; "+2" says the rest.
@@ -566,7 +566,7 @@ impl GiftMomentUi {
         let pic = Rect::from_center_size(line - vec2(0.0, GAP + PIC * 0.5), Vec2::splat(PIC));
         let top_left = pos2(line.x - 190.0, pic.top());
         let pointer = ctx.pointer_latest_pos().unwrap_or(line);
-        let unit = screen.height().clamp(640.0, 1000.0);
+        let unit = super::moment::unit(screen);
         let half = HALF_LINE.min(screen.width() * 0.42);
         egui::Area::new(egui::Id::unique("gift_moment"))
             .fade_in(false)
@@ -607,7 +607,7 @@ impl GiftMomentUi {
                     split,
                     rise,
                     fade,
-                    shade_reach: 150.0 / unit,
+                    shade_reach: 135.0 / unit,
                     shade: 0.8,
                     colours: self.colours,
                     coloured: self.coloured,
@@ -817,7 +817,7 @@ impl GiftMomentUi {
         }
         // what
         let a = appear(0.5);
-        let title = title(ui, &gift.item, (screen.width() - 80.0).min(640.0), p.ink);
+        let title = title(ui, &gift.item, (screen.width() - 80.0).min(super::moment::NAME), p.ink);
         let at = pos2(line.x - title.size().x * 0.5, line.y + 44.0 + (1.0 - a) * 10.0);
         let bottom = at.y + title.size().y;
         let tones = [self.tone(0, p), self.tone(1, p)];
