@@ -34,6 +34,46 @@ use uuid::Uuid;
 
 type Flags = BTreeMap<String, bool>;
 
+/// Lowercase only the URL scheme and host. Path and query case stay as typed
+/// so custom-grid login URLs that differ only there remain distinct keys.
+/// Trailing slashes on a non-empty path are kept: the login client keys
+/// accounts by the stored URI string, so `/cgi-bin/login.cgi` and
+/// `/cgi-bin/login.cgi/` must not collapse. Bare non-URL grid labels are
+/// left trimmed only (no forced lowercasing of the whole string).
+fn normalize_grid_uri(grid: &str) -> String {
+    let grid = grid.trim();
+    let Some(scheme_end) = grid.find("://") else {
+        return grid.to_owned();
+    };
+    let scheme = &grid[..scheme_end];
+    let rest = &grid[scheme_end + 3..];
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let after = &rest[auth_end..];
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((user, hostport)) => (Some(user), hostport),
+        None => (None, authority),
+    };
+    // Host is case-insensitive per URL rules; keep a port's digits as written.
+    let hostport = if hostport.starts_with('[') {
+        hostport.to_lowercase()
+    } else if let Some((host, port)) = hostport.rsplit_once(':') {
+        format!("{}:{port}", host.to_lowercase())
+    } else {
+        hostport.to_lowercase()
+    };
+    let mut out = String::with_capacity(grid.len());
+    out.push_str(&scheme.to_lowercase());
+    out.push_str("://");
+    if let Some(user) = userinfo {
+        out.push_str(user);
+        out.push('@');
+    }
+    out.push_str(&hostport);
+    out.push_str(after);
+    out
+}
+
 /// One account on one grid, as a one-way digest: no login name is written
 /// to disk. Case, spaces, `first.last` and a bare name (last name Resident)
 /// all give the same key.
@@ -45,7 +85,7 @@ fn account_key(grid: &str, login: &str) -> String {
         [first] => format!("{first} resident"),
         [first, last, ..] => format!("{first} {last}"),
     };
-    let grid = grid.trim().trim_end_matches('/').to_lowercase();
+    let grid = normalize_grid_uri(grid);
     let mut hash = Sha256::new();
     hash.update(grid.as_bytes());
     hash.update([0]);
@@ -282,7 +322,36 @@ mod tests {
         assert!(!last(&state, None, "ada.lovelace"));
         assert!(last(&state, None, "grace.hopper"), "another account keeps Firestorm's default");
         assert!(state.requires_last(true, None, "https://login.other.org/cgi-bin/login.cgi", "ada.lovelace"));
-        assert!(!state.requires_last(true, None, "HTTPS://LOGIN.EXAMPLE.ORG/cgi-bin/login.cgi/", "ada.lovelace"));
+        // scheme and host are case-insensitive; path case and a non-root trailing
+        // slash stay distinct (see grid_uri_key_preserves_path_identity).
+        assert!(!state.requires_last(true, None, "HTTPS://LOGIN.EXAMPLE.ORG/cgi-bin/login.cgi", "ada.lovelace"));
+        assert!(state.requires_last(true, None, "HTTPS://LOGIN.EXAMPLE.ORG/cgi-bin/login.cgi/", "ada.lovelace"));
+    }
+
+    #[test]
+    fn grid_uri_key_preserves_path_identity() {
+        let login = "ada.lovelace";
+        let base = account_key("https://Login.Example.ORG/cgi-bin/login.cgi", login);
+        assert_eq!(
+            base,
+            account_key("HTTPS://login.example.org/cgi-bin/login.cgi", login),
+            "scheme and host case must not change the key"
+        );
+        assert_ne!(
+            base,
+            account_key("https://login.example.org/CGI-BIN/Login.cgi", login),
+            "path case differences must stay distinct"
+        );
+        assert_ne!(
+            base,
+            account_key("https://login.example.org/cgi-bin/login.cgi/", login),
+            "a trailing slash on a non-root path must stay distinct"
+        );
+        assert_eq!(
+            account_key("https://Login.Example.ORG/", login),
+            account_key("HTTPS://login.example.org/", login),
+            "root path still matches across scheme and host case"
+        );
     }
 
     #[test]
