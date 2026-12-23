@@ -250,6 +250,7 @@ fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
     resolve_with(inv, base, text, folder_name)
 }
 
+#[cfg(test)]
 fn resolve_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<Uuid> {
     resolve_match(inv, base, text, display_name).map(|matched| matched.folder)
 }
