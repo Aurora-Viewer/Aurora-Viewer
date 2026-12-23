@@ -396,12 +396,19 @@ impl GrabMotion {
     }
 }
 
-/// The linkset of root `root_id`, while `prim` is still part of it: relinked
-/// or gone, the prim is no longer about that object (`Interactions::confirm`
-/// refuses it too).
-fn still_linked(world: &World, prim: Uuid, root_id: Uuid) -> Option<usize> {
-    let (idx, _) = root(world, world.objects.index_of_uuid(&prim)?)?;
+/// The linkset of root `root_id`, while the prim `idx` is still part of it.
+fn still_linked(world: &World, idx: usize, root_id: Uuid) -> Option<usize> {
+    let (idx, _) = root(world, idx)?;
     (world.objects.get(idx)?.full_id == root_id).then_some(idx)
+}
+
+/// The prim a Pay or Buy window was opened on, while the simulator still
+/// gives it the number it had: `Interactions::confirm` pays or buys no other,
+/// and a renumbered prim (a region restarted, an object that crossed a
+/// border) leaves a window that can only be closed.
+fn clicked_prim(world: &World, target: &Target) -> Option<usize> {
+    let idx = world.objects.index_of(&target.clicked)?;
+    (world.objects.get(idx)?.full_id == target.clicked_id).then_some(idx)
 }
 
 impl Interactions {
@@ -423,8 +430,10 @@ impl Interactions {
     /// that rule holds: under @interact only a HUD keeps it.
     ///
     /// An object relinked while its window is up loses the outline once it is
-    /// not the one the window names: the prim clicked for Pay and Buy, which
-    /// `confirm` checks, the root for Open, whose contents are listed.
+    /// not the one the window names: the prim clicked for Pay and Buy, found
+    /// as `confirm` finds it (`clicked_prim`), the root for Open, whose
+    /// contents are listed. The outline says which object the window is
+    /// about, not that `confirm` will accept it.
     ///
     /// None in mouselook, which ends the selection in Firestorm
     /// (LLAgentCamera::changeCameraToMouselook, llagentcamera.cpp) and puts
@@ -433,8 +442,14 @@ impl Interactions {
         if mouselook {
             return Vec::new();
         }
-        let dialog = self.dialog.as_ref().map(|d| (d.target.clicked_id, d.target.root));
-        let contents = self.contents.as_ref().map(|c| (c.target.object, c.target.root));
+        let dialog = self
+            .dialog
+            .as_ref()
+            .and_then(|d| Some((clicked_prim(world, &d.target)?, d.target.root)));
+        let contents = self
+            .contents
+            .as_ref()
+            .and_then(|c| Some((world.objects.index_of_uuid(&c.target.object)?, c.target.root)));
         let roots: Vec<ObjKey> = dialog
             .into_iter()
             .chain(contents)
@@ -555,10 +570,7 @@ impl Interactions {
     /// ObjectBuy carries the confirmed sale info; the simulator rejects a changed price.
     pub fn confirm(&mut self, world: &World, amount: Option<i32>) -> Option<NetCommand> {
         let d = self.dialog.as_mut()?;
-        let idx = world.objects.index_of(&d.target.clicked)?;
-        if world.objects.get(idx)?.full_id != d.target.clicked_id {
-            return None;
-        }
+        let idx = clicked_prim(world, &d.target)?;
         // LLFloaterPay::give pays the selected prim regardless of its normal
         // click action, and LLFloaterBuy buys the selection: a payment, or a
         // purchase chosen from a menu, rechecks its eligibility itself.
@@ -949,6 +961,59 @@ mod tests {
         assert!(open.outline(&w, false).is_empty());
         relink(&mut w, 971, 0);
         assert_eq!(open.outline(&w, false), vec![(index(&w, 971), true)]);
+    }
+
+    /// The simulator can give a prim another number: `confirm` then refuses
+    /// the window opened on the old one, which must not stay outlined.
+    #[test]
+    fn a_renumbered_prim_loses_the_outline_of_the_window_confirm_refuses() {
+        fn renumber(w: &mut World, id: Uuid, local_id: u32) {
+            for event in crate::demo::action_events() {
+                if let aurora_net::NetEvent::ObjectUpdates { handle, objects } = event
+                    && let Some(mut update) = objects.into_iter().find(|o| o.full_id == id)
+                {
+                    update.local_id = local_id;
+                    w.apply(aurora_net::NetEvent::ObjectUpdates {
+                        handle,
+                        objects: vec![update],
+                    });
+                    return;
+                }
+            }
+            panic!("no demo object {id}");
+        }
+        let mut w = world();
+        w.balance = Some(100);
+        let (root, child) = (index(&w, 971), index(&w, 974));
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        let (mut buy, mut pay, mut open) = (Interactions::default(), Interactions::default(), Interactions::default());
+        buy.open(target(&w, child, &buy.props).unwrap());
+        let t = menu_target(&w, child, Action::Pay).unwrap();
+        pay.open(t);
+        pay.on_properties(&[ObjectProps {
+            object_id: t.root,
+            name: "Tip jar".into(),
+            ..Default::default()
+        }]);
+        pay.on_prices(t.object, -1, vec![20]);
+        open.contents = Some(contents_of(menu_target(&w, child, Action::Open).unwrap()));
+        for state in [&buy, &pay, &open] {
+            assert_eq!(state.outline(&w, false), vec![(root, true), (child, false)]);
+        }
+
+        renumber(&mut w, t.clicked_id, 9974);
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        assert_eq!(w.objects.index_of_uuid(&t.clicked_id), Some(child), "the same prim, still linked");
+        assert!(pay.confirm(&w, Some(20)).is_none());
+        assert!(pay.outline(&w, false).is_empty());
+        assert!(buy.outline(&w, false).is_empty());
+        // the Open window lists the root's contents by its id
+        assert_eq!(open.outline(&w, false), vec![(root, true), (child, false)]);
+
+        renumber(&mut w, t.clicked_id, t.clicked.local_id);
+        w.objects.get_mut(child).unwrap().update_flags |= 1 << 9;
+        assert_eq!(pay.outline(&w, false), vec![(root, true), (child, false)]);
+        assert!(pay.confirm(&w, Some(20)).is_some());
     }
 
     /// LLSelectMgr::deselectAllIfTooFar: @interact leaves only a HUD.
