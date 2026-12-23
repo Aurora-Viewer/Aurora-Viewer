@@ -18,11 +18,11 @@ use egui::{Mesh, Rect};
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
 
-/// How long one lasts (s): down the body, then over the world.
-pub const LASTS: f32 = 0.95 * 0.88 + 3.4;
+/// How long one lasts (s), down the body and out over the ground.
+pub const LASTS: f32 = 3.2;
 
 /// How far it goes (m).
-const REACH: f32 = 2.2;
+const REACH: f32 = 2.6;
 
 /// The most drawn at once: the oldest ones, faint by then, go first.
 const WAVES: usize = 4;
@@ -286,8 +286,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(span, Some(std::mem::size_of::<Locals>()));
-        assert!(src.contains("const DOWN: f32 = 0.95;") && src.contains("const OUT: f32 = 3.4;"));
-        assert!(src.contains("(time - DOWN * 0.88) / OUT") && src.contains(&format!("array<Wave, {WAVES}>")));
+        assert!(src.contains(&format!("const SWEEP: f32 = {LASTS:?};")) && src.contains(&format!("array<Wave, {WAVES}>")));
     }
 
     #[test]

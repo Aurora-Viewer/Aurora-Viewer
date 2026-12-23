@@ -10049,9 +10049,9 @@ Viewer's upload window.
   not around, the spark comes from the edge of the screen. `plain`: no
   picture, a gift icon and Aurora's colours. `plain-light`: both options of
   the light off. `accept`, `later`, `decline`, `all` answer at 1300;
-  `look`: its details show as if the pointer were on it. A pulse goes down
-  our avatar, then over the ground, as each gift lands: capture at
-  `805,820,850,900,960,1040`.
+  `look`: its details show as if the pointer were on it. A pulse sweeps
+  down our avatar and out over the ground, without a stop at the feet, as
+  each gift lands: capture at `800,820,840,850,880,925`.
   `sent`: we give to that resident at 700 (a spark goes to them), who
   accepts at 900 (it comes back to us): capture at `715,745,770,790,925,960`.
   Capture with `AURORA_FPS_LIMIT=60` at
