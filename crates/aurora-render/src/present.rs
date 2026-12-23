@@ -23,9 +23,14 @@
 //! through [`configure`], which counts the swapchain recreations for the
 //! crash reports.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use wgpu::PresentMode;
+
+use crate::outside::{NoImage, NoImages};
 
 /// Mode to configure the surface with, among those the surface supports.
 ///
@@ -171,6 +176,74 @@ impl WindowHandles {
 /// Swapchain recreations since the start (every `configure` below).
 static RECREATIONS: AtomicU64 = AtomicU64::new(0);
 
+/// The main window's images that did not come ([`main_no_image`]): for the
+/// log, and the timeouts among them for the crash reports.
+static MAIN_NO_IMAGE: LazyLock<Mutex<(NoImages, Timeouts)>> = LazyLock::new(Default::default);
+
+/// The span the crash reports count the recent timeouts over.
+const TIMEOUTS_SPAN: Duration = Duration::from_secs(10);
+
+/// Images that timed out: how many since the start, and when the recent ones
+/// did. Each held its thread for a second or more, so a span holds few.
+#[derive(Debug, Default)]
+struct Timeouts {
+    total: u64,
+    recent: VecDeque<Instant>,
+}
+
+impl Timeouts {
+    fn add(&mut self, now: Instant) {
+        self.total += 1;
+        self.recent.push_back(now);
+        self.count(now);
+    }
+
+    /// In the last [`TIMEOUTS_SPAN`], and since the start.
+    fn count(&mut self, now: Instant) -> (u64, u64) {
+        while self
+            .recent
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) > TIMEOUTS_SPAN)
+        {
+            self.recent.pop_front();
+        }
+        (self.recent.len() as u64, self.total)
+    }
+}
+
+/// The main window's surface gave no image: the frame is not shown, and a
+/// timeout held its thread for wgpu's 1 s first (#6989, a viewer at 0.4 fps
+/// whose log said nothing of its own window). wgpu gives the same timeout for
+/// two waits, up to 1 s each: for the GPU to finish the earlier frame that
+/// used this image's semaphore, then for the driver to give an image
+/// (wgpu-hal vulkan/swapchain/native.rs `acquire`). Counted for the crash report
+/// ([`main_timeouts`]) and logged as a window outside's (outside.rs
+/// `NoImages`): at once, then at most a line every 10 s. Called by the render
+/// thread and by frame generation's pacing thread, only when no image came.
+/// A window resized or hidden is not logged: every resize gives one.
+pub(crate) fn main_no_image(why: NoImage) {
+    if why.routine() {
+        return;
+    }
+    let now = Instant::now();
+    let line = {
+        let mut missed = MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner());
+        if why == NoImage::Timeout {
+            missed.1.add(now);
+        }
+        missed.0.count(why, now)
+    };
+    if let Some((level, line)) = line {
+        log::log!(level, "the viewer's window: {line}");
+    }
+}
+
+/// The main window's images that timed out, in the last 10 s and since the
+/// start, for the crash reports.
+pub fn main_timeouts() -> (u64, u64) {
+    MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).1.count(Instant::now())
+}
+
 /// Configures the surface, counted. wgpu first waits for the GPU to finish
 /// its work, then destroys and recreates the swapchain (wgpu-core
 /// `Device::configure_surface`): a window resized by its edge does it on
@@ -269,9 +342,10 @@ pub(crate) fn try_configure(
 /// [`configure_main`], when its renderer is made (renderer.rs `Backend::new`):
 /// the first configuration of a new window at the start and after each
 /// device-lost recovery, and again when the renderer is made again on the
-/// same window (`remake_refused`). Its resizes are not checked here: once a
-/// configuration succeeded, wgpu reports a refusal to the device's error
-/// handler instead of panicking.
+/// same window (`remake_refused`); and the first one of a surface DLSS frame
+/// generation made again (`Backend::configure_window`, [`FirstConfiguration`]).
+/// Its resizes are not checked here: once a configuration succeeded, wgpu
+/// reports a refusal to the device's error handler instead of panicking.
 pub(crate) fn try_configure_main(
     surface: &wgpu::Surface<'_>,
     device: &wgpu::Device,
@@ -313,6 +387,102 @@ pub(crate) fn configure_main(
     configure_locked(surface, device, lost, config);
 }
 
+/// Whether wgpu took a first configuration of the main window's surface, and
+/// the refusals since it last did. DLSS frame generation makes that surface
+/// again (renderer.rs `remake_surface`), and one whose first configuration
+/// wgpu refused must never be drawn ([`try_configure`]): no image is asked
+/// of it, and the configuration is tried again at the next frame, then every
+/// [`REFUSED_RETRY`], until [`FirstConfiguration::given_up`].
+#[derive(Debug, Default)]
+pub(crate) struct FirstConfiguration {
+    configured: bool,
+    refused: Option<Refused>,
+}
+
+/// The refusals in a row: how many, the first and the last.
+#[derive(Debug)]
+struct Refused {
+    tries: u32,
+    first: Instant,
+    last: Instant,
+}
+
+/// Between two tries of a refused first configuration, after the one at the
+/// next frame: each waits for the whole device.
+const REFUSED_RETRY: Duration = Duration::from_millis(500);
+
+/// The refusals in a row, and the time since the first, after which the
+/// window is given up: both, as a window behind others draws few frames and
+/// one being resized tries at each.
+const REFUSED_TRIES: u32 = 20;
+const REFUSED_FOR: Duration = Duration::from_secs(10);
+
+impl FirstConfiguration {
+    /// The surface was made again, or its window given to sl-ngx's presenter.
+    pub(crate) fn made_again(&mut self) {
+        self.configured = false;
+    }
+
+    /// wgpu took a configuration: how many it had refused before it.
+    pub(crate) fn taken(&mut self) -> u32 {
+        self.configured = true;
+        self.refused.take().map_or(0, |r| r.tries)
+    }
+
+    /// wgpu refused it at `now`: how many in a row.
+    pub(crate) fn refused(&mut self, now: Instant) -> u32 {
+        let r = self.refused.get_or_insert(Refused {
+            tries: 0,
+            first: now,
+            last: now,
+        });
+        r.tries += 1;
+        r.last = now;
+        r.tries
+    }
+
+    /// The surface may be asked for an image.
+    pub(crate) fn configured(&self) -> bool {
+        self.configured
+    }
+
+    /// A refused configuration is to be tried again at `now`.
+    pub(crate) fn retry_due(&self, now: Instant) -> bool {
+        !self.configured
+            && self
+                .refused
+                .as_ref()
+                .is_some_and(|r| r.tries < 2 || now.saturating_duration_since(r.last) >= REFUSED_RETRY)
+    }
+
+    /// wgpu refuses the window for good: the viewer closes. Final, as the
+    /// main thread reads it a frame later: the renderer neither configures
+    /// such a window nor gives it to sl-ngx's presenter.
+    pub(crate) fn given_up(&self) -> bool {
+        !self.configured
+            && self
+                .refused
+                .as_ref()
+                .is_some_and(|r| r.tries >= REFUSED_TRIES && r.last.saturating_duration_since(r.first) >= REFUSED_FOR)
+    }
+}
+
+/// Debug: `AURORA_SURFACE_REFUSE=<from>[-<to>]` has wgpu refuse those first
+/// configurations of a window surface DLSS frame generation made again,
+/// counted from the first (`docs/TESTING.md`), with a size no device takes.
+pub(crate) fn refuse_for_test(config: &mut wgpu::SurfaceConfiguration) {
+    static AT: std::sync::OnceLock<Option<std::ops::RangeInclusive<u64>>> = std::sync::OnceLock::new();
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let Some(at) = AT.get_or_init(|| crate::dlss::fg_fail_range(&std::env::var("AURORA_SURFACE_REFUSE").ok()?)) else {
+        return;
+    };
+    let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if at.contains(&n) {
+        log::warn!("AURORA_SURFACE_REFUSE: first configuration {n} made to be refused");
+        config.width = 1 << 20;
+    }
+}
+
 /// Held while a surface is configured, and by frame generation's pacing
 /// thread while it presents on the main window's swapchain itself
 /// (frame_gen_present.rs): the swapchain is never replaced under it.
@@ -328,6 +498,25 @@ static MAIN_RECREATIONS: AtomicU64 = AtomicU64::new(0);
 /// render thread does not make (frame generation's pacing thread): the
 /// render thread configures it again (`take_main_outdated`).
 static MAIN_OUTDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The main window is wholly covered or on no screen, as its own thread
+/// last read it (`set_main_covered`).
+static MAIN_COVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says whether the main window is wholly covered or on no screen: the
+/// window's thread reads it (on a Mac AppKit's `occlusionState`, which is
+/// to be read on the main thread) for the presents made on another thread.
+pub fn set_main_covered(covered: bool) {
+    MAIN_COVERED.store(covered, Ordering::Relaxed);
+}
+
+/// Whether the main window was last said covered: a Mac gives back no
+/// drawable of such a window, and the next one would be waited for (frame
+/// generation's pacing thread presents none then, as wgpu-hal's acquire
+/// skips the frame, gfx-rs/wgpu#8309).
+pub fn main_covered() -> bool {
+    MAIN_COVERED.load(Ordering::Relaxed)
+}
 
 /// The main window's size as last configured.
 pub(crate) fn main_size() -> (u32, u32) {
@@ -371,6 +560,15 @@ pub fn name(mode: PresentMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_windows_cover_is_what_its_thread_last_said() {
+        assert!(!main_covered(), "a window is taken as seen until said otherwise");
+        set_main_covered(true);
+        assert!(main_covered());
+        set_main_covered(false);
+        assert!(!main_covered());
+    }
     use PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
 
     const ALL: [PresentMode; 4] = [Fifo, FifoRelaxed, Mailbox, Immediate];
@@ -438,6 +636,79 @@ mod tests {
         assert!(!renews_surface(Mailbox, Fifo, false));
         assert!(!renews_surface(Fifo, Mailbox, false));
         assert!(!renews_surface(Mailbox, Immediate, true));
+    }
+
+    #[test]
+    fn refused_first_configuration_is_tried_again_then_given_up() {
+        let t0 = Instant::now();
+        let mut first = FirstConfiguration::default();
+        // nothing tried yet: not configured, but no retry of its own
+        assert!(!first.configured() && !first.retry_due(t0) && !first.given_up());
+        assert_eq!(first.taken(), 0);
+        assert!(first.configured() && !first.retry_due(t0));
+
+        first.made_again();
+        assert!(!first.configured() && !first.retry_due(t0));
+        // the second try at the next frame, then one every half second
+        assert_eq!(first.refused(t0), 1);
+        assert!(first.retry_due(t0));
+        assert_eq!(first.refused(t0), 2);
+        assert!(!first.retry_due(t0) && !first.retry_due(t0 + REFUSED_RETRY / 2));
+        assert!(first.retry_due(t0 + REFUSED_RETRY));
+        // a resize's tries do not give it up early, nor a slow window's time
+        for _ in 2..REFUSED_TRIES * 2 {
+            first.refused(t0 + REFUSED_FOR / 2);
+        }
+        assert!(!first.given_up());
+
+        // taken at last: the refusals are forgotten
+        assert_eq!(first.taken(), REFUSED_TRIES * 2);
+        assert!(first.configured() && !first.given_up());
+        first.made_again();
+        for i in 1..REFUSED_TRIES {
+            first.refused(t0 + REFUSED_FOR * i);
+        }
+        assert!(!first.given_up());
+        first.refused(t0 + REFUSED_FOR * REFUSED_TRIES);
+        assert!(first.given_up());
+        // and stays so, its surface made once more
+        first.made_again();
+        assert!(first.given_up());
+    }
+
+    /// The only test to call [`main_no_image`]: its counts are the process's.
+    #[test]
+    fn only_the_main_windows_timeouts_are_counted_and_resizes_say_nothing() {
+        let missed = || MAIN_NO_IMAGE.lock().unwrap_or_else(|e| e.into_inner()).0.missed();
+        main_no_image(NoImage::Outdated);
+        main_no_image(NoImage::Occluded);
+        assert_eq!((main_timeouts(), missed()), ((0, 0), 0));
+        for _ in 0..3 {
+            main_no_image(NoImage::Timeout);
+        }
+        main_no_image(NoImage::Lost);
+        assert_eq!((main_timeouts(), missed()), ((3, 3), 4));
+    }
+
+    /// The recent ones are those of the last 10 s, however long it was since
+    /// the count was last read: a frozen viewer reads it late.
+    #[test]
+    fn a_timeout_is_recent_for_ten_seconds() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut timeouts = Timeouts::default();
+        assert_eq!(timeouts.count(at(0)), (0, 0));
+        timeouts.add(at(1));
+        timeouts.add(at(8));
+        assert_eq!(timeouts.count(at(9)), (2, 2));
+        assert_eq!(timeouts.count(at(12)), (1, 2));
+        assert_eq!(timeouts.count(at(40)), (0, 2));
+        // one a second for an hour: nothing older is kept
+        for s in 100..3700 {
+            timeouts.add(at(s));
+        }
+        assert_eq!(timeouts.count(at(3699)), (11, 3602));
+        assert!(timeouts.recent.len() <= 11);
     }
 
     #[test]

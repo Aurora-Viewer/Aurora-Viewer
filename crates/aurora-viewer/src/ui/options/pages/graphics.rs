@@ -3,6 +3,14 @@
 //   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml,
+//   newview/skins/default/xui/en/panel_preferences_graphics1.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Beq Janus (FIRE-16728, focus point follows the pointer
+//     and focus lock; FIRE-32023, focus point shown), Techwolf Lupindo
+//     (Phoenix, draw distance stepping) and Whirly Fizzle (patch provided,
+//     FIRE-4460, glow toggle)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -839,7 +847,7 @@ fn quality(cx: &mut Cx) {
                 tr!("ui-options-preset-level-help"),
                 // a level writes the page's settings: they are the rows below
                 &Nothing,
-                |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing),
+                |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing, st.gpu_close_risk_until),
             );
         cx.link_as("graphics.saved_profiles").below().row_with(
             tr!("graphics-saved-title"),
@@ -849,6 +857,11 @@ fn quality(cx: &mut Cx) {
         );
     });
     cx.group(tr!("ui-options-distance-and-detail"), |cx| {
+        cx.wide().keywords("PBR glTF material textures terrain").toggle(
+            tr!("ui-options-pbr-rendering"),
+            tr!("ui-options-pbr-rendering-hint"),
+            &field!(pbr_enabled),
+        );
         cx.slider(
             tr!("common-draw-distance"),
             tr!("ui-options-objects-beyond-this-distance-are-not-drawn-96-m"),
@@ -996,6 +1009,21 @@ fn quality(cx: &mut Cx) {
             &field!(max_texture_resolution),
             &choices,
         );
+        cx.combo(
+            tr!("ui-options-adaptive-texture-loading"),
+            tr!("ui-options-adaptive-texture-loading-hint"),
+            &field!(adaptive_texture_loading),
+            &[
+                (0, tr!("ui-options-adaptive-texture-loading-auto")),
+                (1, tr!("common-always")),
+                (2, tr!("common-disabled")),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-world-texture-priority"),
+            tr!("ui-options-world-texture-priority-hint"),
+            &field!(prioritize_world_textures),
+        );
     });
     // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
     // Alchemy draw every level of a mesh as uploaded. Marked experimental
@@ -1099,6 +1127,16 @@ fn quality(cx: &mut Cx) {
             &field!(complexity_notice_seconds),
             0..=60,
             " s",
+        );
+        cx.combo(
+            tr!("ui-options-avatar-loading-mode"),
+            tr!("ui-options-avatar-loading-display-hint"),
+            &field!(avatar_loading_mode),
+            &[
+                (0, tr!("ui-options-avatar-loading-progressive")),
+                (1, tr!("ui-options-avatar-loading-logo")),
+                (2, tr!("ui-options-avatar-loading-hide")),
+            ],
         );
         cx.stepped(
             tr!("ui-options-loading-avatars"),
@@ -1593,7 +1631,8 @@ fn image(cx: &mut Cx) {
             // memory freed); not when Streamline said it is not available here
             let refused = aurora_render::dlss_rr_refused();
             // refused for a photo or film frame alone: the window keeps
-            // it, the captures draw super resolution until a retry
+            // it, the captures draw super resolution until more video
+            // memory is free, or a retry
             let capture_refused = aurora_render::dlss_rr_snapshot_refused();
             let blocked = (!aurora_render::dlss_rr_ready()).then(|| {
                 if refused {
@@ -1625,7 +1664,11 @@ fn image(cx: &mut Cx) {
                 // it, which it does not then
                 cx.note(tr!("ui-options-dlss-rr-idle"));
             } else if on && capture_refused {
-                cx.note(tr!("ui-options-dlss-rr-snapshot-refused"));
+                if aurora_render::dlss_rr_snapshot_waits() {
+                    cx.note(tr!("ui-options-dlss-rr-snapshot-waits"));
+                } else {
+                    cx.note(tr!("ui-options-dlss-rr-snapshot-refused"));
+                }
             }
             // Try again whenever Streamline refused it for the window, chosen or
             // not: off, the switch is greyed until a retry. Refused for the
@@ -1842,6 +1885,54 @@ fn image(cx: &mut Cx) {
             }
         });
     });
+    // MetalFX's frame interpolation (aurora_render metalfx_fg.rs), an
+    // Aurora addition, experimental, off by default: on a Mac, with any
+    // anti-aliasing; greyed where MetalFX has none (before macOS 26, or
+    // on a GPU it does not interpolate on)
+    if cx.st.metalfx_fg != aurora_render::MetalFxSupport::NotMacOs {
+        cx.group(tr!("ui-options-frame-generation"), |cx| {
+            let p = cx.p;
+            // (`AURORA_METALFX_FG` for a test overrides the setting: the
+            // switch and the note follow what runs, as the DLSS row does)
+            let on = aurora_render::metalfx_fg_wanted(cx.s.metalfx_fg);
+            let no_device = cx.st.metalfx_fg == aurora_render::MetalFxSupport::NoDevice;
+            // (it rests while power saving holds the frame rate, app.rs
+            // `frame_generation_allowed`: the switch stays as saved, the
+            // note says why no frame is made)
+            let note = metalfx_fg_note(cx.st.metalfx_fg, on, cx.st.power_limit.is_some()).map(|note| match note {
+                MetalFxFgNote::NoDevice => tr!("ui-options-metalfx-fg-no-device"),
+                MetalFxFgNote::Failed => tr!("ui-options-metalfx-fg-failed"),
+                MetalFxFgNote::PowerSaving => tr!("ui-options-metalfx-fg-power-saving"),
+            });
+            cx.experimental().keywords("MetalFX frame generation").row(
+                tr!("ui-options-metalfx-fg"),
+                tr!("ui-options-metalfx-fg-help"),
+                &field!(metalfx_fg),
+                |ui, s| {
+                    // (a click saves the setting, which the variable still
+                    // overrides)
+                    let mut shown = aurora_render::metalfx_fg_wanted(s.metalfx_fg);
+                    let r = ui.add_enabled_ui(!no_device, |ui| toggle(ui, &p, &mut shown));
+                    // said on the switch too: the notes below are not drawn
+                    // in the rows the search and the Modified list show
+                    if let Some(note) = note {
+                        if no_device {
+                            r.response.on_disabled_hover_text(note);
+                        } else {
+                            r.response.on_hover_text(note);
+                        }
+                    }
+                    if r.inner {
+                        s.metalfx_fg = shown;
+                    }
+                    r.inner
+                },
+            );
+            if let Some(note) = note {
+                cx.note(note);
+            }
+        });
+    }
     cx.group(tr!("ui-options-color-and-sharpness"), |cx| {
         // "HDR and Emissive" (RenderDisableVintageMode): off, the tone
         // mapping, its mix and the sharpening are greyed, as in
@@ -2192,7 +2283,7 @@ fn parcel_rows<'a, T, K: egui::AsIdSalt>(
     use crate::ui::widgets;
     use aurora_i18n::tr;
     let mut remove = None;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(salt)
         .max_height(180.0)
         // Cx measures controls from a short first-frame placeholder.
@@ -2335,9 +2426,9 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown};
     let line = match &status.shown {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
-        // (Linux: its feature not made for want of video memory)
+        // (its feature not made for want of video memory)
         DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
-        // (Linux: the viewer turned it off after failures in a row, its
+        // (the viewer turned it off after failures in a row, its
         // one try again still to come or used)
         DlssFgShown::GaveUp { retries: true } => return tr!("ui-options-dlss-fg-status-gave-up").to_owned(),
         DlssFgShown::GaveUp { retries: false } => return tr!("ui-options-dlss-fg-status-gave-up-again").to_owned(),
@@ -2443,7 +2534,7 @@ pub(in crate::ui::options) fn dlss_install_modal(
                 });
                 ui.add_space(4.0);
                 widgets::surface(ui, p, |ui| {
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(text.shown.as_str()).small());
                     });
@@ -2663,6 +2754,47 @@ mod fg_status_tests {
         );
         assert!(text_in("en", "ui-options-dlss-update-done").to_lowercase().contains("restart"));
         assert!(dlss_update_line(&DlssUpdate::Licence).is_some_and(|l| l.contains(aurora_render::DLSS_SETUP)));
+    }
+}
+
+/// What is said under MetalFX frame interpolation's switch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MetalFxFgNote {
+    /// MetalFX has none on this Mac.
+    NoDevice,
+    /// It could not be made at this window size.
+    Failed,
+    /// It rests while power saving holds the frame rate.
+    PowerSaving,
+}
+
+/// `on`: the switch as it runs; `power_held`: power saving lowers the frame
+/// rate now (`State::power_limit`).
+fn metalfx_fg_note(support: aurora_render::MetalFxSupport, on: bool, power_held: bool) -> Option<MetalFxFgNote> {
+    use aurora_render::MetalFxSupport as S;
+    match support {
+        S::NoDevice => Some(MetalFxFgNote::NoDevice),
+        S::Failed if on => Some(MetalFxFgNote::Failed),
+        _ if on && power_held => Some(MetalFxFgNote::PowerSaving),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod metalfx_fg_note_tests {
+    use super::{MetalFxFgNote as N, metalfx_fg_note};
+    use aurora_render::MetalFxSupport as S;
+
+    #[test]
+    fn frame_interpolation_says_it_rests_only_while_on_and_held() {
+        assert_eq!(metalfx_fg_note(S::Ready, true, true), Some(N::PowerSaving));
+        assert_eq!(metalfx_fg_note(S::Ready, true, false), None, "the hold over: nothing to say");
+        assert_eq!(metalfx_fg_note(S::Ready, false, true), None, "off: nothing rests");
+        // what keeps it from running at all is said first
+        assert_eq!(metalfx_fg_note(S::NoDevice, true, true), Some(N::NoDevice));
+        assert_eq!(metalfx_fg_note(S::NoDevice, false, false), Some(N::NoDevice));
+        assert_eq!(metalfx_fg_note(S::Failed, true, true), Some(N::Failed));
+        assert_eq!(metalfx_fg_note(S::Failed, false, true), None);
     }
 }
 

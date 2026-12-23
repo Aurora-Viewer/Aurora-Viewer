@@ -321,7 +321,7 @@ pub(super) fn show(
         let next = path.get(index + 1).copied();
         let mut chosen = None;
         menu::dropdown(&chevron, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for (id, name) in &children {
                     if menu::check(ui, p, "folder-filled", name, Some(*id) == next, true) {
                         chosen = Some(*id);
