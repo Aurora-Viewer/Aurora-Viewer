@@ -869,6 +869,9 @@ impl App {
                 }
             }
             CtxAction::AttachmentInventory(item) => self.apply_appearance_action(crate::world::appearance::Action::ShowOriginal(item)),
+            // (@showinv keeps the inventory window closed; a folder window
+            // left open under it still has the row)
+            CtxAction::WardrobeShow(_) if self.world.rlva.has("showinv") => {}
             CtxAction::WardrobeShow(item) => {
                 self.inventory_ui.wardrobe.show(item);
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);

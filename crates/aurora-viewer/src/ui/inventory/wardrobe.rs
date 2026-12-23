@@ -149,6 +149,9 @@ pub struct State {
     try_on: bool,
     trying: Option<Trying>,
     note: Option<Note>,
+    /// The window's message (`InventoryUi::message`: why a wear was
+    /// refused) as last seen here, and since when.
+    refusal: Option<(String, std::time::Instant)>,
     review: Option<review::Review>,
     /// A card whose review was asked from a toast or a menu.
     pending_review: Option<Uuid>,
@@ -193,12 +196,21 @@ pub struct State {
 /// known.
 pub(super) fn creator_name(world: &crate::world::World, creator: Uuid) -> Option<String> {
     use crate::world::names::NameScope;
-    let scope = NameScope::Creator { owner: world.agent_id };
-    if world.rlva_shows_name(scope, creator) {
-        world.social.avatar_names.complete_in(NameScope::Roster, &creator)
+    if creator_shown(world, creator) {
+        world
+            .social
+            .avatar_names
+            .complete_in(NameScope::Roster, &creator)
+            .or_else(|| world.social.names.get(&creator).cloned())
     } else {
-        Some(world.social.name_in(scope, &creator))
+        Some(world.social.name_in(NameScope::Creator { owner: world.agent_id }, &creator))
     }
+}
+
+/// Whether the creator of an item of ours is named: the stand-in of one
+/// `@shownames` hides opens no profile (LLSidepanelItemInfo::onClickCreator).
+pub(super) fn creator_shown(world: &crate::world::World, creator: Uuid) -> bool {
+    creator == world.agent_id || world.rlva_shows_name(crate::world::names::NameScope::Creator { owner: world.agent_id }, creator)
 }
 
 impl State {
@@ -231,6 +243,10 @@ impl State {
     /// "Add to Wardrobe…" from the list: the categories dialog, opened on
     /// what the item's type or name already tells.
     pub fn add_by_hand(&mut self, inv: &Inventory, item: Uuid) {
+        // not over what the account's file may hold for it
+        if !wardrobe::with(|shared| shared.wardrobe.ready()) {
+            return;
+        }
         let guess: Vec<categories::Tag> = inv
             .items
             .get(&item)
@@ -664,8 +680,13 @@ fn try_on_step(st: &mut InventoryUi, inv: &Inventory, facts: &Facts, actions: &m
         return;
     }
     // a body part cannot be taken off: what it replaced is worn in its place
-    let gone = !facts.worn.contains(&trying.item) || inv.items.get(&trying.item).is_some_and(|it| it.asset_type == 13);
+    let worn = facts.worn.contains(&trying.item);
+    let gone = !(worn || linked.contains(&trying.item)) || inv.items.get(&trying.item).is_some_and(|it| it.asset_type == 13);
     if !gone {
+        // refused (`note_line` says why): Revert can be asked again
+        if worn && !st.message.is_empty() {
+            trying.reverting = false;
+        }
         return;
     }
     let back: Vec<Uuid> = trying
@@ -1388,9 +1409,16 @@ fn note_line(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, inv: &Invento
         st.wardrobe.note = None;
     }
     // why the last wear or take off was refused, as the list's status line
-    // says it (`InventoryUi::status_message`); a try that is worn keeps its
-    // Revert and Keep
-    if !st.message.is_empty() && st.wardrobe.trying.as_ref().is_none_or(|trying| !trying.seen_worn) {
+    // says it (`InventoryUi::status_message`): over a try or a note that
+    // was there before it, never over a newer one
+    let w = &mut st.wardrobe;
+    if w.refusal.as_ref().map_or("", |(text, _)| text) != st.message {
+        w.refusal = (!st.message.is_empty()).then(|| (st.message.clone(), std::time::Instant::now()));
+    }
+    let newest = w.refusal.as_ref().is_some_and(|(_, at)| {
+        w.trying.as_ref().is_none_or(|trying| *at >= trying.started) && w.note.as_ref().is_none_or(|note| *at >= note.at)
+    });
+    if newest {
         let mut close = false;
         ui.horizontal(|ui| {
             ui.set_height(26.0);
@@ -1411,6 +1439,8 @@ fn note_line(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, inv: &Invento
     if let Some(trying) = &st.wardrobe.trying {
         let name = inv.items.get(&trying.item).map_or("", |it| it.name.as_str());
         let (item, reverting) = (trying.item, trying.reverting);
+        // (a body part is replaced, not taken off)
+        let body_part = inv.items.get(&item).is_some_and(|it| it.asset_type == 13);
         let mut revert = false;
         let mut keep = false;
         ui.horizontal(|ui| {
@@ -1425,7 +1455,7 @@ fn note_line(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, inv: &Invento
                 keep = widgets::flat_button(ui, p, aurora_i18n::tr!("wardrobe-try-keep")).clicked();
                 revert = ui
                     .add_enabled(
-                        !reverting,
+                        !reverting && (body_part || can_take_off(inv, facts, item)),
                         egui::Button::new(egui::RichText::new(aurora_i18n::tr!("wardrobe-try-revert")).size(12.0)),
                     )
                     .clicked();
@@ -1434,7 +1464,7 @@ fn note_line(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, inv: &Invento
         if keep {
             st.wardrobe.trying = None;
         } else if revert {
-            if inv.items.get(&item).is_some_and(|it| it.asset_type != 13) {
+            if !body_part {
                 take_off(inv, facts, item, actions);
             }
             if let Some(trying) = &mut st.wardrobe.trying {
@@ -1743,7 +1773,7 @@ pub(super) fn tile_menu(
         st.wardrobe.dialog = Some(dialogs::Dialog::link_hud(item));
     }
     menu::separator(ui, p);
-    store_rows(ui, p, st, tile, item);
+    store_rows(ui, p, st, facts, tile, item);
     menu::separator(ui, p);
     if menu::item(ui, p, "folder-filled", aurora_i18n::tr!("wardrobe-menu-show-original")) {
         actions.push(InvAction::ShowMain(item));
@@ -1764,7 +1794,7 @@ pub(super) fn tile_menu(
 
 /// The store of an item: its Marketplace page and its main store, through
 /// the viewer's link rules, or "Link a store…" and the creator's profile.
-pub(super) fn store_rows(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, tile: &Tile, item: Uuid) {
+pub(super) fn store_rows(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, facts: &Facts, tile: &Tile, item: Uuid) {
     if let Some(url) = &tile.marketplace
         && menu::item(ui, p, "external-link-filled", aurora_i18n::tr!("wardrobe-store-marketplace"))
     {
@@ -1782,7 +1812,10 @@ pub(super) fn store_rows(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, t
     if menu::item(ui, p, "building-store", aurora_i18n::tr!("wardrobe-stores-open")) {
         st.wardrobe.stores.open = true;
     }
-    if !tile.creator.is_nil() && menu::item(ui, p, "user-filled", aurora_i18n::tr!("wardrobe-store-profile")) {
+    if !tile.creator.is_nil()
+        && !facts.wardrobe_hidden.contains(&tile.creator)
+        && menu::item(ui, p, "user-filled", aurora_i18n::tr!("wardrobe-store-profile"))
+    {
         st.wardrobe.profile = Some(tile.creator);
     }
 }
@@ -1840,7 +1873,9 @@ fn details(
                 {
                     st.wardrobe.store_edit = Some(stores::Edit::for_item(item, tile.creator, tile.store_key));
                 }
-                if widgets::flat_button(ui, p, aurora_i18n::tr!("wardrobe-store-profile")).clicked() {
+                if !facts.wardrobe_hidden.contains(&tile.creator)
+                    && widgets::flat_button(ui, p, aurora_i18n::tr!("wardrobe-store-profile")).clicked()
+                {
                     st.wardrobe.profile = Some(tile.creator);
                 }
             });
@@ -1945,9 +1980,12 @@ mod tests {
         let me = world.agent_id;
         let near = (world.objects.avatars())
             .map(|(_, avatar)| avatar.full_id)
-            .find(|id| *id != me && creator_name(&world, *id).is_some())
+            .find(|id| *id != me)
             .expect("a resident of the demo");
+        world.social.names.insert(near, "Nora Example".into());
         let real = creator_name(&world, near).expect("a name");
+        assert_eq!(real, "Nora Example");
+        assert!(creator_shown(&world, near));
         let mut state = State::default();
         state.follow_privacy(world.social.avatar_names.privacy_key());
         let built = state.model.generation;
@@ -1965,6 +2003,8 @@ mod tests {
         world.refresh_rlva_privacy();
         let hidden = creator_name(&world, near).expect("a stand-in");
         assert_ne!(hidden, real);
+        assert!(!creator_shown(&world, near), "nor their profile");
+        assert!(creator_shown(&world, me), "never oneself");
         state.follow_privacy(world.social.avatar_names.privacy_key());
         assert_eq!(state.model.generation, built + 1);
         state.follow_privacy(world.social.avatar_names.privacy_key());
@@ -2013,6 +2053,19 @@ mod tests {
             .map(|it| it.id)
             .collect();
         inv.remove(&links);
+        // a Revert that was refused can be asked again
+        let worn = Facts {
+            worn: HashSet::from([tried]),
+            ..Facts::default()
+        };
+        st.wardrobe.trying.as_mut().expect("the try").reverting = true;
+        try_on_step(&mut st, &inv, &worn, &mut actions);
+        assert!(st.wardrobe.trying.as_ref().is_some_and(|trying| trying.reverting), "on its way");
+        st.message = "Refused".into();
+        try_on_step(&mut st, &inv, &worn, &mut actions);
+        assert!(st.wardrobe.trying.as_ref().is_some_and(|trying| !trying.reverting));
+        assert!(actions.is_empty());
+
         try_on_step(&mut st, &inv, &arrived, &mut actions);
         assert!(st.wardrobe.trying.is_none());
         assert!(matches!(

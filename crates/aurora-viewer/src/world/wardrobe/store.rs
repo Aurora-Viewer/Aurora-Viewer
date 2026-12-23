@@ -424,12 +424,15 @@ enum Read<T> {
 /// Between two tries of a file another program holds.
 const HELD_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// Reads one of the files. `first`: the read at the login, which keeps an
-/// unreadable file aside (`<name>.unreadable.json`) before the Wardrobe
-/// starts again from an empty one, so that a file of a newer version, or a
+/// The most of them between two reads at the login (15 s).
+const HELD_WAITS: u32 = 60;
+
+/// Reads one of the files. An unreadable one is kept aside
+/// (`<name>.unreadable.json`) before the Wardrobe starts again from an
+/// empty one or writes over it, so that a file of a newer version, or a
 /// damaged one, is never lost to the next save.
-fn read<T>(path: &std::path::Path, what: &str, first: bool, parse: impl Fn(&[u8]) -> Result<T, String>) -> Read<T> {
-    let unusable = || match if first { keep_aside(path, what) } else { Ok(()) } {
+fn read<T>(path: &std::path::Path, what: &str, parse: impl Fn(&[u8]) -> Result<T, String>) -> Read<T> {
+    let unusable = || match keep_aside(path, what) {
         Ok(()) => Read::Empty,
         Err(error) => Read::Held(error),
     };
@@ -476,9 +479,9 @@ fn read_at_login<T: Default>(
     closing: &AtomicBool,
     parse: impl Fn(&[u8]) -> Result<T, String>,
 ) -> Option<T> {
-    let mut told = false;
+    let (mut told, mut waits) = (false, 4);
     loop {
-        match read(path, what, true, &parse) {
+        match read(path, what, &parse) {
             Read::Found(found) => return Some(found),
             Read::Empty => return Some(T::default()),
             Read::Held(error) => {
@@ -487,13 +490,14 @@ fn read_at_login<T: Default>(
                 }
             }
         }
-        for _ in 0..4 {
+        for _ in 0..waits {
             if closing.load(Ordering::Acquire) {
                 log::warn!("The Wardrobe {what} was never read: what changed since the login is not saved");
                 return None;
             }
             std::thread::sleep(HELD_WAIT);
         }
+        waits = (waits * 2).min(HELD_WAITS);
     }
 }
 
@@ -551,7 +555,7 @@ impl Storage {
                 // another account of the PC may have written since: keep
                 // what it added
                 let mut merged = catalogue.clone();
-                match read(&catalogue_path, "catalogue", false, Catalogue::parse) {
+                match read(&catalogue_path, "catalogue", Catalogue::parse) {
                     Read::Found(on_disk) => merged.merge_missing(on_disk, removed),
                     Read::Empty => {}
                     // written now, it would drop what the others added: the

@@ -194,10 +194,11 @@ pub(super) fn wardrobe(c: &mut Catalog, zone: &str, inv: &Inventory, id: Uuid, s
     let item = rules::original(inv, id).and_then(|id| inv.items.get(&id));
     let wearable = item.is_some_and(|it| wardrobe_asset(it.asset_type) && !rules::library(inv, it.id) && !rules::in_type(inv, it.id, 14));
     let target = item.map_or(id, |it| it.id);
-    let (inside, no_mode, is_card) = wardrobe::with(|shared| {
+    let (inside, no_mode, ready, is_card) = wardrobe::with(|shared| {
         (
             shared.wardrobe.contains(&target),
             shared.no_mode,
+            shared.wardrobe.ready(),
             item.is_some_and(|it| it.asset_type == 7 && (shared.cards.contains_key(&it.id) || card::named_card(&it.name))),
         )
     });
@@ -207,7 +208,9 @@ pub(super) fn wardrobe(c: &mut Catalog, zone: &str, inv: &Inventory, id: Uuid, s
             zone,
             "hanger-2-filled",
             aurora_i18n::tr!("wardrobe-menu-add"),
-            single && wearable && !inside,
+            // (greyed while the account's file is read: what it holds is
+            // not known yet)
+            single && wearable && !inside && ready,
             super::Command::Extra(Command::WardrobeAdd(target)),
         );
     }

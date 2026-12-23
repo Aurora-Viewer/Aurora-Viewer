@@ -381,8 +381,9 @@ impl Wardrobe {
         }
     }
 
-    /// Takes the files once they are read. What changed before the read
-    /// stays ahead of it.
+    /// Takes the files once they are read. What changed before the read is
+    /// kept, but for an item the account's file already has: its stored
+    /// values win over what was made without knowing them.
     pub fn poll(&mut self) {
         let Some(storage) = &self.storage else { return };
         if !self.catalogue_read
@@ -397,7 +398,9 @@ impl Wardrobe {
             && let Some(read) = storage.take_account()
         {
             let early = std::mem::replace(&mut self.account, read);
-            self.account.bindings.extend(early.bindings);
+            for (item, binding) in early.bindings {
+                self.account.bindings.entry(item).or_insert(binding);
+            }
             self.account.cards.extend(early.cards);
             self.account.hud_links.extend(early.hud_links);
             self.account.hud_excluded.extend(early.hud_excluded);
@@ -733,6 +736,27 @@ pub fn open(files: Option<(PathBuf, PathBuf)>) {
         logos,
         ..Shared::default()
     });
+}
+
+/// How long the exit waits for the last saves.
+const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The viewer closes: what is still to be written is, and a refused save is
+/// tried once more (`save_retry::write_latest`). A static is never dropped,
+/// so the exit asks for it; a disk that does not answer keeps the viewer
+/// `EXIT_WAIT` at most.
+pub fn save_before_exit() {
+    let last = SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+    let Some(last) = last else { return };
+    let (running, ended) = crossbeam_channel::bounded::<()>(0);
+    let closing = std::thread::Builder::new().name("aurora-wardrobe-exit".into()).spawn(move || {
+        // (its storage waits for its threads)
+        drop(last);
+        drop(running);
+    });
+    if closing.is_ok() && matches!(ended.recv_timeout(EXIT_WAIT), Err(crossbeam_channel::RecvTimeoutError::Timeout)) {
+        log::warn!("The Wardrobe's last saves did not finish before the exit");
+    }
 }
 
 #[cfg(test)]

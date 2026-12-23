@@ -401,6 +401,8 @@ pub struct Facts {
     /// included (`wardrobe::creator_name`): `names` also holds real names,
     /// for the fields and the searches that apply the rule themselves.
     pub wardrobe_names: std::collections::HashMap<Uuid, String>,
+    /// Those of them `@shownames` hides: no way to their profile.
+    pub wardrobe_hidden: HashSet<Uuid>,
     pub pane_texts: std::sync::Arc<std::collections::HashMap<PaneKey, PaneText>>,
     /// The creator column's names by creator and owner (`None`: not known
     /// yet), RLVa's `@shownames` stand-ins included.
@@ -441,6 +443,7 @@ impl Facts {
             touchable: world.touchable_attachment_items(),
             names: Default::default(),
             wardrobe_names: Default::default(),
+            wardrobe_hidden: Default::default(),
             pane_texts: Default::default(),
             creator_names: no_creator_names(),
             hidden_names: Default::default(),
@@ -4313,6 +4316,9 @@ pub fn show(
             if let Some(name) = wardrobe::creator_name(world, *resident) {
                 facts.wardrobe_names.insert(*resident, name);
             }
+            if !wardrobe::creator_shown(world, *resident) {
+                facts.wardrobe_hidden.insert(*resident);
+            }
         }
     }
     // Aurora's details of the selection name its creator and owner.
@@ -4507,8 +4513,9 @@ pub fn show(
         super::widgets::Floater::new("inventory", aurora_i18n::tr!("common-inventory"), default_position, default_size).compact_header();
     let (mut widen, mut narrow) = (false, false);
     let dual_layout = dual.is_some();
-    // the menus offer "Show in Wardrobe" only where there is one
-    crate::world::wardrobe::with(|shared| shared.no_mode = classic || dual_layout);
+    // the menus offer "Show in Wardrobe" only where there is one (the
+    // window closed too, whose right pane is left out of `dual`)
+    crate::world::wardrobe::with(|shared| shared.no_mode = classic || st.dual_layout);
     // "Show in inventory" from elsewhere (a notification, an upload, a
     // copied folder): before the first draw, so that its row is there
     if std::mem::take(&mut st.wardrobe.leave) && !classic && !dual_layout && prefs.wardrobe.open {
@@ -4663,7 +4670,7 @@ pub fn show(
             prefs.wardrobe.open = chosen;
             st.preferences_dirty = true;
         }
-        if let Some(creator) = st.wardrobe.profile.take() {
+        if let Some(creator) = st.wardrobe.profile.take().filter(|id| !facts.wardrobe_hidden.contains(id)) {
             actions.push(InvAction::Profile(creator));
         }
         if crate::world::wardrobe::CARDS {

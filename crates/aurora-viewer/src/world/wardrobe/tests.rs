@@ -495,8 +495,12 @@ fn a_file_held_at_login_is_waited_for_and_never_replaced() {
     std::thread::sleep(std::time::Duration::from_millis(1600));
     wardrobe.poll();
     assert!(!wardrobe.ready(), "a file that cannot be read is not an empty one");
-    // changed meanwhile: it waits for the read
-    wardrobe.change(false, |txn| txn.binding(early).favorite = true);
+    // changed meanwhile: it waits for the read, and an item the file
+    // already has keeps what is stored
+    wardrobe.change(false, |txn| {
+        txn.binding(early).favorite = true;
+        txn.binding(kept).favorite = true;
+    });
 
     let mut saved = store::Account::default();
     saved.bindings.insert(

@@ -8769,6 +8769,7 @@ impl App {
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
+        crate::world::wardrobe::save_before_exit();
         event_loop.exit();
     }
 
