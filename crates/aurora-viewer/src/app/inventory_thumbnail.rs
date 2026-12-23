@@ -314,6 +314,7 @@ impl App {
         if self.inventory_images.outfit == Some(request) {
             // the gallery's snapshot has no window: Appearance says why
             self.inventory_images.outfit = None;
+            self.outfit_batch_picture_ended(error.as_deref());
             if let Some(error) = error {
                 self.appearance_ui.message = error;
             }
