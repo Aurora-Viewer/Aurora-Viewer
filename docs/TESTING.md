@@ -4039,8 +4039,13 @@ Without confirmation both objects stay; Cancel or Escape must leave them in
 the world. On the grid, also verify an unlocked owned object takes immediately,
 locked owned no-copy objects still ask, Take Copy does not ask, and the original
 combined/separate mode and destination are retained. Check both list and pie
-menus. A changed or missing root, newly forbidden Take or newly required
-warning must not cause a delayed confirmation to take an unintended object.
+menus. Select an owned object and a non-transferable object owned by another
+resident. Both Take and Take as separate items must ask before sending anything;
+OK takes only the owned object and leaves the non-transferable one in the world.
+A changed or missing initially eligible root, newly forbidden Take or newly
+required warning must refuse the delayed confirmation and report the reason in
+the Build window's status. An initially ineligible root must not become a new
+target even if its permissions change while the question is open.
 
 `profile` opens the bell's actual demo ObjectProperties in the directly editable
 General form: name/description, group and share/deed, everyone/next-owner rights,

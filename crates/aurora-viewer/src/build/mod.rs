@@ -820,6 +820,7 @@ pub(crate) fn take_folder(inv: &crate::world::inventory::Inventory, folders: imp
 /// rather than the temporary menu selection (handle_take, MAINT-290).
 pub struct PendingTake {
     roots: Vec<(ObjKey, Uuid)>,
+    original_roots: Vec<(ObjKey, Uuid)>,
     region: Option<RegionHandle>,
     destination: Uuid,
     separate: bool,
@@ -2609,6 +2610,35 @@ impl BuildTool {
         self.deselect_all(world);
     }
 
+    fn take_seat(world: &World) -> Option<usize> {
+        world
+            .objects
+            .index_of_uuid(&world.agent_id)
+            .and_then(|a| world.objects.get(a))
+            .and_then(|a| world.objects.parent_of(a))
+            .map(|i| root_of(world, i))
+    }
+
+    fn confirmed_take_allowed(&self, world: &World, i: usize, seat: Option<usize>) -> bool {
+        world.objects.get(i).is_some_and(|o| {
+            let f = o.update_flags;
+            // get_derezzable_objects checks allowTransferTo on the selection
+            // node's permissions, not just the effective ObjectUpdate flags.
+            let has_transfer = self
+                .props
+                .get(&o.full_id)
+                .is_some_and(|p| p.owner_mask & aurora_net::build::perm::TRANSFER != 0);
+            !o.is_avatar()
+                && !o.is_attachment()
+                && root_of(world, i) == i
+                && select_type(world, i) == SelectType::World
+                && !linking::permanent(world, i)
+                && crate::ui::context::ObjectFacts::from_flags(f, 0, f, &[], seat == Some(i), false).take
+                && (f & crate::ui::context::flags::OBJECT_YOU_OWNER != 0 || has_transfer)
+                && world.rlva_can_delete_or_return(i)
+        })
+    }
+
     /// handle_take: Take (including separate items) asks about locked or
     /// non-owned roots. Take Copy never asks. No DeRez is queued until OK.
     pub fn request_take(&mut self, world: &mut World, copy: bool, separate: bool) -> Option<PendingTake> {
@@ -2617,8 +2647,25 @@ impl BuildTool {
             if !roots.is_empty() && self.group_by_region(world, &roots).len() == 1 {
                 let objects: Vec<_> = roots.iter().filter_map(|&r| world.objects.get(r)).collect();
                 if let Some(warning) = crate::ui::context::TakeWarning::from_flags(objects.iter().map(|o| o.update_flags)) {
+                    // Keep the warning and destination of handle_take over the
+                    // whole selection. Like get_derezzable_objects, keep only
+                    // roots we may take; an ineligible root never vetoes its
+                    // permission-eligible neighbors. RLVa's selection-wide
+                    // restriction still vetoes the action.
+                    let seat = Self::take_seat(world);
+                    let eligible: Vec<_> = roots
+                        .iter()
+                        .copied()
+                        .filter(|&r| self.confirmed_take_allowed(world, r, seat))
+                        .filter_map(|r| world.objects.get(r).map(|o| (o.key, o.full_id)))
+                        .collect();
+                    if eligible.is_empty() || roots.iter().any(|&r| !world.rlva_can_delete_or_return(r)) {
+                        self.status = aurora_i18n::tr!("build-take-no-permitted-objects").into();
+                        return None;
+                    }
                     return Some(PendingTake {
-                        roots: objects.iter().map(|o| (o.key, o.full_id)).collect(),
+                        roots: eligible,
+                        original_roots: objects.iter().map(|o| (o.key, o.full_id)).collect(),
                         region: world.main_region,
                         destination: self.take_destination(world, &roots, false),
                         separate,
@@ -2637,38 +2684,25 @@ impl BuildTool {
 
     /// confirm_take / confirm_take_separate. Do not redirect a delayed
     /// answer to a new selection, a reused local ID or a changed region.
-    /// Refuse the whole saved selection if a root is no longer takeable;
-    /// unlike Firestorm and the Second Life viewer, we do not silently take a partial selection.
+    /// Revalidate all initially eligible roots; none of the excluded roots
+    /// can be added, even if its permissions change while the question is open.
     pub fn confirm_take(&mut self, world: &mut World, pending: PendingTake) {
         if world.main_region != pending.region {
+            self.status = aurora_i18n::tr!("build-take-region-changed").into();
             return;
         }
-        let seat = world
-            .objects
-            .index_of_uuid(&world.agent_id)
-            .and_then(|a| world.objects.get(a))
-            .and_then(|a| world.objects.parent_of(a))
-            .map(|i| root_of(world, i));
+        let seat = Self::take_seat(world);
         let Some(roots) = pending
             .roots
             .iter()
             .map(|(key, id)| {
                 let i = world.objects.index_of(key)?;
                 let o = world.objects.get(i)?;
-                let f = o.update_flags;
-                (o.full_id == *id
-                    && !o.is_avatar()
-                    && !o.is_attachment()
-                    && root_of(world, i) == i
-                    && select_type(world, i) == SelectType::World
-                    && !linking::permanent(world, i)
-                    && crate::ui::context::ObjectFacts::from_flags(f, 0, f, &[], seat == Some(i), false).take
-                    && world.rlva_can_delete_or_return(i)
-                    && pending.warning.covers(f))
-                .then_some(i)
+                (o.full_id == *id && self.confirmed_take_allowed(world, i, seat) && pending.warning.covers(o.update_flags)).then_some(i)
             })
             .collect::<Option<Vec<_>>>()
         else {
+            self.status = aurora_i18n::tr!("build-take-objects-changed").into();
             return;
         };
         // The original destination was chosen by handle_take. Do not send
@@ -2676,10 +2710,18 @@ impl BuildTool {
         if !pending.destination.is_nil()
             && take_folder(&world.inventory, [pending.destination], Self::folder_of_type(world, 14)) != Some(pending.destination)
         {
+            self.status = aurora_i18n::tr!("build-take-folder-changed").into();
             return;
         }
-        let deselect = self.roots(world) == roots;
+        // Compare with the original whole selection, not the allowed subset.
+        // Clearing the unchanged selection must not clear a different one.
+        let deselect = self
+            .roots(world)
+            .into_iter()
+            .filter_map(|r| world.objects.get(r).map(|o| (o.key, o.full_id)))
+            .eq(pending.original_roots.iter().copied());
         self.send_take(world, &roots, false, pending.separate, pending.destination);
+        self.status.clear();
         if deselect {
             self.deselect_all(world);
         }
