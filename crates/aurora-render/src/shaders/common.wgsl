@@ -2469,12 +2469,12 @@ var<private> contact_share: f32 = 1.0;
 // object.wgsl from the record: a system avatar part, or a worn rigged face
 // on a bake placeholder — a mesh head or body after its bakes). Rigged
 // clothing with its own textures keeps the contact shadows its folds take.
-// Such a face takes no
-// contact shadow of its own: at the few millimetres of a face the march
-// finds the lips, the nose and the brow in front of the skin behind them
-// and lays a full-strength lip-shaped band on the philtrum and the chin
-// (the guards above cover a surface turned from the light and the next
-// facet round a rounding, not a feature facing it). It still casts: the
+// Such a face takes no contact shadow of its own: at the few millimetres
+// of a face the march finds the lips, the nose and the brow in front of
+// the skin behind them and lays a full-strength lip-shaped band on the
+// philtrum and the chin (`contact_shadows.wgsl`'s `turned_from_light` and
+// `on_rounding` cover a surface turned from the light and the next facet
+// round a rounding, not a feature facing it). It still casts: the
 // ground under the feet keeps its contact shadow, and under ray tracing
 // the traced sun alone (the glass's alpha, `sun_shadow`) still shades it.
 var<private> contact_skin: bool = false;

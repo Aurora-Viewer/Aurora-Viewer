@@ -966,13 +966,22 @@ fn skinned_faces_take_no_contact_shadow() {
     let sun = shader_function(&common, "sun_shadow", &[]);
     assert!(sun.contains("contact_share > 0.0 && !contact_skin"), "{sun}");
     assert!(sun.contains("contact_skin && all(p >= vec2<i32>(0))"), "{sun}");
+    assert!(sun.contains("all(p < size)"), "{sun}");
     assert!(sun.contains("textureLoad(sun_glass_tex, p, 0).a"), "{sun}");
+    // (the alpha replaces the traced value before the layer mix reads it:
+    // after it, a sky pixel's glass would mix the layer over the contact
+    // shadow the bake face is meant to skip)
+    let load = sun.find("textureLoad(sun_glass_tex, p, 0).a").expect("glass alpha load");
+    let mix = sun.find("mix(layer_sun.w, traced").expect("layer mix");
+    assert!(load < mix, "{sun}");
     assert!(common.contains("var<private> contact_skin: bool = false;"));
     // (in `flags[2]`, outside the HUD zoom packed into `flags[0]`'s top
     // bits: there it was cleared before upload and never read)
     assert!(common.contains("const FLAG_SKIN: u32 = 2147483648u;"));
     let object = crate::object_wgsl().replace("\r\n", "\n");
-    assert!(object.contains("contact_skin = (rec.flags.z & FLAG_SKIN) != 0u;"));
+    // (both setters: the wet lobes take the sun shadow while the material
+    // is evaluated, before `shade_material` sets it again)
+    assert_eq!(object.matches("contact_skin = (rec.flags.z & FLAG_SKIN) != 0u;").count(), 2);
     assert!(object.contains("skin_binds[(rec.flags.z & ~FLAG_SKIN) +"));
     let traced = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
     assert!(traced.contains("textureStore(out_glass, pixel, vec4<f32>(glass_of(pixel), light.y));"));

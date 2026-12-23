@@ -2434,8 +2434,10 @@ fn cs_lights_filter(@builtin(global_invocation_id) id: vec3<u32>) {
         tint = clamp(textureLoad(tint_tex, pixel, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     }
     textureStore(out_mask, pixel, vec4<f32>(max(shadow, ray.r), tint));
-    // (the alpha, read by no one until now: the traced sun's light alone,
-    // without the contact shadow in the mask's red, for the skinned faces
-    // that take no contact shadow, common.wgsl `sun_shadow`)
+    // (this filter's output alpha, which nothing read until now — unlike
+    // the intermediate `sun_glass_now` alpha, which packs the ray note the
+    // diag reads, rt_shadows.rs `LIGHTS_NOTE_RAYS`: the traced sun's light
+    // alone, without the contact shadow in the mask's red, for the faces
+    // showing a bake that take no contact shadow, common.wgsl `sun_shadow`)
     textureStore(out_glass, pixel, vec4<f32>(glass_of(pixel), light.y));
 }
