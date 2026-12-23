@@ -55,7 +55,12 @@ const PI: f32 = 3.14159265;
 // Earth's, or planet curvature's (Params::planet_km), so that the clouds
 // bend as the sea under them does.
 fn r_planet() -> f32 { return u.planet.x; }
-const FAR_KM: f32 = 45.0;
+// Past the horizon entry: a near-horizontal ray enters the layer's bottom
+// shell only ~124 km out on the Earth (cumulus bottom 1.2 km), so a cap
+// under that left a clear band between the horizon and the deck. At those
+// distances the haze melt in `march` has already taken most of the colour,
+// so the deck now reaches the horizon and fades into it.
+const FAR_KM: f32 = 140.0;
 // The base noise is stretched sideways: a heap is wider than tall (width to
 // height 1 to 2 for fair-weather cumulus), and its tile covers 10.5 km across
 // but 5 km up (one period of the pattern holds ten of them).
@@ -67,7 +72,7 @@ const STEP_WARP: f32 = 1.6;
 const STEP_MAX_KM: f32 = 0.3;
 // Fewest march steps (live scale; stills double it): short paths take only
 // these, however far below the step target their length falls.
-const MIN_STEPS: u32 = 24u;
+const MIN_STEPS: u32 = 48u;
 const SIGMA: f32 = 110.0;    // extinction per km at density 1
 // Variable trace rate by entry distance: a ray that enters the layer within
 // NEAR_ENTRY_RATIO × the layer bottom (overhead, roughly elevation > 39°) is
