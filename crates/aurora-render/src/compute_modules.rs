@@ -807,13 +807,13 @@ mod tests {
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
-            1,
+            2,
             "`next_light` (common.wgsl), as there",
         ),
         (
             "shaders/object.wgsl",
             "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
-            1,
+            2,
             "`next_light` (common.wgsl), as there",
         ),
         (
@@ -827,6 +827,12 @@ mod tests {
             "for (; at > 0u; at--)",
             1,
             "an insertion sort's step: `at` goes down by one at each pass, to 0 at most",
+        ),
+        (
+            "shaders/object.wgsl",
+            "for (var left = n; left > 0u; left--)",
+            1,
+            "blend_cut_deep visits at most 42 slots, decreasing left to zero",
         ),
         (
             "shaders/fog.wgsl",

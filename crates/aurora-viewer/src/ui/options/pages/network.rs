@@ -1,10 +1,22 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/skins/default/xui/en/panel_preferences_setup.xml
-//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/skins/default/xui/en/panel_preferences_setup.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Liny Odell (FS:LO, browser home page)
+//   [Firestorm] newview/app_settings/settings.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by PanteraPolnocy (no neighbour region connections)
+//   [Firestorm] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -52,22 +64,25 @@ pub fn page(cx: &mut Cx) {
             },
         );
         // Aurora's own: the adaptive pace by default, the Legacy Viewer's
-        // bounded connections when asked, and always for an adapter known to
-        // drop under the adaptive pace (net_adapters.rs, #1545)
+        // bounded connections or a number of the user's own when asked, and
+        // never more than the bounded ones for an adapter known to drop under
+        // the adaptive pace (net_adapters.rs, #1545)
         let detected = crate::net_adapters::detected();
-        let mut hint = tr!("ui-options-download-connections-hint").to_owned();
+        let mut hint = tr!("ui-options-download-connections-help").to_owned();
         if let Some(adapter) = detected {
             hint.push('\n');
             hint.push_str(&tr!("ui-options-download-connections-detected", adapter = adapter.to_owned()));
         }
         let choices = download_choices(detected);
         let choices: Vec<_> = choices.iter().map(|(v, l, why)| (*v, *l, why.as_deref())).collect();
-        cx.combo_blocked(
+        cx.unfolded().combo_blocked(
             tr!("ui-options-download-connections"),
             &hint,
             &field!(download_connections),
             &choices,
         );
+        let custom = cx.s.download_connections == DownloadConnections::Custom;
+        cx.conditional(custom, |cx| cx.subs(!custom, |cx| downloads_at_once(cx, detected)));
         // Legacy Viewer › Move & View (FSDisableNeighbourRegionConnections)
         cx.toggle(
             tr!("ui-options-no-neighbour-regions"),
@@ -108,11 +123,29 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-cache-folder"),
             tr!("ui-options-cache-folder-help"),
             &fields!(cache_location),
-            |ui, s, _, r| {
+            |ui, s, st, r| {
                 let mut changed = false;
                 ui.vertical(|ui| {
-                    let next = crate::cache_location::root_for(&s.cache_location);
-                    path_label(ui, &p, &crate::settings::cache_dir(), ui.available_width());
+                    // The folder chosen is shown at once, marked as waiting
+                    // for the restart with the one still in use, so that the
+                    // row never reads as gone back. Firestorm and Alchemy
+                    // keep the folder in use in their field and say the move
+                    // in an alert (LLFloaterPreference::changeCachePath).
+                    let in_use = crate::settings::cache_dir();
+                    match crate::cache_location::pending(&s.cache_location) {
+                        Some(next) => {
+                            path_label(ui, &p, &next, ui.available_width());
+                            ui.label(
+                                RichText::new(tr!(
+                                    "ui-options-cache-folder-pending",
+                                    path = crate::cache_location::display(&in_use)
+                                ))
+                                .size(11.5)
+                                .color(p.warn),
+                            );
+                        }
+                        None => path_label(ui, &p, &in_use, ui.available_width()),
+                    }
                     ui.horizontal(|ui| {
                         let size = Vec2::new(0.0, 24.0);
                         if action_button(ui, &p, "folder-filled", tr!("ui-options-change-folder"), ActionKind::Flat, size).clicked() {
@@ -122,17 +155,13 @@ pub fn page(cx: &mut Cx) {
                             && action_button(ui, &p, "restore", tr!("ui-options-default-folder"), ActionKind::Flat, size).clicked()
                         {
                             s.cache_location.clear();
+                            crate::cache_location::picked("", true);
+                            // onClickResetCache: the alert, unless the
+                            // default folder is the one in use
+                            st.cache_move_notice = crate::cache_location::pending("");
                             changed = true;
                         }
                     });
-                    if next.as_deref() != crate::cache_location::chosen() {
-                        let shown = next.unwrap_or_else(crate::settings::default_cache_root);
-                        ui.label(
-                            RichText::new(tr!("ui-options-cache-folder-next-start", path = shown.display().to_string()))
-                                .size(11.5)
-                                .color(p.muted),
-                        );
-                    }
                 });
                 changed
             },
@@ -253,10 +282,36 @@ pub fn page(cx: &mut Cx) {
     });
 }
 
+/// The number of the Custom choice. With an adapter known to drop, the slider
+/// stops at what it carries and the help says why; a higher number saved
+/// before is shown as that, and stays saved until the slider is moved.
+fn downloads_at_once(cx: &mut Cx, detected: Option<&str>) {
+    use aurora_i18n::tr;
+    let range = crate::net_adapters::custom_range(detected);
+    let mut hint = tr!("ui-options-downloads-at-once-help").to_owned();
+    if let Some(adapter) = detected {
+        let most = *range.end();
+        hint.push('\n');
+        hint.push_str(&tr!(
+            "ui-options-downloads-at-once-most",
+            count = most,
+            adapter = adapter.to_owned()
+        ));
+    }
+    cx.row(tr!("ui-options-downloads-at-once"), &hint, &field!(downloads_at_once), |ui, s| {
+        let mut shown = s.downloads_at_once.clamp(*range.start(), *range.end());
+        let changed = super::super::slider(ui, &mut shown, range, "");
+        if changed {
+            s.downloads_at_once = shown;
+        }
+        changed
+    });
+}
+
 /// The download connections' choices, and why one cannot be picked: with
 /// an adapter known to drop under the adaptive pace, "Follow the
 /// connection" would take it offline until a reboot (#1545).
-fn download_choices(detected: Option<&str>) -> [(DownloadConnections, &'static str, Option<String>); 3] {
+fn download_choices(detected: Option<&str>) -> [(DownloadConnections, &'static str, Option<String>); 4] {
     use aurora_i18n::tr;
     let blocked = detected.map(|adapter| tr!("ui-options-download-connections-blocked", adapter = adapter.to_owned()).to_string());
     [
@@ -271,6 +326,7 @@ fn download_choices(detected: Option<&str>) -> [(DownloadConnections, &'static s
             blocked,
         ),
         (DownloadConnections::Limited, tr!("ui-options-download-connections-limited"), None),
+        (DownloadConnections::Custom, tr!("ui-options-download-connections-custom"), None),
     ]
 }
 

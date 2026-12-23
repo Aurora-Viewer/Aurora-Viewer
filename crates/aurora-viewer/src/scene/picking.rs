@@ -1271,19 +1271,7 @@ impl Scene {
             for f in faces {
                 let bound = best.as_ref().map_or(f32::INFINITY, |b| b.t);
                 let accel = if f.indices.len() >= pick_accel::MIN_TRIANGLES * 3 {
-                    f.accel.and_then(|a| {
-                        a.get_or_ask(|| {
-                            let geom = geom.clone();
-                            let face = f.face;
-                            // skipped at quit if not started: nobody
-                            // is left to use the hierarchy then
-                            self.jobs.run_skipped_at_quit(move || {
-                                if let Some(Some(pf)) = geom.pick_faces.get(face) {
-                                    pf.accel.build(&pf.positions, &pf.indices);
-                                }
-                            });
-                        })
-                    })
+                    f.accel.and_then(|a| a.for_ray(&self.jobs, &geom, f.face))
                 } else {
                     None
                 };
@@ -1575,14 +1563,7 @@ impl Scene {
                 })
             };
             let accel = if large && f.indices.len() >= pick_accel::MIN_TRIANGLES * 3 {
-                f.accel.get_or_ask(|| {
-                    let geom = geom.clone();
-                    self.jobs.run(move || {
-                        if let Some(Some(f)) = geom.pick_faces.get(face) {
-                            f.accel.build(&f.positions, &f.indices);
-                        }
-                    });
-                })
+                f.accel.for_ray(&self.jobs, &geom, face)
             } else {
                 None
             };
@@ -3563,6 +3544,7 @@ pub(crate) mod tests {
             bump_height_source: Uuid::nil(),
             te_alpha: 1.0,
             pbr_alpha: None,
+            waiting_pbr: false,
             legacy_alpha: None,
             legacy_glare: false,
             two_sided: false,

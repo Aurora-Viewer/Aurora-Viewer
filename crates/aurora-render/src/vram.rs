@@ -81,6 +81,50 @@ pub struct VideoMemory {
     pub shared_budget: u64,
 }
 
+/// The memories of an integrated GPU apart, as the driver gave them at
+/// the last reading, in bytes (`used`, `budget`): [`VideoMemory`] holds
+/// the sums of the first two, where a full one does not show (#6984). A
+/// memory the GPU does not have, or whose figures were not usable, is None.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SplitMemory {
+    /// The memory set aside for the GPU. None on a unified heap.
+    pub dedicated: Option<(u64, u64)>,
+    /// The memory it shares with the PC. AMD's drivers can give one heap
+    /// that holds the memory set aside too.
+    pub shared: Option<(u64, u64)>,
+    /// The heaps in neither of the two, nor in their sums ([`left_out`]).
+    pub left_out: Option<(u64, u64)>,
+}
+
+impl SplitMemory {
+    /// None on a discrete card, whose sum is its own memory already.
+    fn of(integrated: bool, reading: Reading) -> Option<Self> {
+        let (dedicated_budget, dedicated_usage, shared_budget, shared_usage) = reading.heaps;
+        let memory = |usage, budget| (budget > 0).then_some((usage, budget));
+        integrated.then_some(SplitMemory {
+            dedicated: memory(dedicated_usage, dedicated_budget),
+            shared: memory(shared_usage, shared_budget),
+            left_out: reading.left_out,
+        })
+    }
+}
+
+/// What the driver answered at one reading, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Reading {
+    /// dedicated budget and usage, shared budget and usage ([`HeapRoles`])
+    heaps: (u64, u64, u64, u64),
+    /// used and budget of the heaps with neither role ([`left_out`]), for
+    /// the crash report only
+    left_out: Option<(u64, u64)>,
+}
+
+impl From<(u64, u64, u64, u64)> for Reading {
+    fn from(heaps: (u64, u64, u64, u64)) -> Self {
+        Reading { heaps, left_out: None }
+    }
+}
+
 /// The distinct heaps used by the GPU. A unified integrated heap which is
 /// both device-local and host-visible is classified as shared once, not
 /// counted as both dedicated and shared.
@@ -146,6 +190,47 @@ fn heap_roles(memory: &vk::PhysicalDeviceMemoryProperties, integrated: bool) -> 
     HeapRoles { dedicated, shared: None }
 }
 
+/// The (budget, usage) of a heap; a heap whose figures are not usable
+/// (`plausible`: nothing filled in, or a wrapped figure) counts as no heap,
+/// so the others still read.
+#[cfg(not(target_os = "macos"))]
+fn heap_figures(budget: &vk::PhysicalDeviceMemoryBudgetPropertiesEXT<'_>, heap: usize) -> Option<(u64, u64)> {
+    Some((*budget.heap_budget.get(heap)?, *budget.heap_usage.get(heap)?)).filter(|&(budget, usage)| plausible(budget, usage))
+}
+
+/// The (used, budget) of the heaps [`heap_roles`] gives no role. AMD's
+/// drivers have one on an integrated GPU, in two layouts:
+/// - three heaps, the usual one on Windows: the card's own, the PC's, and
+///   256 MB of the card's that the CPU can write to. The last has no role,
+///   and it is where the allocator puts mapped buffers first
+///   ([`mappable_heap_bytes`]);
+/// - two heaps, the memory set aside and the shared one added up, then two
+///   thirds given as the card's and one as the PC's (RADV, and AMD's own
+///   driver on some PCs). The third has no role.
+///
+/// No layout known has two of them; two would be added up.
+#[cfg(not(target_os = "macos"))]
+fn left_out(budget: &vk::PhysicalDeviceMemoryBudgetPropertiesEXT<'_>, heap_count: usize, roles: HeapRoles) -> Option<(u64, u64)> {
+    (0..heap_count)
+        .filter(|&heap| Some(heap) != roles.dedicated && Some(heap) != roles.shared)
+        .filter_map(|heap| heap_figures(budget, heap))
+        .map(|(budget, usage)| (usage, budget))
+        .reduce(|a, b| (a.0.saturating_add(b.0), a.1.saturating_add(b.1)))
+}
+
+/// The driver's answer by the heaps' roles; None when no heap with a role
+/// has usable figures.
+#[cfg(not(target_os = "macos"))]
+fn reading(budget: &vk::PhysicalDeviceMemoryBudgetPropertiesEXT<'_>, heap_count: usize, roles: HeapRoles) -> Option<Reading> {
+    let sample = |heap: Option<usize>| heap.and_then(|i| heap_figures(budget, i)).unwrap_or((0, 0));
+    let (dedicated_budget, dedicated_usage) = sample(roles.dedicated);
+    let (shared_budget, shared_usage) = sample(roles.shared);
+    (dedicated_budget > 0 || shared_budget > 0).then(|| Reading {
+        heaps: (dedicated_budget, dedicated_usage, shared_budget, shared_usage),
+        left_out: left_out(budget, heap_count, roles),
+    })
+}
+
 /// Physical heap capacities in MiB for startup diagnostics and settings.
 /// The result is `(dedicated, shared)`; an integrated unified heap appears
 /// only in the shared value.
@@ -177,9 +262,11 @@ pub fn heap_sizes_mb(_adapter: &wgpu::Adapter) -> Option<(Option<u64>, Option<u6
 /// one the allocator tries first for every mappable buffer (gpu-allocator's
 /// `CpuToGpu`, `find_memorytype_index`: first match in index order). On a
 /// discrete GPU with no Resizable BAR this is a heap of its own of about
-/// 256 MB, the PCI window the whole desktop shares (#2171); with Resizable
-/// BAR, or on an integrated GPU, it is the whole video memory. None when
-/// the driver has no such type: mapped buffers then live in system memory.
+/// 256 MB, the PCI window the whole desktop shares (#2171), and AMD's
+/// Windows driver has one of 256 MB on many integrated GPUs too
+/// ([`left_out`]); with Resizable BAR, or on another integrated GPU, it is
+/// the heap that holds the video memory. None when the driver has no such
+/// type: mapped buffers then live in system memory.
 #[cfg(not(target_os = "macos"))]
 fn mappable_heap_bytes(memory: &vk::PhysicalDeviceMemoryProperties) -> Option<u64> {
     let mappable = vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
@@ -237,6 +324,14 @@ fn forced_budget() -> Option<u64> {
     })
 }
 
+/// The budget frame generation's gate and the captures' Ray Reconstruction
+/// admit by: AURORA_VRAM_BUDGET_MB
+/// (`forced`) when it is lower than the driver's, to test the refusal, never
+/// when it is higher (its feature would be made where the driver has no room).
+fn gate_budget(forced: Option<u64>, driver: u64) -> u64 {
+    forced.map_or(driver, |forced| forced.min(driver))
+}
+
 /// How long a higher budget must hold before it is given out (module).
 pub const BUDGET_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -287,6 +382,36 @@ struct Sample {
     usage: u64,
     shared_budget: u64,
     headroom: i64,
+    /// the driver's own figures, for the crash report only
+    reading: Reading,
+    /// when the driver query that gave it began: what was made before
+    /// counts in its usage
+    began: std::time::Instant,
+    /// wgpu's bytes allocated as that query ran ([`baseline`]), for frame
+    /// generation's gate; None where not read (builds without DLSS)
+    allocated: Option<u64>,
+}
+
+/// wgpu's bytes allocated as a driver query ran, from those read just
+/// before it (`before`) and just after (`after`): the lesser, so what was
+/// freed while it ran lowers the baseline, and what was made counts in
+/// the usage and since (twice, never not at all). Only a release and an
+/// allocation both inside one query escape it. None without both.
+#[cfg_attr(
+    not(any(test, all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn baseline(before: Option<u64>, after: Option<u64>) -> Option<u64> {
+    before.zip(after).map(|(b, a)| b.min(a))
+}
+
+/// The bytes of textures and buffers the process holds now: wgpu's
+/// counters (a few atomics, no lock; every buffer counts, those in system
+/// memory too, a few hundred MB at most) and the texture pages in memory
+/// of their own, which are not in them.
+pub fn allocated(device: &wgpu::Device) -> u64 {
+    let live = device.get_internal_counters().hal;
+    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes()
 }
 
 /// The driver can block even a physical-device memory query (#1992: the
@@ -294,9 +419,26 @@ struct Sample {
 /// off every frame/UI path; readers only copy the last complete sample.
 pub struct VideoMemoryProbe {
     sampler: BudgetSampler,
+    /// An integrated GPU, read by its heaps ([`heap_roles`]). Never on
+    /// macOS: Metal gives one figure.
+    integrated: bool,
     /// For the card's identity, read once on demand (`card`).
     #[cfg(not(target_os = "macos"))]
     adapter: wgpu::Adapter,
+    /// The device whose bytes allocated the sampling thread reads around
+    /// its queries ([`baseline`]), under this lock and never taken out:
+    /// emptied as the probe goes, before the thread stops, so a thread left
+    /// to a stuck driver keeps no device alive, and the device is never
+    /// dropped on it.
+    #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+    device: Arc<parking_lot::Mutex<Option<wgpu::Device>>>,
+}
+
+#[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+impl Drop for VideoMemoryProbe {
+    fn drop(&mut self) {
+        drop(self.device.lock().take());
+    }
 }
 
 const PROBE_INTERVAL: Duration = Duration::from_millis(250);
@@ -344,7 +486,15 @@ struct BudgetSampler {
 }
 
 impl BudgetSampler {
+    #[cfg(any(test, target_os = "macos"))]
     fn new(mut query: impl FnMut() -> Option<(u64, u64, u64, u64)> + Send + 'static, interval: Duration) -> Self {
+        Self::start(move || query().map(|reading| (reading, None)), interval)
+    }
+
+    /// The sampling thread, `query` giving the driver's reading and wgpu's
+    /// bytes allocated as it ran ([`baseline`]), when read.
+    #[allow(clippy::type_complexity, reason = "the reading and its baseline, read in one place")]
+    fn start<R: Into<Reading>>(mut query: impl FnMut() -> Option<(R, Option<u64>)> + Send + 'static, interval: Duration) -> Self {
         let latest = Arc::new(parking_lot::Mutex::new(None));
         let control = Arc::new((
             parking_lot::Mutex::new(Control {
@@ -368,6 +518,7 @@ impl BudgetSampler {
                     }
                     c.phase = Phase::Querying;
                 }
+                let began = std::time::Instant::now();
                 let reading = query();
                 {
                     let mut c = lock.lock();
@@ -378,7 +529,9 @@ impl BudgetSampler {
                     // (an end waiting on the query goes on at once)
                     wake.notify_all();
                 }
-                if let Some((dedicated_budget, dedicated_usage, shared_budget, shared_usage)) = reading {
+                if let Some((reading, allocated)) = reading {
+                    let reading: Reading = reading.into();
+                    let (dedicated_budget, dedicated_usage, shared_budget, shared_usage) = reading.heaps;
                     let now = std::time::Instant::now();
                     let raw = dedicated_budget.saturating_add(shared_budget);
                     let usage = dedicated_usage.saturating_add(shared_usage);
@@ -401,6 +554,9 @@ impl BudgetSampler {
                         usage,
                         shared_budget,
                         headroom,
+                        reading,
+                        began,
+                        allocated,
                     });
                     if logged.is_none_or(|last| budget.abs_diff(last) >= BUDGET_LOG_STEP) {
                         logged = Some(budget);
@@ -441,12 +597,24 @@ impl BudgetSampler {
         Self { latest, control }
     }
 
+    #[cfg(test)]
     fn read(&self) -> Option<(u64, u64, u64)> {
-        self.latest.lock().map(|s| (s.budget, s.usage, s.shared_budget))
+        self.read_began()
+            .map(|(budget, usage, shared_budget, _, _)| (budget, usage, shared_budget))
+    }
+
+    fn read_began(&self) -> Option<(u64, u64, u64, std::time::Instant, Option<u64>)> {
+        self.latest
+            .lock()
+            .map(|s| (s.budget, s.usage, s.shared_budget, s.began, s.allocated))
     }
 
     fn headroom(&self) -> Option<i64> {
         self.latest.lock().map(|s| s.headroom)
+    }
+
+    fn reading(&self) -> Option<Reading> {
+        self.latest.lock().map(|s| s.reading)
     }
 }
 
@@ -504,19 +672,35 @@ fn plausible(budget: u64, usage: u64) -> bool {
 }
 
 impl VideoMemoryProbe {
-    pub fn new(adapter: wgpu::Adapter) -> Self {
+    #[cfg_attr(
+        not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+        allow(unused_variables, reason = "frame generation's baseline: builds with DLSS only")
+    )]
+    pub fn new(adapter: wgpu::Adapter, device: &wgpu::Device) -> Self {
+        let integrated = cfg!(not(target_os = "macos")) && adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu;
         #[cfg(not(target_os = "macos"))]
         let card = adapter.clone();
         #[cfg(not(target_os = "macos"))]
         let roles = std::sync::OnceLock::new();
+        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+        let device = Arc::new(parking_lot::Mutex::new(Some(device.clone())));
+        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+        let held = device.clone();
         #[cfg(not(target_os = "macos"))]
-        let sampler = BudgetSampler::new(
+        let sampler = BudgetSampler::start(
             move || {
-                let roles = *roles.get_or_init(|| {
-                    let info = adapter.get_info();
-                    Self::budget_heaps(&adapter, info.device_type == wgpu::DeviceType::IntegratedGpu)
-                });
-                Self::query(&adapter, roles?)
+                let roles = *roles.get_or_init(|| Self::budget_heaps(&adapter, integrated));
+                let roles = roles?;
+                // (wgpu's bytes around the query, for frame generation's
+                // gate: read under the lock, the device never taken out)
+                #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                let before = held.lock().as_ref().map(allocated);
+                let reading = Self::query(&adapter, roles)?;
+                #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                let allocated = baseline(before, held.lock().as_ref().map(allocated));
+                #[cfg(not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))))]
+                let allocated = None;
+                Some((reading, allocated))
             },
             PROBE_INTERVAL,
         );
@@ -524,8 +708,11 @@ impl VideoMemoryProbe {
         let sampler = BudgetSampler::new(move || Self::query(&adapter), PROBE_INTERVAL);
         VideoMemoryProbe {
             sampler,
+            integrated,
             #[cfg(not(target_os = "macos"))]
             adapter: card,
+            #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+            device,
         }
     }
 
@@ -533,19 +720,30 @@ impl VideoMemoryProbe {
     /// quarter second. A blocked query keeps the previous conservative
     /// budget; None until the first reading or when none is available.
     pub fn read(&self, device: &wgpu::Device) -> Option<VideoMemory> {
-        let (budget, usage, shared_budget) = self.sampler.read()?;
-        let budget = forced_budget().unwrap_or(budget);
-        // (wgpu's counters: a few atomics, no lock; every buffer counts,
-        // those in system memory too, a few hundred MB at most)
-        let live = device.get_internal_counters().hal;
-        // (the texture pages in memory of their own are not in them)
-        let allocated = (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes();
+        let (budget, usage, shared_budget, _, _) = self.sampler.read_began()?;
         Some(VideoMemory {
-            budget,
+            budget: forced_budget().unwrap_or(budget),
             usage,
-            allocated,
+            allocated: allocated(device),
             shared_budget,
         })
+    }
+
+    /// The video memory free in that sample, in bytes, negative past the
+    /// budget (`gate_budget`), and when its driver query began. No driver
+    /// call.
+    pub fn free(&self) -> Option<(i64, std::time::Instant)> {
+        let (budget, usage, _, began, _) = self.sampler.read_began()?;
+        Some((gate_budget(forced_budget(), budget) as i64 - usage as i64, began))
+    }
+
+    /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
+    /// (`gate_budget`), the usage, when the driver query of the sample
+    /// began and wgpu's bytes allocated as it ran (None without them: a
+    /// build without DLSS). No driver call.
+    pub fn fg_reading(&self) -> Option<(u64, u64, std::time::Instant, u64)> {
+        let (budget, usage, _, began, then) = self.sampler.read_began()?;
+        Some((gate_budget(forced_budget(), budget), usage, began, then?))
     }
 
     /// The tightest headroom of the last [`BUDGET_WINDOW`], in bytes: the
@@ -555,6 +753,14 @@ impl VideoMemoryProbe {
     /// the first reading. Read by the crash state only.
     pub fn tightest_headroom(&self) -> Option<i64> {
         self.sampler.headroom()
+    }
+
+    /// The memories of an integrated GPU apart, as last read: the driver's
+    /// own figures, not the lowest budget of the last minute nor
+    /// AURORA_VRAM_BUDGET_MB. None on a discrete card and on macOS. Read by
+    /// the crash state only. No driver call.
+    pub fn split(&self) -> Option<SplitMemory> {
+        SplitMemory::of(self.integrated, self.sampler.reading()?)
     }
 
     /// The card's identity for the system's adapter-wide counters (the LUID
@@ -640,9 +846,9 @@ impl VideoMemoryProbe {
         (roles.dedicated.is_some() || roles.shared.is_some()).then_some(roles)
     }
 
-    /// (budget, usage) of a heap.
+    /// The driver's figures for the heaps now, by their roles.
     #[cfg(not(target_os = "macos"))]
-    fn query(adapter: &wgpu::Adapter, roles: HeapRoles) -> Option<(u64, u64, u64, u64)> {
+    fn query(adapter: &wgpu::Adapter, roles: HeapRoles) -> Option<Reading> {
         // SAFETY: the hal adapter is only borrowed for this call; a physical
         // device query, valid from any thread, with the budget structure the
         // extension checked in `budget_heaps` defines.
@@ -655,16 +861,8 @@ impl VideoMemoryProbe {
                 .raw_instance()
                 .get_physical_device_memory_properties2(hal.raw_physical_device(), &mut props);
         }
-        // A heap whose figures are not usable (`plausible`: nothing filled in,
-        // or a wrapped figure) counts as no heap, so the other one still reads.
-        let sample = |heap: Option<usize>| {
-            heap.and_then(|i| Some((*budget.heap_budget.get(i)?, *budget.heap_usage.get(i)?)))
-                .filter(|&(budget, usage)| plausible(budget, usage))
-                .unwrap_or((0, 0))
-        };
-        let (dedicated_budget, dedicated_usage) = sample(roles.dedicated);
-        let (shared_budget, shared_usage) = sample(roles.shared);
-        (dedicated_budget > 0 || shared_budget > 0).then_some((dedicated_budget, dedicated_usage, shared_budget, shared_usage))
+        let heap_count = props.memory_properties.memory_heap_count as usize;
+        reading(&budget, heap_count, roles)
     }
 
     /// (budget, usage) on Metal: the working set the system recommends for
@@ -690,6 +888,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const MB: u64 = 1 << 20;
+
+    #[test]
+    fn gate_budget_takes_a_lower_override_only() {
+        assert_eq!(gate_budget(None, 8_000 * MB), 8_000 * MB);
+        assert_eq!(gate_budget(Some(2_000 * MB), 8_000 * MB), 2_000 * MB);
+        assert_eq!(gate_budget(Some(32_000 * MB), 8_000 * MB), 8_000 * MB);
+    }
 
     #[test]
     fn a_blocked_driver_query_cannot_block_cached_reads_or_shutdown() {
@@ -828,6 +1033,37 @@ mod tests {
         assert_eq!(h.update(mb(2_000), at(66)), mb(2_000));
     }
 
+    /// Frame generation's baseline: the lesser of wgpu's bytes before and
+    /// after the query, so a release while it ran lowers it.
+    #[test]
+    fn the_baseline_is_the_lesser_of_the_bytes_around_the_query() {
+        // 200 MB freed while the query ran: the bytes after
+        assert_eq!(baseline(Some(2_000 * MB), Some(1_800 * MB)), Some(1_800 * MB));
+        // 300 MB made while it ran: the bytes before (they count since)
+        assert_eq!(baseline(Some(2_000 * MB), Some(2_300 * MB)), Some(2_000 * MB));
+        // the device gone at the end: no baseline, no reading for the gate
+        assert_eq!(baseline(Some(2_000 * MB), None), None);
+        assert_eq!(baseline(None, None), None);
+    }
+
+    /// The sampler keeps the baseline read with its query, and when that
+    /// query began.
+    #[test]
+    fn the_sampler_keeps_the_bytes_read_around_its_query() {
+        let before = Instant::now();
+        let sampler = BudgetSampler::start(
+            move || Some(((8_000 * MB, 1_000 * MB, 0, 0), Some(1_500 * MB))),
+            Duration::from_secs(60),
+        );
+        let start = Instant::now();
+        while sampler.read_began().is_none() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (budget, usage, _, began, allocated) = sampler.read_began().expect("a reading");
+        assert_eq!((budget, usage, allocated), (8_000 * MB, 1_000 * MB, Some(1_500 * MB)));
+        assert!(began >= before && began <= Instant::now());
+    }
+
     #[test]
     fn the_sampler_publishes_the_headroom_of_its_readings() {
         let readings = std::sync::Arc::new(std::sync::Mutex::new(vec![
@@ -874,6 +1110,203 @@ mod tests {
         assert_eq!(sampler.read(), Some((8312 * MB, 956 * MB, 7800 * MB)));
         drop(sampler);
         release_tx.send(()).expect("release the sampling thread");
+    }
+
+    /// #6984: the sums read 956 of 8312 MB while the memory set aside for
+    /// the GPU is full.
+    #[test]
+    fn the_two_memories_of_an_integrated_gpu_are_kept_apart() {
+        let full = (512 * MB, 520 * MB, 7800 * MB, 436 * MB);
+        assert_eq!(
+            SplitMemory::of(true, full.into()),
+            Some(SplitMemory {
+                dedicated: Some((520 * MB, 512 * MB)),
+                shared: Some((436 * MB, 7800 * MB)),
+                left_out: None,
+            })
+        );
+        // one heap for both: nothing set aside for the GPU
+        assert_eq!(
+            SplitMemory::of(true, (0, 0, 7800 * MB, 436 * MB).into()),
+            Some(SplitMemory {
+                dedicated: None,
+                shared: Some((436 * MB, 7800 * MB)),
+                left_out: None,
+            })
+        );
+        // the shared heap's figures not usable: the full one still shows
+        assert_eq!(
+            SplitMemory::of(true, (512 * MB, 520 * MB, 0, 0).into()),
+            Some(SplitMemory {
+                dedicated: Some((520 * MB, 512 * MB)),
+                shared: None,
+                left_out: None,
+            })
+        );
+        // a discrete card
+        assert_eq!(SplitMemory::of(false, (8000 * MB, 4000 * MB, 0, 0).into()), None);
+
+        // the sampler gives the last reading, not the lowest budget
+        let readings = std::sync::Mutex::new(vec![(512 * MB, 100 * MB, 7000 * MB, 200 * MB), full]);
+        let sampler = BudgetSampler::new(
+            move || {
+                let mut r = readings.lock().unwrap();
+                if r.is_empty() { None } else { Some(r.remove(0)) }
+            },
+            Duration::from_millis(1),
+        );
+        let start = Instant::now();
+        while sampler.reading() != Some(full.into()) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(sampler.reading(), Some(full.into()));
+        assert_eq!(sampler.read(), Some((7512 * MB, 956 * MB, 7000 * MB)));
+    }
+
+    /// The memories of a GPU: each heap's size and whether it is the
+    /// card's, and each type's heap and flags, as the drivers list them.
+    #[cfg(not(target_os = "macos"))]
+    fn listed_memory(heaps: &[(u64, bool)], types: &[(u32, vk::MemoryPropertyFlags)]) -> vk::PhysicalDeviceMemoryProperties {
+        let mut memory = vk::PhysicalDeviceMemoryProperties {
+            memory_heap_count: heaps.len() as u32,
+            memory_type_count: types.len() as u32,
+            ..Default::default()
+        };
+        for (slot, &(size, local)) in memory.memory_heaps.iter_mut().zip(heaps) {
+            slot.size = size;
+            if local {
+                slot.flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+            }
+        }
+        for (slot, &(heap_index, property_flags)) in memory.memory_types.iter_mut().zip(types) {
+            *slot = vk::MemoryType {
+                property_flags,
+                heap_index,
+            };
+        }
+        memory
+    }
+
+    /// The reading of a GPU with these memories, for `figures` (used,
+    /// budget) of each heap.
+    #[cfg(not(target_os = "macos"))]
+    fn read_of(memory: &vk::PhysicalDeviceMemoryProperties, integrated: bool, figures: &[(u64, u64)]) -> Option<Reading> {
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        for (heap, &(used, room)) in figures.iter().enumerate() {
+            budget.heap_usage[heap] = used;
+            budget.heap_budget[heap] = room;
+        }
+        reading(&budget, memory.memory_heap_count as usize, heap_roles(memory, integrated))
+    }
+
+    /// #6984: AMD's Windows driver has a third memory on many integrated
+    /// GPUs, 256 MB of the card's that the CPU can write to: full while the
+    /// two others have room.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_small_writable_memory_of_an_amd_integrated_gpu_is_not_lost() {
+        let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+        let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let cached = host | vk::MemoryPropertyFlags::HOST_CACHED;
+        // Radeon Vega 8, Windows: vulkan.gpuinfo.org report 44113
+        let vega = listed_memory(
+            &[(4_026_531_840, true), (6_139_412_480, false), (268_435_456, true)],
+            &[(0, local), (1, host), (2, local | host), (1, cached)],
+        );
+        assert_eq!(mappable_heap_bytes(&vega), Some(256 * MB));
+        let read = read_of(
+            &vega,
+            true,
+            &[(2_000 * MB, 3_600 * MB), (400 * MB, 5_800 * MB), (250 * MB, 243 * MB)],
+        )
+        .unwrap();
+        assert_eq!(
+            SplitMemory::of(true, read),
+            Some(SplitMemory {
+                dedicated: Some((2_000 * MB, 3_600 * MB)),
+                shared: Some((400 * MB, 5_800 * MB)),
+                left_out: Some((250 * MB, 243 * MB)),
+            })
+        );
+        // the sum, and so the texture budget, are what they were
+        assert_eq!(read.heaps, (3_600 * MB, 2_000 * MB, 5_800 * MB, 400 * MB));
+        // a wrapped figure on the small memory is no figure (mesa#15725)
+        let wrapped = 18_446_744_073_709_367_296;
+        let read = read_of(
+            &vega,
+            true,
+            &[(2_000 * MB, 3_600 * MB), (400 * MB, 5_800 * MB), (wrapped, 243 * MB)],
+        )
+        .unwrap();
+        assert_eq!(read, (3_600 * MB, 2_000 * MB, 5_800 * MB, 400 * MB).into());
+    }
+
+    /// The other layout: what is set aside and what is shared added up,
+    /// two thirds given as the card's and one as the PC's.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_last_third_of_a_merged_amd_memory_is_not_lost() {
+        let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+        let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let cached = host | vk::MemoryPropertyFlags::HOST_CACHED;
+        let layouts = [
+            // Radeon Graphics, Windows: vulkan.gpuinfo.org report 43612
+            listed_memory(
+                &[(4_249_419_776, false), (8_498_839_552, true)],
+                &[(0, host), (1, local), (1, local | host), (0, cached)],
+            ),
+            // Radeon 610M, Linux (RADV)
+            listed_memory(
+                &[(11_525_124_096, false), (23_050_248_192, true)],
+                &[(1, local), (0, host), (1, local | host), (0, cached)],
+            ),
+        ];
+        for memory in layouts {
+            let read = read_of(&memory, true, &[(700 * MB, 3_900 * MB), (400 * MB, 8_000 * MB)]).unwrap();
+            assert_eq!(
+                SplitMemory::of(true, read),
+                Some(SplitMemory {
+                    dedicated: None,
+                    shared: Some((400 * MB, 8_000 * MB)),
+                    left_out: Some((700 * MB, 3_900 * MB)),
+                })
+            );
+            assert_eq!(read.heaps, (0, 0, 8_000 * MB, 400 * MB));
+        }
+    }
+
+    /// Discrete cards have memories without a role too (the PC's, the PCI
+    /// window), and their reports stay as they were; an integrated GPU
+    /// whose memories all have a role gives none left out.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_discrete_card_has_no_memory_apart_and_two_heaps_leave_none_out() {
+        let nvidia = discrete_memory(&[(32_600 * MB, true), (46_400 * MB, false)], Some(0));
+        let read = read_of(&nvidia, false, &[(4_000 * MB, 25_000 * MB), (300 * MB, 46_400 * MB)]).unwrap();
+        assert_eq!(read.heaps, (25_000 * MB, 4_000 * MB, 0, 0));
+        assert_eq!(SplitMemory::of(false, read), None);
+        // a discrete Radeon without Resizable BAR
+        let radeon = discrete_memory(&[(16_000 * MB, true), (46_400 * MB, false), (256 * MB, true)], Some(2));
+        let read = read_of(
+            &radeon,
+            false,
+            &[(4_000 * MB, 15_000 * MB), (300 * MB, 46_400 * MB), (250 * MB, 243 * MB)],
+        )
+        .unwrap();
+        assert_eq!(read.heaps, (15_000 * MB, 4_000 * MB, 0, 0));
+        assert_eq!(SplitMemory::of(false, read), None);
+
+        let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+        let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let two = listed_memory(&[(512 * MB, true), (16_000 * MB, false)], &[(0, local), (1, host)]);
+        let read = read_of(&two, true, &[(520 * MB, 512 * MB), (436 * MB, 7_800 * MB)]).unwrap();
+        assert_eq!(read, (512 * MB, 520 * MB, 7_800 * MB, 436 * MB).into());
+        // one memory for all: Intel
+        let one = listed_memory(&[(16_000 * MB, true)], &[(0, local | host)]);
+        let read = read_of(&one, true, &[(436 * MB, 7_800 * MB)]).unwrap();
+        assert_eq!(read, (0, 0, 7_800 * MB, 436 * MB).into());
+        // nothing filled in
+        assert_eq!(read_of(&two, true, &[]), None);
     }
 
     /// Memory types of a discrete NVIDIA GPU: video memory alone, system

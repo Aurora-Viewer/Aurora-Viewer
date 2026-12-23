@@ -39,22 +39,86 @@
 //! evicted textures) is freed by the trash thread (`Jobs::discard`).
 
 use super::fetch_priority;
-use super::jobs::{AlphaKind, JobResult, Jobs, SculptMap, Trash, classify_alpha, to_rgba};
+use super::jobs::{AlphaKind, JobResult, Jobs, SculptMap, Trash, classify_texture_alpha, to_rgba};
 use super::legacy_mat::alpha_mode;
-use super::texture_budget::{self, Pressure};
+use super::texture_budget::{self, Foreground, Pressure, Recovery};
 use super::texture_cache::{self, Transcoded};
 use super::texture_load::{DecodeMeter, LoadTotals, LoadWatch};
 use aurora_assets::J2kInfo;
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
+use aurora_render::textures::ShrinkResult;
 use aurora_render::{MipLevel, Renderer, StagedTexture, StagingPool, TexelFormat, build_mips};
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub const FETCH_KIND_TEXTURE: u64 = 1 << 60;
+
+pub(crate) use aurora_net::fetch::FETCH_KIND_EXPORT;
+pub(crate) const EXPORT_TRANSFERS: usize = 3;
+
+/// Object Export shares the paced asset queue but must never append an
+/// original to a resident prefix or change the displayed texture on failure.
+#[derive(Default)]
+pub(crate) struct ExportOriginals {
+    /// An abandoned transfer keeps its slot but loses its recipient.
+    pending: HashMap<u64, Option<crossbeam_channel::Sender<Vec<u8>>>>,
+}
+
+impl ExportOriginals {
+    pub(crate) fn request(&mut self, base: &str, id: Uuid) -> Option<(FetchRequest, crossbeam_channel::Receiver<Vec<u8>>)> {
+        if self.pending.len() >= EXPORT_TRANSFERS {
+            return None;
+        }
+        // A late reply can outlive the scene that issued the request.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let key = FETCH_KIND_EXPORT | NEXT.fetch_add(1, AtomicOrdering::Relaxed);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.pending.insert(key, Some(tx));
+        let request = FetchRequest {
+            key,
+            url: asset_url(base, "texture_id", &id),
+            // An open-ended range can return a prefix with an unknown total.
+            range: None,
+            priority: fetch_priority::texture(0.0, true),
+            lane: Lane::Bulk,
+            accept: "image/x-j2c",
+        };
+        Some((request, rx))
+    }
+
+    /// Queued requests get a cancellation reply. An attempt already on the
+    /// wire finishes without further retries. Count both until
+    /// on_fetch receives the final result, even after the window closes.
+    pub(crate) fn cancel_unused(&mut self, needed: impl Fn(u64) -> bool, mut cancel: impl FnMut(u64)) {
+        for (&key, recipient) in &mut self.pending {
+            if recipient.is_some() && !needed(key) {
+                *recipient = None;
+                cancel(key);
+            }
+        }
+    }
+
+    /// Return rejected or abandoned data for disposal off the frame thread.
+    pub(super) fn on_fetch(&mut self, r: FetchResult) -> Option<Vec<u8>> {
+        let recipient = self.pending.remove(&r.key).flatten();
+        let data = r.data.ok()?;
+        if let Some(tx) = recipient
+            && r.complete
+            && r.offset == 0
+            && r.status == 200
+            && !r.cancelled
+            && !data.is_empty()
+        {
+            return tx.try_send(data).err().map(|error| error.into_inner());
+        }
+        Some(data)
+    }
+}
 
 /// ViewerAsset URL as built by LL: `cap + "/?<kind>=<uuid>"`.
 pub fn asset_url(base: &str, kind: &str, id: &Uuid) -> String {
@@ -345,25 +409,55 @@ impl PickMask {
         let (w, h) = (width.div_ceil(2), height.div_ceil(2));
         let coarse = (w as usize * h as usize).div_ceil(8);
         let mut bits = vec![0; coarse + pixels.div_ceil(8)];
-        for y in 0..h {
-            for x in 0..w {
-                let row = height - 1 - y * 2;
-                if rgba[((row * width + x * 2) as usize) * 4 + 3] > PICK_ALPHA_CUTOFF {
-                    let bit = (y * w + x) as usize;
-                    bits[bit / 8] |= 1 << (bit % 8);
+        if width.is_multiple_of(16) {
+            let (low, full) = bits.split_at_mut(coarse);
+            Self::aligned_rows(width as usize, rgba, low, full);
+        } else {
+            for y in 0..h {
+                for x in 0..w {
+                    let row = height - 1 - y * 2;
+                    if rgba[((row * width + x * 2) as usize) * 4 + 3] > PICK_ALPHA_CUTOFF {
+                        let bit = (y * w + x) as usize;
+                        bits[bit / 8] |= 1 << (bit % 8);
+                    }
                 }
             }
-        }
-        for y in 0..height {
-            for x in 0..width {
-                if rgba[(((height - 1 - y) * width + x) as usize) * 4 + 3] > PICK_ALPHA_CUTOFF {
-                    let bit = (y * width + x) as usize;
-                    bits[coarse + bit / 8] |= 1 << (bit % 8);
+            for y in 0..height {
+                for x in 0..width {
+                    if rgba[(((height - 1 - y) * width + x) as usize) * 4 + 3] > PICK_ALPHA_CUTOFF {
+                        let bit = (y * width + x) as usize;
+                        bits[coarse + bit / 8] |= 1 << (bit % 8);
+                    }
                 }
             }
         }
         let open = Self::open_share(width, height, &bits);
         Some(Self { width, height, bits, open })
+    }
+
+    // Each group of 16 texels fills two full-resolution bytes and one
+    // coarse byte. Read the pixels once, in bottom-up picking order.
+    fn aligned_rows(width: usize, rgba: &[u8], coarse: &mut [u8], full: &mut [u8]) {
+        let rows = rgba.chunks_exact(width * 4).rev();
+        for (src, dst) in rows.zip(full.chunks_exact_mut(width / 8)) {
+            for (pixels, byte) in src.as_chunks::<32>().0.iter().zip(dst) {
+                let mut mask = 0u8;
+                for i in 0..8 {
+                    mask |= u8::from(pixels[i * 4 + 3] > PICK_ALPHA_CUTOFF) << i;
+                }
+                *byte = mask;
+            }
+        }
+        // Keep the even bits (x = 0, 2, ..., 14) of every second row.
+        let selected = full.chunks_exact(width / 8).step_by(2);
+        for (src, dst) in selected.zip(coarse.chunks_exact_mut(width / 16)) {
+            for (pair, byte) in src.as_chunks::<2>().0.iter().zip(dst) {
+                let x = u16::from_le_bytes(*pair) & 0x5555;
+                let x = (x | (x >> 1)) & 0x3333;
+                let x = (x | (x >> 2)) & 0x0f0f;
+                *byte = (x | (x >> 4)) as u8;
+            }
+        }
     }
 
     pub fn hits(&self, uv: glam::Vec2) -> bool {
@@ -381,6 +475,46 @@ impl PickMask {
         let y = (uv.y.rem_euclid(1.0) * height as f32) as usize;
         let bit = y.min(height as usize - 1) * width as usize + x.min(width as usize - 1);
         self.bits[offset + bit / 8] & (1 << (bit % 8)) != 0
+    }
+}
+
+/// Only consecutive decode failures on unchanged bytes can reject them.
+/// Network failures still contribute to backoff independently.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecodeAttempt {
+    First,
+    Retry,
+    /// More bytes arrived before the current decode finished.
+    Superseded,
+}
+
+/// The same asset can cover an attachment and a wall. Keep the last complete
+/// visibility pass alongside the current one so their order in the parallel
+/// cull cannot make a shared texture wait behind the scenery.
+#[derive(Default)]
+struct TextureUsers {
+    current: u8,
+    previous: u8,
+    waiting: Option<Instant>,
+}
+
+impl TextureUsers {
+    const SCENE: u8 = 1;
+    const REMOTE: u8 = 2;
+    const SCENERY_FACE: u8 = 4;
+    const PREVIEW: u8 = 8;
+    const AGE: Duration = Duration::from_secs(5);
+
+    fn finish_pass(&mut self) {
+        self.previous = std::mem::take(&mut self.current);
+    }
+
+    fn remote_only(&self, bake: bool) -> bool {
+        match self.current | self.previous {
+            Self::REMOTE => true,
+            0 => bake,
+            _ => false,
+        }
     }
 }
 
@@ -408,6 +542,10 @@ struct Entry {
     /// The maximum resolution of Preferences, in pixels (512..2048), that
     /// its sizes on screen are capped to (`capped`).
     max_px: f32,
+    /// Limit on new detail for this usage pass, including the first read
+    /// before the file dimensions are known. Never used to shrink a page.
+    loading_limit: Option<u32>,
+    users: TextureUsers,
     /// Noted through `note_usage_boosted` since the last computation: not
     /// capped.
     boosted: bool,
@@ -416,8 +554,11 @@ struct Entry {
     asked_at: Option<Instant>,
     /// Size of its level 0 on the GPU (0 until the first upload).
     gpu_size: (u32, u32),
+    /// Actual upload format, including direct RGBA and BC7 fallbacks.
+    gpu_format: TexelFormat,
     fetching: bool,
     decoding: bool,
+    decode_attempt: DecodeAttempt,
     /// 0 unchecked, 1 being read, 2 the JPEG 2000 data is read (or is not
     /// on the disk), 3 shown from the transcoded cache, the JPEG 2000 data
     /// left on the disk until a finer level is wanted.
@@ -519,11 +660,15 @@ impl Entry {
             fixed_px: 0.0,
             seen_px: 0.0,
             max_px: cap_px(max_resolution),
+            loading_limit: None,
+            users: TextureUsers::default(),
             boosted: false,
             asked_at: None,
             gpu_size: (0, 0),
+            gpu_format: TexelFormat::Rgba8,
             fetching: false,
             decoding: false,
+            decode_attempt: DecodeAttempt::First,
             cache_state: 0,
             transcoded: None,
             keep_rgba: false,
@@ -564,6 +709,85 @@ impl Entry {
         if self.urgent || self.boosted { px } else { px.min(self.max_px) }
     }
 
+    fn set_loading_limit(&mut self, limit: Option<u32>) {
+        self.loading_limit = limit
+            .filter(|_| self.source == TexSource::Asset && !self.urgent && !self.boosted && !self.keep_pixels && self.fixed_px == 0.0)
+            .map(|px| px.min(self.max_px as u32));
+    }
+
+    fn allows_recovery_limit(&self) -> bool {
+        !self.urgent && !self.boosted && !self.keep_pixels && self.fixed_px == 0.0
+    }
+
+    /// Keep a first version on screen during an allocation shortage.
+    /// The reference viewers bias ordinary textures. Aurora also budgets
+    /// the other residents' bakes, which can fill a small card on their own.
+    /// A shared map follows the scenery, even if a resident needs it too.
+    fn apply_recovery(&mut self, stage: Recovery, reserve: bool) {
+        if stage == Recovery::Normal || !self.allows_recovery_limit() {
+            return;
+        }
+        let visible = self.users.current | self.users.previous;
+        let remote = self.users.remote_only(matches!(self.source, TexSource::Bake { .. }));
+        let mut side = if stage == Recovery::Reclaim { 128 } else { 256 };
+        if remote || visible == 0 {
+            side /= 2;
+        }
+        if reserve && remote {
+            side /= 2;
+        }
+        self.loading_limit = Some(self.loading_limit.unwrap_or(side).min(side));
+    }
+
+    /// The image header may arrive between passes. Apply the same limit
+    /// to the first estimate, the corrected size and the next usage pass.
+    fn loading_discard(&self, want: u8) -> u8 {
+        let Some(limit) = self.loading_limit else {
+            return want;
+        };
+        // The first HTTP range is bounded in bytes_needed, and a BC7
+        // reader applies the limit using the real size in its header.
+        let Some((w, h)) = full_size(self) else {
+            return want;
+        };
+        texture_cache::limited_discard(want, w, h, self.info.map_or(5, |i| i.levels), limit)
+    }
+
+    /// Weight only the queue rank. Never change which levels to fetch or
+    /// keep. Missing pixels still outrank refinements, and waiting avatars
+    /// regain part of their rank even in a long arrival.
+    fn update_priority(&mut self, enabled: bool, now: Instant) {
+        if enabled
+            && self.refs > 0
+            && !self.urgent
+            && !self.boosted
+            && !self.keep_pixels
+            && self.fixed_px == 0.0
+            && self.users.remote_only(matches!(self.source, TexSource::Bake { .. }))
+            && self.needs_decode(self.want)
+        {
+            self.users.waiting.get_or_insert(now);
+        } else {
+            self.users.waiting = None;
+        }
+    }
+
+    fn priority_pixels(&self, px: f32, now: Instant) -> f32 {
+        match self.users.waiting {
+            None => px,
+            Some(start) if now.saturating_duration_since(start) >= TextureUsers::AGE => px * 0.5,
+            Some(_) => px * 0.25,
+        }
+    }
+
+    fn cache_rank(&self) -> f32 {
+        if self.users.waiting.is_some() {
+            self.priority_pixels(self.px_now(), Instant::now())
+        } else {
+            self.px_now()
+        }
+    }
+
     fn needs_sculpt_pixels(&self) -> bool {
         self.keep_pixels && self.sculpt.is_none()
     }
@@ -588,11 +812,11 @@ impl Entry {
     fn want_before_the_first_pass(&mut self) {
         let px = self.capped(self.need_px).max(self.fixed_px);
         if self.seen_px <= 0.0 && px > 0.0 && !self.keep_pixels {
-            self.want = discard_for(
+            self.want = self.loading_discard(discard_for(
                 full_size(self).map_or(512, |(w, h)| w.max(h)) as f32,
                 px,
                 self.info.map(|i| i.levels),
-            );
+            ));
         }
     }
 
@@ -608,8 +832,29 @@ impl Entry {
             return;
         }
         if let Some(info) = self.info {
-            self.want = discard_for(info.width.max(info.height) as f32, px, Some(info.levels));
+            self.want = self.loading_discard(discard_for(info.width.max(info.height) as f32, px, Some(info.levels)));
         }
+    }
+
+    /// The first BC7 read just supplied the dimensions. If the only
+    /// reason to reopen the JPEG 2000 file is the provisional 512 px
+    /// estimate, the cached level already meets the real screen demand.
+    fn cached_level_matches_view(&self, info: J2kInfo, finest: u8) -> bool {
+        if self.want >= finest
+            || self.info.is_some()
+            || self.decoded.is_some()
+            || self.source != TexSource::Asset
+            || self.keep_pixels
+            || self.urgent
+            || self.boosted
+            || self.fixed_px > 0.0
+        {
+            return false;
+        }
+        let px = self.px_now();
+        px > 0.0
+            && self.want == discard_for(512.0, px, None)
+            && finest == discard_for(info.width.max(info.height) as f32, px, Some(info.levels))
     }
 
     /// Nothing of it is shown, the bytes held do not reach the level
@@ -656,14 +901,33 @@ impl Entry {
         self.decoded.is_none() && (self.gone || self.failures > 3)
     }
 
+    /// A cached rejection of BC7 means the frame can take the RGBA
+    /// levels directly. Waiting for staging would block all other reads
+    /// and decodes on a single worker. Keep the usual backpressure when
+    /// several workers can build mip chains at once.
+    fn stage_rgba_without_waiting(&self, workers: usize) -> bool {
+        self.keep_rgba && workers == 1
+    }
+
+    fn source_changed(&mut self) {
+        if self.decode_attempt == DecodeAttempt::Retry {
+            self.retry_at = None;
+        }
+        self.decode_attempt = if self.decoding {
+            DecodeAttempt::Superseded
+        } else {
+            DecodeAttempt::First
+        };
+    }
+
     /// Texture Refresh (destroy_texture, llviewermenu.cpp): what is held of
     /// it is forgotten and it is downloaded again, not read from the disk
     /// (its files are removed by the caller). The slot keeps showing its
     /// texels until the new ones replace them, where Firestorm shows the
     /// grey placeholder meanwhile. Returns the data it held, to free.
-    fn forget(&mut self) -> Arc<Vec<u8>> {
+    fn forget(&mut self, epoch: u32) -> Arc<Vec<u8>> {
         self.refresh = false;
-        self.epoch = self.epoch.wrapping_add(1);
+        self.epoch = epoch;
         self.complete = false;
         self.info = None;
         self.decoded = None;
@@ -671,6 +935,7 @@ impl Entry {
         self.cache_state = 2;
         self.transcoded = None;
         self.keep_rgba = false;
+        self.decode_attempt = DecodeAttempt::First;
         self.failures = 0;
         self.retry_at = None;
         self.last_error = None;
@@ -738,6 +1003,9 @@ struct PendingUpload {
     alpha_channel: bool,
     pick_mask: Option<PickMask>,
     priority: UploadPriority,
+    /// Original rank, so changing the option or ageing a queued upload
+    /// does not apply the discount a second time.
+    original_pixels: f32,
     /// `Entry::epoch` when it was decoded: one decoded before a refresh is
     /// dropped.
     epoch: u32,
@@ -772,6 +1040,201 @@ impl Ord for UploadPriority {
 impl PartialOrd for UploadPriority {
     fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(o))
+    }
+}
+
+/// Keep the visit order when every decode fits. On a busy arrival there
+/// can be thousands of candidates for just a handful of free slots.
+fn select_decodes(candidates: &mut Vec<(UploadPriority, Uuid, u8)>, free: usize) {
+    use std::cmp::Reverse;
+
+    if candidates.len() <= free {
+        return;
+    }
+    if free == 0 {
+        candidates.clear();
+    } else if candidates.len() <= 64 || free >= candidates.len() / 2 {
+        // A short list or one that mostly fits is cheaper to sort directly.
+        candidates.sort_unstable_by_key(|d| Reverse(d.0));
+        candidates.truncate(free);
+    } else {
+        // The weakest admitted request sits on top. Visit sequence breaks
+        // ties so an equally visible late request cannot displace it.
+        let mut best: BinaryHeap<_> = candidates[..free].iter().copied().map(Reverse).collect();
+        for &candidate in &candidates[free..] {
+            if let Some(mut weakest) = best.peek_mut()
+                && Reverse(candidate) < *weakest
+            {
+                *weakest = Reverse(candidate);
+            }
+        }
+        candidates.clear();
+        candidates.extend(best.into_sorted_vec().into_iter().map(|Reverse(item)| item));
+    }
+}
+
+/// A disk read ready for the jobs pool. With a large first batch the
+/// objects may be placed only after their texture reads were queued.
+struct CacheRead {
+    id: Uuid,
+    rejected: Option<Arc<Invalidation>>,
+    retry_resident: Option<u8>,
+    loading_limit: Option<u32>,
+    want: u8,
+    blocks: bool,
+    ordinary: bool,
+    first: bool,
+    pixels: f32,
+}
+
+impl CacheRead {
+    fn new(id: Uuid, want: u8, blocks: bool, e: &Entry) -> Self {
+        let ordinary = blocks && e.source == TexSource::Asset && !e.urgent && !e.boosted && !e.keep_pixels && e.fixed_px <= 0.0;
+        Self {
+            id,
+            rejected: None,
+            retry_resident: if e.last_error.is_some() { e.decoded } else { None },
+            loading_limit: e.loading_limit,
+            want,
+            blocks,
+            ordinary,
+            first: e.decoded.is_none(),
+            pixels: if ordinary { e.cache_rank() } else { 0.0 },
+        }
+    }
+
+    /// Cache hits can reach staging without ever competing for a decode
+    /// slot. Queue visible ones first in the FIFO batch, using the same
+    /// priority as decodes. Keep special and JPEG-only requests in place.
+    fn prioritize(reads: &mut [Self]) -> bool {
+        static ORDER: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| std::env::var("AURORA_TEXTURE_BC7_ORDER").unwrap_or_default());
+        if reads.len() < 2 {
+            return false;
+        }
+        log::debug!(
+            "BC7 read order: {} requests, {} ordinary visible, arrival {}",
+            reads.len(),
+            reads.iter().filter(|r| r.ordinary && r.pixels > 0.0).count(),
+            *ORDER == "arrival"
+        );
+        if *ORDER == "arrival" {
+            return false;
+        }
+        Self::visible_first(reads);
+        *ORDER != "initial" && reads.len() >= 128 && reads.iter().any(|r| r.ordinary && r.first)
+    }
+
+    fn visible_first(reads: &mut [Self]) {
+        for run in reads.split_mut(|r| !r.ordinary) {
+            // Stable: ties and all unseen requests retain their order.
+            run.sort_by_key(|r| {
+                std::cmp::Reverse(UploadPriority {
+                    first: r.first && r.pixels > 0.0,
+                    pixels: r.pixels,
+                    seq: 0,
+                })
+            });
+        }
+    }
+}
+
+/// One FIFO claim per scheduled job. The worker releases the queue before
+/// opening a file or waiting for the GPU. The frame never waits for a claim.
+/// Revisit a large burst on frames 1, 2, 4, 8 and 16, then every 16
+/// frames while reads remain. Small batches keep their direct dispatch.
+struct WaitingReads {
+    queue: Arc<Mutex<VecDeque<CacheRead>>>,
+    age: u8,
+}
+
+impl WaitingReads {
+    fn submit(jobs: &Jobs, reads: Vec<CacheRead>, read: impl Fn(CacheRead) -> JobResult + Send + Sync + 'static) -> Self {
+        let count = reads.len();
+        let batch = Self {
+            queue: Arc::new(Mutex::new(reads.into())),
+            age: 0,
+        };
+        let queue = batch.queue.clone();
+        jobs.spawn_many(vec![(); count], move |()| {
+            let request = queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_front()
+                .expect("one read per job");
+            read(request)
+        });
+        batch
+    }
+
+    /// A worker may already have taken a coarse read when the size became
+    /// known. Give the finer read an unclaimed slot at the head of the
+    /// backlog. Its displaced request travels in the new batch, so neither
+    /// queue needs extra jobs, cancellations or a second dispatch.
+    fn advance(&self, reads: &mut [CacheRead], entries: &HashMap<Uuid, Entry>) -> usize {
+        let Ok(mut queue) = self.queue.try_lock() else { return 0 };
+        let visible = reads.iter_mut().take_while(|r| r.ordinary && r.pixels > 0.0);
+        // A request may have become visible since the last scan. Check
+        // just the candidates for displacement against the live sizes.
+        let unseen = queue.iter_mut().take(4096).take_while(|r| r.ordinary).filter(|r| {
+            r.pixels == 0.0
+                && entries
+                    .get(&r.id)
+                    .is_none_or(|e| e.px_now() <= 0.0 && !e.urgent && !e.boosted && !e.keep_pixels && e.fixed_px <= 0.0)
+        });
+        let mut moved = 0;
+        for (incoming, pending) in visible.zip(unseen) {
+            std::mem::swap(incoming, pending);
+            moved += 1;
+        }
+        moved
+    }
+
+    fn revisit(&mut self, entries: &mut HashMap<Uuid, Entry>, allow_upgrade: bool) -> bool {
+        self.age += 1;
+        if !self.age.is_power_of_two() && !self.age.is_multiple_of(16) {
+            return true;
+        }
+        // Keep the cadence even on a slow disk or a single worker.
+        self.age = self.age.min(16);
+        let Ok(mut queue) = self.queue.try_lock() else {
+            return true;
+        };
+        if queue.is_empty() {
+            return false;
+        }
+        let mut changed = 0;
+        // Bound the lookups on a single frame even on very large arrivals.
+        // A later pass sees further into the batch as workers take its head.
+        let n = queue.len().min(4096);
+        let reads = &mut queue.make_contiguous()[..n];
+        for r in reads.iter_mut().filter(|r| r.ordinary && r.first) {
+            let Some(e) = entries.get_mut(&r.id) else { continue };
+            // The arrival limit can change even at a constant screen size.
+            let relaxed = r.loading_limit.is_some_and(|old| e.loading_limit.is_none_or(|new| new > old));
+            r.loading_limit = e.loading_limit;
+            if e.refresh || e.cache_state != 1 || e.keep_pixels || e.urgent || e.boosted || e.fixed_px > 0.0 {
+                r.ordinary = false;
+                continue;
+            }
+            let pixels = if e.refs == 0 { 0.0 } else { e.cache_rank() };
+            if allow_upgrade && pixels > 0.0 && (pixels > r.pixels || relaxed || e.want < r.want) {
+                // Use exactly the first-read level we would have selected
+                // had the object been placed before the batch was queued.
+                // For known sizes the old cap may be in the discard too.
+                e.want_before_the_first_pass();
+                r.want = r.want.min(e.want);
+            }
+            if pixels != r.pixels {
+                r.pixels = pixels;
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            CacheRead::visible_first(reads);
+            log::debug!("BC7 read order: updated {changed} of {n} pending requests");
+        }
+        true
     }
 }
 
@@ -832,6 +1295,29 @@ impl UploadBudget {
 }
 
 impl PendingUpload {
+    /// A page can fail after decode or even while this upload is at the
+    /// head of the queue. Use the existing mip tail before asking again.
+    /// This runs *after* pop, so requeue counts the new chain and discard.
+    /// The offsets of staged copies stay relative to the original buffer.
+    fn fit_memory(&mut self, side: u32, max_discard: u8, trash: &mut Trash<Vec<u8>>) {
+        let Some((format, w, h, levels)) = self.chain() else { return };
+        let desired = texture_cache::limited_discard(0, w, h, max_discard.saturating_sub(self.discard), side);
+        let Some(skip) = (1..=desired)
+            .rev()
+            .find(|&n| u32::from(n) < levels && format.fits((w >> n).max(1), (h >> n).max(1)))
+        else {
+            return;
+        };
+        if let Some(staged) = &mut self.staged {
+            staged.levels.drain(..usize::from(skip));
+        } else {
+            for (_, _, pixels) in self.mips.drain(..usize::from(skip)) {
+                trash.push(pixels);
+            }
+        }
+        self.discard += skip;
+    }
+
     /// Its staged data can be copied (or it has none: a main-thread write).
     fn ready(&self) -> bool {
         #[cfg(test)]
@@ -889,6 +1375,19 @@ struct PendingUploads {
 }
 
 impl PendingUploads {
+    fn rerank(&mut self, entries: &HashMap<Uuid, Entry>, now: Instant) {
+        if self.heap.is_empty() && self.unready.is_empty() {
+            return;
+        }
+        let mut queued = std::mem::take(&mut self.heap).into_vec();
+        for upload in queued.iter_mut().chain(&mut self.unready) {
+            if let Some(e) = entries.get(&upload.id) {
+                upload.priority.pixels = e.priority_pixels(upload.original_pixels, now);
+            }
+        }
+        self.heap = BinaryHeap::from(queued);
+    }
+
     fn len(&self) -> usize {
         self.heap.len() + self.unready.len()
     }
@@ -1070,8 +1569,27 @@ fn full_size(e: &Entry) -> Option<(u32, u32)> {
 
 /// Bytes of a texture's mip chain at a discard level, about (a third more
 /// than its level 0); 0 while its size is not known.
-fn bytes_at(e: &Entry, discard: u8) -> u64 {
-    full_size(e).map_or(0, |(w, h)| (w as u64 * h as u64 * 16 / 3) >> (2 * discard))
+fn bytes_at(e: &Entry, discard: u8, bc7: bool) -> u64 {
+    let Some((w, h)) = full_size(e) else { return 0 };
+    let resident = e.decoded.is_some() && e.gpu_size.0 > 0;
+    let (w, h) = if resident && e.decoded == Some(discard) {
+        e.gpu_size
+    } else {
+        texture_cache::discard_size(w, h, discard)
+    };
+    // Predict the first upload. Once resident, trust the actual format:
+    // some images failed the BC7 quality check or needed a direct write.
+    let compressed = if resident {
+        e.gpu_format == TexelFormat::Bc7
+    } else {
+        bc7 && !e.keep_rgba
+    };
+    let format = if compressed && TexelFormat::Bc7.fits(w, h) {
+        TexelFormat::Bc7
+    } else {
+        TexelFormat::Rgba8
+    };
+    format.level_bytes(w, h) * 4 / 3
 }
 
 /// `Entry::slot` of a texture that could not have one (`acquire`, with the
@@ -1098,9 +1616,8 @@ trait SlotTable {
     fn create(&mut self, mips: &[MipLevel]) -> Option<u32>;
     /// The slot's texels replaced by these, false when refused.
     fn replace(&mut self, slot: u32, mips: &[MipLevel]) -> bool;
-    /// After a refused `create` or `replace`: video memory had no page for
-    /// it, so it may take it later (not refused for its size, nor a full
-    /// table).
+    /// After a refused `create` or `replace`: the page ran out of video
+    /// memory or bindings and may be available later.
     fn refused_for_memory(&self) -> bool;
 }
 
@@ -1114,11 +1631,6 @@ impl SlotTable for Renderer {
     }
 
     fn refused_for_memory(&self) -> bool {
-        // The store's flag of its last page refusal. `replace` clears it
-        // first; `create` only sets it, so one refused for its size or a
-        // full table may find it still set by an earlier refusal: that
-        // texture then gets a slot showing the placeholder, and its first
-        // `replace`, refused for good, ends its turns (`send_again_local`).
         self.textures.retry_after_refusal().is_some()
     }
 
@@ -1164,8 +1676,29 @@ fn set_slot_alpha(alpha: &mut Vec<AlphaKind>, generation: &mut u64, changes: &mu
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReductionReason {
+    MaxResolution,
+    Pressure,
+    Recovery,
+}
+
+#[derive(Clone, Copy)]
+struct Reduction {
+    id: Uuid,
+    keep: u8,
+    held: u64,
+    reason: ReductionReason,
+    /// Once a page is requested, retry only against the original texels.
+    waiting_for: Option<u64>,
+}
+
 pub struct TextureStreamer {
     entries: HashMap<Uuid, Entry>,
+    bake_watch: Option<Weak<BakeWatch>>,
+    /// Uploads can outlive eviction. A newly acquired entry must not
+    /// accept the previous occupant's data after a texture refresh.
+    asset_epoch: u32,
     /// The textures `update` has something to do for (`Entry::has_work`),
     /// each listed once. It only visits these: walking every texture at
     /// each frame cost 0.14 to 0.17 ms for the 4,300 textures of a skybox
@@ -1182,6 +1715,7 @@ pub struct TextureStreamer {
     /// Downloads to rank again, or to drop (nothing uses the texture any
     /// more), told to the fetcher at the next `update`.
     moved: Vec<(u64, f32)>,
+    promote_visible: bool,
     dropped: Vec<u64>,
     /// `/texture/<our agent>/`: the path of our own bakes (`set_agent`).
     own_bakes: String,
@@ -1213,7 +1747,7 @@ pub struct TextureStreamer {
     /// Per slot: the decoded image has an alpha channel (LL sends such
     /// faces to the alpha pool when rigged or glowing, even if opaque).
     pub alpha_channel_by_slot: Vec<bool>,
-    cache_dir: PathBuf,
+    cache_dir: Arc<PathBuf>,
     /// Procedural demo textures: id -> slot.
     local_slots: HashMap<Uuid, u32>,
     /// Those of `local_slots` video memory refused a page for at first,
@@ -1296,12 +1830,13 @@ pub struct TextureStreamer {
     passes_at_step: u32,
     /// Loaded textures to lower to a discard level, listed by the last
     /// pass (under pressure, or finer than the maximum resolution) and done
-    /// a few per frame, the largest (the bytes they hold, last of the
-    /// tuple) first: taken from the end.
-    reductions: Vec<(Uuid, u8, u64)>,
-    /// Bytes of textures the reductions should give back, from the last
-    /// budget reading (texture_budget::lowering_goal); no limit until the
-    /// first one.
+    /// a few per frame, the largest first: taken from the end.
+    reductions: VecDeque<Reduction>,
+    /// A frame used its entire allowance without finding a destination.
+    /// Resume at the next candidate even if a wants pass reorders the queue.
+    reductions_blocked: bool,
+    /// Bytes still to give back since the last budget reading. Only an
+    /// accepted copy counts towards this goal. No limit until the first reading.
     to_lower: u64,
     /// Bytes the textures would hold one pressure step below, from the
     /// last pass.
@@ -1312,6 +1847,12 @@ pub struct TextureStreamer {
     /// Viewer's RenderMaxTextureResolution): the largest side ordinary
     /// textures are loaded at, see `note_usage`.
     max_resolution: u32,
+    pub(super) adaptive: super::texture_loading::Adaptive,
+    foreground: Foreground,
+    /// Visible scenery still waiting for its first pixels at the last pass.
+    pending_scenery: usize,
+    reserve: u64,
+    scene_priority: bool,
     /// Textures in view still loading, from the last pass.
     pending_in_view: usize,
     /// Passes of `recompute_wants` so far (a photo waits for one after the
@@ -1352,7 +1893,9 @@ pub struct TextureStreamer {
     dirty: Vec<Uuid>,
     /// Refreshed textures whose files the next `update` removes from the
     /// disk cache.
-    forgotten: Vec<Uuid>,
+    forgotten: Vec<(Uuid, CacheChange)>,
+    cache_writes: CacheWrites,
+    waiting_reads: Vec<WaitingReads>,
     /// What evicted textures leave to free (`evict`), handed to the trash
     /// thread by `maintain`.
     evicted: Vec<Evicted>,
@@ -1388,6 +1931,31 @@ pub struct TextureStreamer {
     watch: LoadWatch,
 }
 
+/// One wake-up for a local bake that released its missing textures.
+/// A reply can bring bytes after the last user left. The bake must
+/// acquire the texture again for the streamer to decode them.
+pub(crate) struct BakeWatch {
+    ids: HashSet<Uuid>,
+    changed: AtomicBool,
+}
+
+impl BakeWatch {
+    pub(crate) fn changed(&self) -> bool {
+        self.changed.load(AtomicOrdering::Relaxed)
+    }
+
+    fn notify(watch: &mut Option<Weak<Self>>, id: &Uuid) {
+        let Some(weak) = watch else { return };
+        if let Some(active) = weak.upgrade() {
+            if !active.ids.contains(id) {
+                return;
+            }
+            active.changed.store(true, AtomicOrdering::Relaxed);
+        }
+        *watch = None;
+    }
+}
+
 /// Shared image sources for an isolated appearance preview, decoded on a worker.
 #[derive(Clone)]
 pub struct PreviewSource {
@@ -1395,11 +1963,40 @@ pub struct PreviewSource {
     pub bytes: Arc<Vec<u8>>,
     pub jpeg: PathBuf,
     pub blocks: PathBuf,
+    /// A refresh or a corrupt source can still be waiting on a disk
+    /// worker when a preview job gets its copy of the new bytes.
+    pub cache_pending: bool,
     pub decoded: Option<u8>,
     pub size: Option<(u32, u32)>,
     pub procedural: bool,
 }
 pub type PreviewRevision = (usize, Option<u8>, Option<(u32, u32)>, bool);
+
+/// Only appearance composition may use a verified BC7 fallback while
+/// the original JPEG is guarded. Keep that path out of export snapshots.
+pub(crate) struct BakeSource {
+    source: PreviewSource,
+    guard: Option<Arc<Invalidation>>,
+}
+
+impl BakeSource {
+    pub(crate) fn bake_ready(&self, id: Uuid) -> bool {
+        self.source.bake_ready(id)
+    }
+
+    pub(crate) fn bake_revision(&self) -> PreviewRevision {
+        let mut revision = self.source.bake_revision();
+        if self.guard.is_some() && self.source.bytes.is_empty() {
+            // Distinguish the fallback from fresh bytes at the same level.
+            revision.0 = 2;
+        }
+        revision
+    }
+
+    pub(crate) fn bake_image(self, id: Uuid) -> Option<Arc<aurora_render::preview::Image>> {
+        self.source.bake_with_guard(id, self.guard.as_deref())
+    }
+}
 
 fn legacy_bump_diagnostics() -> bool {
     static ENABLED: std::sync::LazyLock<bool> =
@@ -1413,6 +2010,9 @@ mod legacy_bump_stream;
 impl PreviewSource {
     /// With its files in `cache_dir`.
     pub fn with_files(self, cache_dir: &std::path::Path, id: &Uuid) -> PreviewSource {
+        if self.cache_pending {
+            return self;
+        }
         PreviewSource {
             jpeg: TextureStreamer::cache_path(cache_dir, id, true),
             blocks: TextureStreamer::transcoded_path(cache_dir, id),
@@ -1431,12 +2031,16 @@ impl PreviewSource {
         if self.local.is_none() {
             // Download packets do not change pixels until a new resident level
             // is ready. Invalidating for every packet would starve the worker.
-            revision.0 = 0;
+            revision.0 = usize::from(self.cache_pending);
         }
         revision
     }
 
     pub fn bake_image(self, id: Uuid) -> Option<Arc<aurora_render::preview::Image>> {
+        self.bake_with_guard(id, None)
+    }
+
+    fn bake_with_guard(self, id: Uuid, guard: Option<&Invalidation>) -> Option<Arc<aurora_render::preview::Image>> {
         if let Some(rgba) = reserved_preview(&id) {
             return Some(Arc::new(aurora_render::preview::Image {
                 size: [1, 1],
@@ -1445,11 +2049,17 @@ impl PreviewSource {
         }
         let blocks = self.blocks.clone();
         let discard = self.decoded.unwrap_or(0);
-        self.inspector_image(id).or_else(|| {
+        let original = if guard.is_some() && self.bytes.is_empty() {
+            None
+        } else {
+            self.inspector_image(id)
+        };
+        original.or_else(|| {
             // A texture loaded from BC7 can be fully visible without any JPEG
             // bytes in memory or on disk. Decode its resident cache level on
             // the worker, preserving its resolution instead of the UI thumbnail.
-            let texture_cache::Transcoded::Bc7(cached) = texture_cache::read(&blocks, discard)? else {
+            let rejected = guard.map_or(&[][..], |p| p.recovered.as_slice());
+            let texture_cache::Transcoded::Bc7(cached) = texture_cache::read_guarded(&blocks, discard, rejected, None)? else {
                 return None;
             };
             let (width, height, blocks) = cached.levels.first()?;
@@ -1584,7 +2194,7 @@ impl PreviewSource {
             return self.revision();
         };
         let level = texture_cache::preview_discard(width, height).max(self.decoded.unwrap_or(0));
-        (0, Some(level), self.size, self.procedural)
+        (usize::from(self.cache_pending), Some(level), self.size, self.procedural)
     }
     pub fn image(self, id: Uuid) -> Option<Arc<aurora_render::preview::Image>> {
         self.image_at_size(id, 256)
@@ -1675,15 +2285,20 @@ impl TextureStreamer {
 
     pub fn new(cache_dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(cache_dir.join("tex"));
+        let mut cache_writes = CacheWrites::default();
+        cache_writes.start_recovery(&cache_dir);
         TextureStreamer {
             // (room for a busy region, ~14,000 textures at BackBone: a
             // table of that size growing moves every entry in one frame)
             entries: HashMap::with_capacity(28_000),
+            bake_watch: None,
+            asset_epoch: 0,
             todo: Vec::new(),
             counts: Counts::default(),
             checks: 0,
             by_fetch_key: HashMap::new(),
             moved: Vec::new(),
+            promote_visible: std::env::var("AURORA_TEXTURE_FETCH_RANK").as_deref() != Ok("cycle"),
             dropped: Vec::new(),
             own_bakes: String::new(),
             own_agent: Uuid::nil(),
@@ -1714,7 +2329,7 @@ impl TextureStreamer {
             foliage_excluded: std::collections::HashSet::new(),
             foliage_forced: std::collections::HashSet::new(),
             alpha_channel_by_slot: Vec::new(),
-            cache_dir,
+            cache_dir: Arc::new(cache_dir),
             local_slots: HashMap::new(),
             local_refused: Vec::new(),
             local_waiting: HashSet::new(),
@@ -1744,11 +2359,17 @@ impl TextureStreamer {
             target_ramp: Default::default(),
             last_budget: Instant::now(),
             passes_at_step: 0,
-            reductions: Vec::new(),
+            reductions: VecDeque::new(),
+            reductions_blocked: false,
             to_lower: u64::MAX,
             bytes_below: 0,
             full_resolution: false,
             max_resolution: crate::settings::MAX_TEXTURE_RESOLUTION,
+            adaptive: Default::default(),
+            foreground: Foreground::default(),
+            pending_scenery: 0,
+            reserve: 0,
+            scene_priority: false,
             pending_in_view: 0,
             wants_passes: 0,
             wants_dropped: false,
@@ -1767,6 +2388,8 @@ impl TextureStreamer {
             unused: VecDeque::new(),
             dirty: Vec::new(),
             forgotten: Vec::new(),
+            cache_writes,
+            waiting_reads: Vec::new(),
             evicted: Vec::new(),
             evicted_sizes: HashMap::new(),
             evicted_gone: HashMap::new(),
@@ -1838,17 +2461,83 @@ impl TextureStreamer {
         self.preview_source_unnamed(id).with_files(&self.cache_dir, id)
     }
 
+    pub(crate) fn bake_retry_at(&self, id: &Uuid) -> Option<Instant> {
+        self.entries.get(id)?.retry_at
+    }
+
+    /// Dropping the handle cancels the watch. A notification only means
+    /// to check again: the usual bake source guards still apply.
+    pub(crate) fn watch_bake_sources(&mut self, ids: HashSet<Uuid>) -> Arc<BakeWatch> {
+        let watch = Arc::new(BakeWatch {
+            ids,
+            changed: AtomicBool::new(false),
+        });
+        self.bake_watch = Some(Arc::downgrade(&watch));
+        watch
+    }
+
+    pub(crate) fn bake_source(&self, id: &Uuid) -> BakeSource {
+        let mut source = self.preview_source(id);
+        let mut guard = None;
+        if source.cache_pending
+            && source.local.is_none()
+            && !source.procedural
+            && !self.cache_writes.bypass_reads
+            && self.cache_writes.recovery.is_none()
+            && let Some(pending) = self.cache_writes.invalidating.get(id)
+            && !pending.refreshing()
+            && let Some(entry) = self.entries.get(id)
+            && !entry.refresh
+            && entry.transcoded.is_some()
+            && entry.decoded.is_some()
+        {
+            source.decoded = entry.decoded;
+            source.blocks = Self::transcoded_path(&self.cache_dir, id);
+            guard = Some(pending.clone());
+        }
+        BakeSource { source, guard }
+    }
+
+    fn preview_entry(&self, id: &Uuid) -> (Option<&Entry>, bool, Option<J2kInfo>) {
+        let entry = self.entries.get(id);
+        let cache_pending = entry.is_some_and(|e| e.refresh)
+            || self.cache_writes.recovery.is_some()
+            || self.cache_writes.bypass_reads
+            || self.cache_writes.invalidating.contains_key(id);
+        // The GPU can still show the old level. Bakes and exports must wait
+        // for a readable source, but can use new bytes before disk cleanup ends.
+        let readable = entry.filter(|e| !e.refresh && (!cache_pending || !e.data.is_empty()));
+        (readable, cache_pending, entry.and_then(|e| e.info))
+    }
+
+    /// Poll for an export source without allocating paths or copying a
+    /// snapshot. A comment read before a refresh belongs to the old epoch.
+    pub(crate) fn readable_epoch(&self, id: &Uuid) -> Option<u32> {
+        self.preview_entry(id)
+            .0
+            .filter(|e| !e.data.is_empty() || (e.decoded.is_some() && (e.failures < 2 || e.info.is_some())))
+            .map(|e| e.epoch)
+    }
+
+    /// Only Object Export needs the original even when the GPU already
+    /// has discard zero from BC7. A partial download can supply a comment
+    /// for the window, but never the file or a sculpt's geometry.
+    pub(crate) fn export_complete(&self, id: &Uuid) -> bool {
+        self.preview_entry(id).0.is_some_and(|e| e.complete && !e.data.is_empty())
+    }
+
     /// [`Self::preview_source`] without its files, for a background job to
     /// name (`PreviewSource::with_files`): thousands of names take a while.
     pub fn preview_source_unnamed(&self, id: &Uuid) -> PreviewSource {
-        let entry = self.entries.get(id);
+        let (readable, cache_pending, info) = self.preview_entry(id);
         PreviewSource {
             local: self.local_images.get(id).cloned(),
-            bytes: entry.map(|e| e.data.clone()).unwrap_or_default(),
+            bytes: readable.map(|e| e.data.clone()).unwrap_or_default(),
             jpeg: PathBuf::new(),
             blocks: PathBuf::new(),
-            decoded: entry.and_then(|e| e.decoded),
-            size: entry.and_then(|e| e.info).map(|i| (i.width, i.height)),
+            cache_pending,
+            decoded: readable.and_then(|e| e.decoded),
+            size: info.map(|i| (i.width, i.height)),
             procedural: self.local_slots.contains_key(id),
         }
     }
@@ -1975,6 +2664,9 @@ impl TextureStreamer {
     /// After any change to an entry: its states in the counters, and its
     /// place on the list of `update` when it has work.
     fn settle(todo: &mut Vec<Uuid>, counts: &mut Counts, id: Uuid, e: &mut Entry) {
+        if e.users.waiting.is_some() && (e.refs == 0 || !e.needs_decode(e.want)) {
+            e.users.waiting = None;
+        }
         let bits = e.count_bits();
         if bits != e.counted {
             counts.change(e.counted, bits);
@@ -2069,10 +2761,14 @@ impl TextureStreamer {
             AlphaKind::Opaque,
         );
         let gone_until = self.evicted_gone.remove(&id);
-        let e = self
-            .entries
-            .entry(id)
-            .or_insert_with(|| Entry::new(slot, source, self.max_resolution));
+        if source == TexSource::Asset && gone_until.is_none() && !self.ui_wanted.contains(&id) {
+            self.adaptive.note_new_asset(Instant::now());
+        }
+        let e = self.entries.entry(id).or_insert_with(|| {
+            let mut entry = Entry::new(slot, source, self.max_resolution);
+            entry.epoch = next_asset_epoch(&mut self.asset_epoch);
+            entry
+        });
         if let Some(at) = gone_until {
             restore_gone(&mut self.unavailable, id, e, at, Instant::now());
         }
@@ -2098,11 +2794,43 @@ impl TextureStreamer {
     }
 
     /// Rank of a texture's download: its lane, then its size on screen.
-    fn rank(e: &Entry) -> (Lane, f32) {
+    fn rank(e: &Entry, now: Instant) -> (Lane, f32) {
         if e.urgent {
             (Lane::Urgent, fetch_priority::urgent::OWN)
         } else {
-            (Lane::Bulk, fetch_priority::texture(e.px_now(), e.decoded.is_some()))
+            (
+                Lane::Bulk,
+                fetch_priority::texture(e.priority_pixels(e.px_now(), now), e.decoded.is_some()),
+            )
+        }
+    }
+
+    pub(super) fn scene_priority(&self) -> bool {
+        self.scene_priority
+    }
+
+    /// Reorder work already waiting, without restarting a request or
+    /// changing the size or contents of an upload.
+    pub fn set_scene_priority(&mut self, enabled: bool) {
+        if self.scene_priority == enabled {
+            return;
+        }
+        self.scene_priority = enabled;
+        let now = Instant::now();
+        for e in self.entries.values_mut() {
+            e.update_priority(enabled, now);
+            if e.fetching && !e.urgent && e.fetch_key != 0 && !e.cancelled && e.refs > 0 {
+                Self::rerank_fetch(e, now, &mut self.moved);
+            }
+        }
+        self.uploads.rerank(&self.entries, now);
+    }
+
+    fn rerank_fetch(e: &mut Entry, now: Instant, moved: &mut Vec<(u64, f32)>) {
+        let (_, rank) = Self::rank(e, now);
+        if fetch_priority::changed(e.sent, rank) {
+            e.sent = rank;
+            moved.push((e.fetch_key, rank));
         }
     }
 
@@ -2121,13 +2849,15 @@ impl TextureStreamer {
         if reserved_slot(id).is_some() || self.local_slots.contains_key(id) {
             return false;
         }
+        self.ui_previews.invalidate(id);
+        self.ui_ready.remove(id);
         match self.entries.get_mut(id) {
             Some(e) => {
                 e.refresh = true;
                 Self::settle(&mut self.todo, &mut self.counts, *id, e);
             }
             // not held: only its files, as removeFromCache
-            None => self.forgotten.push(*id),
+            None => self.forgotten.push((*id, self.cache_writes.forget(*id, self.cache_writer.clone()))),
         }
         true
     }
@@ -2145,11 +2875,15 @@ impl TextureStreamer {
     fn gpu_reset_into(&mut self, new: &mut impl SlotTable) {
         // their staged data is in the old device's pool
         self.uploads = Default::default();
+        self.foreground = Foreground::default();
+        self.reserve = 0;
+        self.pending_scenery = 0;
         self.alpha_by_slot = builtin_alpha();
         self.alpha_channel_by_slot.clear();
         self.alpha_changes.clear();
         self.first_texels.clear();
         self.reductions.clear();
+        self.reductions_blocked = false;
         self.local_slots.clear();
         self.local_refused.clear();
         self.local_waiting.clear();
@@ -2162,6 +2896,9 @@ impl TextureStreamer {
         self.slotless_ids.clear();
         // (the scene builds everything again on the new renderer)
         self.reslotted.clear();
+        // Old jobs still hold the previous device's staging pool. Never
+        // exchange requests across the device boundary.
+        self.waiting_reads.clear();
         self.staging = None;
         self.generation = self.generation.wrapping_add(1);
         let ids: Vec<Uuid> = self.entries.keys().copied().collect();
@@ -2677,6 +3414,7 @@ impl TextureStreamer {
 
     pub fn set_local_pixels(&mut self, id: Uuid, image: Arc<aurora_render::preview::Image>) {
         self.local_images.insert(id, image);
+        BakeWatch::notify(&mut self.bake_watch, &id);
     }
     pub fn register_local_image(&mut self, id: Uuid, slot: u32, alpha: AlphaKind, has_alpha: bool) {
         set_slot_alpha(&mut self.alpha_by_slot, &mut self.generation, &mut self.alpha_changes, slot, alpha);
@@ -2708,6 +3446,8 @@ impl TextureStreamer {
     pub fn want_sculpt(&mut self, id: &Uuid) {
         if let Some(e) = self.entries.get_mut(id) {
             e.keep_pixels = true;
+            e.users.waiting = None;
+            e.loading_limit = None;
             e.want = 0;
             e.need_px = e.need_px.max(4096.0);
             Self::settle(&mut self.todo, &mut self.counts, *id, e);
@@ -2847,6 +3587,7 @@ impl TextureStreamer {
         let _ = self.acquire(renderer, id, TexSource::Asset);
         if let Some(e) = self.entries.get_mut(&id) {
             e.urgent = true;
+            e.users.waiting = None;
         }
         false
     }
@@ -2994,11 +3735,77 @@ impl TextureStreamer {
     /// the maximum resolution as it is read, `Entry::capped`).
     #[inline]
     pub fn note_usage(&mut self, id: &Uuid, px: f32) {
-        if let Some(e) = self.entries.get_mut(id)
-            && px > e.need_px
-        {
-            e.need_px = px;
+        self.note_visible_usage(id, px, TextureUsers::SCENE);
+    }
+
+    #[inline]
+    pub(super) fn note_scenery_usage(&mut self, id: &Uuid, px: f32) {
+        self.note_visible_usage(id, px, TextureUsers::SCENERY_FACE);
+    }
+
+    #[inline]
+    fn note_visible_usage(&mut self, id: &Uuid, px: f32, user: u8) {
+        let Some(e) = self.entries.get_mut(id) else { return };
+        let first = e.users.current == 0;
+        e.users.current |= user;
+        let shared = user != TextureUsers::REMOTE && e.users.waiting.take().is_some();
+        if first && user == TextureUsers::REMOTE && self.scene_priority && e.users.waiting.is_none() {
+            e.update_priority(true, Instant::now());
         }
+        if px <= e.need_px && !shared {
+            return;
+        }
+        e.need_px = e.need_px.max(px);
+        // A turn can reveal a grey face whose first request is still
+        // waiting at the back of the HTTP queue. Raise its rank with
+        // the new size or shared use without waiting another 30 frames.
+        // Drops still need the complete usage pass over all its faces.
+        if e.fetching
+            && self.promote_visible
+            && e.decoded.is_none()
+            && !e.urgent
+            && !e.cancelled
+            && e.fetch_key != 0
+            && e.refs > 0
+            && !e.keep_pixels
+        {
+            let (_, rank) = Self::rank(e, Instant::now());
+            if rank > e.sent && fetch_priority::changed(e.sent, rank) {
+                e.sent = rank;
+                self.moved.push((e.fetch_key, rank));
+            }
+        }
+    }
+
+    /// First pixels of distinct, recently used textures. Count shared
+    /// maps with the scenery. No asset or resident IDs in the profile.
+    fn loading_sample(&self) -> [[usize; 2]; 2] {
+        let mut totals = [[0; 2]; 2];
+        for e in self.entries.values().filter(|e| e.refs > 0 && !e.unavailable()) {
+            let group = match e.users.current | e.users.previous {
+                bits if bits & TextureUsers::SCENERY_FACE != 0 => 0,
+                TextureUsers::REMOTE => 1,
+                _ => continue,
+            };
+            totals[group][0] += usize::from(e.decoded.is_some());
+            totals[group][1] += 1;
+        }
+        totals
+    }
+
+    pub(super) fn log_loading_sample(&self, mode: u8, deferred: usize) {
+        let [[world, all_world], [remote, all_remote]] = self.loading_sample();
+        log::info!(
+            "first pixels: scenery={world}/{all_world} other_avatars={remote}/{all_remote} scenery_priority={} avatar_loading_mode={mode} deferred={deferred}",
+            self.scene_priority,
+        );
+    }
+
+    /// A face of another resident or what they wear, including a texture
+    /// their loading indicator waits for before their faces are drawn.
+    #[inline]
+    pub fn note_remote_usage(&mut self, id: &Uuid, px: f32) {
+        self.note_visible_usage(id, px, TextureUsers::REMOTE);
     }
 
     /// Like `note_usage`, beyond the maximum resolution: what the Legacy
@@ -3008,6 +3815,9 @@ impl TextureStreamer {
     pub fn note_usage_boosted(&mut self, id: &Uuid, px: f32) {
         if let Some(e) = self.entries.get_mut(id) {
             e.boosted = true;
+            e.users.current |= TextureUsers::SCENE | TextureUsers::PREVIEW;
+            e.users.waiting = None;
+            e.loading_limit = None;
             if px > e.need_px {
                 e.need_px = px;
             }
@@ -3036,6 +3846,30 @@ impl TextureStreamer {
             && px > e.fixed_px
         {
             e.fixed_px = px;
+            e.users.waiting = None;
+            e.loading_limit = None;
+        }
+    }
+
+    /// A camera pick need not wait for the next 30-frame pass. Keep the
+    /// pressure-adjusted demand from the last pass, if there was one.
+    pub(super) fn refine_focus(&mut self) {
+        if self.foreground.stage != Recovery::Normal {
+            return;
+        }
+        for id in &self.adaptive.focus {
+            if let Some(e) = self.entries.get_mut(id)
+                && e.loading_limit.take().is_some()
+            {
+                if e.seen_px > 0.0 {
+                    if let Some((w, h)) = full_size(e) {
+                        e.want = discard_for(w.max(h) as f32, e.seen_px, e.info.map(|i| i.levels));
+                    }
+                } else {
+                    e.want_before_the_first_pass();
+                }
+                Self::settle(&mut self.todo, &mut self.counts, *id, e);
+            }
         }
     }
 
@@ -3059,6 +3893,7 @@ impl TextureStreamer {
     }
 
     fn recompute_wants_with(&mut self, decay: bool) {
+        let now = Instant::now();
         let step = self.pressure.step();
         // (the 3D drawing paused behind, or gaming mode: nothing is drawn,
         // every texture down to its last level at once rather than as its
@@ -3091,21 +3926,46 @@ impl TextureStreamer {
             legacy_bump_entries,
             ..
         } = self;
+        let resume = reductions.back().filter(|_| self.reductions_blocked).copied();
         reductions.clear();
         let mut bytes_below = 0;
         let mut pending = 0;
+        let mut pending_scenery = 0;
+        let stage = self.foreground.stage;
         for (id, e) in entries.iter_mut() {
+            if decay {
+                e.users.finish_pass();
+            }
             if e.keep_pixels {
                 e.want = 0;
-                bytes_below += bytes_at(e, 0);
+                bytes_below += bytes_at(e, 0, self.bc7);
                 Self::settle(todo, counts, *id, e);
                 continue;
             }
+            // A budget change can revisit this frame's completed pass.
+            // Keep its preview protection without consuming a new boost.
+            let boosted = e.boosted;
+            e.boosted |= !decay && e.users.previous & TextureUsers::PREVIEW != 0;
             let full_px = full_size(e).map_or(512, |(w, h)| w.max(h)) as f32;
             let levels = e.info.map(|i| i.levels);
             let (want, keep) = wanted(full_px, levels, e, dropped);
             let in_view = e.need_px > 0.0 || e.fixed_px > 0.0;
-            e.want = if full && in_view && e.source == TexSource::Asset { 0 } else { want };
+            e.set_loading_limit(
+                self.adaptive
+                    .limit_for(id)
+                    .filter(|_| !self.full_resolution && !ui_wanted.contains(id)),
+            );
+            if !self.full_resolution && !ui_wanted.contains(id) && !legacy_bump_entries.contains_key(id) {
+                e.apply_recovery(stage, self.reserve > 0);
+            }
+            e.want = if full && in_view && e.source == TexSource::Asset {
+                0
+            } else {
+                e.loading_discard(want)
+            };
+            if self.scene_priority {
+                e.update_priority(true, now);
+            }
             // (still on its way: there is somewhere to download it from, or
             // what is held of it has more to give)
             let reachable =
@@ -3121,6 +3981,9 @@ impl TextureStreamer {
                 && reachable
             {
                 pending += 1;
+                if e.decoded.is_none() && (e.users.current | e.users.previous) & TextureUsers::SCENERY_FACE != 0 {
+                    pending_scenery += 1;
+                }
             }
             e.seen_px = e.fixed_px.max(e.capped(e.need_px / dropped.0));
             // Lowered to the maximum resolution, under memory pressure or
@@ -3140,26 +4003,45 @@ impl TextureStreamer {
             {
                 let keep = capped_discard(full_px, max_resolution, levels).min(e.want);
                 if keep > d {
-                    over_max.push((*id, keep, bytes_at(e, d)));
+                    over_max.push(Reduction {
+                        id: *id,
+                        keep,
+                        held: bytes_at(e, d, self.bc7),
+                        reason: ReductionReason::MaxResolution,
+                        waiting_for: None,
+                    });
                 }
             }
-            if step > 0 {
+            if step > 0 || stage != Recovery::Normal {
                 let (want_below, keep_below) = wanted(full_px, levels, e, below);
                 // (there it would be lowered to `keep`, or loaded up to `want`)
-                bytes_below += bytes_at(e, e.decoded.map_or(want_below, |d| d.clamp(keep_below, want_below)));
+                bytes_below += bytes_at(e, e.decoded.map_or(want_below, |d| d.clamp(keep_below, want_below)), self.bc7);
                 // (bakes and interface images are left alone, as the Legacy
                 // Viewer's boosted textures; unused ones are evicted instead.
                 // Paused behind or in gaming mode, the bakes go too: in a
                 // crowd they were the 1 GB of pages the window still held,
                 // and nothing is drawn, #4155)
-                if let Some(d) = e.decoded
+                let recovering = stage != Recovery::Normal && e.loading_limit.is_some();
+                let keep = if recovering { e.loading_discard(keep).min(e.want) } else { keep };
+                if self.to_lower > 0
+                    && let Some(d) = e.decoded
                     && keep > d
                     && e.refs > 0
                     && !e.decoding
-                    && (e.source == TexSource::Asset || (drops_all && matches!(e.source, TexSource::Bake { .. })))
+                    && (recovering || (step > 0 && (e.source == TexSource::Asset || drops_all)))
                     && !ui_wanted.contains(id)
                 {
-                    reductions.push((*id, keep, bytes_at(e, d)));
+                    reductions.push_back(Reduction {
+                        id: *id,
+                        keep,
+                        held: bytes_at(e, d, self.bc7),
+                        reason: if recovering {
+                            ReductionReason::Recovery
+                        } else {
+                            ReductionReason::Pressure
+                        },
+                        waiting_for: None,
+                    });
                 }
             }
             // A download waiting for a slot follows what is seen now: it
@@ -3177,11 +4059,7 @@ impl TextureStreamer {
                     dropped_fetches.push(e.fetch_key);
                     e.cancelled = true;
                 } else {
-                    let (_, now) = Self::rank(e);
-                    if fetch_priority::changed(e.sent, now) {
-                        e.sent = now;
-                        moved.push((e.fetch_key, now));
-                    }
+                    Self::rerank_fetch(e, now, moved);
                 }
             }
             // decay so textures that shrank on screen can be lowered later
@@ -3191,32 +4069,39 @@ impl TextureStreamer {
                 e.fixed_px *= 0.5;
             }
             // (a preview closed: what it noted is capped from now on)
-            e.boosted = false;
+            e.boosted = !decay && boosted;
             // (a finer level wanted: `update` hears of it)
             Self::settle(todo, counts, *id, e);
         }
+        if self.scene_priority {
+            self.uploads.rerank(entries, now);
+        }
         // (memory comes back soonest from the largest; the id settles ties,
         // the table has no order of its own)
-        reductions.sort_unstable_by_key(|&(id, _, bytes)| (bytes, id));
-        // only what brings the memory back under its goal, the rest kept
-        // as it is: lowering every texture finer than its size on screen
-        // gave back gigabytes for a few megabytes over, loaded again as
-        // soon as the camera moved (texture_budget.rs)
-        let mut freed = 0u64;
-        let mut first = reductions.len();
-        while first > 0 && freed < self.to_lower {
-            first -= 1;
-            let (id, keep, held) = reductions[first];
-            let levels = entries.get(&id).and_then(|e| e.decoded).map_or(0, |d| keep.saturating_sub(d));
-            freed += held - (held >> (2 * levels as u32).min(63));
+        if stage == Recovery::Normal {
+            reductions.make_contiguous().sort_unstable_by_key(|r| (r.held, r.id));
+        } else {
+            // Pop the least visible layers first. Among visible ones keep
+            // the scenery longest while it still needs its first pixels.
+            reductions.make_contiguous().sort_by_cached_key(|r| {
+                let users = &entries[&r.id].users;
+                let seen = users.current | users.previous;
+                (seen == 0, self.reserve > 0 && seen & TextureUsers::SCENERY_FACE == 0, r.held, r.id)
+            });
         }
-        reductions.drain(..first);
+        // Keep smaller fallbacks until enough copies actually have a layer.
         // what the maximum resolution takes off, whatever the memory: the
         // largest first, done before the rest
-        over_max.sort_unstable_by_key(|&(id, _, bytes)| (bytes, id));
+        over_max.sort_unstable_by_key(|r| (r.held, r.id));
         reductions.extend(over_max);
+        if let Some(next) = resume
+            && let Some(index) = reductions.iter().rposition(|r| r.id == next.id && r.keep == next.keep)
+        {
+            reductions.rotate_left(index + 1);
+        }
         self.bytes_below = bytes_below;
         self.pending_in_view = pending;
+        self.pending_scenery = pending_scenery;
         self.wants_passes += 1;
         self.passes_at_step = self.passes_at_step.saturating_add(1);
     }
@@ -3265,7 +4150,7 @@ impl TextureStreamer {
             // the size estimate would miss the last quality layers
             Some(_) if e.want == 0 => usize::MAX,
             Some(info) => aurora_assets::bytes_for_discard(info, e.want),
-            None => first_bytes(e.px_now()),
+            None => first_bytes(e.px_now().min(e.loading_limit.map_or(f32::INFINITY, |side| side as f32))),
         }
     }
 
@@ -3282,7 +4167,15 @@ impl TextureStreamer {
     /// lookup each. A texture is visited at each frame while it waits for a
     /// retry delay, a decode slot or its upload, as it was before the list.
     pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>) {
+        if !self.cache_writes.recovery_ready() {
+            return;
+        }
         self.update_legacy_bumps(jobs);
+        if !self.waiting_reads.is_empty() {
+            let upgrade =
+                !self.wants_dropped && self.pressure.step() == 0 && !self.full_resolution && self.foreground.stage == Recovery::Normal;
+            self.waiting_reads.retain_mut(|batch| batch.revisit(&mut self.entries, upgrade));
+        }
         self.can_fetch = viewer_asset.is_some();
         for key in self.dropped.drain(..) {
             fetcher.cancel(key);
@@ -3301,6 +4194,7 @@ impl TextureStreamer {
         }
         let TextureStreamer {
             entries,
+            bake_watch,
             by_fetch_key,
             next_key,
             cache_dir,
@@ -3315,18 +4209,26 @@ impl TextureStreamer {
             ui_wanted,
             cache_writer,
             demo_source,
+            adaptive,
+            foreground,
+            reserve,
+            scene_priority,
+            full_resolution,
             todo,
             counts,
             forgotten,
+            cache_writes,
+            asset_epoch,
             trash,
             legacy_bump_entries,
             ..
         } = self;
         if *bc7_cache && cache_writer.is_none() {
-            *cache_writer = texture_cache::Writer::start();
+            *cache_writer = texture_cache::start_writer();
             // (without its thread, the cache is only read)
         }
         let (bc7, bc7_cache) = (*bc7, *bc7_cache);
+        cache_writes.retire_invalidations_with(|id| BakeWatch::notify(bake_watch, id));
         // first disk reads of the new textures, queued in one go
         let mut cache_reads = Vec::new();
         // what waits for a decode slot (rank, texture, level)
@@ -3342,12 +4244,12 @@ impl TextureStreamer {
                     if e.busy() {
                         return;
                     }
-                    if let Ok(old) = Arc::try_unwrap(e.forget())
+                    if let Ok(old) = Arc::try_unwrap(e.forget(next_asset_epoch(asset_epoch)))
                         && !old.is_empty()
                     {
                         trash.push(old);
                     }
-                    forgotten.push(id);
+                    forgotten.push((id, cache_writes.forget(id, cache_writer.clone())));
                 }
                 if e.refs == 0 {
                     return;
@@ -3355,10 +4257,24 @@ impl TextureStreamer {
                 if e.retry_at.is_some_and(|t| now < t) {
                     return;
                 }
+                if *scene_priority {
+                    e.update_priority(true, now);
+                }
                 // 1. disk cache
                 // (a texture whose pixels are kept, or copied for the
                 // interface, needs a decode: the transcoded cache has blocks)
                 let blocks_do = bc7_cache && !e.keep_pixels && !ui_wanted.contains(&id);
+                if e.cache_state == 0 && e.seen_px <= 0.0 {
+                    e.set_loading_limit(adaptive.limit_for(&id).filter(|_| !*full_resolution && !ui_wanted.contains(&id)));
+                    if !*full_resolution && !ui_wanted.contains(&id) && !legacy_bump_entries.contains_key(&id) {
+                        e.apply_recovery(foreground.stage, *reserve > 0);
+                    }
+                }
+                // It may have been acquired again while its old files are
+                // still being removed. Go straight to the network.
+                if e.cache_state == 0 && (cache_writes.bypass_reads || cache_writes.invalidating.get(&id).is_some_and(|p| p.refreshing())) {
+                    e.cache_state = 2;
+                }
                 if e.cache_state == 0 {
                     e.cache_state = 1;
                     e.want_before_the_first_pass();
@@ -3366,12 +4282,12 @@ impl TextureStreamer {
                     // a transcoded chain shows it at once, and the level it
                     // needs is read when known (the default level would load
                     // every texture of a region at a quarter of its size)
-                    let level = if e.need_px > 0.0 {
+                    let level = if e.need_px > 0.0 || (e.last_error.is_some() && e.decoded.is_some()) {
                         e.want
                     } else {
                         aurora_assets::j2k::MAX_DISCARD_LEVEL
                     };
-                    cache_reads.push((id, level, blocks_do));
+                    cache_reads.push(CacheRead::new(id, level, blocks_do, e));
                     return;
                 }
                 if e.cache_state == 1 || e.decoding || e.fetching {
@@ -3384,6 +4300,10 @@ impl TextureStreamer {
                     return;
                 }
                 if e.cache_state == 3 {
+                    if cache_writes.bypass_reads {
+                        e.cache_state = 2;
+                        return;
+                    }
                     // shown from the transcoded cache and another level is
                     // wanted: from that file again if it holds it, else the
                     // JPEG 2000 data is read at last, for a decode
@@ -3392,7 +4312,7 @@ impl TextureStreamer {
                         return;
                     }
                     e.cache_state = 1;
-                    cache_reads.push((id, e.want, from_file));
+                    cache_reads.push(CacheRead::new(id, e.want, from_file, e));
                     return;
                 }
                 if let Some(source) = demo_source.filter(|s| e.data.is_empty() && (s.has)(&id)) {
@@ -3401,7 +4321,7 @@ impl TextureStreamer {
                         e.decoding = true;
                         *decodes += 1;
                         let (want, pool) = (e.want, staging.clone());
-                        jobs.spawn_or(
+                        jobs.spawn_texture_or(
                             move || {
                                 texture_result(
                                     id,
@@ -3412,14 +4332,17 @@ impl TextureStreamer {
                                     pool.as_deref(),
                                 )
                             },
-                            move || JobResult::TextureFailed { id },
+                            move || JobResult::TextureFailed { id, rejection: None },
                         );
                     }
                     return;
                 }
                 let needed = Self::bytes_needed(e);
                 let have_enough = !e.data.is_empty() && (e.complete || e.data.len() >= needed);
-                let after_failure = e.info.is_some() && e.decoded.is_none() && !e.data.is_empty() && e.failures > 0;
+                let after_failure = e.info.is_some()
+                    && e.decoded.is_none()
+                    && !e.data.is_empty()
+                    && (e.failures > 0 || e.decode_attempt == DecodeAttempt::Retry);
                 // First pixels in one round trip: what the first reply holds
                 // is decoded while the range of the wanted level is asked
                 // for, instead of showing nothing until that second reply
@@ -3427,6 +4350,11 @@ impl TextureStreamer {
                 let first_pixels = !have_enough && !after_failure && e.holds_first_pixels(needed);
                 if have_enough || after_failure || first_pixels {
                     'decode: {
+                        // A full pool cannot admit any of these candidates.
+                        // Still request the next range below for first pixels.
+                        if *decodes >= *max_decodes {
+                            break 'decode;
+                        }
                         // Decode at the best level the data allows.
                         let discard = match &e.info {
                             Some(info) if !e.complete => level_held(info, e.data.len(), e.want),
@@ -3446,8 +4374,8 @@ impl TextureStreamer {
                         // (given a slot below, once every texture was seen)
                         let rank = UploadPriority {
                             first: e.decoded.is_none(),
-                            pixels: e.px_now(),
-                            seq: 0,
+                            pixels: e.priority_pixels(e.px_now(), now),
+                            seq: to_decode.len() as u64,
                         };
                         to_decode.push((rank, id, discard));
                     }
@@ -3471,7 +4399,7 @@ impl TextureStreamer {
                     e.asked_at = Some(now);
                     load.first_blind += u64::from(e.px_now() <= 0.0);
                 }
-                let (lane, priority) = Self::rank(e);
+                let (lane, priority) = Self::rank(e, now);
                 e.sent = priority;
                 by_fetch_key.insert(key, id);
                 fetcher.request(FetchRequest {
@@ -3514,11 +4442,7 @@ impl TextureStreamer {
         // screen, as the uploads to the GPU do (`UploadPriority`). They went
         // in the order of the work list, so on an arrival a texture out of
         // view could take the slot of the one in front of the camera.
-        let free = max_decodes.saturating_sub(*decodes);
-        if to_decode.len() > free {
-            to_decode.sort_unstable_by_key(|d| std::cmp::Reverse(d.0));
-            to_decode.truncate(free);
-        }
+        select_decodes(&mut to_decode, max_decodes.saturating_sub(*decodes));
         for (_, id, discard) in to_decode {
             let Some(e) = entries.get_mut(&id) else {
                 continue;
@@ -3532,41 +4456,78 @@ impl TextureStreamer {
                 discard,
                 keep_pixels: e.keep_pixels,
                 bc7: bc7 && !e.keep_rgba,
+                nonblocking_rgba: e.stage_rgba_without_waiting(jobs.workers()),
                 // (not over a file that already holds this level)
                 cache: e
                     .info
-                    .filter(|_| bc7_cache && !e.keep_rgba && !e.transcoded.is_some_and(|finest| finest <= discard))
-                    .zip(cache_writer.clone())
-                    .map(|(info, writer)| (Self::transcoded_path(cache_dir, &id), info, writer)),
+                    .filter(|_| {
+                        bc7_cache
+                            && !e.keep_rgba
+                            && !e.transcoded.is_some_and(|finest| finest <= discard)
+                            && !cache_writes.invalidating.contains_key(&id)
+                    })
+                    .zip(cache_writer.as_ref())
+                    .map(|(info, writer)| (Self::transcoded_path(cache_dir, &id), info, writer.clone())),
             };
             let pool = staging.clone();
             let meter = meter.clone();
             // (a failed decode gives its slot back and retries later, as a
             // decode error does)
-            jobs.spawn_or(
-                move || decode_job(job, &data, pool.as_deref(), &meter),
-                move || JobResult::TextureFailed { id },
-            );
+            let decode = move |data: &[u8]| decode_job(job, data, pool.as_deref(), &meter);
+            let failed = move || JobResult::TextureFailed { id, rejection: None };
+            if e.decode_attempt != DecodeAttempt::Retry {
+                jobs.spawn_texture_or(move || decode(&data), failed);
+            } else {
+                // Only a failed retry confirms a rejection. A range error
+                // before or during a first decode cannot count as a decode.
+                let dir = cache_dir.clone();
+                jobs.spawn_texture_or(
+                    move || {
+                        let mut result = super::jobs::caught(|| decode(&data)).unwrap_or_else(failed);
+                        if let JobResult::TextureFailed { rejection, .. } = &mut result {
+                            *rejection = Some(CacheWrites::record_rejection(&dir, id, &data));
+                        }
+                        result
+                    },
+                    failed,
+                );
+            }
             Self::settle(todo, counts, id, e);
         }
         let dir = cache_dir.clone();
         let pool = staging.clone();
-        jobs.spawn_many(cache_reads, move |(id, want, blocks)| {
-            // (a failed read is a cache miss: the texture is downloaded)
-            super::jobs::caught(|| read_job(&dir, id, want, blocks, pool.as_deref())).unwrap_or(JobResult::TextureCache {
-                id,
+        if !cache_writes.invalidating.is_empty() {
+            for read in &mut cache_reads {
+                read.rejected = cache_writes.invalidating.get(&read.id).cloned();
+            }
+        }
+        let read = move |request: CacheRead| {
+            // A failed read is a cache miss. The texture is downloaded.
+            super::jobs::caught(|| read_job(&dir, &request, pool.as_deref())).unwrap_or(JobResult::TextureCache {
+                id: request.id,
                 data: None,
                 complete: false,
                 keep_rgba: false,
             })
-        });
+        };
+        if bc7_cache && CacheRead::prioritize(&mut cache_reads) {
+            self.waiting_reads.push(WaitingReads::submit(jobs, cache_reads, read));
+        } else {
+            let mut advanced = 0;
+            for batch in &self.waiting_reads {
+                if !cache_reads.get(advanced).is_some_and(|r| r.ordinary && r.pixels > 0.0) {
+                    break;
+                }
+                advanced += batch.advance(&mut cache_reads[advanced..], &self.entries);
+            }
+            if advanced > 0 {
+                log::debug!("BC7 read order: advanced {advanced} of {} new requests", cache_reads.len());
+            }
+            jobs.spawn_many(cache_reads, read);
+        }
         if !forgotten.is_empty() {
             log::info!("refreshing {} textures: downloaded again", forgotten.len());
-            let dir = cache_dir.clone();
-            jobs.kept().spawn_many(std::mem::take(forgotten), move |id| {
-                remove_cached(&dir, &id);
-                JobResult::Done
-            });
+            cache_writes.queue(jobs, cache_dir, forgotten.drain(..));
         }
         self.stats.total = self.entries.len();
         let Counts {
@@ -3595,10 +4556,17 @@ impl TextureStreamer {
         }
     }
 
+    /// Begin limiting requests as soon as the destination is known, even
+    /// if its objects arrive before AgentMovementComplete.
+    pub fn start_arrival(&mut self) {
+        self.adaptive.arrive(Instant::now());
+    }
+
     /// Arrival in a region (login, teleport, crossing by teleport): the
     /// loading episode under way ends there, so the next `texture load:`
     /// line counts the new region alone.
     pub fn mark_arrival(&mut self) {
+        self.start_arrival();
         let (counted, meter) = (self.load, &self.meter);
         let totals = || {
             let mut totals = counted;
@@ -3647,6 +4615,8 @@ impl TextureStreamer {
             Ok(bytes) if r.status != 206 => {
                 // (what it replaces is freed off this thread, as the body
                 // of a merged reply below)
+                e.source_changed();
+                e.info = None;
                 let old = std::mem::replace(&mut e.data, Arc::new(bytes));
                 if let Ok(old) = Arc::try_unwrap(old)
                     && !old.is_empty()
@@ -3657,10 +4627,14 @@ impl TextureStreamer {
                 Ok(())
             }
             Ok(bytes) => {
+                let before = e.data.len();
                 let merged = merge_reply(Arc::make_mut(&mut e.data), r.offset, &bytes);
                 let len = bytes.len();
                 self.trash.push(bytes);
                 if merged {
+                    if e.data.len() != before {
+                        e.source_changed();
+                    }
                     e.complete |= r.complete;
                     Ok(())
                 } else {
@@ -3675,6 +4649,9 @@ impl TextureStreamer {
         };
         match outcome {
             Ok(()) => {
+                if !e.refresh {
+                    BakeWatch::notify(&mut self.bake_watch, &id);
+                }
                 if e.info.is_none() {
                     e.info = aurora_assets::j2k_info(&e.data);
                     e.want_for_its_size();
@@ -3714,6 +4691,11 @@ impl TextureStreamer {
                     log::info!("texture {id} fetch failed{source}: {err}");
                 }
                 e.last_error = Some(err);
+                // Another viewer may have replaced a rejected source
+                // since our miss. Check once at the next network retry.
+                if e.data.is_empty() && !e.decoding && self.cache_writes.invalidating.get(&id).is_some_and(|p| !p.refreshing()) {
+                    e.cache_state = 0;
+                }
             }
         }
         Self::settle(&mut self.todo, &mut self.counts, id, e);
@@ -3732,13 +4714,40 @@ impl TextureStreamer {
                 if let Some(e) = self.entries.get_mut(&id) {
                     e.cache_state = 3;
                     e.transcoded = Some(finest);
-                    e.info.get_or_insert(info);
+                    if e.cached_level_matches_view(info, finest)
+                        && self.bc7_cache
+                        && !self.full_resolution
+                        && self.pressure.step() == 0
+                        && !self.wants_dropped
+                        && !self.ui_wanted.contains(&id)
+                    {
+                        e.want = finest;
+                    }
+                    if e.info.is_none() {
+                        e.info = Some(info);
+                        if e.loading_limit.is_some() {
+                            e.want_for_its_size();
+                        }
+                    }
                     Self::settle(&mut self.todo, &mut self.counts, id, e);
                 }
                 // (queued as the result of a decode; it took no decode slot,
                 // and the handler below gives one back)
                 self.decodes += 1;
                 self.on_job(*texture);
+            }
+            JobResult::TextureCacheResident { id, discard } => {
+                if let Some(e) = self.entries.get_mut(&id) {
+                    // A reset can drop the pixels while the read is in flight.
+                    // Reopen the chain with the current pool only if useful.
+                    if e.decoded.is_none_or(|level| level > discard) {
+                        e.cache_state = 0;
+                    } else {
+                        self.load.cache_misses += 1;
+                        e.cache_state = 2;
+                    }
+                    Self::settle(&mut self.todo, &mut self.counts, id, e);
+                }
             }
             JobResult::TextureCache {
                 id,
@@ -3758,8 +4767,18 @@ impl TextureStreamer {
                         && d.len() > e.data.len()
                     {
                         e.info = aurora_assets::j2k_info(&d);
+                        e.source_changed();
                         e.data = Arc::new(d);
                         e.complete = complete;
+                        if !e.refresh {
+                            BakeWatch::notify(&mut self.bake_watch, &id);
+                        }
+                        if e.last_error.take().is_some() {
+                            e.failures = 0;
+                            e.retry_at = None;
+                            e.gone = false;
+                            e.error_logged = false;
+                        }
                         e.want_for_its_size();
                     }
                     Self::settle(&mut self.todo, &mut self.counts, id, e);
@@ -3785,6 +4804,7 @@ impl TextureStreamer {
                     return;
                 };
                 e.decoding = false;
+                e.decode_attempt = DecodeAttempt::First;
                 if stale {
                     if e.cache_state == 3 {
                         // (a transcoded result: read again)
@@ -3797,6 +4817,12 @@ impl TextureStreamer {
                     e.sculpt = sculpt;
                     self.generation += 1;
                 }
+                let original_pixels = e.capped(e.need_px).max(e.fixed_px);
+                let pixels = if self.scene_priority {
+                    e.priority_pixels(original_pixels, Instant::now())
+                } else {
+                    original_pixels
+                };
                 self.uploads.push(
                     PendingUpload {
                         id,
@@ -3807,32 +4833,46 @@ impl TextureStreamer {
                         alpha_channel,
                         pick_mask,
                         priority: UploadPriority::default(),
+                        original_pixels,
                         epoch: e.epoch,
                         derived: self.legacy_bump_entries.contains_key(&id),
                         #[cfg(test)]
                         held: false,
                     },
                     e.decoded.is_none(),
-                    e.capped(e.need_px).max(e.fixed_px),
+                    pixels,
                 );
                 Self::settle(&mut self.todo, &mut self.counts, id, e);
             }
-            JobResult::TextureFailed { id } => {
+            JobResult::TextureFailed { id, rejection } => {
                 self.decodes = self.decodes.saturating_sub(1);
                 if let Some(e) = self.entries.get_mut(&id) {
                     e.decoding = false;
+                    if e.decode_attempt == DecodeAttempt::Superseded {
+                        // The failed result belongs to an older prefix.
+                        // Do not make the new source wait for its retry.
+                        e.decode_attempt = DecodeAttempt::First;
+                        Self::settle(&mut self.todo, &mut self.counts, id, e);
+                        return;
+                    }
                     let was_unavailable = e.unavailable();
                     e.failures += 1;
                     if !was_unavailable && e.unavailable() {
                         self.unavailable.push(id);
                     }
                     // Corrupt cached data: drop it and refetch.
-                    if e.failures >= 2 {
+                    if let Some(record) = rejection {
+                        e.decode_attempt = DecodeAttempt::First;
                         e.data = Arc::default();
                         e.complete = false;
                         e.info = None;
-                        let _ = std::fs::remove_file(Self::cache_path(&self.cache_dir, &id, true));
-                        let _ = std::fs::remove_file(Self::cache_path(&self.cache_dir, &id, false));
+                        e.dirty_cache = false;
+                        e.transcoded = None;
+                        e.keep_rgba = false;
+                        let change = self.cache_writes.reject(id, record, self.cache_writer.as_ref());
+                        self.forgotten.push((id, change));
+                    } else if !e.data.is_empty() {
+                        e.decode_attempt = DecodeAttempt::Retry;
                     }
                     e.retry_at = Some(Instant::now() + Duration::from_secs(2u64.pow(e.failures.min(6))));
                     Self::settle(&mut self.todo, &mut self.counts, id, e);
@@ -3894,10 +4934,7 @@ impl TextureStreamer {
             // (AURORA_GPU_OOM), the uploads waiting for them hold the whole
             // pool, and a refeed of the set waited 100 ms per texture,
             // minutes without a frame. Not staged, it is written directly.
-            let staged = self.staging.as_deref().and_then(|pool| {
-                let levels: Vec<(u32, u32, &[u8])> = mips.iter().map(|(w, h, d)| (*w, *h, d.as_slice())).collect();
-                StagedTexture::try_new(pool, &levels)
-            });
+            let staged = self.staging.as_deref().and_then(|pool| StagedTexture::try_new(pool, &mips));
             let mut result = texture_result(id, discard as u8, mips, (AlphaKind::Opaque, false), None, None);
             if let (Some(texture), JobResult::Texture { mips, staged: slot, .. }) = (staged, &mut result) {
                 // as texture_result keeps them once staged
@@ -3935,6 +4972,14 @@ impl TextureStreamer {
             .is_some_and(|e| e.refs > 0 && e.cache_state == 2 && e.data.is_empty() && !e.decoding)
     }
 
+    /// Weight in the streamer's priority order, and whether the GPU has
+    /// any level and the requested level. Only for the offline stream log.
+    pub fn demo_progress(&self, id: &Uuid) -> Option<(f32, bool, bool)> {
+        let e = self.entries.get(id)?;
+        let pixels = e.px_now();
+        (pixels > 0.0).then_some((pixels, e.decoded.is_some(), e.decoded.is_some_and(|level| level <= e.want)))
+    }
+
     /// AURORA_DEMO_SCULPT_MISSING: the asset server has no such texture, as
     /// a 404 answers. Returns whether it was not known missing already.
     pub fn demo_missing(&mut self, id: &Uuid) -> bool {
@@ -3965,6 +5010,11 @@ impl TextureStreamer {
         let mut e = tests::entry(decoded, 0.0);
         e.refs = refs;
         self.entries.insert(id, e);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_bake_backoff(&mut self, id: Uuid, until: Instant) {
+        self.entries.get_mut(&id).unwrap().retry_at = Some(until);
     }
 
     /// For the tests of its users: an interface image streamed with the
@@ -4028,7 +5078,7 @@ impl TextureStreamer {
     /// cache now; it is read again, as a retry would find it on the server.
     pub fn demo_reread(&mut self, id: &Uuid) {
         if let Some(e) = self.entries.get_mut(id) {
-            drop(e.forget());
+            drop(e.forget(next_asset_epoch(&mut self.asset_epoch)));
             e.cache_state = 0;
             Self::settle(&mut self.todo, &mut self.counts, *id, e);
         }
@@ -4040,6 +5090,7 @@ impl TextureStreamer {
         if let Some(e) = self.entries.get_mut(id)
             && e.decoded == Some(0)
         {
+            e.source_changed();
             e.data = Arc::new(data);
             e.complete = true;
         }
@@ -4070,7 +5121,7 @@ impl TextureStreamer {
                 u.retire(&mut self.trash);
                 continue;
             }
-            if u.epoch != e.epoch {
+            if e.refresh || u.epoch != e.epoch {
                 // decoded from what a refresh forgot (its level no longer
                 // waits: `update` may decode the new data at it)
                 let id = u.id;
@@ -4082,6 +5133,29 @@ impl TextureStreamer {
                 // (never expected: only copyable uploads are in the heap)
                 self.uploads.requeue(u);
                 continue;
+            }
+            if self.foreground.stage != Recovery::Normal
+                && e.loading_limit.is_some()
+                && !self.full_resolution
+                && !self.ui_wanted.contains(&u.id)
+                && e.allows_recovery_limit()
+                && !u.derived
+            {
+                e.set_loading_limit(self.adaptive.limit_for(&u.id));
+                e.apply_recovery(self.foreground.stage, self.reserve > 0);
+                if let Some(side) = e.loading_limit {
+                    u.fit_memory(
+                        side,
+                        e.info.map_or(aurora_assets::j2k::MAX_DISCARD_LEVEL, |i| i.levels),
+                        &mut self.trash,
+                    );
+                }
+                // A former refinement may now be no better than the layer
+                // we kept. Never overwrite it or declare missing data ready.
+                if e.decoded.is_some_and(|d| d <= u.discard) {
+                    u.retire(&mut self.trash);
+                    continue;
+                }
             }
             // a new texture page is made by the renderer's page thread
             // (0.4 to 1.5 ms here when the device took a new block of video
@@ -4102,6 +5176,13 @@ impl TextureStreamer {
                 }
                 continue;
             }
+            // The frame takes ownership of large direct writes. Charge
+            // their original size against the same budget as before.
+            let bytes = match &u.staged {
+                Some(staged) => staged.bytes(),
+                None => u.mips.iter().map(|m| m.2.len() as u64).sum(),
+            };
+            let preview_side = if self.outfit_portrait == Some(u.id) { 1024 } else { 256 };
             let (accepted, level0, levels) = match &u.staged {
                 _ if !placed => (false, None, 0),
                 Some(staged) => (
@@ -4109,22 +5190,11 @@ impl TextureStreamer {
                     staged.levels.first().map(|l| (l.width, l.height)),
                     staged.levels.len(),
                 ),
-                None => {
-                    let levels: Vec<MipLevel> = u
-                        .mips
-                        .iter()
-                        .map(|(w, h, d)| MipLevel {
-                            width: *w,
-                            height: *h,
-                            data: d,
-                        })
-                        .collect();
-                    (
-                        renderer.replace_texture(e.slot, &levels),
-                        levels.first().map(|l| (l.width, l.height)),
-                        levels.len(),
-                    )
-                }
+                None => (
+                    renderer.replace_texture_streamed(e.slot, &mut u.mips, preview_side),
+                    u.mips.first().map(|(w, h, _)| (*w, *h)),
+                    u.mips.len(),
+                ),
             };
             done += usize::from(placed);
             if !accepted
@@ -4138,13 +5208,15 @@ impl TextureStreamer {
                 // which left the texture blurred or grey after the memory
                 // came back. Not a failure: it would end as unavailable.
                 if self.memory_waits.refused(u.id) {
-                    log::warn!("textures: video memory full, uploads wait until it can take them");
+                    log::warn!("textures: uploads wait for video memory or page bindings");
                 }
                 e.retry_at = Some(memory_retry_at(at, Instant::now()));
                 Self::settle(&mut self.todo, &mut self.counts, u.id, e);
                 u.retire(&mut self.trash);
                 continue;
             }
+            // Both paths below make this level available to bake_source.
+            BakeWatch::notify(&mut self.bake_watch, &u.id);
             if !accepted {
                 // keep the current texels, and do not decode it again in a loop
                 if placed {
@@ -4165,23 +5237,23 @@ impl TextureStreamer {
                 continue;
             }
             if self.memory_waits.uploaded(u.id) {
-                log::info!("textures: video memory took the uploads that waited for it");
+                log::info!("textures: all uploads waiting for pages succeeded");
             }
-            spent += match &u.staged {
-                Some(staged) => {
-                    self.stats.uploads_staged += 1;
-                    staged.bytes()
-                }
-                None => {
-                    self.stats.uploads_direct += 1;
-                    u.mips.iter().map(|m| m.2.len() as u64).sum::<u64>()
-                }
-            };
+            spent += bytes;
+            if u.staged.is_some() {
+                self.stats.uploads_staged += 1;
+            } else {
+                self.stats.uploads_direct += 1;
+            }
             e.gpu_size = level0.unwrap_or_default();
+            e.gpu_format = u.staged.as_ref().map_or(TexelFormat::Rgba8, |staged| staged.format);
             if self.ui_wanted.contains(&u.id) {
                 // Reuse the mip already decoded for the upload.
-                let side = if self.outfit_portrait == Some(u.id) { 1024 } else { 256 };
-                let at = u.mips.iter().position(|m| m.0.max(m.1) <= side).or(u.mips.len().checked_sub(1));
+                let at = u
+                    .mips
+                    .iter()
+                    .position(|m| m.0.max(m.1) <= preview_side)
+                    .or(u.mips.len().checked_sub(1));
                 if let Some((w, h, d)) = at.and_then(|i| u.mips.get_mut(i))
                     && self.ui_ready.get(&u.id).is_none_or(|r| r.0 < *w)
                 {
@@ -4259,20 +5331,22 @@ impl TextureStreamer {
     }
 
     /// Keep the memory budget, evict unused textures and persist downloaded
-    /// data. Every frame: a few of the textures to lower under memory
-    /// pressure (`reduce`), and a few of those unused for `evict_after`,
+    /// data. Every frame: a few of those unused for `evict_after`,
     /// taken from the front of the release queue; a few times a second: the
     /// budget and the pressure step (`press`); every two seconds: the data
     /// downloaded since, written to the disk cache by the jobs. No
     /// pass over every texture (with ~9,000 of them, and a region's worth
     /// evicted at once 45 s after a teleport, that pass took 5 to 65 ms).
-    pub fn maintain(&mut self, renderer: &mut Renderer, jobs: &Jobs, budget_bytes: u64, frame: Duration) {
+    pub fn maintain(&mut self, renderer: &mut Renderer, jobs: &Jobs, budget_bytes: u64) {
         let now = Instant::now();
-        self.reduce(renderer, frame);
         self.press(renderer, now, budget_bytes);
         let entries = &self.entries;
         // (under memory pressure, what nothing uses goes sooner)
-        let evict_after = if self.pressure.step() > 0 {
+        let evict_after = if self.in_crisis() {
+            Duration::ZERO
+        } else if self.foreground.stage == Recovery::Guard {
+            self.evict_after.min(Duration::from_secs(1))
+        } else if self.pressure.step() > 0 {
             self.evict_after.min(texture_budget::PRESSURE_EVICT)
         } else {
             self.evict_after
@@ -4299,7 +5373,7 @@ impl TextureStreamer {
             .memory_waits
             .retain(|id| entries.get(id).is_some_and(|e| e.refs > 0 && e.needs_decode(e.want)))
         {
-            log::info!("textures: no upload waits for video memory any more");
+            log::info!("textures: no upload waits for pages any more");
         }
         // downloaded data to persist: shared, not copied, and queued in one go
         let mut writes = Vec::new();
@@ -4314,58 +5388,113 @@ impl TextureStreamer {
             if e.fetching {
                 // more bytes are on their way: written with them
                 later.push(id);
-            } else {
+            } else if e.data.is_empty() || self.cache_writes.save_source(id, e.complete, &e.data, &mut writes) {
                 e.dirty_cache = false;
-                if !e.data.is_empty() {
-                    writes.push((id, e.complete, e.data.clone()));
-                }
+            } else {
+                // Retry from the entry's latest data at the next maintenance
+                // pass. An eviction meanwhile can free it immediately.
+                later.push(id);
             }
         }
         self.dirty = later;
-        let dir = self.cache_dir.clone();
-        jobs.kept().spawn_many(writes, move |(id, complete, data)| {
-            let path = Self::cache_path(&dir, &id, complete);
-            let tmp = path.with_extension("tmp");
-            if crate::cache::write(&tmp, &data).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+        self.cache_writes.retry_publications(now, &mut writes);
+        self.cache_writes.queue(jobs, &self.cache_dir, writes);
+    }
+
+    /// Only after the UI has registered this frame's uses and the render
+    /// thread has accepted the frame. A skipped frame reserves no layers.
+    pub fn reduce_for_render(&mut self, renderer: &mut Renderer, frame: Duration) {
+        self.reduce(frame, |slot, levels, waiting_for| {
+            if waiting_for.is_some() && renderer.textures.revision_of(slot) != waiting_for {
+                return ShrinkResult::Invalid;
             }
-            if complete {
-                let _ = std::fs::remove_file(Self::cache_path(&dir, &id, false));
-            }
-            JobResult::Done
+            renderer.textures.try_shrink(&renderer.device, slot, levels)
         });
     }
 
     /// Lower a few of the textures listed by the last pass (memory
     /// pressure, maximum resolution): the levels they keep are copied on
-    /// the GPU to a smaller layer (`TextureTable::shrink`), nothing is
-    /// decoded. Each is checked
-    /// again, the list may be a few frames old.
-    fn reduce(&mut self, renderer: &mut Renderer, frame: Duration) {
+    /// the GPU to a smaller layer (`TextureTable::try_shrink`). Recheck
+    /// each request while it waits for a destination layer.
+    fn reduce(&mut self, frame: Duration, mut shrink: impl FnMut(u32, u32, Option<u64>) -> ShrinkResult) {
         let most = if self.background.drops_all(self.stepped_back) {
             PAUSED_REDUCTIONS_PER_FRAME
+        } else if self.in_crisis() {
+            // Same GPU copies as the paused path, spread over visible
+            // frames so the old PC still draws and processes input.
+            256
         } else {
             ((frame.as_secs_f32() * REDUCTIONS_PER_SECOND) as usize).clamp(*REDUCTIONS_PER_FRAME.start(), *REDUCTIONS_PER_FRAME.end())
         };
-        let mut done = 0;
-        while done < most {
-            let Some((id, keep, _)) = self.reductions.pop() else {
-                break;
-            };
+        // A full table must neither spin on one size nor starve other sizes.
+        // Count attempts against the frame budget and visit each at most once.
+        let had_goal = self.to_lower > 0;
+        self.reductions_blocked = self.reductions.len() > most;
+        for _ in 0..most.min(self.reductions.len()) {
+            let Some(mut request) = self.reductions.pop_back() else { break };
+            let Reduction { id, mut keep, reason, .. } = request;
+            if self.to_lower == 0 && reason != ReductionReason::MaxResolution {
+                continue;
+            }
             let Some(e) = self.entries.get_mut(&id) else {
                 continue;
             };
+            if e.keep_pixels || self.ui_wanted.contains(&id) {
+                continue;
+            }
+            if reason == ReductionReason::Recovery {
+                if self.foreground.stage == Recovery::Normal
+                    || self.full_resolution
+                    || e.loading_limit.is_none()
+                    || !e.allows_recovery_limit()
+                    || self.legacy_bump_entries.contains_key(&id)
+                {
+                    continue;
+                }
+                // A wall can start sharing a remote avatar's map while the
+                // smaller page is in flight. Drop the old cap before applying
+                // the current users' limit, preserving the original detail floor.
+                e.set_loading_limit(self.adaptive.limit_for(&id));
+                e.apply_recovery(self.foreground.stage, self.reserve > 0);
+                let Some((w, h)) = full_size(e) else { continue };
+                let (_, current) = wanted(
+                    w.max(h) as f32,
+                    e.info.map(|i| i.levels),
+                    e,
+                    texture_budget::dropped(self.pressure.step()),
+                );
+                keep = keep.min(e.loading_discard(current));
+            }
             let Some(d) = e.decoded.filter(|&d| keep > d && e.refs > 0 && !e.decoding) else {
                 continue;
             };
-            let levels = renderer.textures.shrink(e.slot, (keep - d) as u32) as u8;
-            if levels > 0 {
-                e.decoded = Some(d + levels);
-                e.gpu_size = ((e.gpu_size.0 >> levels).max(1), (e.gpu_size.1 >> levels).max(1));
-                Self::settle(&mut self.todo, &mut self.counts, id, e);
-                self.stats.reduced += 1;
-                done += 1;
+            // A HUD or preview can start sharing a texture that was also
+            // queued for an ordinary resolution or memory limit.
+            let levels = u32::from(keep - d);
+            let protected_px = if e.boosted { e.fixed_px.max(e.need_px) } else { e.fixed_px };
+            if protected_px > (e.gpu_size.0.max(e.gpu_size.1) >> levels) as f32 {
+                continue;
             }
+            let levels = match shrink(e.slot, levels, request.waiting_for) {
+                ShrinkResult::Wait(revision) => {
+                    request.waiting_for = Some(revision);
+                    self.reductions.push_front(request);
+                    continue;
+                }
+                ShrinkResult::Invalid => continue,
+                ShrinkResult::Applied(levels) => levels as u8,
+            };
+            let held = bytes_at(e, d, self.bc7);
+            e.decoded = Some(d + levels);
+            e.gpu_size = ((e.gpu_size.0 >> levels).max(1), (e.gpu_size.1 >> levels).max(1));
+            let saved = held.saturating_sub(bytes_at(e, d + levels, self.bc7));
+            self.to_lower = self.to_lower.saturating_sub(saved);
+            Self::settle(&mut self.todo, &mut self.counts, id, e);
+            self.stats.reduced += 1;
+            self.reductions_blocked = false;
+        }
+        if had_goal && self.to_lower == 0 {
+            self.reductions.retain(|r| r.reason == ReductionReason::MaxResolution);
         }
     }
 
@@ -4426,6 +5555,14 @@ impl TextureStreamer {
     /// there: the 3D drawing pauses (texture_budget::Background::paused).
     pub fn drawing_paused(&self) -> bool {
         self.background.paused()
+    }
+
+    pub(super) fn in_crisis(&self) -> bool {
+        self.foreground.stage == Recovery::Reclaim
+    }
+
+    pub(super) fn guarding_memory(&self) -> bool {
+        self.foreground.stage != Recovery::Normal
     }
 
     /// Memory budget, a few times a second: what the textures may hold now
@@ -4503,9 +5640,40 @@ impl TextureStreamer {
             self.pressure.release(now);
             log::info!("texture memory: the window is in front again, textures load as before");
         }
+        let enabled = self.adaptive.enabled && !self.full_resolution && !away;
+        let reserve = Foreground::reserve(target, enabled && self.scene_priority && self.pending_scenery > 0);
+        let target = target.saturating_sub(reserve);
+        let previous = self.foreground.stage;
+        let failures = renderer.textures.page_failures();
+        let below = texture_budget::below_estimate(self.bytes_below, used, live);
+        let stage = self.foreground.update(
+            now,
+            enabled,
+            texture_budget::Demand {
+                pages: used,
+                target,
+                below,
+                usage: video.map_or(0, |v| v.usage.max(v.allocated)),
+                budget: shared.map_or(0, |v| v.budget),
+                failures,
+                uploads: self.uploads.len(),
+            },
+        );
+        let changed = stage != previous || (reserve > 0) != (self.reserve > 0);
+        self.reserve = reserve;
+        renderer.textures.set_recovery_target((stage != Recovery::Normal).then_some(target));
+        if changed {
+            log::info!(
+                "texture recovery: stage={stage:?} reserve_mb={} scenery_wait={} pending={} page_failures={failures} pages_mb={} target_mb={}",
+                reserve >> 20,
+                self.pending_scenery,
+                self.uploads.len(),
+                used >> 20,
+                target >> 20
+            );
+        }
         // what the pages would hold one step below, from step 1 too
         // (texture_budget::below_estimate)
-        let below = texture_budget::below_estimate(self.bytes_below, used, live);
         let step = self.pressure.update(
             now,
             texture_budget::Reading {
@@ -4517,14 +5685,13 @@ impl TextureStreamer {
         );
         // (behind: everything the highest step allows, not only what brings
         // the pages under the target)
-        self.to_lower = if self.pressure.held() {
+        self.to_lower = if self.pressure.held() || stage == Recovery::Reclaim {
             u64::MAX
         } else {
             texture_budget::lowering_goal(used, live, target)
         };
         if step != before {
             self.passes_at_step = 0;
-            renderer.textures.set_eager_compaction(step > 0);
             log::info!(
                 "texture memory: pressure {before} -> {step} ({} MB in pages for a target of {} MB, {} MB of textures{}; {} lowered so far)",
                 used >> 20,
@@ -4545,6 +5712,14 @@ impl TextureStreamer {
         // until the window is in front, and a game starting under gaming
         // mode can push the viewer past the budget for a moment)
         self.stats.stepped_back = texture_budget::stepped_back(self.pressure.held(), crowded, self.stepped_back, self.minimized);
+        if step != before || changed {
+            renderer.textures.set_eager_compaction(step > 0 || stage != Recovery::Normal);
+        }
+        if changed && !away {
+            // A whole visibility pass takes 30 frames. Reuse its sizes
+            // immediately without ageing them or losing shared-map usage.
+            self.recompute_wants_frozen();
+        }
     }
 }
 
@@ -4599,7 +5774,7 @@ fn restore_gone(unavailable: &mut Vec<Uuid>, id: Uuid, e: &mut Entry, retry_at: 
 fn evictable(entries: &HashMap<Uuid, Entry>, id: &Uuid, since: Instant) -> Evictable {
     match entries.get(id) {
         Some(e) if e.refs == 0 && e.unused_since == Some(since) => {
-            if e.fetching || e.decoding {
+            if e.busy() || e.refresh {
                 Evictable::Busy
             } else {
                 Evictable::Yes
@@ -4655,7 +5830,7 @@ pub fn texture_result(
     sculpt: Option<Arc<SculptMap>>,
     pool: Option<&StagingPool>,
 ) -> JobResult {
-    texture_result_from(id, discard, mips, None, alpha, sculpt, pool, None)
+    texture_result_from(id, discard, mips, None, alpha, sculpt, pool, None, false)
 }
 
 /// [`texture_result`], staging the BC7 blocks of the chain (`compressed`)
@@ -4772,6 +5947,7 @@ fn legacy_bump_image(source: Arc<aurora_render::preview::Image>, mode: u8) -> Op
 struct CacheWrite<'a> {
     path: &'a std::path::Path,
     writer: &'a texture_cache::Writer,
+    source: &'a [u8],
     info: J2kInfo,
     /// BC7 was tried: no chain means it would harm the texture.
     tried: bool,
@@ -4786,6 +5962,7 @@ fn texture_result_from(
     sculpt: Option<Arc<SculptMap>>,
     pool: Option<&StagingPool>,
     cache: Option<CacheWrite>,
+    nonblocking_rgba: bool,
 ) -> JobResult {
     // Generated on the decode worker, before staging may release CPU levels.
     let pick_mask = (alpha != AlphaKind::Opaque)
@@ -4798,17 +5975,19 @@ fn texture_result_from(
             alpha,
             alpha_channel,
         };
-        let file = match &compressed {
-            Some(chain) => texture_cache::encode(&meta, pick_mask.as_ref().map(PickMask::parts), chain),
-            // BC7 was tried and harms it: remembered, unless the level is
-            // too small to tell for the larger ones
-            None => mips
-                .first()
-                .filter(|(w, h, _)| cache.tried && TexelFormat::Bc7.fits(*w, *h) && (*w).max(*h) >= KEEP_RGBA_FROM)
-                .map(|_| texture_cache::encode_keep_rgba(&meta)),
-        };
-        if let Some(file) = file {
-            cache.writer.write(cache.path.to_path_buf(), file);
+        if let Some(chain) = &compressed {
+            let mask = pick_mask.as_ref().map(PickMask::parts);
+            if let Some((file, charge)) = texture_cache::encode_reserved(&meta, mask, chain, cache.source, |n| cache.writer.reserve(n)) {
+                cache.writer.write_reserved(cache.path.to_path_buf(), file, charge);
+            }
+        } else if cache.tried
+            && let Some((w, h, _)) = mips.first()
+            && TexelFormat::Bc7.fits(*w, *h)
+            && (*w).max(*h) >= KEEP_RGBA_FROM
+        {
+            // BC7 harms this texture. A small level alone cannot tell us
+            // about the larger ones.
+            cache.writer.write(cache.path.to_path_buf(), texture_cache::encode_keep_rgba(&meta));
         }
     }
     let staged = pool.and_then(|pool| {
@@ -4816,8 +5995,13 @@ fn texture_result_from(
             Some(blocks) => (TexelFormat::Bc7, blocks),
             None => (TexelFormat::Rgba8, &mips),
         };
-        let levels: Vec<(u32, u32, &[u8])> = chain.iter().map(|(w, h, d)| (*w, *h, d.as_slice())).collect();
-        StagedTexture::with_format(pool, format, &levels)
+        if nonblocking_rgba && format == TexelFormat::Rgba8 {
+            // The frame can take the RGBA levels directly if staging is
+            // busy. BC7 blocks still need a staging region.
+            StagedTexture::try_new(pool, chain)
+        } else {
+            StagedTexture::with_format(pool, format, chain)
+        }
     });
     if staged.is_some() {
         mips.retain(|m| m.0.max(m.1) <= 256);
@@ -4834,21 +6018,619 @@ fn texture_result_from(
     }
 }
 
-/// The files a texture leaves in the disk cache (LLTextureCache::
-/// removeFromCache for a refresh): its JPEG 2000 data, whole or partial,
-/// and its transcoded chain.
-fn remove_cached(dir: &std::path::Path, id: &Uuid) {
-    for path in [
-        TextureStreamer::cache_path(dir, id, true),
-        TextureStreamer::cache_path(dir, id, false),
-        TextureStreamer::transcoded_path(dir, id),
-    ] {
-        if let Err(e) = std::fs::remove_file(&path)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("texture {id}: its cached file could not be removed: {e}");
+fn next_asset_epoch(epoch: &mut u32) -> u32 {
+    *epoch = epoch.wrapping_add(1);
+    *epoch
+}
+
+pub struct RejectedSource {
+    digest: [u8; 32],
+    marker: Arc<RejectionMarker>,
+    published: bool,
+}
+
+struct RejectionMarker {
+    path: PathBuf,
+    version: std::sync::OnceLock<[u8; 32]>,
+}
+
+impl RejectionMarker {
+    // Both operations use the same stable lock, separate from the
+    // atomically replaced file. Never lock a normal texture read or save.
+    fn lock(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("tex/.rejections.lock.tmp"))?;
+        file.try_lock().map_err(std::io::Error::other)?;
+        Ok(file)
+    }
+
+    fn retire(&self, dir: &std::path::Path) -> std::io::Result<bool> {
+        let _lock = Self::lock(dir)?;
+        match crate::cache::read_versioned(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e),
+            Ok((_, current)) if self.version.get() != Some(&current) => return Ok(false),
+            Ok(_) => {}
+        }
+        crate::cache::remove(&self.path)?;
+        Ok(true)
+    }
+}
+
+struct RecordRetry {
+    id: Uuid,
+    digest: [u8; 32],
+    marker: std::sync::Weak<RejectionMarker>,
+    result: crossbeam_channel::Receiver<bool>,
+    at: Instant,
+    delay: Duration,
+}
+
+enum RecordChange {
+    Retry([u8; 32], std::sync::Weak<RejectionMarker>, crossbeam_channel::Sender<bool>),
+    RemoveDuplicate(Arc<RejectionMarker>),
+}
+
+enum CacheChange {
+    Save(bool, Arc<Vec<u8>>, crate::cache::Reservation),
+    Forget(Arc<Invalidation>, Option<texture_cache::Writer>),
+    CheckReplacement(Arc<Invalidation>, Option<RecordChange>),
+}
+
+#[derive(Default)]
+struct Invalidation {
+    done: AtomicBool,
+    // At most one record is needed per rejected digest. Interrupted
+    // sessions can leave several. Transfer ownership to a later removal
+    // or to the worker that finished this one, never both.
+    rejections: Mutex<HashMap<[u8; 32], Arc<RejectionMarker>>>,
+    // Empty for an explicit refresh, which invalidates every version.
+    recovered: Vec<[u8; 32]>,
+    // Keep only the original refresh token until its removal succeeds.
+    refresh: Option<Arc<Invalidation>>,
+    writer: Option<texture_cache::Writer>,
+}
+
+impl Invalidation {
+    fn refreshing(&self) -> bool {
+        self.recovered.is_empty() || self.refresh.as_ref().is_some_and(|p| !p.done.load(AtomicOrdering::Acquire))
+    }
+
+    fn digest(mut reader: impl std::io::Read) -> std::io::Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let mut buffer = [0; 8192];
+        loop {
+            let n = reader.read(&mut buffer)?;
+            if n == 0 {
+                return Ok(hash.finalize().into());
+            }
+            hash.update(&buffer[..n]);
         }
     }
+
+    /// The cache is shared. Never unlink a source by name on restart:
+    /// a different viewer may already have published good bytes. Even a
+    /// good full file can be evicted before a rejected partial one.
+    fn check_replacement(&self, dir: &std::path::Path, id: &Uuid) {
+        if self.refreshing() {
+            return;
+        }
+        let mut found = false;
+        for complete in [true, false] {
+            let path = TextureStreamer::cache_path(dir, id, complete);
+            let reader = match crate::cache::reader(&path) {
+                Ok(reader) => reader,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) if crate::cache::size(&path) == Some(0) => continue,
+                Err(_) => return,
+            };
+            if reader.is_empty() {
+                continue;
+            }
+            let Ok(digest) = Self::digest(reader) else { return };
+            if self.recovered.contains(&digest) {
+                return;
+            }
+            found = true;
+        }
+        // An empty cache is not proof of replacement. Another viewer
+        // may still have the rejected bytes in its write queue.
+        if found {
+            let blocks = TextureStreamer::transcoded_path(dir, id);
+            if let Err(e) = texture_cache::retire_rejected(&blocks, &self.recovered, self.writer.as_ref()) {
+                log::warn!("texture {id}: could not validate the transcoded cache: {e}");
+                return;
+            }
+            self.finish(dir, true);
+        }
+    }
+
+    fn take_records(&self) -> HashMap<[u8; 32], Arc<RejectionMarker>> {
+        std::mem::take(&mut *self.rejections.lock().unwrap())
+    }
+
+    /// An explicit refresh covers the versions present when removal
+    /// starts. A later publication still wins the locked check in retire.
+    fn refresh_markers(&self, id: &Uuid) {
+        // The frame can transfer ownership to another refresh. Never
+        // hold the shared map over disk I/O or reclaim a moved marker.
+        let markers = self.rejections.lock().unwrap().clone();
+        for (digest, marker) in markers {
+            let Ok((bytes, version)) = crate::cache::read_versioned(&marker.path) else {
+                continue;
+            };
+            if marker.version.get() == Some(&version) || bytes.len() != 48 || &bytes[..16] != id.as_bytes() || bytes[16..] != digest {
+                continue;
+            }
+            let mut records = self.rejections.lock().unwrap();
+            if let Some(current) = records.get_mut(&digest)
+                && Arc::ptr_eq(current, &marker)
+            {
+                *current = Arc::new(RejectionMarker {
+                    path: marker.path.clone(),
+                    version: version.into(),
+                });
+            }
+        }
+    }
+
+    fn finish(&self, dir: &std::path::Path, removed: bool) {
+        if removed {
+            let mut records = self.take_records();
+            records.retain(|_, marker| match marker.retire(dir) {
+                Ok(retired) => !retired,
+                Err(e) => {
+                    log::warn!("texture cache: could not retire a rejected source: {e}");
+                    true
+                }
+            });
+            if records.is_empty() {
+                self.done.store(true, AtomicOrdering::Release);
+            } else {
+                *self.rejections.lock().unwrap() = records;
+            }
+        }
+    }
+}
+
+impl CacheChange {
+    fn apply(self, dir: &std::path::Path, id: &Uuid) {
+        match self {
+            Self::Forget(pending, writer) => {
+                pending.refresh_markers(id);
+                pending.finish(dir, remove_cached(dir, id, writer.as_ref()));
+            }
+            Self::CheckReplacement(pending, change) => {
+                match change {
+                    Some(RecordChange::Retry(digest, marker, result)) => {
+                        let Some(marker) = marker.upgrade() else { return };
+                        let _ = result.send(CacheWrites::publish_rejection(dir, *id, &digest, &marker, true));
+                    }
+                    Some(RecordChange::RemoveDuplicate(marker)) => {
+                        let _ = marker.retire(dir);
+                    }
+                    None => {}
+                }
+                pending.check_replacement(dir, id);
+            }
+            Self::Save(complete, bytes, _charge) => {
+                let mut path = TextureStreamer::cache_path(dir, id, complete);
+                // Both paths seal and publish atomically. Keep a
+                // usable partial file if publishing the full one fails.
+                if crate::cache::write_queued(&path, &bytes).is_ok() && complete {
+                    path.set_extension("part");
+                    let _ = crate::cache::remove(path);
+                }
+            }
+        }
+    }
+}
+
+/// A housekeeping pass can have hundreds of JPEG 2000 files to save.
+/// Queue at most two jobs ahead of the next reads and decodes. A texture
+/// always goes to the same worker, including across passes and refreshes.
+#[derive(Default)]
+struct CacheWrites {
+    recovery: Option<crossbeam_channel::Receiver<HashMap<Uuid, Arc<Invalidation>>>>,
+    // Recovery failed. Fetch from the grid and use in-memory sources
+    // until the next session can verify the cache.
+    bypass_reads: bool,
+    lanes: [Arc<Mutex<CacheLane>>; 2],
+    invalidating: HashMap<Uuid, Arc<Invalidation>>,
+    // At most one timer and one in-flight write per unpublished digest.
+    retries: VecDeque<RecordRetry>,
+    queued: Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[derive(Default)]
+struct CacheLane {
+    running: bool,
+    batches: VecDeque<Vec<(Uuid, CacheChange)>>,
+}
+
+impl CacheWrites {
+    // At most two full-sized source images, or many smaller ones.
+    // Charge the allocation, including spare capacity for the next range.
+    const LIMIT: u64 = 2 * MAX_IMAGE_DATA_SIZE;
+
+    fn save(&self, complete: bool, bytes: &Arc<Vec<u8>>) -> Option<CacheChange> {
+        let charge = crate::cache::Reservation::claim(&self.queued, bytes.capacity().max(1024), Self::LIMIT)?;
+        Some(CacheChange::Save(complete, bytes.clone(), charge))
+    }
+
+    fn save_source(&self, id: Uuid, complete: bool, bytes: &Arc<Vec<u8>>, writes: &mut Vec<(Uuid, CacheChange)>) -> bool {
+        let Some(save) = self.save(complete, bytes) else { return false };
+        writes.push((id, save));
+        if let Some(pending) = self.invalidating.get(&id)
+            && !pending.recovered.is_empty()
+        {
+            writes.push((id, CacheChange::CheckReplacement(pending.clone(), None)));
+        }
+        true
+    }
+
+    /// Protect against reacquisition during a refresh or removal of a
+    /// corrupt source. The newest token covers earlier ones on this lane.
+    /// A failed or interrupted removal leaves the disk entry untrusted
+    /// until a successful refresh. Each new removal gets a new flag so
+    /// completing a previous operation cannot clear a later one.
+    fn invalidate(&mut self, id: Uuid, rejections: HashMap<[u8; 32], Arc<RejectionMarker>>) -> Arc<Invalidation> {
+        let pending = Arc::new(Invalidation {
+            rejections: Mutex::new(rejections),
+            ..Default::default()
+        });
+        self.invalidating.insert(id, pending.clone());
+        pending
+    }
+
+    fn forget(&mut self, id: Uuid, writer: Option<texture_cache::Writer>) -> CacheChange {
+        let records = self.invalidating.get(&id).map(|p| p.take_records()).unwrap_or_default();
+        CacheChange::Forget(self.invalidate(id, records), writer)
+    }
+
+    const REJECTED: &str = "tex/rejected";
+
+    /// One installation-private name per asset and digest. All viewers
+    /// publish atomically to the same path, including delayed retries.
+    fn marker_path(dir: &std::path::Path, id: Uuid, digest: &[u8; 32]) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let tag = Sha256::new().chain_update(id.as_bytes()).chain_update(digest).finalize();
+        let name = crate::cache::keyed_name(&Uuid::from_slice(&tag[..16]).unwrap());
+        dir.join(Self::REJECTED).join(format!("{name}.tmp"))
+    }
+
+    /// A late save can republish the same bytes under a new cache key
+    /// salt. Identify the rejected bytes independently of their encoding.
+    fn record_rejection(dir: &std::path::Path, id: Uuid, bytes: &[u8]) -> RejectedSource {
+        use sha2::{Digest, Sha256};
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let path = Self::marker_path(dir, id, &digest);
+        let marker = Arc::new(RejectionMarker {
+            path,
+            version: Default::default(),
+        });
+        let published = Self::publish_rejection(dir, id, &digest, &marker, false);
+        RejectedSource { digest, marker, published }
+    }
+
+    fn publish_rejection(dir: &std::path::Path, id: Uuid, digest: &[u8; 32], marker: &RejectionMarker, retry: bool) -> bool {
+        let mut record = [0; 48];
+        record[..16].copy_from_slice(id.as_bytes());
+        record[16..].copy_from_slice(digest);
+        let publish = |retry: bool| -> std::io::Result<()> {
+            std::fs::create_dir_all(dir.join(Self::REJECTED))?;
+            let _lock = RejectionMarker::lock(dir)?;
+            // A newer publication already protects this digest. A late
+            // retry must neither replace it nor own its eventual cleanup.
+            if retry {
+                match crate::cache::read_versioned(&marker.path) {
+                    Ok((bytes, _)) if bytes == record => return Ok(()),
+                    Ok(_) => return Err(std::io::ErrorKind::InvalidData.into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let version = crate::cache::write_versioned(&marker.path, &record)?;
+            let _ = marker.version.set(version);
+            Ok(())
+        };
+        match publish(retry) {
+            Ok(()) => true,
+            Err(e) => {
+                if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded)
+                    && Self::reclaim_rejected(dir, &id, digest)
+                    && publish(true).is_ok()
+                {
+                    return true;
+                }
+                log::warn!("texture {id}: could not record a rejected source: {e}");
+                false
+            }
+        }
+    }
+
+    fn reclaim_rejected(dir: &std::path::Path, id: &Uuid, digest: &[u8; 32]) -> bool {
+        let mut reclaimed = false;
+        for complete in [true, false] {
+            let path = TextureStreamer::cache_path(dir, id, complete);
+            reclaimed |= crate::cache::reclaim_if(&path, |reader| Ok(Invalidation::digest(reader)? == *digest)).unwrap_or(false);
+        }
+        reclaimed
+    }
+
+    /// A maintenance pass never waits for the writer, nor does a failed
+    /// file occupy a worker while backing off. Bound work after a full disk.
+    fn retry_publications(&mut self, now: Instant, writes: &mut Vec<(Uuid, CacheChange)>) {
+        // Rotate even when a write is slow. An earlier failure cannot
+        // keep the rest of a full disk's backlog from getting a turn.
+        for _ in 0..self.retries.len().min(8) {
+            let mut retry = self.retries.pop_front().unwrap();
+            let Some(pending) = self.invalidating.get(&retry.id) else {
+                continue;
+            };
+            if pending.done.load(AtomicOrdering::Acquire) || retry.marker.strong_count() == 0 {
+                continue;
+            }
+            if now < retry.at {
+                self.retries.push_back(retry);
+                continue;
+            }
+            match retry.result.try_recv() {
+                Ok(true) => continue,
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    self.retries.push_back(retry);
+                    continue;
+                }
+                _ => {}
+            }
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            retry.result = rx;
+            retry.delay = (retry.delay * 2).min(Duration::from_secs(60));
+            retry.at = now + retry.delay;
+            let change = RecordChange::Retry(retry.digest, retry.marker.clone(), tx);
+            writes.push((retry.id, CacheChange::CheckReplacement(pending.clone(), Some(change))));
+            self.retries.push_back(retry);
+        }
+    }
+
+    fn reject(&mut self, id: Uuid, record: RejectedSource, writer: Option<&texture_cache::Writer>) -> CacheChange {
+        let previous = self.invalidating.get(&id);
+        // A refresh already queued its removal. Issuing another one here
+        // could delete a good replacement published between the two.
+        let refresh = previous.and_then(|p| {
+            if p.recovered.is_empty() {
+                Some(p.clone())
+            } else {
+                p.refresh.clone()
+            }
+        });
+        let mut records = previous.map(|p| p.take_records()).unwrap_or_default();
+        let change = if record.published {
+            records
+                .insert(record.digest, record.marker.clone())
+                .filter(|old| old.path != record.marker.path)
+                .map(RecordChange::RemoveDuplicate)
+        } else if let std::collections::hash_map::Entry::Vacant(slot) = records.entry(record.digest) {
+            // Transfer ownership across refreshes. Once the marker is
+            // retired, even a queued retry can no longer recreate it.
+            let marker = Arc::downgrade(slot.insert(record.marker));
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            self.retries.push_back(RecordRetry {
+                id,
+                digest: record.digest,
+                marker: marker.clone(),
+                result: rx,
+                at: Instant::now() + HOUSEKEEPING_EVERY,
+                delay: HOUSEKEEPING_EVERY,
+            });
+            Some(RecordChange::Retry(record.digest, marker, tx))
+        } else {
+            // Already recorded, or the same digest is backing off.
+            None
+        };
+        let mut recovered = previous.map(|p| p.recovered.clone()).unwrap_or_default();
+        if !recovered.contains(&record.digest) {
+            recovered.push(record.digest);
+        }
+        let pending = Arc::new(Invalidation {
+            rejections: Mutex::new(records),
+            recovered,
+            refresh,
+            writer: writer.cloned(),
+            ..Default::default()
+        });
+        self.invalidating.insert(id, pending.clone());
+        CacheChange::CheckReplacement(pending, change)
+    }
+
+    fn start_recovery(&mut self, dir: &std::path::Path) {
+        if matches!(dir.join(Self::REJECTED).try_exists(), Ok(false)) {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let dir = dir.to_owned();
+        match std::thread::Builder::new().name("texture-recovery".into()).spawn(move || {
+            super::jobs::background_pool_thread();
+            match Self::resume_rejections(&dir) {
+                Ok(records) => {
+                    let _ = tx.send(records);
+                }
+                Err(e) => log::warn!("texture cache: could not recover rejected sources: {e}"),
+            }
+        }) {
+            Ok(_) => self.recovery = Some(rx),
+            Err(e) => {
+                self.bypass_reads = true;
+                log::warn!("texture cache: could not start recovery, bypassing disk reads: {e}");
+            }
+        }
+    }
+
+    fn recovery_ready(&mut self) -> bool {
+        let Some(rx) = &self.recovery else { return true };
+        match rx.try_recv() {
+            Ok(records) => {
+                for (id, pending) in records {
+                    // A refresh of an unheld ID can already be in the
+                    // queue, but update cannot dispatch it before this
+                    // handoff. Its removal must own the recovered paths.
+                    if let Some(refresh) = self.invalidating.get(&id) {
+                        refresh.rejections.lock().unwrap().extend(pending.take_records());
+                    } else {
+                        self.invalidating.insert(id, pending);
+                    }
+                }
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => return false,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                self.bypass_reads = true;
+                log::warn!("texture cache recovery stopped, bypassing disk reads");
+            }
+        }
+        self.recovery = None;
+        true
+    }
+
+    /// Restore the guard before the first preview or fetch. Only this
+    /// small directory is listed, never the texture cache. Pending records
+    /// are temporary so LRU trimming cannot evict them ahead of the source.
+    fn resume_rejections(dir: &std::path::Path) -> std::io::Result<HashMap<Uuid, Arc<Invalidation>>> {
+        let mut records = HashMap::<Uuid, Invalidation>::new();
+        // Scan legacy UUID names first. A canonical name always wins,
+        // including when two viewers recover an interrupted migration.
+        let mut files = crate::cache::pending_files(dir, Self::REJECTED)?;
+        files.sort_unstable();
+        files.sort_by_key(|(path, _)| path.file_stem().is_some_and(|s| s.len() == aurora_assets::sealed::NAME_LEN));
+        for (path, len) in files {
+            // Ignore atomic_file's unpublished .aurora-*.tmp files.
+            if len != aurora_assets::sealed::sealed_len(48)
+                || !path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| Uuid::try_parse(s).is_ok())
+            {
+                continue;
+            }
+            match crate::cache::read_versioned(&path) {
+                Ok((bytes, version)) => {
+                    if let Some((id, hash)) = bytes.split_at_checked(16)
+                        && let (Ok(id), Ok(hash)) = (Uuid::from_slice(id), hash.try_into())
+                    {
+                        let pending = records.entry(id).or_default();
+                        let marker = Arc::new(RejectionMarker {
+                            path,
+                            version: version.into(),
+                        });
+                        if let Some(duplicate) = pending.rejections.get_mut().unwrap().insert(hash, marker) {
+                            let _ = duplicate.retire(dir);
+                        } else {
+                            pending.recovered.push(hash);
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let mut active = HashMap::new();
+        for (id, pending) in records {
+            pending.check_replacement(dir, &id);
+            if !pending.done.load(AtomicOrdering::Acquire) {
+                active.insert(id, Arc::new(pending));
+            }
+        }
+        Ok(active)
+    }
+
+    #[cfg(test)]
+    fn retire_invalidations(&mut self) {
+        self.retire_invalidations_with(|_| {});
+    }
+
+    fn retire_invalidations_with(&mut self, mut retired: impl FnMut(&Uuid)) {
+        if !self.invalidating.is_empty() {
+            self.invalidating.retain(|id, pending| {
+                let done = pending.done.load(AtomicOrdering::Acquire);
+                if done {
+                    retired(id);
+                }
+                !done
+            });
+        }
+    }
+
+    fn queue(&self, jobs: &Jobs, dir: &std::path::Path, changes: impl IntoIterator<Item = (Uuid, CacheChange)>) {
+        let mut batches = [Vec::new(), Vec::new()];
+        let mask = usize::from(jobs.workers() >= 4);
+        for (id, change) in changes {
+            batches[id.as_bytes()[15] as usize & mask].push((id, change));
+        }
+        let mut start = Vec::new();
+        for (lane, batch) in self.lanes.iter().zip(batches) {
+            if !batch.is_empty() {
+                let mut state = lane.lock().unwrap();
+                state.batches.push_back(batch);
+                if !state.running {
+                    state.running = true;
+                    start.push(lane.clone());
+                }
+            }
+        }
+        if start.is_empty() {
+            return;
+        }
+        let dir = dir.to_owned();
+        jobs.kept().spawn_many(start, move |lane| {
+            loop {
+                // Never hold the lock over a file operation. Switch to
+                // idle under this same lock so no submission is stranded.
+                let batch = {
+                    let mut state = lane.lock().unwrap();
+                    let Some(batch) = state.batches.pop_front() else {
+                        state.running = false;
+                        break;
+                    };
+                    batch
+                };
+                for (id, change) in batch {
+                    super::jobs::caught(|| change.apply(&dir, &id));
+                }
+            }
+            JobResult::Done
+        });
+    }
+}
+
+fn remove_source(dir: &std::path::Path, id: &Uuid) -> bool {
+    let mut removed = true;
+    for complete in [true, false] {
+        if let Err(e) = crate::cache::remove(TextureStreamer::cache_path(dir, id, complete)) {
+            log::warn!("texture {id}: its cached file could not be removed: {e}");
+            removed = false;
+        }
+    }
+    removed
+}
+
+/// A refresh (LLTextureCache::removeFromCache) forgets both the source
+/// and its transcoded chain.
+fn remove_cached(dir: &std::path::Path, id: &Uuid, writer: Option<&texture_cache::Writer>) -> bool {
+    let removed = remove_source(dir, id);
+    let path = TextureStreamer::transcoded_path(dir, id);
+    let result = match writer {
+        Some(writer) => writer.remove_after_writes(&path),
+        None => crate::cache::remove(path),
+    };
+    if let Err(e) = result {
+        log::warn!("texture {id}: its transcoded file could not be removed: {e}");
+        return false;
+    }
+    removed
 }
 
 /// One decode: the texture, the level, and what to do with the result.
@@ -4858,45 +6640,77 @@ struct DecodeJob {
     keep_pixels: bool,
     /// Compress to BC7 when the texture comes out of it unharmed.
     bc7: bool,
+    nonblocking_rgba: bool,
     /// File of the transcoded cache to write, with the header of the image
     /// and the thread that writes it.
     cache: Option<(PathBuf, J2kInfo, texture_cache::Writer)>,
 }
 
+/// The selected level can be a valid interior mip but an invalid BC7
+/// page size. Decode only the selected tail here on the cache worker.
+fn cached_texture_result(id: Uuid, cached: texture_cache::Cached, pool: Option<&StagingPool>) -> Option<JobResult> {
+    let mut mips = cached.levels;
+    let &(w, h, _) = mips.first()?;
+    let staged = if TexelFormat::Bc7.fits(w, h) {
+        Some(StagedTexture::with_format(pool?, TexelFormat::Bc7, &mips)?)
+    } else {
+        for (width, height, data) in &mut mips {
+            *data = aurora_render::bc7::decode_level(data, *width, *height)?;
+        }
+        // RGBA can also use the direct upload path if staging is busy.
+        pool.and_then(|pool| StagedTexture::try_new(pool, &mips))
+    };
+    Some(JobResult::TextureTranscoded {
+        id,
+        info: cached.info,
+        finest: cached.finest,
+        texture: Box::new(JobResult::Texture {
+            id,
+            discard: cached.discard,
+            mips: if staged.is_some() { Vec::new() } else { mips },
+            staged,
+            alpha: cached.alpha,
+            alpha_channel: cached.alpha_channel,
+            pick_mask: cached.pick_mask.and_then(PickMask::from_parts),
+            sculpt: None,
+        }),
+    })
+}
+
 /// A texture from the disk cache: its transcoded chain at `want` when
 /// `blocks` allows it and the file is there (staged, ready for the GPU),
 /// else its JPEG 2000 data.
-fn read_job(dir: &std::path::Path, id: Uuid, want: u8, blocks: bool, pool: Option<&StagingPool>) -> JobResult {
+fn read_job(dir: &std::path::Path, request: &CacheRead, pool: Option<&StagingPool>) -> JobResult {
+    use sha2::{Digest, Sha256};
+    let id = request.id;
+    let rejected = request.rejected.as_deref();
     let mut keep_rgba = false;
-    if blocks {
-        match texture_cache::read(&TextureStreamer::transcoded_path(dir, &id), want) {
+    let mut skipped = None;
+    // The three files share a keyed name. Compute it once even on a cold
+    // miss, when we have to probe every extension.
+    let mut path = TextureStreamer::cache_path(dir, &id, true);
+    if request.blocks {
+        path.set_extension("bc7");
+        let (invalid, resident) = match rejected {
+            Some(p) => (p.recovered.as_slice(), request.retry_resident),
+            None => (&[][..], None),
+        };
+        match texture_cache::read_streamed(&path, request.want, request.loading_limit, invalid, resident) {
             Some(Transcoded::Bc7(cached)) => {
-                let levels: Vec<(u32, u32, &[u8])> = cached.levels.iter().map(|(w, h, d)| (*w, *h, d.as_slice())).collect();
-                // (without room in the staging memory: decoded, as before)
-                if let Some(staged) = pool.and_then(|pool| StagedTexture::with_format(pool, TexelFormat::Bc7, &levels)) {
-                    return JobResult::TextureTranscoded {
-                        id,
-                        info: cached.info,
-                        finest: cached.finest,
-                        texture: Box::new(JobResult::Texture {
-                            id,
-                            discard: cached.discard,
-                            mips: Vec::new(),
-                            staged: Some(staged),
-                            alpha: cached.alpha,
-                            alpha_channel: cached.alpha_channel,
-                            pick_mask: cached.pick_mask.and_then(PickMask::from_parts),
-                            sculpt: None,
-                        }),
-                    };
+                if let Some(result) = cached_texture_result(id, cached, pool) {
+                    return result;
                 }
             }
+            Some(Transcoded::Resident(discard)) => skipped = Some(discard),
             Some(Transcoded::KeepRgba) => keep_rgba = true,
             None => {}
         }
+        path.set_extension("j2c");
     }
     for complete in [true, false] {
-        if let Ok(d) = crate::cache::read_touch(TextureStreamer::cache_path(dir, &id, complete)) {
+        if let Ok(d) = crate::cache::read_touch_if(&path, |data| {
+            !data.is_empty() && !rejected.is_some_and(|p| p.recovered.contains(&Sha256::digest(data).into()))
+        }) {
             return JobResult::TextureCache {
                 id,
                 data: Some(d),
@@ -4904,6 +6718,10 @@ fn read_job(dir: &std::path::Path, id: Uuid, want: u8, blocks: bool, pool: Optio
                 keep_rgba,
             };
         }
+        path.set_extension("part");
+    }
+    if let Some(discard) = skipped {
+        return JobResult::TextureCacheResident { id, discard };
     }
     JobResult::TextureCache {
         id,
@@ -4913,15 +6731,16 @@ fn read_job(dir: &std::path::Path, id: Uuid, want: u8, blocks: bool, pool: Optio
     }
 }
 
-/// Whether the BC7 blocks of a decoded texture hold its alpha. Its class
-/// does not say: alpha of 250 to 254 is classed opaque ([`classify_alpha`]),
-/// so a face with no material stays out of the alpha passes, but a Mask
-/// material at a cutoff of 255 must still hide those texels (#2276; the
-/// Legacy Viewer discards `alpha < minimum_alpha`, with `mAlphaMaskCutoff`
-/// = cutoff / 255, llvovolume.cpp). The three-channel encoding stores alpha
-/// as 254 or 255, whatever the source.
-fn bc7_keeps_alpha(alpha: AlphaKind, alpha_channel: bool, rgba: &[u8]) -> bool {
-    alpha != AlphaKind::Opaque || (alpha_channel && rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255))
+/// Level zero can own the decoder's RGBA allocation. Only a sculpt also
+/// needs the original pixels for its geometry, in their original format.
+fn texture_rgba(img: &mut aurora_assets::DecodedImage, keep_pixels: bool) -> Vec<u8> {
+    if img.components != 4 {
+        to_rgba(img.components, &img.data, (img.width * img.height) as usize)
+    } else if keep_pixels {
+        img.data.clone()
+    } else {
+        std::mem::take(&mut img.data)
+    }
 }
 
 fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &DecodeMeter) -> JobResult {
@@ -4930,21 +6749,17 @@ fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &D
         discard,
         keep_pixels,
         bc7,
+        nonblocking_rgba,
         cache,
     } = job;
     let timer = crate::deep_profile::timer();
     match aurora_assets::decode_j2k_timed(data, discard) {
-        Ok((img, decode)) => {
+        Ok((mut img, decode)) => {
             let start = Instant::now();
             let pixels = (img.width * img.height) as usize;
-            let rgba = if img.components == 4 {
-                img.data.clone()
-            } else {
-                to_rgba(img.components, &img.data, pixels)
-            };
+            let rgba = texture_rgba(&mut img, keep_pixels);
             let alpha_channel = img.components == 4 || img.components == 2;
-            let alpha = if alpha_channel { classify_alpha(&rgba) } else { AlphaKind::Opaque };
-            let keep_alpha = bc7_keeps_alpha(alpha, alpha_channel, &rgba);
+            let (alpha, keep_alpha) = classify_texture_alpha(&rgba, alpha_channel);
             let rgba_done = start.elapsed();
             let sculpt = keep_pixels.then(|| {
                 Arc::new(SculptMap {
@@ -4963,10 +6778,21 @@ fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &D
             let cache = cache.as_ref().map(|(path, info, writer)| CacheWrite {
                 path,
                 writer,
+                source: data,
                 info: *info,
                 tried,
             });
-            let result = texture_result_from(id, img.discard, mips, compressed, (alpha, alpha_channel), sculpt, pool, cache);
+            let result = texture_result_from(
+                id,
+                img.discard,
+                mips,
+                compressed,
+                (alpha, alpha_channel),
+                sculpt,
+                pool,
+                cache,
+                nonblocking_rgba,
+            );
             let as_blocks = matches!(&result, JobResult::Texture { staged: Some(s), .. } if s.format == TexelFormat::Bc7);
             let stages = [rgba_done, mips_done - before_mips, bc7_done - mips_done, start.elapsed() - bc7_done];
             meter.add(img.discard, pixels as u64, decode, stages, as_blocks);
@@ -4975,7 +6801,7 @@ fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &D
         }
         Err(e) => {
             log::debug!("texture {id} decode failed at discard {discard}: {e}");
-            JobResult::TextureFailed { id }
+            JobResult::TextureFailed { id, rejection: None }
         }
     }
 }
@@ -4983,6 +6809,106 @@ fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_sculpt_needs_a_second_copy_of_decoded_rgba() {
+        for components in 1u8..=4 {
+            let source: Vec<u8> = (0..components * 6).map(|i| i.wrapping_mul(47)).collect();
+            for keep in [false, true] {
+                let mut img = aurora_assets::DecodedImage {
+                    width: 3,
+                    height: 2,
+                    components,
+                    data: source.clone(),
+                    discard: 1,
+                };
+                let original = img.data.as_ptr();
+                let rgba = texture_rgba(&mut img, keep);
+                assert_eq!(rgba, to_rgba(components, &source, 6));
+                if keep {
+                    assert_eq!(img.data, source);
+                }
+                if components == 4 && !keep {
+                    assert_eq!(rgba.as_ptr(), original);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_single_worker_with_a_cached_rgba_decision_skips_the_staging_wait() {
+        let mut textures = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(875);
+        textures.entries.insert(id, entry(None, 100.0));
+        assert!(!textures.entries[&id].stage_rgba_without_waiting(1));
+        textures.on_job(JobResult::TextureCache {
+            id,
+            data: None,
+            complete: false,
+            keep_rgba: true,
+        });
+        let e = textures.entries.get_mut(&id).unwrap();
+        assert!(e.stage_rgba_without_waiting(1));
+        for workers in [2, 8, 22] {
+            assert!(!e.stage_rgba_without_waiting(workers));
+        }
+        drop(e.forget(1));
+        assert!(!e.stage_rgba_without_waiting(1));
+    }
+
+    #[test]
+    fn lossless_rgba_decode_keeps_texels_mips_and_pick_planes_with_or_without_a_sculpt() {
+        // Top-down JPEG 2000 rows. Swap the hits on each side of the
+        // picking cutoff halfway down so both planes expose a flipped row.
+        let mut pixels = vec![0u8; 32 * 16 * 4];
+        for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % 32, i / 32);
+            let alpha = if y < 8 { [32, 33, 0, 255] } else { [33, 32, 255, 0] };
+            *p = [x as u8, y as u8, (x + y) as u8, alpha[x % 4]];
+        }
+        let data = aurora_assets::j2k::encode_texture_j2k(32, 16, 4, &pixels, true).expect("lossless RGBA");
+        for keep_pixels in [false, true] {
+            let job = DecodeJob {
+                id: Uuid::from_u128(874),
+                discard: 0,
+                keep_pixels,
+                bc7: false,
+                nonblocking_rgba: false,
+                cache: None,
+            };
+            let JobResult::Texture {
+                mips,
+                alpha,
+                alpha_channel,
+                pick_mask,
+                sculpt,
+                ..
+            } = decode_job(job, &data, None, &DecodeMeter::default())
+            else {
+                panic!("lossless RGBA decode failed");
+            };
+            assert!(alpha_channel);
+            assert_eq!(alpha, AlphaKind::Blend);
+            assert_eq!(mips.len(), 6);
+            assert_eq!((mips[0].0, mips[0].1), (32, 16));
+            assert_eq!(mips[0].2, pixels);
+            // Alpha rounds up at each level under either RGB filter.
+            assert_eq!((mips[1].2[3], mips[1].2[7]), (33, 128));
+            assert_eq!(mips[5].2[3], 81);
+            let mask = pick_mask.expect("blend pick mask");
+            assert_eq!(mask.open(), 0.5);
+            // Coarse plane first, then full resolution. Both start at the bottom.
+            assert_eq!(&mask.bits[..8], &[255; 8]);
+            assert_eq!(&mask.bits[8..16], &[0; 8]);
+            assert_eq!(&mask.bits[16..48], &[0x55; 32]);
+            assert_eq!(&mask.bits[48..], &[0xaa; 32]);
+            assert_eq!(sculpt.is_some(), keep_pixels);
+            if let Some(map) = sculpt {
+                assert_eq!((map.width, map.height, map.components), (32, 16, 4));
+                assert_eq!(map.pixels, pixels);
+            }
+        }
+    }
 
     #[test]
     fn saved_material_local_maps_replace_earlier_asset_placeholders_and_reload_in_place() {
@@ -5043,14 +6969,13 @@ mod tests {
     fn alpha_just_under_opaque_is_kept_though_classed_opaque() {
         let flat = |a: u8| [90, 120, 200, a].repeat(16 * 16);
         for a in 250..255 {
-            let rgba = flat(a);
-            assert_eq!(classify_alpha(&rgba), AlphaKind::Opaque, "alpha {a}");
-            assert!(bc7_keeps_alpha(AlphaKind::Opaque, true, &rgba), "alpha {a}");
+            assert_eq!(classify_texture_alpha(&flat(a), true), (AlphaKind::Opaque, true), "alpha {a}");
         }
-        // really opaque, or an alpha that JPEG 2000 did not carry
-        assert!(!bc7_keeps_alpha(AlphaKind::Opaque, true, &flat(255)));
-        assert!(!bc7_keeps_alpha(AlphaKind::Opaque, false, &flat(250)));
-        assert!(bc7_keeps_alpha(AlphaKind::Mask, true, &flat(255)));
+        // Really opaque, or an alpha that JPEG 2000 did not carry.
+        assert_eq!(classify_texture_alpha(&flat(255), true), (AlphaKind::Opaque, false));
+        assert_eq!(classify_texture_alpha(&flat(250), false), (AlphaKind::Opaque, false));
+        assert_eq!(classify_texture_alpha(&flat(0), true), (AlphaKind::Mask, true));
+        assert_eq!(classify_texture_alpha(&flat(128), true), (AlphaKind::Blend, true));
     }
 
     #[test]
@@ -5096,6 +7021,7 @@ mod tests {
             blocks: PathBuf::new(),
             decoded: Some(0),
             size: Some((64, 64)),
+            cache_pending: false,
             procedural: false,
         };
         let image = source.standard_bump_image(Uuid::new_v4(), 9).expect("preset source");
@@ -5114,6 +7040,7 @@ mod tests {
             blocks: PathBuf::new(),
             decoded: Some(decoded),
             size: Some((1024, 1024)),
+            cache_pending: false,
             procedural: false,
         };
         assert_eq!(source(0).image_revision(), source(1).image_revision());
@@ -5174,6 +7101,7 @@ mod tests {
             blocks: path.clone(),
             decoded,
             size: Some((512, 512)),
+            cache_pending: false,
             procedural: false,
         };
         assert!(
@@ -5245,6 +7173,7 @@ mod tests {
             blocks: PathBuf::new(),
             decoded,
             size: Some((1024, 1024)),
+            cache_pending: false,
             procedural: false,
         };
         // 1024 px: the previews decode level 2 (256 px)
@@ -5270,6 +7199,35 @@ mod tests {
         for id in [Uuid::nil(), aurora_prim::te::BLANK_TEXTURE] {
             assert_eq!(textures.has_alpha_channel(&id), None, "{id}");
             assert_eq!(textures.default_alpha_mode(&id), alpha_mode::NONE, "{id}");
+        }
+    }
+
+    #[test]
+    fn packed_pick_planes_match_bottom_up_texels() {
+        for (w, h) in [(16usize, 1usize), (32, 3), (64, 4), (31, 5)] {
+            let mut rgba = vec![255; w * h * 4];
+            for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                pixel[3] = [32, 0, 33, 255, 31, 34, 32][i % 7];
+            }
+            let mask = PickMask::from_rgba(w as u32, h as u32, &rgba).unwrap();
+            let coarse = (w.div_ceil(2) * h.div_ceil(2)).div_ceil(8);
+            let mut expected = vec![0; coarse + (w * h).div_ceil(8)];
+            let mut solid = 0;
+            for y in 0..h {
+                for x in 0..w {
+                    if rgba[((h - 1 - y) * w + x) * 4 + 3] > 32 {
+                        solid += 1;
+                        let bit = y * w + x;
+                        expected[coarse + bit / 8] |= 1 << (bit % 8);
+                        if x % 2 == 0 && y % 2 == 0 {
+                            let bit = y / 2 * w.div_ceil(2) + x / 2;
+                            expected[bit / 8] |= 1 << (bit % 8);
+                        }
+                    }
+                }
+            }
+            assert_eq!(mask.bits, expected);
+            assert_eq!(mask.open().to_bits(), (1.0 - solid as f32 / (w * h) as f32).to_bits());
         }
     }
 
@@ -5359,11 +7317,15 @@ mod tests {
             fixed_px: 0.0,
             seen_px: 0.0,
             max_px: cap_px(crate::settings::MAX_TEXTURE_RESOLUTION),
+            loading_limit: None,
+            users: TextureUsers::default(),
             boosted: false,
             asked_at: None,
             gpu_size: decoded.map_or((0, 0), |d| (1024 >> d, 1024 >> d)),
+            gpu_format: TexelFormat::Rgba8,
             fetching: false,
             decoding: false,
+            decode_attempt: DecodeAttempt::First,
             cache_state: 2,
             transcoded: None,
             keep_rgba: false,
@@ -5536,6 +7498,7 @@ mod tests {
                 discard: 0,
                 keep_pixels: true,
                 bc7: false,
+                nonblocking_rgba: false,
                 cache: None,
             },
             &data,
@@ -5621,6 +7584,78 @@ mod tests {
         assert_eq!(wants_under(512, preview, false), 0);
         let hud = |s: &mut TextureStreamer, id: &Uuid| s.note_usage_fixed(id, 4000.0);
         assert_eq!(wants_under(512, hud, false), 0);
+    }
+
+    #[test]
+    fn adaptive_texture_loading_limits_the_first_range_and_refines_to_the_saved_maximum() {
+        let id = Uuid::from_u128(1);
+        let now = Instant::now();
+        let mut s = pressed(0, vec![(1, entry(None, 4000.0))]);
+        s.set_max_resolution(1024);
+        s.adaptive.arrive(now);
+        s.adaptive.tick(now, true, false);
+        let e = s.entries.get_mut(&id).unwrap();
+        e.set_loading_limit(s.adaptive.limit_for(&id));
+        e.want_before_the_first_pass();
+        assert_eq!(TextureStreamer::bytes_needed(e), first_bytes(256.0));
+        assert!(TextureStreamer::bytes_needed(e) < first_bytes(1024.0));
+        e.info = Some(file(2048));
+        e.want_for_its_size();
+        assert_eq!(e.want, 3);
+        assert_eq!(TextureStreamer::bytes_needed(e), aurora_assets::bytes_for_discard(&file(2048), 3));
+        e.decoded = Some(3);
+        s.recompute_wants();
+        assert!(!s.entries[&id].has_work());
+        s.adaptive.tick(now + Duration::from_secs(8), true, false);
+        s.note_usage(&id, 4000.0);
+        s.recompute_wants();
+        assert_eq!(s.entries[&id].want, 1);
+        assert!(s.entries[&id].queued);
+        assert_eq!(s.max_resolution(), 1024);
+    }
+
+    #[test]
+    fn adaptive_texture_loading_preserves_resident_detail_and_exempts_special_uses() {
+        let mut s = pressed(0, (1..=7).map(|id| (id, large((id == 1).then_some(0)))).collect());
+        let now = Instant::now();
+        s.adaptive.arrive(now);
+        s.adaptive.tick(now, true, false);
+        let id = Uuid::from_u128;
+        for i in 1..=7 {
+            s.note_usage(&id(i), 4096.0);
+        }
+        s.note_usage_fixed(&id(2), 4096.0);
+        s.note_usage_boosted(&id(3), 4096.0);
+        s.entries.get_mut(&id(4)).unwrap().urgent = true;
+        s.entries.get_mut(&id(5)).unwrap().source = TexSource::Bake { url: String::new() };
+        s.want_sculpt(&id(6));
+        s.recompute_wants();
+        assert!(s.reductions.is_empty());
+        assert!(!s.entries[&id(1)].has_work());
+        for i in 2..=6 {
+            assert_eq!(s.entries[&id(i)].want, 0);
+        }
+        assert_eq!(s.entries[&id(7)].want, 3);
+        s.full_resolution = true;
+        s.recompute_wants();
+        assert_eq!(s.entries[&id(7)].want, 0);
+    }
+
+    #[test]
+    fn adaptive_texture_loading_refines_the_camera_pick_within_the_users_limit() {
+        let id = Uuid::from_u128(1);
+        let now = Instant::now();
+        let mut s = pressed(0, vec![(1, large(Some(3)))]);
+        s.set_max_resolution(512);
+        s.adaptive.arrive(now);
+        s.adaptive.tick(now, true, false);
+        s.note_usage(&id, 4096.0);
+        s.recompute_wants();
+        assert_eq!(s.entries[&id].want, 3);
+        s.adaptive.focus.insert(id);
+        s.refine_focus();
+        assert_eq!(s.entries[&id].want, 2);
+        assert!(s.entries[&id].queued);
     }
 
     #[test]
@@ -5712,7 +7747,7 @@ mod tests {
             s.note_usage(&id(n), 4000.0);
         }
         s.recompute_wants();
-        assert_eq!(s.reductions.iter().map(|&(i, keep, _)| (i, keep)).collect::<Vec<_>>(), [(id(1), 1)]);
+        assert_eq!(s.reductions.iter().map(|r| (r.id, r.keep)).collect::<Vec<_>>(), [(id(1), 1)]);
         // the photo quality keeps the textures in view in full
         s.full_resolution = true;
         s.note_usage(&id(1), 4000.0);
@@ -5773,10 +7808,43 @@ mod tests {
         // a demo texture (no file): its full size from what the GPU holds
         let e = entry(Some(2), 0.0);
         assert_eq!(full_size(&e), Some((1024, 1024)));
-        assert_eq!(bytes_at(&e, 0), 1024 * 1024 * 16 / 3);
-        assert_eq!(bytes_at(&e, 2), (1024 * 1024 * 16 / 3) >> 4);
+        assert_eq!(bytes_at(&e, 0, false), 1024 * 1024 * 16 / 3);
+        assert_eq!(bytes_at(&e, 2, true), (1024 * 1024 * 16 / 3) >> 4);
         // nothing known yet
-        assert_eq!(bytes_at(&entry(None, 0.0), 0), 0);
+        assert_eq!(bytes_at(&entry(None, 0.0), 0, true), 0);
+        let mut pending = large(None);
+        assert_eq!(bytes_at(&pending, 3, true), 256 * 256 * 4 / 3);
+        pending.keep_rgba = true;
+        assert_eq!(bytes_at(&pending, 3, true), 256 * 256 * 16 / 3);
+        pending.keep_rgba = false;
+        pending.info = Some(J2kInfo { height: 36, ..file(1024) });
+        assert_eq!(bytes_at(&pending, 2, true), 256 * 9 * 16 / 3);
+    }
+
+    #[test]
+    fn a_guard_releases_for_bc7_but_keeps_an_oversized_rgba_scene_capped() {
+        for (format, expected) in [(TexelFormat::Bc7, Recovery::Normal), (TexelFormat::Rgba8, Recovery::Guard)] {
+            let mut e = entry(Some(2), 256.0);
+            e.gpu_format = format;
+            let mut s = pressed(0, vec![(1, e)]);
+            s.bc7 = true;
+            s.foreground.stage = Recovery::Guard;
+            s.recompute_wants();
+            // Project a thousand such textures, with 20% page overhead.
+            let below = texture_budget::below_estimate(s.bytes_below * 1000, 120, 100);
+            let sample = || texture_budget::Demand {
+                pages: 120 << 20,
+                target: 256 << 20,
+                below,
+                budget: 0,
+                usage: 0,
+                failures: 0,
+                uploads: 0,
+            };
+            let now = Instant::now();
+            assert_eq!(s.foreground.update(now, true, sample()), Recovery::Guard);
+            assert_eq!(s.foreground.update(now + Duration::from_secs(10), true, sample()), expected);
+        }
     }
 
     /// The file of a square texture of `side` pixels.
@@ -5890,6 +7958,310 @@ mod tests {
     }
 
     #[test]
+    fn decode_selection_preserves_priority_and_breaks_ties_in_visit_order() {
+        let requests: Vec<_> = (0..4096_u64)
+            .map(|seq| {
+                let rank = UploadPriority {
+                    first: seq % 3 != 0,
+                    pixels: (seq % 17) as f32,
+                    seq,
+                };
+                (rank, Uuid::from_u128(seq.into()), (seq % 6) as u8)
+            })
+            .collect();
+        for count in [0, 32, 64, 65, 4096] {
+            for slots in [0, 1, 2, 8, 24, 33, 4095, 4096, 4097] {
+                let mut selected = requests[..count].to_vec();
+                let mut expected = selected.clone();
+                select_decodes(&mut selected, slots);
+                if slots < count {
+                    expected.sort_by(|a, b| b.0.first.cmp(&a.0.first).then(b.0.pixels.total_cmp(&a.0.pixels)));
+                    expected.truncate(slots);
+                }
+                assert_eq!(selected, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn bc7_reads_prioritize_visible_pixels_and_leave_other_requests_in_order() {
+        let read = |id: u8, e: Entry| CacheRead::new(Uuid::from_u128(id.into()), id % 6, id != 7, &e);
+        let mut away = entry(None, 0.0);
+        away.away_px = 2048.0;
+        let mut previous = entry(None, 0.0);
+        previous.seen_px = 512.0;
+        let mut urgent = entry(None, 0.0);
+        urgent.urgent = true;
+        let mut fixed = entry(None, 0.0);
+        fixed.fixed_px = 4.0;
+        let mut boosted = entry(None, 256.0);
+        boosted.boosted = true;
+        let mut reads = [
+            read(0, entry(Some(4), 0.0)),
+            read(1, away),
+            read(2, entry(Some(3), 1024.0)),
+            read(3, entry(None, 64.0)),
+            read(4, previous),
+            read(5, entry(None, 64.0)),
+            read(6, entry(Some(2), 8.0)),
+            read(7, entry(None, 0.0)),
+            read(8, entry(None, 128.0)),
+            read(9, entry(None, 512.0)),
+            read(10, urgent),
+            read(11, fixed),
+            read(12, boosted),
+            read(13, entry(None, 2048.0)),
+        ];
+        CacheRead::visible_first(&mut reads);
+        for (r, id) in reads.iter().zip([4u8, 3, 5, 2, 6, 0, 1, 7, 9, 8, 10, 11, 12, 13]) {
+            assert_eq!(r.id, Uuid::from_u128(id.into()));
+            assert_eq!((r.want, r.blocks), (id % 6, id != 7));
+        }
+    }
+
+    #[test]
+    fn a_late_screen_size_promotes_only_still_waiting_reads() {
+        let unseen = aurora_assets::j2k::MAX_DISCARD_LEVEL;
+        let mut entries = HashMap::new();
+        let mut queue = VecDeque::new();
+        for i in 1..=7 {
+            let mut e = entry(None, 0.0);
+            e.cache_state = 1;
+            e.want = unseen;
+            queue.push_back(CacheRead::new(id(i), unseen, i != 5, &e));
+            entries.insert(id(i), e);
+        }
+        let mut batch = WaitingReads {
+            queue: Arc::new(Mutex::new(queue)),
+            age: 0,
+        };
+        let claimed = batch.queue.lock().unwrap().pop_front().unwrap();
+        for (i, px) in [(1, 512.0), (3, 64.0), (4, 256.0), (7, 1024.0)] {
+            entries.get_mut(&id(i)).unwrap().need_px = px;
+        }
+        assert!(batch.revisit(&mut entries, true));
+        assert_eq!((claimed.id, claimed.want), (id(1), unseen));
+        assert_eq!(entries[&id(1)].want, unseen);
+        let mut reads = batch.queue.lock().unwrap();
+        let order: Vec<_> = reads.iter().map(|r| r.id.as_u128()).collect();
+        assert_eq!(order, [4, 3, 2, 5, 7, 6]);
+        assert_eq!(reads[0].want, discard_for(512.0, 256.0, None));
+        assert_eq!(reads[1].want, discard_for(512.0, 64.0, None));
+        assert_eq!(reads[2].want, unseen);
+        reads.drain(..2);
+        drop(reads);
+        entries.get_mut(&id(6)).unwrap().need_px = 256.0;
+        assert!(batch.revisit(&mut entries, false));
+        let mut reads = batch.queue.lock().unwrap();
+        assert_eq!(reads.pop_back().map(|r| (r.id, r.want)), Some((id(6), unseen)));
+        assert_eq!(entries[&id(6)].want, unseen);
+    }
+
+    #[test]
+    fn pending_bc7_reads_follow_the_arrival_limit_even_at_constant_screen_size() {
+        let mut e = entry(None, 0.0);
+        e.cache_state = 1;
+        let mut batch = WaitingReads {
+            queue: Arc::new(Mutex::new(VecDeque::from([CacheRead::new(id(1), 5, true, &e)]))),
+            age: 0,
+        };
+        e.need_px = 2048.0;
+        let mut entries = HashMap::from([(id(1), e)]);
+        for limit in [Some(256), Some(512), None] {
+            entries.get_mut(&id(1)).unwrap().set_loading_limit(limit);
+            for _ in 0..16 {
+                assert!(batch.revisit(&mut entries, true));
+            }
+            let reads = batch.queue.lock().unwrap();
+            assert_eq!(reads[0].loading_limit, limit);
+            assert_eq!(reads[0].want, 0);
+        }
+    }
+
+    #[test]
+    fn pending_bc7_reads_release_the_discard_cap_after_a_gpu_reset() {
+        let mut e = large(None);
+        e.cache_state = 1;
+        e.need_px = 2048.0;
+        e.max_px = 2048.0;
+        e.set_loading_limit(Some(256));
+        e.want_before_the_first_pass();
+        assert_eq!(e.want, 3);
+        let mut batch = WaitingReads {
+            queue: Arc::new(Mutex::new(VecDeque::from([CacheRead::new(id(1), e.want, true, &e)]))),
+            age: 0,
+        };
+        let mut entries = HashMap::from([(id(1), e)]);
+        for (limit, upgrade, want) in [(Some(512), true, 2), (None, false, 2), (None, true, 0)] {
+            let e = entries.get_mut(&id(1)).unwrap();
+            e.set_loading_limit(limit);
+            e.seen_px = e.need_px;
+            e.want = e.loading_discard(0);
+            for _ in 0..16 {
+                assert!(batch.revisit(&mut entries, upgrade));
+            }
+            let reads = batch.queue.lock().unwrap();
+            assert_eq!((reads[0].loading_limit, reads[0].want), (limit, want));
+        }
+    }
+
+    #[test]
+    fn a_late_turn_reorders_visible_reads_even_on_a_slow_worker() {
+        let mut entries = HashMap::new();
+        let mut queue = VecDeque::new();
+        for i in 1..=3 {
+            let mut e = entry(None, 64.0);
+            e.cache_state = 1;
+            queue.push_back(CacheRead::new(id(i), 4, true, &e));
+            entries.insert(id(i), e);
+        }
+        let mut batch = WaitingReads {
+            queue: Arc::new(Mutex::new(queue)),
+            age: 0,
+        };
+        for _ in 0..80 {
+            assert!(batch.revisit(&mut entries, true));
+        }
+        entries.get_mut(&id(1)).unwrap().need_px = 0.0;
+        entries.get_mut(&id(3)).unwrap().need_px = 512.0;
+        for _ in 0..16 {
+            assert!(batch.revisit(&mut entries, true));
+        }
+        let reads = batch.queue.lock().unwrap();
+        assert_eq!(reads.iter().map(|r| r.id).collect::<Vec<_>>(), [id(3), id(2), id(1)]);
+        assert_eq!(reads[0].want, 0);
+    }
+
+    #[test]
+    fn late_visible_reads_exchange_whole_requests_without_moving_special_slots() {
+        let read = |i, pixels, blocks| CacheRead::new(id(i), i as u8, blocks, &entry(None, pixels));
+        let batch = WaitingReads {
+            queue: Arc::new(Mutex::new(VecDeque::from([
+                read(1, 32.0, true),
+                read(2, 0.0, true),
+                read(3, 0.0, false),
+                read(4, 0.0, true),
+            ]))),
+            age: 0,
+        };
+        let mut incoming = [read(5, 256.0, true), read(6, 128.0, true), read(7, 0.0, false)];
+        let mut entries = HashMap::from([(id(2), entry(None, 64.0))]);
+        let queued = batch.queue.lock().unwrap();
+        assert_eq!(batch.advance(&mut incoming, &entries), 0);
+        drop(queued);
+        assert_eq!(batch.advance(&mut incoming, &entries), 0);
+        entries.get_mut(&id(2)).unwrap().need_px = 0.0;
+        // A sculpt may have claimed this texture since the batch began.
+        entries.get_mut(&id(2)).unwrap().keep_pixels = true;
+        assert_eq!(batch.advance(&mut incoming, &entries), 0);
+        entries.get_mut(&id(2)).unwrap().keep_pixels = false;
+        assert_eq!(batch.advance(&mut incoming, &entries), 1);
+        let mut queued = batch.queue.lock().unwrap();
+        let order: Vec<_> = queued.iter().chain(&incoming).map(|r| (r.id, r.want)).collect();
+        assert_eq!(order, [1, 5, 3, 4, 2, 6, 7].map(|i| (id(i), i as u8)));
+        assert_eq!(queued[1].pixels, 256.0);
+        assert_eq!(incoming[0].pixels, 0.0);
+        queued.drain(..3);
+        drop(queued);
+        assert_eq!(batch.advance(&mut incoming, &entries), 0);
+        assert_eq!(batch.advance(&mut incoming[2..], &entries), 0);
+        assert_eq!(batch.advance(&mut incoming[1..], &entries), 1);
+    }
+
+    #[test]
+    fn the_workers_claim_every_read_exactly_once_even_while_priorities_change() {
+        let (jobs, results) = Jobs::new();
+        let mut entries = HashMap::new();
+        let reads = (1..=1024)
+            .map(|i| {
+                let mut e = entry(None, 0.0);
+                let request = CacheRead::new(id(i), 4, true, &e);
+                e.cache_state = 1;
+                e.need_px = (i % 7) as f32 * 25.0;
+                entries.insert(id(i), e);
+                request
+            })
+            .collect();
+        let mut batch = WaitingReads::submit(&jobs, reads, |request| JobResult::TextureCache {
+            id: request.id,
+            data: None,
+            complete: false,
+            keep_rgba: false,
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while batch.revisit(&mut entries, true) {
+            assert!(Instant::now() < deadline, "workers did not claim the queue");
+            std::thread::yield_now();
+        }
+        for _ in 0..1024 {
+            let JobResult::TextureCache { id, .. } = results.recv_timeout(Duration::from_secs(10)).unwrap() else {
+                panic!("unexpected job result")
+            };
+            assert!(entries.remove(&id).is_some());
+        }
+        assert!(entries.is_empty());
+        assert!(batch.queue.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_cached_first_level_can_already_meet_the_real_screen_demand() {
+        let id = Uuid::from_u128(1);
+        let info = file(1024);
+        let first = || {
+            let mut e = entry(None, 200.0);
+            e.cache_state = 1;
+            e.want_before_the_first_pass();
+            assert_eq!(e.want, 1);
+            let mut s = pressed(0, vec![(1, e)]);
+            s.bc7_cache = true;
+            s
+        };
+        let return_level = |s: &mut TextureStreamer, finest: u8| {
+            let side = info.width >> finest;
+            let mips = vec![(side, side, vec![255; (side * side * 4) as usize])];
+            let texture = texture_result(id, finest, mips, (AlphaKind::Opaque, false), None, None);
+            s.on_job(JobResult::TextureTranscoded {
+                id,
+                info,
+                finest,
+                texture: Box::new(texture),
+            });
+        };
+
+        let mut s = first();
+        // Compare with the exact level a second read of the JPEG 2000
+        // file would choose, before that read gets queued.
+        let mut reference = entry(None, 200.0);
+        reference.info = Some(info);
+        reference.want_for_its_size();
+        return_level(&mut s, 2);
+        let e = &s.entries[&id];
+        assert_eq!(e.want, reference.want);
+        assert!(s.uploads.covers(&id, e.epoch, e.want));
+        assert!(e.transcoded.is_some_and(|finest| e.want >= finest));
+        // A later approach still requests finer texels.
+        s.entries.get_mut(&id).unwrap().need_px = 800.0;
+        s.recompute_wants();
+        assert_eq!(s.entries[&id].want, 0);
+
+        let mut s = first();
+        return_level(&mut s, 3);
+        assert_eq!(s.entries[&id].want, 1, "cache too coarse, still need the JPEG 2000 file");
+        let mut s = first();
+        s.full_resolution = true;
+        let e = s.entries.get_mut(&id).unwrap();
+        e.need_px = 400.0;
+        e.want_before_the_first_pass();
+        assert_eq!(e.want, 0);
+        return_level(&mut s, 1);
+        assert_eq!(s.entries[&id].want, 0, "a photo stays at full resolution");
+        let mut s = first();
+        s.ui_wanted.insert(id);
+        return_level(&mut s, 2);
+        assert_eq!(s.entries[&id].want, 1, "a late UI request still needs pixels");
+    }
+
+    #[test]
     fn the_pass_keeps_the_size_it_saw() {
         let mut s = pressed(0, vec![(1, entry(None, 300.0))]);
         s.recompute_wants();
@@ -5984,6 +8356,133 @@ mod tests {
     }
 
     #[test]
+    fn a_newly_visible_placeholder_can_move_up_before_the_usage_pass_ends() {
+        let waiting = |key| {
+            let mut e = entry(None, 0.0);
+            e.fetching = true;
+            e.fetch_key = key;
+            e.sent = fetch_priority::texture(0.0, false);
+            e
+        };
+        let mut s = pressed(0, (1..=5).map(|key| (u128::from(key), waiting(key))).collect());
+        s.promote_visible = true;
+        s.entries.get_mut(&id(2)).unwrap().cancelled = true;
+        s.entries.get_mut(&id(3)).unwrap().urgent = true;
+        s.entries.get_mut(&id(4)).unwrap().refs = 0;
+        s.entries.get_mut(&id(5)).unwrap().decoded = Some(4);
+        for i in 1..=5 {
+            s.note_usage_away(&id(i), 500.0);
+            s.note_usage(&id(i), 128.0);
+            s.note_usage(&id(i), 140.0);
+        }
+        assert_eq!(s.moved, [(1, fetch_priority::texture(128.0, false))]);
+        s.note_usage(&id(1), 256.0);
+        assert_eq!(s.moved[1], (1, fetch_priority::texture(256.0, false)));
+        s.note_usage(&id(1), 16.0);
+        assert_eq!(s.moved.len(), 2);
+        let mut s = pressed(0, vec![(1, waiting(1))]);
+        s.promote_visible = true;
+        s.set_scene_priority(true);
+        s.note_remote_usage(&id(1), 2048.0);
+        assert_eq!(s.moved, [(1, fetch_priority::texture(512.0, false))]);
+        assert_eq!(CacheRead::new(id(1), 0, true, &s.entries[&id(1)]).pixels, 512.0);
+        // A smaller wall shares the map. Promote it even though the
+        // resident was already asking for more pixels.
+        s.note_scenery_usage(&id(1), 128.0);
+        assert_eq!(s.moved[1], (1, fetch_priority::texture(2048.0, false)));
+        assert_eq!(CacheRead::new(id(1), 0, true, &s.entries[&id(1)]).pixels, 2048.0);
+    }
+
+    #[test]
+    fn loading_sample_counts_shared_textures_with_the_scenery_once() {
+        let mut s = pressed(0, vec![]);
+        s.test_used(id(1), 2, Some(0));
+        s.test_used(id(2), 1, None);
+        s.test_used(id(3), 1, None);
+        s.note_scenery_usage(&id(1), 64.0);
+        s.note_remote_usage(&id(1), 128.0);
+        s.note_remote_usage(&id(2), 64.0);
+        s.note_usage(&id(3), 64.0);
+        assert_eq!(s.loading_sample(), [[1, 1], [0, 1]]);
+    }
+
+    #[test]
+    fn scene_priority_reorders_queued_bakes_and_uploads_without_changing_demand() {
+        let mut bake = entry(None, 800.0);
+        bake.source = TexSource::Bake { url: String::new() };
+        bake.fetching = true;
+        bake.fetch_key = 19;
+        bake.sent = fetch_priority::texture(800.0, false);
+        let mut s = pressed(0, vec![(1, entry(None, 0.0)), (2, entry(None, 0.0)), (3, bake)]);
+        let decoded = |n| texture_result(id(n), 0, vec![(1, 1, vec![255; 4])], (AlphaKind::Opaque, false), None, None);
+        // A larger worn texture is already waiting when the wall arrives.
+        s.note_remote_usage(&id(1), 800.0);
+        s.on_job(decoded(1));
+        s.note_scenery_usage(&id(2), 600.0);
+        s.on_job(decoded(2));
+        let first = |s: &TextureStreamer| s.uploads.heap.peek().unwrap().id;
+        assert_eq!(first(&s), id(1));
+        let bytes = TextureStreamer::bytes_needed(&s.entries[&id(1)]);
+        s.set_scene_priority(true);
+        assert_eq!(first(&s), id(2));
+        assert_eq!(s.moved, [(19, fetch_priority::texture(200.0, false))]);
+        let worn = &s.entries[&id(1)];
+        assert_eq!(TextureStreamer::bytes_needed(worn), bytes);
+        let start = worn.users.waiting.unwrap();
+        let later = start + TextureUsers::AGE;
+        assert_eq!(worn.priority_pixels(worn.px_now(), start), 200.0);
+        assert_eq!(worn.priority_pixels(worn.px_now(), later), 400.0);
+        assert!(TextureStreamer::rank(worn, start).1 > fetch_priority::texture(2048.0, true));
+        s.uploads.rerank(&s.entries, later);
+        assert_eq!(first(&s), id(2));
+        assert_eq!(s.uploads.heap.iter().find(|u| u.id == id(1)).unwrap().priority.pixels, 400.0);
+        s.set_scene_priority(false);
+        assert_eq!(first(&s), id(1));
+        assert_eq!(s.moved.last(), Some(&(19, fetch_priority::texture(800.0, false))));
+        assert_eq!(s.uploads.heap.peek().unwrap().priority.pixels, 800.0);
+    }
+
+    #[test]
+    fn scene_priority_protects_shared_maps_our_bakes_and_fixed_or_boosted_uses() {
+        let mut s = pressed(0, (1..=7).map(|n| (n, entry(None, 0.0))).collect());
+        s.set_scene_priority(true);
+        s.note_usage(&id(1), 10.0);
+        for n in 1..=7 {
+            s.note_remote_usage(&id(n), 800.0);
+        }
+        s.note_usage(&id(2), 10.0);
+        let own = s.entries.get_mut(&id(3)).unwrap();
+        own.source = TexSource::Bake { url: String::new() };
+        own.urgent = true;
+        s.note_usage_fixed(&id(4), 2048.0);
+        s.note_usage_boosted(&id(5), 1024.0);
+        s.want_sculpt(&id(6));
+        s.recompute_wants();
+        for n in 1..=6 {
+            assert!(s.entries[&id(n)].users.waiting.is_none(), "special use {n}");
+        }
+        let now = Instant::now();
+        assert_eq!(
+            TextureStreamer::rank(&s.entries[&id(3)], now),
+            (Lane::Urgent, fetch_priority::urgent::OWN)
+        );
+        assert_eq!(
+            TextureStreamer::rank(&s.entries[&id(7)], now).1,
+            fetch_priority::texture(200.0, false)
+        );
+        assert_eq!(s.entries[&id(7)].want, s.entries[&id(1)].want);
+        // The second pass has not reached the wall yet. Its earlier use
+        // still protects the map until a full pass sees only the wearer.
+        s.note_remote_usage(&id(1), 800.0);
+        s.entries.get_mut(&id(1)).unwrap().update_priority(true, now);
+        assert!(s.entries[&id(1)].users.waiting.is_none());
+        s.recompute_wants();
+        assert!(s.entries[&id(1)].users.waiting.is_some());
+        s.release(&id(1));
+        assert!(s.entries[&id(1)].users.waiting.is_none());
+    }
+
+    #[test]
     fn a_waiting_download_follows_the_view_and_goes_with_its_last_user() {
         let waiting = |key: u64, refs: u32, sent_px: f32| {
             let mut e = entry(None, 300.0);
@@ -6025,6 +8524,34 @@ mod tests {
         let e = &s.entries[&Uuid::from_u128(2)];
         assert!(!e.fetching && !e.cancelled && e.failures == 0 && e.last_error.is_none());
         assert!(!s.by_fetch_key.contains_key(&12));
+    }
+
+    #[test]
+    fn a_released_bake_source_wakes_only_on_its_own_reply() {
+        let waiting = |key| {
+            let mut e = entry(None, 100.0);
+            e.fetching = true;
+            e.fetch_key = key;
+            e
+        };
+        let mut s = pressed(0, vec![(1, waiting(11)), (2, waiting(12))]);
+        s.by_fetch_key.extend([(11, id(1)), (12, id(2))]);
+        let watch = s.watch_bake_sources(HashSet::from([id(1)]));
+        s.release(&id(1));
+        let reply = |key| FetchResult {
+            key,
+            status: 200,
+            complete: true,
+            offset: 0,
+            data: Ok(vec![7; 600]),
+            cancelled: false,
+        };
+        s.on_fetch(reply(12));
+        assert!(!watch.changed());
+        s.on_fetch(reply(11));
+        assert!(watch.changed());
+        assert!(s.bake_watch.is_none());
+        assert_eq!(s.entries[&id(1)].refs, 0);
     }
 
     #[test]
@@ -6210,7 +8737,10 @@ mod tests {
         // at 256 px), the one at 40 px to level 4; the largest is last
         // (taken first)
         let mb = 1024 * 1024 * 16 / 3;
-        assert_eq!(s.reductions, vec![(Uuid::from_u128(10), 4, mb >> 2), (Uuid::from_u128(1), 1, mb)]);
+        assert_eq!(
+            s.reductions.iter().map(|r| (r.id, r.keep, r.held)).collect::<Vec<_>>(),
+            [(id(10), 4, mb >> 2), (id(1), 1, mb)]
+        );
         // bytes one step below: the same textures at the same levels
         assert!(s.bytes_below > 0);
         // the sizes decay for the next pass
@@ -6235,7 +8765,7 @@ mod tests {
         s.recompute_wants_frozen();
         assert_eq!(s.entries[&Uuid::from_u128(1)].need_px, 200.0, "not halved while paused");
         assert!(s.wants_dropped());
-        let lowered = |id: u128| s.reductions.iter().find(|r| r.0 == Uuid::from_u128(id)).map(|r| r.1);
+        let lowered = |id: u128| s.reductions.iter().find(|r| r.id == Uuid::from_u128(id)).map(|r| r.keep);
         assert!(lowered(1).is_some(), "the object's texture is lowered");
         assert_eq!(lowered(2), lowered(1), "the bake to the same last level");
     }
@@ -6260,7 +8790,7 @@ mod tests {
             s.recompute_wants();
             s
         };
-        let lowered = |s: &TextureStreamer, id: u128| s.reductions.iter().find(|r| r.0 == Uuid::from_u128(id)).map(|r| r.1);
+        let lowered = |s: &TextureStreamer, id: u128| s.reductions.iter().find(|r| r.id == Uuid::from_u128(id)).map(|r| r.keep);
         let mut gaming = streamer(true);
         assert!(gaming.wants_dropped());
         let object = lowered(&gaming, 1).expect("the object's texture is lowered");
@@ -6299,7 +8829,9 @@ mod tests {
             let mut s = pressed(1, (1..=3).map(|id| (id, entry(Some(0), 200.0))).collect());
             s.to_lower = to_lower;
             s.recompute_wants();
-            s.reductions.iter().map(|r| r.0.as_u128()).collect::<Vec<_>>()
+            s.reduce(Duration::ZERO, |_, levels, _| ShrinkResult::Applied(levels));
+            assert!(s.reductions.is_empty());
+            (1..=3).filter(|&n| s.entries[&id(n)].decoded == Some(1)).collect::<Vec<_>>()
         };
         // a little more than one gives back: two of them, taken from the end
         assert_eq!(lower(mb), vec![2, 3]);
@@ -6307,6 +8839,73 @@ mod tests {
         assert!(lower(0).is_empty());
         // far over it: all of them
         assert_eq!(lower(10 * mb), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_skipped_frame_leaves_the_original_level_for_a_new_hud() {
+        let mut s = pressed(0, vec![(1, entry(Some(0), 1024.0))]);
+        s.foreground.stage = Recovery::Guard;
+        s.note_scenery_usage(&id(1), 1024.0);
+        s.recompute_wants();
+        assert_eq!(s.reductions.len(), 1);
+        // The busy render thread skipped the previous frame's callback.
+        // On the next frame the UI registers its use before that callback.
+        s.note_usage_fixed(&id(1), 1024.0);
+        s.reduce(Duration::ZERO, |_, _, _| panic!("the HUD still needs this layer"));
+        assert!(s.reductions.is_empty());
+        assert_eq!(s.entries[&id(1)].gpu_size, (1024, 1024));
+        assert_eq!(s.entries[&id(1)].decoded, Some(0));
+    }
+
+    #[test]
+    fn a_full_page_keeps_smaller_recovery_candidates_until_the_goal_is_met() {
+        let mut s = pressed(0, (1..=3).map(|n| (n, entry(Some(0), 1024.0))).collect());
+        s.foreground.stage = Recovery::Guard;
+        s.entries.get_mut(&id(3)).unwrap().slot = 30;
+        s.entries.get_mut(&id(2)).unwrap().gpu_size = (512, 512);
+        s.entries.get_mut(&id(1)).unwrap().gpu_size = (512, 512);
+        for n in 1..=3 {
+            s.note_scenery_usage(&id(n), 1024.0);
+        }
+        s.to_lower = 1024;
+        s.recompute_wants();
+        let mut attempts = Vec::new();
+        s.reduce(Duration::ZERO, |slot, levels, _| {
+            attempts.push(slot);
+            if slot == 30 {
+                ShrinkResult::Wait(7)
+            } else {
+                ShrinkResult::Applied(levels)
+            }
+        });
+        assert_eq!(attempts, [30, 9]);
+        assert_eq!(s.entries[&id(3)].decoded, Some(0));
+        assert_eq!(s.entries[&id(2)].decoded, Some(1));
+        assert_eq!(s.entries[&id(1)].decoded, Some(0));
+        assert_eq!(s.to_lower, 0);
+        assert!(s.reductions.is_empty());
+    }
+
+    #[test]
+    fn waiting_recovery_uses_the_current_scenery_limit_for_a_newly_shared_map() {
+        let mut s = pressed(0, (1..=2).map(|n| (n, entry(Some(0), 1024.0))).collect());
+        s.foreground.stage = Recovery::Guard;
+        s.reserve = 1;
+        for n in 1..=2 {
+            s.note_remote_usage(&id(n), 1024.0);
+        }
+        s.recompute_wants();
+        s.reduce(Duration::ZERO, |_, levels, _| {
+            assert_eq!(levels, 4);
+            ShrinkResult::Wait(42)
+        });
+        s.note_scenery_usage(&id(1), 1024.0);
+        s.reduce(Duration::ZERO, |_, levels, revision| {
+            assert_eq!(revision, Some(42));
+            ShrinkResult::Applied(levels)
+        });
+        assert_eq!(s.entries[&id(1)].gpu_size, (256, 256));
+        assert_eq!(s.entries[&id(2)].gpu_size, (64, 64));
     }
 
     fn pending(id: u128, discard: u8) -> PendingUpload {
@@ -6319,10 +8918,169 @@ mod tests {
             alpha_channel: false,
             pick_mask: None,
             priority: UploadPriority::default(),
+            original_pixels: 0.0,
             epoch: 0,
             derived: false,
             held: false,
         }
+    }
+
+    #[test]
+    fn foreground_recovery_shrinks_remote_bakes_and_protects_shared_and_fixed_maps() {
+        let mut s = pressed(0, (1..=8).map(|id| (id, entry((id != 8).then_some(0), 1024.0))).collect());
+        s.can_fetch = true;
+        s.foreground.stage = Recovery::Reclaim;
+        s.reserve = 32 << 20;
+        for n in [1, 2] {
+            s.entries.get_mut(&id(n)).unwrap().source = TexSource::Bake { url: String::new() };
+        }
+        s.entries.get_mut(&id(2)).unwrap().urgent = true;
+        s.note_remote_usage(&id(1), 1024.0);
+        s.note_remote_usage(&id(3), 1024.0);
+        s.note_scenery_usage(&id(3), 1024.0);
+        s.note_usage_fixed(&id(4), 1024.0);
+        s.note_usage_boosted(&id(5), 1024.0);
+        s.want_sculpt(&id(6));
+        s.note_usage_away(&id(7), 1024.0);
+        s.note_scenery_usage(&id(8), 1024.0);
+        s.recompute_wants();
+        s.recompute_wants_frozen();
+        assert!(s.in_crisis());
+        assert_eq!(s.pending_scenery, 1);
+        assert_eq!(s.entries[&id(1)].want, 5);
+        assert_eq!(s.entries[&id(3)].want, 3);
+        assert_eq!(s.entries[&id(8)].loading_limit, Some(128));
+        for n in [2, 4, 5, 6] {
+            assert_eq!(s.entries[&id(n)].loading_limit, None);
+        }
+        assert_eq!(
+            s.reductions.iter().rev().map(|r| r.id).collect::<Vec<_>>(),
+            vec![id(7), id(1), id(3)]
+        );
+        s.foreground.stage = Recovery::Normal;
+        s.reserve = 0;
+        s.note_remote_usage(&id(1), 1024.0);
+        s.recompute_wants();
+        assert_eq!(s.entries[&id(1)].want, 0);
+        assert!(s.reductions.is_empty());
+    }
+
+    #[test]
+    fn a_waiting_resolution_limit_rechecks_the_size_of_new_huds_and_previews() {
+        let mut s = pressed(0, (1..=3).map(|i| (i, entry(Some(0), 1024.0))).collect());
+        s.foreground.stage = Recovery::Guard;
+        s.set_max_resolution(512);
+        for i in 1..=3 {
+            s.note_scenery_usage(&id(i), 1024.0);
+        }
+        s.recompute_wants();
+        assert!(s.reductions.iter().any(|r| r.reason == ReductionReason::Recovery));
+        assert!(s.reductions.iter().any(|r| r.reason == ReductionReason::MaxResolution));
+        let frame = Duration::from_millis(32);
+        s.reduce(frame, |_, _, _| ShrinkResult::Wait(42));
+        s.note_usage_fixed(&id(1), 1024.0);
+        s.note_usage_boosted(&id(2), 1024.0);
+        s.note_usage_fixed(&id(3), 512.0);
+        s.reduce(frame, |_, levels, _| ShrinkResult::Applied(levels));
+        assert_eq!(s.entries[&id(1)].gpu_size, (1024, 1024));
+        assert_eq!(s.entries[&id(2)].gpu_size, (1024, 1024));
+        assert_eq!(s.entries[&id(3)].gpu_size, (512, 512));
+        assert!(s.reductions.is_empty());
+    }
+
+    #[test]
+    fn blocked_reductions_do_not_starve_smaller_pages_across_wants_passes() {
+        let most = *REDUCTIONS_PER_FRAME.start() as u128;
+        let mut s = pressed(0, (1..=most + 1).map(|i| (i, entry(Some(0), 1024.0))).collect());
+        s.set_max_resolution(512);
+        s.recompute_wants();
+        let mut attempts = 0;
+        s.reduce(Duration::ZERO, |_, _, _| {
+            attempts += 1;
+            ShrinkResult::Wait(42)
+        });
+        assert_eq!(attempts, most);
+        assert_eq!(s.reductions.back().unwrap().id, id(1));
+        s.recompute_wants();
+        assert_eq!(s.reductions.back().unwrap().id, id(1));
+        s.reduce(Duration::ZERO, |_, levels, _| ShrinkResult::Applied(levels));
+        assert_eq!(s.entries[&id(1)].gpu_size, (512, 512));
+    }
+
+    #[test]
+    fn a_recovery_shrink_waits_for_a_layer_and_rechecks_hud_and_preview_users() {
+        let mut s = pressed(
+            0,
+            (1..=4)
+                .map(|i| {
+                    (
+                        i,
+                        Entry {
+                            slot: i as u32 + 10,
+                            ..entry(Some(0), 1024.0)
+                        },
+                    )
+                })
+                .collect(),
+        );
+        s.foreground.stage = Recovery::Guard;
+        for i in 1..=4 {
+            s.note_scenery_usage(&id(i), 1024.0);
+        }
+        s.recompute_wants();
+        assert_eq!(s.reductions.len(), 4);
+        let frame = Duration::from_millis(32);
+        s.reduce(frame, |slot, levels, revision| {
+            assert_eq!(revision, None, "only one attempt per frame");
+            assert_eq!(levels, 2);
+            ShrinkResult::Wait(u64::from(slot) + 100)
+        });
+        assert_eq!(s.reductions.len(), 4);
+        assert_eq!(s.stats.reduced, 0);
+        for e in s.entries.values() {
+            assert_eq!((e.decoded, e.gpu_size), (Some(0), (1024, 1024)));
+        }
+        s.note_usage_fixed(&id(1), 1024.0);
+        s.note_usage_boosted(&id(2), 1024.0);
+        s.reduce(frame, |slot, levels, revision| {
+            assert_eq!(revision, Some(u64::from(slot) + 100));
+            match slot {
+                13 => ShrinkResult::Applied(levels),
+                14 => ShrinkResult::Invalid,
+                _ => panic!("a protected texture was retried"),
+            }
+        });
+        assert!(s.reductions.is_empty());
+        assert_eq!(s.entries[&id(1)].decoded, Some(0));
+        assert_eq!(s.entries[&id(2)].decoded, Some(0));
+        assert_eq!(s.entries[&id(3)].decoded, Some(2));
+        assert_eq!(s.entries[&id(3)].gpu_size, (256, 256));
+        assert_eq!(s.entries[&id(4)].decoded, Some(0));
+        assert_eq!(s.stats.reduced, 1);
+    }
+
+    #[test]
+    fn a_queued_chain_fits_a_smaller_page_without_another_decode() {
+        let mut q = PendingUploads::default();
+        let mut trash = Trash::default();
+        let mut u = pending(42, 1);
+        u.mips = [512, 256, 128, 64].map(|n| (n, n / 2, vec![1])).into();
+        q.push(u, true, 512.0);
+        let mut u = q.pop(&mut trash).unwrap();
+        u.fit_memory(128, 5, &mut trash);
+        assert_eq!(u.discard, 3);
+        assert_eq!(u.chain(), Some((TexelFormat::Rgba8, 128, 64, 2)));
+        q.requeue(u);
+        assert_eq!(q.queued((TexelFormat::Rgba8, 512, 256, 4)), 0);
+        assert_eq!(q.queued((TexelFormat::Rgba8, 128, 64, 2)), 1);
+        assert!(q.covers(&id(42), 0, 3));
+        assert!(!q.covers(&id(42), 0, 2));
+        let mut u = q.pop(&mut trash).unwrap();
+        u.fit_memory(32, 3, &mut trash);
+        assert_eq!(u.discard, 3, "the source has no coarser discard");
+        u.fit_memory(32, 5, &mut trash);
+        assert_eq!(u.discard, 4);
+        assert_eq!(u.mips.len(), 1);
     }
 
     #[test]
@@ -6890,6 +9648,30 @@ mod tests {
     }
 
     #[test]
+    fn an_eviction_after_refresh_cannot_reuse_an_old_upload_epoch() {
+        let mut s = full_table(&[], &[1]);
+        let since = s.unused[0].0;
+        let id = id(1);
+        let e = s.entries.get_mut(&id).unwrap();
+        e.epoch = next_asset_epoch(&mut s.asset_epoch);
+        let mut stale = pending(1, 0);
+        stale.epoch = e.epoch;
+        s.uploads.push(stale, true, 10.0);
+        e.refresh = true;
+        assert!(matches!(evictable(&s.entries, &id, since), Evictable::Busy));
+        let e = s.entries.get_mut(&id).unwrap();
+        drop(e.forget(next_asset_epoch(&mut s.asset_epoch)));
+        assert!(matches!(evictable(&s.entries, &id, since), Evictable::Yes));
+        s.evict(&mut Slots::default(), vec![id]);
+        let fresh = next_asset_epoch(&mut s.asset_epoch);
+        assert!(!s.uploads.covers(&id, fresh, 0));
+        let mut current = pending(1, 3);
+        current.epoch = fresh;
+        s.uploads.push(current, true, 1.0);
+        assert_eq!(s.uploads.pop(&mut s.trash).unwrap().epoch, fresh);
+    }
+
+    #[test]
     fn a_full_table_gives_the_slots_of_unused_textures_to_new_ones() {
         // the region just left (2, 3 and 4, released 5 s ago: 40 s before
         // their eviction) holds every slot the textures in use (1, 5) do not
@@ -7197,6 +9979,138 @@ mod tests {
     }
 
     #[test]
+    fn abandoned_preview_requests_keep_their_slots_until_the_fetcher_replies() {
+        let mut originals = ExportOriginals::default();
+        let base = "https://example.invalid/";
+        let id = Uuid::new_v4();
+        let (stale, abandoned) = originals.request(base, id).unwrap();
+        let (live, rx) = originals.request(base, id).unwrap();
+        let (queued, _) = originals.request(base, id).unwrap();
+        let mut cancelled = HashSet::new();
+        originals.cancel_unused(
+            |key| key == live.key,
+            |key| {
+                cancelled.insert(key);
+            },
+        );
+        assert_eq!(cancelled, HashSet::from([stale.key, queued.key]));
+        originals.cancel_unused(|key| key == live.key, |_| panic!("already cancelled"));
+        assert_eq!(abandoned.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+        assert!(originals.request(base, id).is_none());
+        originals.on_fetch(FetchResult {
+            key: queued.key,
+            status: 0,
+            offset: 0,
+            complete: false,
+            data: Err("cancelled".into()),
+            cancelled: true,
+        });
+        let (save, result) = originals.request(base, id).unwrap();
+        assert_ne!(save.key, stale.key);
+        assert!(originals.request(base, id).is_none());
+        let rejected = originals.on_fetch(FetchResult {
+            key: stale.key,
+            status: 200,
+            offset: 0,
+            complete: true,
+            data: Ok(vec![1]),
+            cancelled: false,
+        });
+        assert_eq!(rejected, Some(vec![1]));
+        assert!(rx.is_empty() && result.is_empty());
+        assert!(originals.request(base, id).is_some());
+        assert!(originals.request(base, id).is_none());
+    }
+
+    #[test]
+    fn terminal_worker_failures_return_all_original_slots_even_after_cancellation() {
+        let mut originals = ExportOriginals::default();
+        let base = "https://example.invalid/";
+        let id = Uuid::new_v4();
+        for cancel in [false, true] {
+            let requests: Vec<_> = (0..EXPORT_TRANSFERS).map(|_| originals.request(base, id).unwrap()).collect();
+            if cancel {
+                originals.cancel_unused(|_| false, |_| {});
+            }
+            assert!(originals.request(base, id).is_none());
+            for (request, reply) in requests {
+                originals.on_fetch(FetchResult {
+                    key: request.key,
+                    status: 0,
+                    complete: false,
+                    offset: 0,
+                    data: Err("worker stopped".into()),
+                    cancelled: false,
+                });
+                assert_eq!(reply.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+            }
+            assert!(originals.pending.is_empty());
+        }
+        assert!(originals.request(base, id).is_some());
+    }
+
+    #[test]
+    fn logout_drops_every_export_recipient_and_late_data_cannot_reach_the_next_login() {
+        let mut originals = ExportOriginals::default();
+        let base = "https://example.invalid/";
+        let id = Uuid::new_v4();
+        let (old, dropped) = originals.request(base, id).unwrap();
+        let mut cancelled = Vec::new();
+        originals.cancel_unused(|_| false, |key| cancelled.push(key));
+        assert_eq!(cancelled, [old.key]);
+        assert_eq!(dropped.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+        let (new, reply) = originals.request(base, id).unwrap();
+        let answer = |key, value| FetchResult {
+            key,
+            status: 200,
+            offset: 0,
+            complete: true,
+            data: Ok(vec![value]),
+            cancelled: false,
+        };
+        assert_eq!(originals.on_fetch(answer(old.key, 1)), Some(vec![1]));
+        assert!(reply.is_empty());
+        assert_eq!(originals.on_fetch(answer(new.key, 2)), None);
+        assert_eq!(reply.try_recv().unwrap(), vec![2]);
+        assert!(originals.pending.is_empty());
+    }
+
+    #[test]
+    fn export_originals_are_bounded_complete_and_routed_to_their_own_request() {
+        let id = Uuid::new_v4();
+        let base = "https://example.invalid/";
+        for (status, offset, complete) in [(206, 0, true), (200, 12, true), (200, 0, false), (416, 0, true)] {
+            let mut originals = ExportOriginals::default();
+            let (request, rx) = originals.request(base, id).unwrap();
+            assert_eq!(request.range, None);
+            assert_eq!(request.accept, "image/x-j2c");
+            let answer = FetchResult {
+                key: request.key,
+                status,
+                offset,
+                complete,
+                data: Ok(vec![1]),
+                cancelled: false,
+            };
+            let (_, other) = originals.request(base, id).unwrap();
+            let (fresh, ready) = originals.request(base, id).unwrap();
+            assert!(originals.request(base, id).is_none());
+            assert_eq!(originals.on_fetch(answer), Some(vec![1]));
+            assert!(rx.try_recv().is_err());
+            originals.on_fetch(FetchResult {
+                key: fresh.key,
+                status: 200,
+                offset: 0,
+                complete: true,
+                data: Ok(vec![2]),
+                cancelled: false,
+            });
+            assert_eq!(ready.try_recv().unwrap(), vec![2]);
+            assert!(other.is_empty());
+        }
+    }
+
+    #[test]
     fn first_request_starts_at_zero() {
         assert_eq!(
             next_range(0, INITIAL_BYTES),
@@ -7311,6 +10225,46 @@ mod tests {
             }
         }
 
+        fn restart(&mut self, id: Uuid) {
+            self.s = TextureStreamer::new(self.dir.clone());
+            assert!(self.s.preview_source(&id).cache_pending);
+            let until = Instant::now() + Duration::from_secs(10);
+            while !self.s.cache_writes.recovery_ready() {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn reacquire(&mut self, id: Uuid) {
+            let mut e = entry(None, 100.0);
+            e.cache_state = 0;
+            TextureStreamer::settle(&mut self.s.todo, &mut self.s.counts, id, &mut e);
+            self.s.entries.insert(id, e);
+            self.s.update(&self.jobs, &self.fetcher, None);
+            let until = Instant::now() + Duration::from_secs(10);
+            while (self.s.entries[&id].cache_state == 1 || self.jobs.pending() > 0) && Instant::now() < until {
+                if let Ok(result) = self.results.recv_timeout(Duration::from_millis(20)) {
+                    self.s.on_job(result);
+                }
+            }
+            for result in self.results.try_iter() {
+                self.s.on_job(result);
+            }
+            assert_eq!(self.s.entries[&id].cache_state, 2);
+        }
+
+        fn range_error(&mut self, id: Uuid) {
+            self.s.by_fetch_key.insert(1, id);
+            self.s.on_fetch(FetchResult {
+                key: 1,
+                status: 503,
+                offset: 0,
+                complete: false,
+                data: Err("range failed".into()),
+                cancelled: false,
+            });
+        }
+
         /// A texture shown from its downloaded data, with its three files.
         fn loaded(&mut self, id: Uuid) {
             let mut e = entry(Some(2), 100.0);
@@ -7352,6 +10306,967 @@ mod tests {
     }
 
     #[test]
+    fn a_full_decode_queue_still_fetches_the_next_range_and_retains_ready_work() {
+        let mut b = RefreshBench::new();
+        let s = &mut b.s;
+        s.decodes = s.max_decodes;
+        let partial = Uuid::new_v4();
+        let complete = Uuid::new_v4();
+        for id in [partial, complete] {
+            let mut e = entry(None, 200.0);
+            e.info = Some(file(1024));
+            e.want = 2;
+            e.data = Arc::new(vec![0; INITIAL_BYTES]);
+            e.complete = id == complete;
+            TextureStreamer::settle(&mut s.todo, &mut s.counts, id, &mut e);
+            s.entries.insert(id, e);
+        }
+        // The current-thread runtime never runs the fetcher.
+        s.update(&b.jobs, &b.fetcher, Some("https://offline.invalid/"));
+        assert_eq!(s.decodes, s.max_decodes);
+        assert!(s.entries[&partial].fetching && !s.entries[&partial].decoding);
+        assert!(!s.entries[&complete].fetching && !s.entries[&complete].decoding);
+        assert!(s.todo.contains(&complete));
+    }
+
+    #[test]
+    fn cold_cache_probes_prefer_the_complete_source_over_a_partial_file() {
+        let b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [full, part, _] = b.files(id);
+        let read = |blocks| match read_job(&b.dir, &CacheRead::new(id, 0, blocks, &entry(None, 0.0)), None) {
+            JobResult::TextureCache { data, complete, .. } => (data, complete),
+            _ => panic!("no cached BC7 chain"),
+        };
+        assert_eq!(read(true), (None, false));
+        crate::cache::write(&part, b"partial").unwrap();
+        assert_eq!(read(true), (Some(b"partial".to_vec()), false));
+        crate::cache::write(&full, b"complete").unwrap();
+        for blocks in [true, false] {
+            assert_eq!(read(blocks), (Some(b"complete".to_vec()), true));
+        }
+    }
+
+    #[test]
+    fn a_slow_cache_cannot_publish_stale_data_after_a_refresh() {
+        let mut b = RefreshBench::new();
+        let writes = &mut b.s.cache_writes;
+        let save = |writes: &CacheWrites, value| writes.save(true, &Arc::new(vec![value; 100])).unwrap();
+        let ids = (1..=64).map(Uuid::from_u128);
+        writes.queue(&b.jobs, &b.dir, ids.clone().map(|id| (id, save(writes, 1))));
+        let remove: Vec<_> = ids.clone().map(|id| (id, writes.forget(id, None))).collect();
+        writes.queue(&b.jobs, &b.dir, remove);
+        writes.queue(&b.jobs, &b.dir, ids.clone().take(32).map(|id| (id, save(writes, 2))));
+        assert!(b.jobs.finish_for_exit(Duration::from_secs(30)));
+        writes.retire_invalidations();
+        assert!(writes.invalidating.is_empty());
+        for id in ids {
+            let [full, _, _] = b.files(id);
+            if id.as_u128() <= 32 {
+                assert_eq!(crate::cache::read(full).unwrap(), [2; 100]);
+            } else {
+                assert!(!full.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_refresh_before_reacquiring_an_id_bypasses_its_old_files() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x71a1);
+        b.s.cache_writer = texture_cache::start_writer();
+        assert!(b.s.refresh(&id));
+        b.loaded(id);
+        let [_, _, bc7] = b.files(id);
+        b.s.cache_writer.as_ref().unwrap().write(bc7, vec![8; 1024]);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        e.cache_state = 0;
+        e.data = Arc::default();
+        e.info = None;
+        e.complete = false;
+        e.decoded = None;
+        e.transcoded = None;
+        e.failures = 0;
+        TextureStreamer::settle(&mut b.s.todo, &mut b.s.counts, id, e);
+        b.update();
+        assert_eq!(b.s.entries[&id].cache_state, 2);
+        assert!(b.files(id).iter().all(|file| !file.exists()));
+    }
+
+    #[test]
+    fn source_saves_charge_capacity_until_completion_without_blocking_removals() {
+        let mut writes = CacheWrites::default();
+        let bytes = Arc::new(Vec::with_capacity(4096));
+        let held = crate::cache::Reservation::claim(&writes.queued, CacheWrites::LIMIT as usize - 4096, CacheWrites::LIMIT).unwrap();
+        let first = writes.save(false, &bytes).unwrap();
+        assert!(writes.save(true, &bytes).is_none());
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        let id = Uuid::from_u128(17);
+        let removal = writes.forget(id, None);
+        writes.retire_invalidations();
+        assert!(writes.invalidating.contains_key(&id));
+        drop(first);
+        assert!(writes.save(true, &bytes).is_some());
+        drop((held, removal));
+        writes.retire_invalidations();
+        assert!(
+            writes.invalidating.contains_key(&id),
+            "a cancelled removal must not expose stale files"
+        );
+        assert_eq!(writes.queued.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_reacquired_texture_cannot_reread_a_corrupt_source_awaiting_removal() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(42);
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        e.decoding = true;
+        e.failures = 1;
+        let record = CacheWrites::record_rejection(&b.dir, id, b"old");
+        b.s.on_job(JobResult::TextureFailed {
+            id,
+            rejection: Some(record),
+        });
+        let delayed = b.s.preview_source_unnamed(&id);
+        assert!(b.s.preview_source(&id).jpeg.as_os_str().is_empty());
+        // Reacquired before the submission at the end of update.
+        b.reacquire(id);
+        assert!(b.s.entries[&id].data.is_empty());
+        assert!(b.s.preview_source(&id).cache_pending);
+        assert!(delayed.with_files(&b.dir, &id).blocks.as_os_str().is_empty());
+        // An explicit refresh still clears the original and derived files.
+        assert!(b.s.refresh(&id));
+        b.update();
+        assert!(b.files(id).iter().all(|p| !p.exists()));
+    }
+
+    #[test]
+    fn a_restart_before_cleanup_cannot_replay_a_rejected_source_or_a_late_save() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        b.loaded(id);
+        let late = b.s.cache_writes.save(true, &b.s.entries[&id].data).unwrap();
+        let e = b.s.entries.get_mut(&id).unwrap();
+        e.cache_state = 2;
+        e.decoding = true;
+        e.failures = 0;
+        b.s.on_job(JobResult::TextureFailed { id, rejection: None });
+        assert!(!b.dir.join(CacheWrites::REJECTED).exists(), "no disk work on the first failure");
+        b.s.entries.get_mut(&id).unwrap().retry_at = None;
+        b.s.update(&b.jobs, &b.fetcher, None);
+        let retry = b.results.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(
+            &retry,
+            JobResult::TextureFailed {
+                rejection: Some(RejectedSource { published: true, .. }),
+                ..
+            }
+        ));
+        b.s.on_job(retry);
+        // A save already in flight can republish the same bytes with a new salt.
+        late.apply(&b.dir, &id);
+        b.restart(id);
+        b.reacquire(id);
+        assert!(b.s.entries[&id].data.is_empty());
+        assert!(b.s.preview_source(&id).cache_pending);
+        let [full, _, _] = b.files(id);
+        // Another instance can fix the file while this viewer stays open.
+        crate::cache::write(&full, b"fresh").unwrap();
+        b.reacquire(id);
+        assert_eq!(&**b.s.entries[&id].data, b"fresh");
+        b.restart(id);
+        assert_eq!(crate::cache::read(b.s.preview_source(&id).jpeg).unwrap(), b"fresh");
+    }
+
+    #[test]
+    fn recovery_before_a_different_viewers_queued_save_keeps_the_rejection() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let other = CacheWrites::default();
+        let late = other.save(true, &Arc::new(b"stale".to_vec())).unwrap();
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        b.restart(id);
+        assert!(record.marker.path.exists());
+        late.apply(&b.dir, &id);
+        b.reacquire(id);
+        assert!(b.s.entries[&id].data.is_empty());
+        b.restart(id);
+        assert!(record.marker.path.exists());
+        crate::cache::write(&b.files(id)[0], b"fresh").unwrap();
+        b.reacquire(id);
+        assert_eq!(&**b.s.entries[&id].data, b"fresh");
+    }
+
+    #[test]
+    fn a_failed_marker_retries_after_space_returns_without_holding_a_worker() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [full, _, _] = b.files(id);
+        crate::cache::write(&full, b"stale").unwrap();
+        let folder = b.dir.join(CacheWrites::REJECTED);
+        std::fs::write(&folder, b"blocked").unwrap();
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        let path = record.marker.path.clone();
+        let writes = &mut b.s.cache_writes;
+        let first = writes.reject(id, record, None);
+        let mut batch = Vec::new();
+        let due = writes.retries[0].at;
+        let duplicate = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        writes.reject(id, duplicate, None).apply(&b.dir, &id);
+        assert_eq!(writes.retries.len(), 1);
+        assert_eq!(writes.retries[0].at, due);
+        writes.retry_publications(due, &mut batch);
+        assert!(batch.is_empty(), "still in flight");
+        first.apply(&b.dir, &id);
+        writes.retry_publications(due - Duration::from_millis(1), &mut batch);
+        assert!(batch.is_empty());
+        writes.retry_publications(due, &mut batch);
+        assert_eq!(batch.len(), 1);
+        batch.pop().unwrap().1.apply(&b.dir, &id);
+        let next = writes.retries[0].at;
+        assert_eq!(next - due, 2 * HOUSEKEEPING_EVERY);
+        std::fs::remove_file(&folder).unwrap();
+        writes.retry_publications(next, &mut batch);
+        batch.pop().unwrap().1.apply(&b.dir, &id);
+        assert!(path.exists());
+        writes.retry_publications(next + Duration::from_secs(60), &mut batch);
+        assert!(writes.retries.is_empty() && batch.is_empty());
+        b.restart(id);
+        b.reacquire(id);
+        assert!(b.s.entries[&id].data.is_empty() && !b.s.cache_writes.bypass_reads);
+    }
+
+    #[test]
+    fn checked_replacements_cancel_the_backoff_and_bound_each_pass() {
+        let mut b = RefreshBench::new();
+        let folder = b.dir.join(CacheWrites::REJECTED);
+        std::fs::write(&folder, b"blocked").unwrap();
+        let writes = &mut b.s.cache_writes;
+        let ids = (1..=12).map(Uuid::from_u128);
+        for id in ids.clone() {
+            let record = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            writes.reject(id, record, None).apply(&b.dir, &id);
+        }
+        std::fs::remove_file(&folder).unwrap();
+        let now = Instant::now() + Duration::from_secs(5);
+        let mut batch = Vec::new();
+        writes.retry_publications(now, &mut batch);
+        assert_eq!(batch.len(), 8);
+        writes.retry_publications(now, &mut batch);
+        assert_eq!(batch.len(), 12, "later records get their turn before the first eight repeat");
+        for id in ids {
+            let full = TextureStreamer::cache_path(&b.dir, &id, true);
+            crate::cache::write(&full, b"fresh").unwrap();
+            writes.invalidating[&id].check_replacement(&b.dir, &id);
+        }
+        for (id, change) in batch.drain(..) {
+            change.apply(&b.dir, &id);
+        }
+        for _ in 0..2 {
+            writes.retry_publications(now + Duration::from_secs(70), &mut batch);
+        }
+        assert!(writes.retries.is_empty() && batch.is_empty());
+        assert!(!folder.exists(), "an obsolete retry did not publish");
+    }
+
+    #[test]
+    fn a_replaced_digest_cannot_reappear_through_a_retry_for_the_same_id() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let folder = b.dir.join(CacheWrites::REJECTED);
+        std::fs::write(&folder, b"blocked").unwrap();
+        let record = CacheWrites::record_rejection(&b.dir, id, b"first");
+        let first = record.marker.path.clone();
+        let writes = &mut b.s.cache_writes;
+        writes.reject(id, record, None).apply(&b.dir, &id);
+        std::fs::remove_file(folder).unwrap();
+        writes.forget(id, None).apply(&b.dir, &id);
+        writes.retire_invalidations();
+        let second = CacheWrites::record_rejection(&b.dir, id, b"second");
+        writes.reject(id, second, None).apply(&b.dir, &id);
+        let mut batch = Vec::new();
+        writes.retry_publications(Instant::now() + Duration::from_secs(60), &mut batch);
+        assert!(writes.retries.is_empty() && batch.is_empty() && !first.exists());
+    }
+
+    #[test]
+    fn reclaiming_a_full_volume_only_invalidates_the_matching_open_source() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [full, part, _] = b.files(id);
+        crate::cache::write(&full, b"stale").unwrap();
+        crate::cache::write(&part, b"fresh").unwrap();
+        let digest = Invalidation::digest(&b"stale"[..]).unwrap();
+        assert!(CacheWrites::reclaim_rejected(&b.dir, &id, &digest));
+        assert_eq!(crate::cache::size(&full), Some(0));
+        assert_eq!(crate::cache::read(&part).unwrap(), b"fresh");
+        b.reacquire(id);
+        assert_eq!(&**b.s.entries[&id].data, b"fresh");
+        crate::cache::write(&full, b"stale").unwrap();
+        assert!(
+            crate::cache::reclaim_if(&full, |reader| {
+                crate::cache::write(&full, b"newer")?;
+                Ok(Invalidation::digest(reader)? == digest)
+            })
+            .unwrap()
+        );
+        assert_eq!(crate::cache::read(&full).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn an_early_unheld_refresh_owns_the_recovered_marker_until_removal_succeeds() {
+        for fail in [false, true] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::new_v4();
+            let [full, _, blocks] = b.files(id);
+            crate::cache::write(&full, b"stale").unwrap();
+            let marker = CacheWrites::record_rejection(&b.dir, id, b"stale").marker.path.clone();
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            b.s.cache_writes.recovery = Some(rx);
+            assert!(b.s.refresh(&id));
+            b.update();
+            assert!(full.exists() && marker.exists());
+            if fail {
+                std::fs::create_dir(&blocks).unwrap();
+            }
+            tx.send(CacheWrites::resume_rejections(&b.dir).unwrap()).unwrap();
+            b.update();
+            b.s.cache_writes.retire_invalidations();
+            assert!(!full.exists());
+            assert_eq!(marker.exists(), fail);
+            assert_eq!(b.s.preview_source(&id).cache_pending, fail);
+            if fail {
+                std::fs::remove_dir(&blocks).unwrap();
+                assert!(b.s.refresh(&id));
+                b.update();
+                assert!(!marker.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn an_older_cleanup_or_retry_cannot_remove_a_newer_publication_at_the_same_path() {
+        for retry in [false, true] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::new_v4();
+            let [full, _, _] = b.files(id);
+            crate::cache::write(&full, b"fresh").unwrap();
+            let lock = retry.then(|| RejectionMarker::lock(&b.dir).unwrap());
+            let first = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            assert_ne!(first.published, retry);
+            let old = b.s.cache_writes.reject(id, first, None);
+            drop(lock);
+            let newer = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            let path = &newer.marker.path;
+            let published = std::fs::read(path).unwrap();
+            old.apply(&b.dir, &id);
+            assert_eq!(std::fs::read(path).unwrap(), published);
+            b.s.cache_writes.retire_invalidations();
+            assert!(b.s.preview_source(&id).cache_pending);
+            // The other viewer's save can land after the old cleanup.
+            crate::cache::write(&full, b"stale").unwrap();
+            b.restart(id);
+            b.reacquire(id);
+            assert!(b.s.entries[&id].data.is_empty() && path.exists());
+        }
+    }
+
+    #[test]
+    fn a_refresh_adopts_only_the_marker_present_before_removal() {
+        for publish_during in [false, true] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::new_v4();
+            let [full, _, _] = b.files(id);
+            crate::cache::write(&full, b"stale").unwrap();
+            let first = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            b.s.cache_writes.reject(id, first, None).apply(&b.dir, &id);
+            let second = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            let path = &second.marker.path;
+            if publish_during {
+                // Pause after the worker's snapshot. A concurrent publication
+                // must survive this removal but not the next explicit refresh.
+                let CacheChange::Forget(pending, _) = b.s.cache_writes.forget(id, None) else {
+                    unreachable!()
+                };
+                pending.refresh_markers(&id);
+                assert_eq!(
+                    pending.rejections.lock().unwrap()[&second.digest].version.get(),
+                    second.marker.version.get()
+                );
+                let newer = CacheWrites::record_rejection(&b.dir, id, b"stale");
+                pending.finish(&b.dir, remove_cached(&b.dir, &id, None));
+                assert_eq!(Some(&crate::cache::read_versioned(path).unwrap().1), newer.marker.version.get());
+                b.s.cache_writes.retire_invalidations();
+                assert!(b.s.preview_source(&id).cache_pending);
+            }
+            assert!(b.s.refresh(&id));
+            b.update();
+            b.s.cache_writes.retire_invalidations();
+            assert!(!path.exists() && !full.exists() && !b.s.preview_source(&id).cache_pending);
+        }
+    }
+
+    #[test]
+    fn concurrent_rejections_and_legacy_duplicates_leave_one_canonical_record() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        crate::cache::write(&b.files(id)[0], b"stale").unwrap();
+        let first = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        let canonical = first.marker.path.clone();
+        let legacy = canonical.with_file_name(format!("{}.tmp", Uuid::max()));
+        crate::cache::write(&legacy, &crate::cache::read(&canonical).unwrap()).unwrap();
+        let a = b.s.cache_writes.reject(id, first, None);
+        let second = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        assert_eq!(second.marker.path, canonical);
+        let c = b.s.cache_writes.reject(id, second, None);
+        let recovered = CacheWrites::resume_rejections(&b.dir).unwrap();
+        a.apply(&b.dir, &id);
+        c.apply(&b.dir, &id);
+        assert!(recovered.contains_key(&id) && canonical.exists() && !legacy.exists());
+        b.restart(id);
+        b.reacquire(id);
+        assert!(b.s.entries[&id].data.is_empty());
+    }
+
+    #[test]
+    fn an_unaligned_adaptive_bc7_mip_survives_without_jpeg_or_staging_space() {
+        let b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [_, _, blocks] = b.files(id);
+        let meta = texture_cache::Meta {
+            info: J2kInfo { height: 36, ..file(1024) },
+            discard: 0,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+        };
+        let mips = aurora_render::build_mips(1024, 36, [25, 100, 200, 255].repeat(1024 * 36), 11);
+        let chain = aurora_render::bc7::encode_chain(&mips, false).unwrap();
+        crate::cache::write(&blocks, &texture_cache::encode(&meta, None, &chain).unwrap()).unwrap();
+        let mut request = CacheRead::new(id, 0, true, &entry(None, 1024.0));
+        request.loading_limit = Some(256);
+        let JobResult::TextureTranscoded { info, finest, texture, .. } = read_job(&b.dir, &request, None) else {
+            panic!("the selected level must be a cache hit");
+        };
+        assert_eq!((info, finest), (meta.info, 0));
+        let JobResult::Texture { discard, mips, staged, .. } = *texture else {
+            panic!("expected an upload")
+        };
+        assert!(staged.is_none());
+        assert_eq!((discard, mips[0].0, mips[0].1), (2, 256, 9));
+        assert_eq!(mips.len(), chain.len() - 2);
+        for ((w, h, rgba), (_, _, blocks)) in mips.iter().zip(&chain[2..]) {
+            assert_eq!(rgba, &aurora_render::bc7::decode_level(blocks, *w, *h).unwrap());
+        }
+    }
+
+    #[test]
+    fn guarded_wearables_verify_the_resident_chain_on_the_worker_without_exposing_exports() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [_, _, blocks] = b.files(id);
+        let meta = texture_cache::Meta {
+            info: file(16),
+            discard: 0,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+        };
+        let mips = aurora_render::build_mips(16, 16, [25, 100, 200, 255].repeat(16 * 16), 5);
+        let chain = aurora_render::bc7::encode_chain(&mips, false).unwrap();
+        let save = |bytes: &[u8]| {
+            let encoded = texture_cache::encode_reserved(&meta, None, &chain, bytes, Some).unwrap().0;
+            crate::cache::write(&blocks, &encoded).unwrap();
+        };
+        CacheWrites::record_rejection(&b.dir, id, b"stale");
+        save(b"fresh");
+        b.restart(id);
+        let mut e = entry(Some(1), 100.0);
+        e.transcoded = Some(0);
+        e.info = Some(meta.info);
+        b.s.entries.insert(id, e);
+        let coarse = b.s.bake_source(&id);
+        let revision = coarse.bake_revision();
+        assert_eq!(coarse.bake_image(id).unwrap().size, [8, 8]);
+        b.s.entries.get_mut(&id).unwrap().decoded = Some(0);
+        let full = b.s.bake_source(&id);
+        assert!(full.bake_ready(id));
+        assert_ne!(revision, full.bake_revision());
+        let image = full.bake_image(id).unwrap();
+        assert_eq!(image.size, [16, 16]);
+        assert_eq!(image.rgba[3], 255);
+        let export = b.s.preview_source(&id);
+        assert!(export.decoded.is_none() && export.jpeg.as_os_str().is_empty() && export.blocks.as_os_str().is_empty());
+        assert!(export.inspector_image(id).is_none() && b.s.readable_epoch(&id).is_none());
+        let queued = b.s.bake_source(&id);
+        b.s.entries.get_mut(&id).unwrap().data = Arc::new(vec![0xff, 0x4f]);
+        let partial = b.s.bake_source(&id);
+        assert_ne!(queued.bake_revision(), partial.bake_revision());
+        assert_eq!(partial.bake_image(id).unwrap().size, [16, 16]);
+        save(b"stale");
+        assert!(queued.bake_image(id).is_none());
+        b.s.entries.get_mut(&id).unwrap().refresh = true;
+        assert!(!b.s.bake_source(&id).bake_ready(id));
+    }
+
+    #[test]
+    fn a_guarded_retry_reopens_a_skipped_bc7_level_only_if_the_gpu_lost_it() {
+        let meta = texture_cache::Meta {
+            info: file(16),
+            discard: 1,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+        };
+        let chain = texture_cache::encode(&meta, None, &[(8, 8, vec![0x40; 64])]).unwrap();
+        for reset in [false, true] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::new_v4();
+            let [full, _, blocks] = b.files(id);
+            CacheWrites::record_rejection(&b.dir, id, b"stale");
+            crate::cache::write(&blocks, &chain).unwrap();
+            b.restart(id);
+            let guard = b.s.cache_writes.invalidating[&id].clone();
+            let mut e = entry(Some(1), 100.0);
+            e.cache_state = 1;
+            e.transcoded = Some(1);
+            e.last_error = Some("503".into());
+            let mut request = CacheRead::new(id, 0, true, &e);
+            request.rejected = Some(guard.clone());
+            let read = || read_job(&b.dir, &request, None);
+            let result = read();
+            assert!(matches!(result, JobResult::TextureCacheResident { discard: 1, .. }));
+            b.s.entries.insert(id, e);
+            if reset {
+                b.s.gpu_reset_into(&mut Slots {
+                    left: vec![30],
+                    ..Default::default()
+                });
+            }
+            b.s.on_job(result);
+            let e = &b.s.entries[&id];
+            assert!(e.queued && b.s.todo.contains(&id));
+            assert_eq!(e.cache_state, if reset { 0 } else { 2 });
+            if reset {
+                let next = CacheRead::new(id, 0, true, e);
+                assert!(matches!(
+                    texture_cache::read_guarded(&blocks, next.want, &guard.recovered, next.retry_resident),
+                    Some(Transcoded::Bc7(_))
+                ));
+            }
+            crate::cache::write(&full, b"fresh").unwrap();
+            assert!(matches!(read(), JobResult::TextureCache { data: Some(_), .. }));
+            crate::cache::remove(&blocks).unwrap();
+            crate::cache::remove(&full).unwrap();
+            assert!(matches!(read(), JobResult::TextureCache { data: None, .. }));
+        }
+    }
+
+    #[test]
+    fn a_verified_bc7_fallback_survives_without_jpeg_but_a_rejected_chain_cannot_return() {
+        let meta = texture_cache::Meta {
+            info: file(16),
+            discard: 1,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+        };
+        let levels = [(8, 8, vec![0x40; 64])];
+        let encode = |source: &[u8]| texture_cache::encode_reserved(&meta, None, &levels, source, Some).unwrap().0;
+        for queued in [false, true] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::new_v4();
+            let [full, _, blocks] = b.files(id);
+            let rejection = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            crate::cache::write(&blocks, &encode(b"fresh")).unwrap();
+            b.restart(id);
+            let pending = &b.s.cache_writes.invalidating[&id];
+            assert!(matches!(
+                texture_cache::read_guarded(&blocks, 1, &pending.recovered, None),
+                Some(Transcoded::Bc7(_))
+            ));
+            assert!(!full.exists() && rejection.marker.path.exists());
+            crate::cache::write(&full, b"fresh").unwrap();
+            if queued {
+                let writer = texture_cache::start_writer().unwrap();
+                writer.write(blocks.clone(), encode(b"stale"));
+                b.s.cache_writes.reject(id, rejection, Some(&writer)).apply(&b.dir, &id);
+                b.s.cache_writes.retire_invalidations();
+            } else {
+                crate::cache::write(&blocks, &encode(b"stale")).unwrap();
+                b.restart(id);
+            }
+            assert!(texture_cache::read(&blocks, 1).is_none() && !b.s.preview_source(&id).cache_pending);
+            b.reacquire(id);
+            assert_eq!(&**b.s.entries[&id].data, b"fresh");
+        }
+    }
+
+    #[test]
+    fn the_cache_lane_retries_an_unpublished_rejection_before_restart() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [full, _, _] = b.files(id);
+        crate::cache::write(&full, b"stale").unwrap();
+        let folder = b.dir.join(CacheWrites::REJECTED);
+        std::fs::write(&folder, b"blocked").unwrap();
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        assert!(!record.published);
+        let retry = b.s.cache_writes.reject(id, record, None);
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        assert!(crate::cache::pending_files(&b.dir, CacheWrites::REJECTED).unwrap().is_empty());
+        retry.apply(&b.dir, &id);
+        b.restart(id);
+        assert!(!b.s.cache_writes.bypass_reads);
+        b.reacquire(id);
+        assert!(b.s.entries[&id].data.is_empty());
+        assert_eq!(crate::cache::read(&full).unwrap(), b"stale");
+    }
+
+    #[test]
+    fn only_the_accepted_partial_source_gets_lru_credit() {
+        use std::{fs, time::SystemTime};
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [full, part, _] = b.files(id);
+        for (path, bytes) in [(&full, b"stale"), (&part, b"fresh")] {
+            crate::cache::write(path, bytes).unwrap();
+            fs::File::options()
+                .append(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(3600))
+                .unwrap();
+        }
+        let modified = |path: &PathBuf| fs::metadata(path).unwrap().modified().unwrap();
+        let before = (modified(&full), modified(&part));
+        let _record = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        b.restart(id);
+        b.reacquire(id);
+        assert_eq!(&**b.s.entries[&id].data, b"fresh");
+        assert_eq!(modified(&full), before.0);
+        assert!(modified(&part) > before.1);
+    }
+
+    #[test]
+    fn recovery_preserves_a_replacement_from_another_viewer_even_at_the_same_length() {
+        let mut b = RefreshBench::new();
+        for complete in [true, false] {
+            let id = Uuid::new_v4();
+            let source = TextureStreamer::cache_path(&b.dir, &id, complete);
+            crate::cache::write(&source, b"stale").unwrap();
+            let record = CacheWrites::record_rejection(&b.dir, id, b"stale").marker.path.clone();
+            b.restart(id);
+            assert!(b.s.preview_source(&id).cache_pending && record.exists());
+            crate::cache::write(&source, b"fresh").unwrap();
+            b.restart(id);
+            assert!(!b.s.preview_source(&id).cache_pending && !record.exists());
+            assert_eq!(crate::cache::read(&source).unwrap(), b"fresh");
+        }
+    }
+
+    #[test]
+    fn eviction_of_a_valid_full_file_cannot_expose_a_rejected_partial_file() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [full, part, _] = b.files(id);
+        crate::cache::write(&part, b"stale").unwrap();
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale").marker.path.clone();
+        crate::cache::write(&full, b"fresh").unwrap();
+        b.restart(id);
+        b.reacquire(id);
+        assert_eq!(&**b.s.entries[&id].data, b"fresh");
+        assert!(record.exists());
+        crate::cache::remove(&full).unwrap();
+        b.reacquire(id);
+        assert!(b.s.entries[&id].data.is_empty());
+        assert!(record.exists());
+    }
+
+    #[test]
+    fn repeated_rejections_keep_one_record_per_digest_across_a_restart() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        crate::cache::write(&b.files(id)[0], b"bad").unwrap();
+        for _ in 0..4 {
+            let record = CacheWrites::record_rejection(&b.dir, id, b"bad");
+            b.s.cache_writes.reject(id, record, None).apply(&b.dir, &id);
+            assert_eq!(crate::cache::files(&b.dir, CacheWrites::REJECTED, "tmp").len(), 1);
+        }
+        let _interrupted = CacheWrites::record_rejection(&b.dir, id, b"bad");
+        b.restart(id);
+        assert_eq!(crate::cache::files(&b.dir, CacheWrites::REJECTED, "tmp").len(), 1);
+        assert!(b.s.preview_source(&id).cache_pending);
+    }
+
+    #[test]
+    fn a_partial_replacement_can_lift_the_guard_without_a_full_download() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [_, part, _] = b.files(id);
+        crate::cache::write(&part, b"stale").unwrap();
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale").marker.path.clone();
+        b.restart(id);
+        for bytes in [b"stale", b"fresh"] {
+            let mut writes = Vec::new();
+            assert!(b.s.cache_writes.save_source(id, false, &Arc::new(bytes.to_vec()), &mut writes));
+            for (key, change) in writes {
+                change.apply(&b.dir, &key);
+            }
+            b.s.cache_writes.retire_invalidations();
+            assert_eq!(record.exists(), bytes == b"stale");
+            assert_eq!(b.s.preview_source(&id).cache_pending, bytes == b"stale");
+        }
+        b.reacquire(id);
+        assert_eq!(&**b.s.entries[&id].data, b"fresh");
+    }
+
+    #[test]
+    fn a_failed_removal_and_an_older_completion_cannot_clear_a_new_rejection() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [full, part, _] = b.files(id);
+        let record = CacheWrites::record_rejection(&b.dir, id, b"late");
+        let first = b.s.cache_writes.reject(id, record, None);
+        let second = b.s.cache_writes.forget(id, None);
+        first.apply(&b.dir, &id);
+        crate::cache::write(&full, b"late").unwrap();
+        std::fs::create_dir(&part).unwrap();
+        second.apply(&b.dir, &id);
+        assert!(!full.exists());
+        b.s.cache_writes.retire_invalidations();
+        assert!(b.s.preview_source(&id).cache_pending);
+        crate::cache::write(&full, b"late").unwrap();
+        std::fs::remove_dir(&part).unwrap();
+        b.restart(id);
+        assert!(b.s.preview_source(&id).cache_pending);
+        assert!(b.s.refresh(&id));
+        b.update();
+        b.restart(id);
+        assert!(!b.s.preview_source(&id).cache_pending);
+    }
+
+    #[test]
+    fn a_failed_rejection_record_still_protects_the_current_session_and_a_later_replacement() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        b.loaded(id);
+        let [full, _, _] = b.files(id);
+        std::fs::write(b.dir.join(CacheWrites::REJECTED), b"not a directory").unwrap();
+        let record = CacheWrites::record_rejection(&b.dir, id, b"old");
+        assert!(!record.published);
+        b.s.on_job(JobResult::TextureFailed {
+            id,
+            rejection: Some(record),
+        });
+        assert!(b.s.preview_source(&id).cache_pending);
+        crate::cache::write(&full, b"replacement").unwrap();
+        b.update();
+        assert_eq!(crate::cache::read(&full).unwrap(), b"replacement");
+        b.reacquire(id);
+        assert_eq!(&**b.s.entries[&id].data, b"replacement");
+    }
+
+    #[test]
+    fn interrupted_recovery_bypasses_disk_without_blocking_a_fresh_download() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [full, _, _] = b.files(id);
+        crate::cache::write(&full, b"stale").unwrap();
+        // Simulate a worker which could not enumerate the pending records.
+        std::fs::write(b.dir.join(CacheWrites::REJECTED), b"not a directory").unwrap();
+        b.restart(id);
+        assert!(b.s.cache_writes.bypass_reads);
+        b.reacquire(id);
+        assert!(b.s.entries[&id].data.is_empty());
+        assert_eq!(b.s.cache_counts(), [0, 0, 0]);
+        let preview = b.s.preview_source(&id);
+        assert!(preview.cache_pending && preview.jpeg.as_os_str().is_empty() && preview.blocks.as_os_str().is_empty());
+        b.s.by_fetch_key.insert(1, id);
+        b.s.on_fetch(FetchResult {
+            key: 1,
+            status: 200,
+            offset: 0,
+            complete: true,
+            data: Ok(b"fresh".to_vec()),
+            cancelled: false,
+        });
+        assert_eq!(&**b.s.preview_source(&id).bytes, b"fresh");
+        assert!(b.s.readable_epoch(&id).is_some());
+    }
+
+    #[test]
+    fn a_rejection_during_refresh_waits_for_the_original_removal_without_repeating_it() {
+        let mut b = RefreshBench::new();
+        for fail in [false, true] {
+            let id = Uuid::new_v4();
+            let [full, part, _] = b.files(id);
+            if fail {
+                std::fs::create_dir(&part).unwrap();
+            }
+            let writes = &mut b.s.cache_writes;
+            let refresh = writes.forget(id, None);
+            let check = writes.reject(id, CacheWrites::record_rejection(&b.dir, id, b"stale"), None);
+            assert!(writes.invalidating[&id].refreshing());
+            refresh.apply(&b.dir, &id);
+            crate::cache::write(&full, b"fresh").unwrap();
+            check.apply(&b.dir, &id);
+            writes.retire_invalidations();
+            assert_eq!(crate::cache::read(&full).unwrap(), b"fresh");
+            assert_eq!(writes.invalidating.contains_key(&id), fail);
+            if fail {
+                assert!(writes.invalidating[&id].refreshing());
+            }
+        }
+    }
+
+    #[test]
+    fn a_network_retry_can_find_a_late_replacement_after_a_guarded_miss() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [full, _, _] = b.files(id);
+        crate::cache::write(&full, b"stale").unwrap();
+        let _record = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        b.restart(id);
+        b.reacquire(id);
+        assert!(b.s.entries[&id].data.is_empty());
+        b.range_error(id);
+        crate::cache::write(&full, b"fresh").unwrap();
+        let e = b.s.entries.get_mut(&id).unwrap();
+        assert_eq!(e.cache_state, 0);
+        assert!(e.retry_at.take().is_some());
+        b.s.update(&b.jobs, &b.fetcher, None);
+        b.s.on_job(b.results.recv_timeout(Duration::from_secs(10)).unwrap());
+        let e = &b.s.entries[&id];
+        assert_eq!(&**e.data, b"fresh");
+        assert!(e.last_error.is_none() && e.failures == 0 && !e.gone);
+    }
+
+    #[test]
+    fn a_range_error_before_the_first_decode_cannot_confirm_a_rejection() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let mut e = entry(None, 200.0);
+        e.info = Some(file(1024));
+        e.data = Arc::new(vec![0; INITIAL_BYTES]);
+        assert!(e.holds_first_pixels(TextureStreamer::bytes_needed(&e)));
+        b.s.entries.insert(id, e);
+        b.range_error(id);
+        for retry in [false, true] {
+            assert!(b.s.entries.get_mut(&id).unwrap().retry_at.take().is_some());
+            b.s.update(&b.jobs, &b.fetcher, None);
+            let result = b.results.recv_timeout(Duration::from_secs(10)).unwrap();
+            let JobResult::TextureFailed { rejection, .. } = &result else {
+                panic!("invalid JPEG 2000")
+            };
+            assert_eq!(rejection.is_some(), retry);
+            b.s.on_job(result);
+            assert_eq!(b.dir.join(CacheWrites::REJECTED).exists(), retry);
+            assert_eq!(b.s.entries[&id].data.is_empty(), retry);
+        }
+    }
+
+    #[test]
+    fn new_bytes_reset_the_decode_retry_even_when_the_older_job_finishes_later() {
+        let mut b = RefreshBench::new();
+        for (status, offset, bytes, changed) in [
+            (200, 0, vec![4, 5, 6], true),
+            (206, 2, vec![3, 4], true),
+            (206, 2, vec![3], false),
+            (416, 3, vec![], false),
+        ] {
+            for in_flight in [false, true] {
+                let id = Uuid::new_v4();
+                let mut e = entry(None, 200.0);
+                e.data = Arc::new(vec![1, 2, 3]);
+                e.decoding = true;
+                b.s.entries.insert(id, e);
+                if !in_flight {
+                    b.s.on_job(JobResult::TextureFailed { id, rejection: None });
+                    assert!(b.s.entries[&id].retry_at.is_some());
+                }
+                b.s.by_fetch_key.insert(1, id);
+                b.s.on_fetch(FetchResult {
+                    key: 1,
+                    status,
+                    offset,
+                    complete: true,
+                    data: Ok(bytes.clone()),
+                    cancelled: false,
+                });
+                if in_flight {
+                    b.s.on_job(JobResult::TextureFailed { id, rejection: None });
+                }
+                let e = &b.s.entries[&id];
+                assert_eq!(e.decode_attempt == DecodeAttempt::First, changed);
+                if changed {
+                    assert!(e.failures == 0 && e.retry_at.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_range_error_during_the_first_decode_cannot_confirm_a_rejection() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        e.failures = 1;
+        e.decoding = true;
+        b.s.on_job(JobResult::TextureFailed { id, rejection: None });
+        assert_eq!(b.s.entries[&id].failures, 2);
+        assert!(!b.s.entries[&id].data.is_empty());
+        assert!(!b.s.preview_source(&id).cache_pending);
+        assert!(b.s.forgotten.is_empty());
+    }
+
+    #[test]
+    fn a_failed_removal_stays_invalid_until_a_later_refresh_succeeds() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(17);
+        let [full, _, blocks] = b.files(id);
+        std::fs::create_dir(&blocks).unwrap();
+        crate::cache::write(&full, b"old").unwrap();
+        let writes = &mut b.s.cache_writes;
+        writes.forget(id, None).apply(&b.dir, &id);
+        writes.retire_invalidations();
+        assert!(writes.invalidating.contains_key(&id));
+        assert!(!full.exists());
+        std::fs::remove_dir(&blocks).unwrap();
+        let first = writes.forget(id, None);
+        let second = writes.forget(id, None);
+        first.apply(&b.dir, &id);
+        writes.retire_invalidations();
+        assert!(writes.invalidating.contains_key(&id));
+        second.apply(&b.dir, &id);
+        writes.retire_invalidations();
+        assert!(writes.invalidating.is_empty());
+    }
+
+    #[test]
+    fn a_failed_full_publication_preserves_the_partial_texture() {
+        let b = RefreshBench::new();
+        let id = Uuid::from_u128(17);
+        let [full, partial, bc7] = b.files(id);
+        let large = Arc::new(vec![2; (1 << 20) + 37]);
+        let save = |complete| {
+            let data = if complete { large.clone() } else { Arc::new(vec![1; 16]) };
+            b.s.cache_writes.save(complete, &data).unwrap().apply(&b.dir, &id);
+        };
+        save(false);
+        std::fs::create_dir(&full).unwrap();
+        save(true);
+        assert_eq!(crate::cache::read(&partial).unwrap(), [1; 16]);
+        std::fs::remove_dir(&full).unwrap();
+        save(true);
+        assert_eq!(crate::cache::read(&full).unwrap(), *large);
+        assert!(!partial.exists());
+        std::fs::write(&bc7, b"derived").unwrap();
+        assert!(remove_source(&b.dir, &id));
+        assert!(!full.exists() && bc7.exists());
+    }
+
+    #[test]
     fn a_refresh_forgets_the_texture_and_its_files() {
         let mut b = RefreshBench::new();
         let id = Uuid::from_u128(0x7e57);
@@ -7371,6 +11286,38 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_withholds_the_old_level_until_a_source_is_readable() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        b.loaded(id);
+        b.s.entries.get_mut(&id).unwrap().decoded = Some(0);
+        assert_eq!(b.s.preview_source(&id).decoded, Some(0));
+        assert_eq!(b.s.readable_epoch(&id), Some(0));
+        assert!(b.s.refresh(&id));
+        assert_eq!(b.s.readable_epoch(&id), None);
+        let waiting = b.s.preview_source_unnamed(&id);
+        assert!(waiting.cache_pending && waiting.bytes.is_empty());
+        assert!(waiting.decoded.is_none() && !waiting.bake_ready(id));
+
+        // Disk removal is still pending. A cache-only level is unusable,
+        // but fresh data in memory can already supply bakes and exports.
+        let _pending = b.s.cache_writes.invalidate(id, HashMap::new());
+        let e = b.s.entries.get_mut(&id).unwrap();
+        e.refresh = false;
+        e.data = Arc::default();
+        e.epoch = 1;
+        assert_eq!(b.s.readable_epoch(&id), None);
+        assert!(b.s.preview_source(&id).decoded.is_none());
+        b.s.entries.get_mut(&id).unwrap().data = Arc::new(vec![4, 5, 6]);
+        assert_eq!(b.s.readable_epoch(&id), Some(1));
+        let fresh = b.s.preview_source(&id);
+        assert!(fresh.cache_pending && fresh.bake_ready(id));
+        assert_eq!(fresh.decoded, Some(0));
+        assert_eq!(&fresh.bytes[..], &[4, 5, 6]);
+        assert!(fresh.jpeg.as_os_str().is_empty() && fresh.blocks.as_os_str().is_empty());
+    }
+
+    #[test]
     fn a_refresh_waits_for_the_download_under_way() {
         let mut b = RefreshBench::new();
         let id = Uuid::from_u128(0x7e58);
@@ -7383,6 +11330,10 @@ mod tests {
         b.update();
         // nothing forgotten while the reply may still bring old bytes
         assert_eq!(b.s.entries[&id].data.len(), 3);
+        let source = b.s.preview_source(&id);
+        assert!(source.cache_pending && source.bytes.is_empty());
+        assert!(source.decoded.is_none() && !source.bake_ready(id));
+        assert!(source.jpeg.as_os_str().is_empty() && source.blocks.as_os_str().is_empty());
         assert!(b.files(id).iter().all(|f| f.exists()));
         b.s.on_fetch(FetchResult {
             key: 77,
@@ -7423,6 +11374,7 @@ mod tests {
             blocks: PathBuf::new(),
             decoded: None,
             size: None,
+            cache_pending: false,
             procedural: false,
         };
         assert!(source.clone().bake_ready(grey));
@@ -7484,6 +11436,7 @@ mod legacy_bump_cache_tests {
             blocks: path.clone(),
             decoded: Some(0),
             size: Some((16, 16)),
+            cache_pending: false,
             procedural: false,
         };
         assert!(source.clone().bake_image(id).is_some(), "existing resident source works");

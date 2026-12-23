@@ -167,7 +167,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
     );
     window.order = egui::Order::Foreground;
     window.show(ctx, p, &mut open, |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("block_settings_fields")
             .max_height(ui.available_height())
             .min_scrolled_height(0.0)
