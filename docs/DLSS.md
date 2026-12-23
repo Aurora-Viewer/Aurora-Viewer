@@ -406,7 +406,12 @@ of 0.1 s). Only the first frame that finds no room waits 0.1 s for it,
 the next ones less; the presenter's pace before the input waits for
 nothing then, nor does Reflex's sleep while the presenter is behind.
 With an sl-ngx that does not say, the viewer counts 0.3 s without a
-frame given back. The log says when it starts (`sl-ngx's presenter is
+frame given back. On a Wayland compositor without the fifo-v1 protocol
+(sway, for one) the driver would keep the presenter's thread for as long as
+the window is hidden, and Reflex's sleep on the main thread with it: there
+the presenter first asks the viewer whether the compositor has shown its
+last frame (`slngxPresenterSetGate`), and gives its frame up where it has
+not. The log says when it starts (`sl-ngx's presenter is
 behind`) and when it ends (`keeps up again`, with the frames skipped).
 
 **Turned off after failures in a row.** Ten frames in a row that frame
