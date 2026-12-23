@@ -12113,9 +12113,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   a system line "[12:34] text"; a long message wraps under its time, with
   no header strip, picture nor gap between senders. With Preferences ›
   Chat › "Show time" off, the lines start with the name. `0`: the header
-  strips (picture, name, time) over the messages, as before. A drag still
-  selects the texts only; Ctrl+A then Ctrl+C copies "[12:34] Name: text"
-  lines either way. To compare:
+  strips (picture, name, time) over the messages, as before. A drag
+  from a message's first letter copies its text alone, one from its time or
+  its name the whole "[12:34] Name: text", as Ctrl+A then Ctrl+C does for
+  every line, either way. To compare:
   `AURORA_DEMO_OBJECT_CHAT=legacy` (the nearby chat, residents, objects and
   notices), `legacy:im` (the friend's conversation), and
   `AURORA_DEMO_CONV_OPTIONS=legacy:nova` or `legacy:on:group` (greyed
