@@ -6834,7 +6834,7 @@ fn read_job(dir: &std::path::Path, request: &CacheRead, pool: Option<&StagingPoo
             }
             Some(Transcoded::Resident(discard)) => skipped = Some(discard),
             Some(Transcoded::KeepRgba) => keep_rgba = true,
-            Some(Transcoded::Bc7(_)) | None => {}
+            None => {}
         }
         path.set_extension("j2c");
     }
