@@ -156,7 +156,9 @@ const SMALL_UPLOAD_BYTES: u64 = 256 * 1024;
 /// fill them, and the pages stay at the target instead of past it. Not in
 /// Firestorm or the Second Life viewer, which reduce discard levels only.
 pub fn holds_new_page(used: u64, target: u64, upload_bytes: u64, essential: bool) -> bool {
-    !essential && upload_bytes > SMALL_UPLOAD_BYTES && used >= target
+    // Same boundary as a pressure rise: hold only once past the target, not
+    // when used equals it.
+    !essential && upload_bytes > SMALL_UPLOAD_BYTES && used > target
 }
 
 /// A held upload finer than the level the texture wants now cannot go
@@ -847,8 +849,9 @@ mod tests {
         let big = 4 * MB;
         // under the target: nothing waits
         assert!(!holds_new_page(5000 * MB, 6000 * MB, big, false));
-        // at and over it (the report: 8,126 MB of pages for 5,787 MB): held
-        assert!(holds_new_page(6000 * MB, 6000 * MB, big, false));
+        // at the target: still goes (same boundary as a pressure rise)
+        assert!(!holds_new_page(6000 * MB, 6000 * MB, big, false));
+        // over it (the report: 8,126 MB of pages for 5,787 MB): held
         assert!(holds_new_page(8126 * MB, 5787 * MB, big, false));
         // little textures and essential ones always go
         assert!(!holds_new_page(8126 * MB, 5787 * MB, SMALL_UPLOAD_BYTES, false));

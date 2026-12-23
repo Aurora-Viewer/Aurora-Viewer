@@ -5179,7 +5179,14 @@ impl TextureStreamer {
             };
             // over the target, an upload that would grow the pages waits for
             // lowering to free layers (texture_budget::holds_new_page)
-            let essential = e.urgent || e.boosted || e.fixed_px > 0.0 || e.source != TexSource::Asset || self.ui_wanted.contains(&u.id);
+            // Sculpt maps (`keep_pixels`) must not sit held forever above the
+            // page target: treat them as essential so a new page can go.
+            let essential = e.urgent
+                || e.boosted
+                || e.keep_pixels
+                || e.fixed_px > 0.0
+                || e.source != TexSource::Asset
+                || self.ui_wanted.contains(&u.id);
             let held_class = placed
                 && u.chain().is_some()
                 && texture_budget::holds_new_page(renderer.textures.page_bytes(), self.page_limit, bytes, essential);
@@ -5500,11 +5507,14 @@ impl TextureStreamer {
                 e.set_loading_limit(self.adaptive.limit_for(&id));
                 e.apply_recovery(self.foreground.stage, self.reserve > 0);
                 let Some((w, h)) = full_size(e) else { continue };
+                // Use the exhausted extras at the highest step, as
+                // `recompute_wants` does: otherwise Guard rechecks keep the
+                // milder drop and leave exhausted extras unable to lower.
                 let (_, current) = wanted(
                     w.max(h) as f32,
                     e.info.map(|i| i.levels),
                     e,
-                    texture_budget::dropped(self.pressure.step()),
+                    texture_budget::dropped_exhausted(self.pressure.step(), self.pressure.exhausted()),
                 );
                 keep = keep.min(e.loading_discard(current));
             }
@@ -8464,6 +8474,73 @@ mod tests {
             s.recompute_wants();
             assert_eq!(s.entries[&Uuid::from_u128(1)].want, expected, "step {step}");
         }
+    }
+
+    /// Recovery::Guard rechecks the current discard with the exhausted extras,
+    /// not the plain highest-step drop: a recheck with the milder drop would
+    /// loosen a queued keep and leave exhausted extras unable to lower.
+    #[test]
+    fn recovery_recheck_while_exhausted_applies_the_extra_drop() {
+        let id = Uuid::from_u128(1);
+        let mut s = exhausted(4, vec![(1, close_large())]);
+        s.foreground.stage = Recovery::Guard;
+        s.note_scenery_usage(&id, 2048.0);
+        s.recompute_wants();
+        let exhausted_keep = s
+            .reductions
+            .iter()
+            .find(|r| r.id == id && r.reason == ReductionReason::Recovery)
+            .map(|r| r.keep)
+            .expect("Guard queues a Recovery shrink");
+        let mild = wanted(
+            2048.0,
+            Some(5),
+            &s.entries[&id],
+            texture_budget::dropped(texture_budget::MAX_PRESSURE),
+        )
+        .1;
+        assert!(
+            exhausted_keep > mild,
+            "exhausted extras must want coarser than the plain max step: keep {exhausted_keep}, mild {mild}"
+        );
+        // HUD / current-user protection still skips: leave those paths alone.
+        assert!(!s.entries[&id].keep_pixels);
+        assert!(!s.ui_wanted.contains(&id));
+        s.reduce(Duration::ZERO, |_, levels, _| ShrinkResult::Applied(levels));
+        assert_eq!(
+            s.entries[&id].decoded,
+            Some(exhausted_keep),
+            "recheck must keep the exhausted drop, not loosen to {mild}"
+        );
+        assert!(s.reductions.is_empty());
+    }
+
+    /// Sculpt maps (`keep_pixels`) share the essential upload path so a new
+    /// page is not held forever once the pages sit above their target.
+    #[test]
+    fn keep_pixels_textures_are_essential_for_new_page_holds() {
+        let big = 4 * 1024 * 1024;
+        let over = 9000 * 1024 * 1024;
+        let target = 5000 * 1024 * 1024;
+        let e = Entry {
+            keep_pixels: true,
+            ..entry(Some(0), 200.0)
+        };
+        let essential = e.urgent || e.boosted || e.keep_pixels || e.fixed_px > 0.0 || e.source != TexSource::Asset || false;
+        assert!(essential);
+        assert!(!texture_budget::holds_new_page(over, target, big, essential));
+        let ordinary = Entry {
+            keep_pixels: false,
+            ..entry(Some(0), 200.0)
+        };
+        let ordinary_essential = ordinary.urgent
+            || ordinary.boosted
+            || ordinary.keep_pixels
+            || ordinary.fixed_px > 0.0
+            || ordinary.source != TexSource::Asset
+            || false;
+        assert!(!ordinary_essential);
+        assert!(texture_budget::holds_new_page(over, target, big, ordinary_essential));
     }
 
     #[test]
