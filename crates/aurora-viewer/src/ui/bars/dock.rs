@@ -270,12 +270,16 @@ fn geometry_fixed(
         ChatBlock::Absent => None,
         ChatBlock::Ends(sep) => {
             let (widths, x) = place_dock(0.0);
-            let after = match sep.filter(|sep| *sep < widths.len()) {
-                Some(sep) => {
+            let after = match sep.filter(|(sep, last)| *sep <= *last && *last < widths.len()) {
+                Some((sep, last)) => {
                     let sep_left = x + PAD + widths[..sep].iter().sum::<f32>() + GAP * sep as f32;
+                    // up to the next block: every separator side by side
+                    // after the chat's block (a default gap and a stretched
+                    // one both stay, structure::Display)
+                    let last_right = x + PAD + widths[..=last].iter().sum::<f32>() + GAP * last as f32;
                     // the chat block's island ends PAD after its last
                     // button, the next one starts PAD before its first
-                    (sep_left - GAP + PAD + AFTER_CHAT, sep_left + widths[sep] + GAP - PAD - AFTER_CHAT)
+                    (sep_left - GAP + PAD + AFTER_CHAT, last_right + GAP - PAD - AFTER_CHAT)
                 }
                 // the chat's block is the dock's last: the room after it
                 None => (x + row_width(&widths, button) + AFTER_CHAT, right),
@@ -347,9 +351,22 @@ enum ChatBlock {
     /// No chat block in the dock (its own island, or none): the thumbnails
     /// stand before the dock and may move it.
     Absent,
-    /// The chat is a block of the dock, ended by this separator (None: it is
-    /// the dock's last block). The dock never moves for the thumbnails.
-    Ends(Option<usize>),
+    /// The chat is a block of the dock, ended by the separators from the
+    /// first to the last of this pair, side by side (None: it is the dock's
+    /// last block). The dock never moves for the thumbnails.
+    Ends(Option<(usize, usize)>),
+}
+
+/// The dock's drop target kept clear of thumbnails right after the dock
+/// (the chat its last block, #3552) while they are drawn: editing or
+/// dragging a button hides them (`thumbnails::show`), and the bar there
+/// takes a button again.
+fn clear_of_thumbs_after(drop: Rect, thumbs: Rect, contents: Rect, drawn: bool) -> Rect {
+    let mut drop = drop;
+    if drawn && thumbs.width() > 0.0 && thumbs.left() >= contents.right() {
+        drop.max.x = drop.max.x.min(thumbs.left());
+    }
+    drop
 }
 
 /// Where the chat's block ends in the dock's `buttons`: the thumbnails stand
@@ -361,12 +378,15 @@ fn chat_block_end(buttons: &[crate::ui::skin::ToolButton]) -> ChatBlock {
     let Some(chat) = buttons.iter().position(|button| button.command == "bar_chat") else {
         return ChatBlock::Absent;
     };
-    ChatBlock::Ends(
-        buttons[chat..]
-            .iter()
-            .position(|button| crate::ui::toolbar::structure::is_separator(&button.command))
-            .map(|sep| chat + sep),
-    )
+    let separator = |index: &usize| {
+        buttons
+            .get(*index)
+            .is_some_and(|button| crate::ui::toolbar::structure::is_separator(&button.command))
+    };
+    ChatBlock::Ends((chat..buttons.len()).find(separator).map(|sep| {
+        let last = (sep..buttons.len()).take_while(separator).last().unwrap_or(sep);
+        (sep, last)
+    }))
 }
 
 /// The bottom islands. Returns what the chat field sent, the dock's
@@ -571,9 +591,12 @@ pub fn bottom(
             drop_rect.min.x = drop_rect.min.x.max(geo.thumbs.right());
         }
         // nor those right after it (the chat the dock's last block)
-        if geo.thumbs.width() > 0.0 && geo.thumbs.left() >= contents.right() {
-            drop_rect.max.x = drop_rect.max.x.min(geo.thumbs.left());
-        }
+        let drop_rect = clear_of_thumbs_after(
+            drop_rect,
+            geo.thumbs,
+            contents,
+            !crate::ui::toolbar::ToolbarUi::intercepting(ui.ctx()),
+        );
         let drop = ui.interact(drop_rect, Id::unique("dock_drop"), Sense::hover());
         let full = display.full_rects(&rects);
         toolbar.drop_bar(&drop, row.bar, display.original(), &full, row.locked);
@@ -1123,8 +1146,8 @@ mod tests {
                 after,
             )
         };
-        let none = layout(0.0, ChatBlock::Ends(Some(1)));
-        let many = layout(120.0, ChatBlock::Ends(Some(1)));
+        let none = layout(0.0, ChatBlock::Ends(Some((1, 1))));
+        let many = layout(120.0, ChatBlock::Ends(Some((1, 1))));
         assert_eq!(many.dock, none.dock);
         assert_eq!(many.widths, none.widths);
         assert_eq!(many.thumbs.width(), 120.0);
@@ -1136,6 +1159,60 @@ mod tests {
         // before the fix the strip stood first and pushed the whole dock
         let before = layout(120.0, ChatBlock::Absent);
         assert!(before.dock.left() > none.dock.left());
+    }
+
+    /// #3552: a default gap and a stretched one side by side after the chat
+    /// (`structure::Display` keeps both): the thumbnails take the room up to
+    /// the next block, and the dock does not move.
+    #[test]
+    fn thumbnails_take_the_stretched_gap_after_a_default_one() {
+        let screen = screen(1240.0);
+        let layout = |thumbs: f32, chat_block: ChatBlock| {
+            geometry_fixed(
+                screen,
+                0.0,
+                Style::default(),
+                |_| vec![380.0, 12.0, 12.0, 34.0, 34.0],
+                |_, _| {},
+                |room, _, _| room.clamp(0.0, thumbs),
+                |_, _, _| 0.0,
+                |_, _, _| false,
+                &[true, false, false, false, false],
+                &[false, false, true, false, false],
+                true,
+                &[],
+                false,
+                chat_block,
+            )
+        };
+        let pair = ChatBlock::Ends(Some((1, 2)));
+        let none = layout(0.0, pair);
+        let many = layout(200.0, pair);
+        assert_eq!(many.dock, none.dock);
+        assert_eq!(many.widths, none.widths);
+        assert_eq!(many.thumbs.width(), 200.0);
+        let chat_end = many.dock.left() + PAD + 380.0 + PAD;
+        let next = many.dock.left() + PAD + many.widths[..3].iter().sum::<f32>() + GAP * 3.0 - PAD;
+        assert!(many.thumbs.left() >= chat_end, "{:?}", many.thumbs);
+        assert!(many.thumbs.right() + AFTER_CHAT <= next + 0.01, "{:?} {next}", many.thumbs);
+        // the first gap alone is too narrow for the strip
+        let first = layout(200.0, ChatBlock::Ends(Some((1, 1))));
+        assert!(!(first.thumbs.width() > 0.0 && first.thumbs.left() >= chat_end && first.thumbs.right() <= next));
+    }
+
+    /// #3552: the drop target keeps clear of thumbnails right after the dock
+    /// only while they are drawn: editing or dragging hides them, and the
+    /// bar there takes a button again.
+    #[test]
+    fn drop_target_takes_the_room_of_hidden_thumbnails_after_the_dock() {
+        let contents = Rect::from_min_max(Pos2::new(100.0, 0.0), Pos2::new(588.0, 40.0));
+        let thumbs = Rect::from_min_max(Pos2::new(600.0, 4.0), Pos2::new(700.0, 36.0));
+        let drop = Rect::from_min_max(Pos2::ZERO, Pos2::new(1000.0, 40.0));
+        assert_eq!(clear_of_thumbs_after(drop, thumbs, contents, true).max.x, 600.0);
+        assert_eq!(clear_of_thumbs_after(drop, thumbs, contents, false), drop);
+        // thumbnails before the dock are not this rule's
+        let before = Rect::from_min_max(Pos2::new(0.0, 4.0), Pos2::new(90.0, 36.0));
+        assert_eq!(clear_of_thumbs_after(drop, before, contents, true), drop);
     }
 
     /// #3552: a dock wider than the screen (a wide separator after the chat)
@@ -1163,7 +1240,7 @@ mod tests {
                 true,
                 &scopes,
                 false,
-                ChatBlock::Ends(Some(1)),
+                ChatBlock::Ends(Some((1, 1))),
             )
         };
         let none = layout(0.0);
@@ -1193,7 +1270,7 @@ mod tests {
                 true,
                 &[],
                 false,
-                ChatBlock::Ends(Some(1)),
+                ChatBlock::Ends(Some((1, 1))),
             )
         };
         let none = layout(0.0);
@@ -1277,9 +1354,9 @@ mod tests {
                 sizing::test_block(2..3, None),
                 sizing::test_block(4..6, None),
             ];
-            let none = geometry(screen, Style::default(), &scopes, 0.0, ChatBlock::Ends(Some(3)));
+            let none = geometry(screen, Style::default(), &scopes, 0.0, ChatBlock::Ends(Some((3, 3))));
             for thumbs in [40.0, 4000.0] {
-                let many = geometry(screen, Style::default(), &scopes, thumbs, ChatBlock::Ends(Some(3)));
+                let many = geometry(screen, Style::default(), &scopes, thumbs, ChatBlock::Ends(Some((3, 3))));
                 assert_eq!(many.dock, none.dock);
                 assert_eq!(chat_x(&many), chat_x(&none));
                 assert!(many.thumbs.right() + AFTER_CHAT <= many.dock.left() + 0.01);
@@ -1287,8 +1364,8 @@ mod tests {
             // a start-aligned dock that leaves no room before it nor in
             // its gap: the thumbnails take the room after the dock, and the
             // dock does not move
-            let none = geometry(screen, start, &scopes, 0.0, ChatBlock::Ends(Some(3)));
-            let many = geometry(screen, start, &scopes, 4000.0, ChatBlock::Ends(Some(3)));
+            let none = geometry(screen, start, &scopes, 0.0, ChatBlock::Ends(Some((3, 3))));
+            let many = geometry(screen, start, &scopes, 4000.0, ChatBlock::Ends(Some((3, 3))));
             assert_eq!(many.dock, none.dock);
             assert_eq!(chat_x(&many), chat_x(&none));
             assert_eq!(many.thumbs.left(), none.dock.right() + AFTER_CHAT);
@@ -1297,8 +1374,8 @@ mod tests {
                 sizing: crate::ui::toolbar::Sizing::Fill,
                 ..start
             };
-            let none = geometry(screen, fill, &[], 0.0, ChatBlock::Ends(Some(3)));
-            let many = geometry(screen, fill, &[], 4000.0, ChatBlock::Ends(Some(3)));
+            let none = geometry(screen, fill, &[], 0.0, ChatBlock::Ends(Some((3, 3))));
+            let many = geometry(screen, fill, &[], 4000.0, ChatBlock::Ends(Some((3, 3))));
             assert_eq!(many.dock, none.dock);
             assert_eq!(many.widths, none.widths);
             assert_eq!(many.thumbs.width(), 0.0);

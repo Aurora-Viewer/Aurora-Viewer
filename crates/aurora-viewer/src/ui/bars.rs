@@ -4817,7 +4817,7 @@ pub fn bottom_bar(
                 // place beside its chiclets: `chat_bar_layout_panel`,
                 // panel_toolbar_view.xml). They stand after the chat's
                 // block when the row leaves the chat where it is without them
-                // (`sizing::row_beside_chat`), else in the room the row
+                // (`sizing::row_with_thumbnails`), else in the room the row
                 // leaves (`sizing::spare_beside_chat`,
                 // `sizing::room_beside_chat`), else at the top right.
                 let chat_block = buttons.iter().position(|button| button.command == "bar_chat").map(|at| {
@@ -4832,6 +4832,10 @@ pub fn bottom_bar(
                 let beside = if chat_block.is_some() { 4.0 + islands::PAD * 2.0 } else { 0.0 };
                 let room = ui.available_width() - n * (MIN_BTN + 4.0) - 8.0 - beside;
                 let thumbs = chat.thumbnails.bar_width(size, 0.0, room);
+                let gaps: Vec<bool> = buttons
+                    .iter()
+                    .map(|button| super::toolbar::structure::is_separator(&button.command))
+                    .collect();
                 if thumbs > 0.0 && chat_block.is_none() {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(thumbs, size), egui::Sense::hover());
                     chat.thumbnails.reserve(rect, size, false, Some(ui.layer_id()));
@@ -4882,7 +4886,18 @@ pub fn bottom_bar(
                     (widths, lead)
                 };
                 let (widths, lead) = match chat_block {
-                    Some((at, sep)) => sizing::row_beside_chat(layout, remaining - 1.0, gap, islands::PAD, at, sep, thumbs),
+                    Some((at, sep)) => sizing::row_with_thumbnails(
+                        layout,
+                        remaining - 1.0,
+                        gap,
+                        islands::PAD,
+                        at,
+                        sep,
+                        &gaps,
+                        |room| chat.thumbnails.bar_width(size, 0.0, room),
+                        |room| chat.thumbnails.lone_plus_n(size, 0.0, room),
+                        room,
+                    ),
                     None => layout(remaining - 1.0),
                 };
                 // the separator after the chat's block, widened for the
@@ -4947,10 +4962,6 @@ pub fn bottom_bar(
                     });
                 if let Some((at, sep)) = chat_block.filter(|_| thumbs > 0.0) {
                     let spans: Vec<(f32, f32)> = rects.iter().map(|rect| (rect.left(), rect.right())).collect();
-                    let gaps: Vec<bool> = buttons
-                        .iter()
-                        .map(|button| super::toolbar::structure::is_separator(&button.command))
-                        .collect();
                     let spare = sizing::spare_beside_chat(&spans, &gaps, zone.left(), zone.right(), at, sep, gap, islands::PAD);
                     let middle = rects.get(at).map_or(zone.center().y, |rect| rect.center().y);
                     let strip = sizing::room_beside_chat(
