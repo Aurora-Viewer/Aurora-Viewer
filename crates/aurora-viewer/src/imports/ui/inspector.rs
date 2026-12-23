@@ -66,7 +66,7 @@ pub(super) fn details(
                 let demo_analyzing = demo.as_deref() == Some("analyzing");
                 type_cards::checks_card(ui, p, entry, imports.sound_limit, prices, prefs, actions, demo_analyzing);
             }
-            if matches!(entry.source, Some(Source::Texture(_))) {
+            if matches!(entry.source, Some(Source::Texture(_) | Source::Stored(..))) {
                 type_cards::texture(ui, p, entry, prefs, prices, actions);
             } else if matches!(entry.source, Some(Source::Material { .. })) {
                 material_panel::cards(ui, p, entry, prefs, actions);
@@ -144,7 +144,7 @@ pub(super) fn details(
                             actions.push(Action::Play(entry.id, true));
                         }
                     }
-                    Source::Texture(_) | Source::Material { .. } | Source::Mesh(_) => {}
+                    Source::Texture(_) | Source::Stored(..) | Source::Material { .. } | Source::Mesh(_) => {}
                 }
             }
         });
