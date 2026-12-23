@@ -1029,8 +1029,8 @@ fn remove_quiet_end_with(dir: &Path, rename: impl FnOnce(&Path, &Path) -> std::i
 /// and the state that began a run of losses ([`STATE_AT_LOSS`]), both written
 /// before any recovery; a loss for good (`gpu-lost.txt`, with `failed`); a
 /// recovery that succeeded (`gpu-recoveries.txt`) or a restart that failed
-/// (`gpu-restart-failed.txt`). Not `gpu-fault.txt`: every device that opens
-/// writes it.
+/// (`gpu-restart-failed.txt`). Not `gpu-fault.txt` by itself: every device
+/// that opens writes it; [`healthy_until_ended`] reads whether it saw a loss.
 #[cfg_attr(not(windows), allow(dead_code))]
 const GPU_LOSS_SIGNS: [&str; 5] = [
     "overlay-hooks-loss.txt",
@@ -1076,7 +1076,10 @@ fn note_trouble_with(dir: &Path, write: impl FnOnce(&Path) -> std::io::Result<()
 /// not even one
 /// whose stacks were still being read when it ended,
 /// and its GPU was never lost ([`GPU_LOSS_SIGNS`]), recovered from or not,
-/// including a loss whose recovery the harness ended halfway. A missing or
+/// including a loss whose recovery the harness ended halfway, nor reported
+/// lost by the driver ([`GPU_FAULT`] saying so: its reader thread can write
+/// it before the frame that sees the lost device writes any of those signs;
+/// the crash report reads it the same way, `summary.rs`). A missing or
 /// unreadable `alive.txt` is no proof of health: the session is reported.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn healthy_until_ended(dir: &Path) -> bool {
@@ -1089,6 +1092,10 @@ fn healthy_until_ended(dir: &Path) -> bool {
         || dir.join(watchdog::START_STACKS).exists()
         || watchdog::freezes_begun(dir).is_some()
         || GPU_LOSS_SIGNS.iter().any(|name| dir.join(name).exists())
+        || read_limited(&dir.join(GPU_FAULT), MAX_RECORD)
+            .ok()
+            .and_then(|text| aurora_render::gpu_diagnostics::Report::decode_public(&text))
+            .is_some_and(|report| report.after_loss())
     {
         return false;
     }
@@ -2328,6 +2335,13 @@ mod tests {
             assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "{name}");
             std::fs::remove_file(dir.join(name)).unwrap();
         }
+        // the driver's fault report: every device that opens writes one,
+        // so only a report that saw the loss counts
+        std::fs::write(dir.join(GPU_FAULT), "f1 1 1 0 0 0 0 0\n").unwrap();
+        assert!(killed_by_test_harness(&dir, 0xFFFF_FFFF), "fault report with no loss");
+        std::fs::write(dir.join(GPU_FAULT), "f1 1 1 0 0 0 0 1\n").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "fault report of a loss");
+        std::fs::remove_file(dir.join(GPU_FAULT)).unwrap();
         // Stop-Process / Process.Kill (0xFFFFFFFF), taskkill /F (1)
         for code in [1, 0xFFFF_FFFF] {
             assert!(killed_by_test_harness(&dir, code), "{code:#X}");
