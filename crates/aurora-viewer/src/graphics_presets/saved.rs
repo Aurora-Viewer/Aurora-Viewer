@@ -135,7 +135,10 @@ pub fn save_selected(s: &mut Settings) -> bool {
         return false;
     };
     let saved = s.own_profile();
-    s.graphics_saved.insert(name, saved);
+    // (chosen: also where a demo's profile took the place of the user's own)
+    s.choose(|s| {
+        s.graphics_saved.insert(name.clone(), saved.clone());
+    });
     true
 }
 

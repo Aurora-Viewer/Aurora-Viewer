@@ -617,7 +617,14 @@ fn a_demos_profile_keeps_its_values_between_other_variables() {
         photo.quality.draw_distance += 32.0;
         assert!(saved::modified(&s) && saved::save_selected(&mut s));
         assert!(s.graphics_saved[name] == photo);
+        let file = s.to_saved();
+        assert!(file.graphics_saved[name] == photo, "the file has the profile Save stored");
+        assert!(
+            !file.shadows && file.window_maximized == mine().window_maximized,
+            "the rest still held"
+        );
         s.hold_over(|s| s.vsync = !s.vsync);
         assert!(!saved::modified(&s) && s.own_profile() == photo, "after Save too");
+        assert!(s.to_saved().graphics_saved[name] == photo);
     }
 }
