@@ -153,7 +153,8 @@ available when switched back on. Mirror changes both sides in one undo step.
 The pane's switch changes every selected joint (and, in Mirror, their
 opposites). A joint switched off takes no edit: the joints selected with it,
 Mirror, Reset joint and the world pin leave it, and the chain a Position drag
-bends stops below it.
+bends stops below it. Ticking **Also .bvh** leaves its stored pose too: it
+shows what an export writes once it is switched on again.
 A joint below a switched-off joint is edited where it is drawn, under the
 animated joint.
 
@@ -248,7 +249,11 @@ Load accepts Aurora pose documents, native `.anim` files and `.bvh` files,
 up to 4 MiB. Animation imports sample their first frame. The four load modes
 are All, Rotations only, Unedited joints and Selective rotations. Selective
 loads preserve joints already edited and still posed in the current pose;
-switched-off joints receive the file values and turn back on. Loading finishes
+switched-off joints receive the file values and turn back on. An animation
+turns on only the joints it gives a value (a position does not count in a
+load of the rotations). A `.bvh` cannot say that a joint is off: it holds
+still in the file, so loading that file poses it at rest. The pose document
+keeps the switch and the stored pose. Loading finishes
 on the subject originally chosen, even if the picker changes during I/O.
 World locks are reanchored to the destination subject.
 

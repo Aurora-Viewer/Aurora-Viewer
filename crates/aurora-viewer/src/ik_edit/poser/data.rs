@@ -67,6 +67,8 @@ impl Pose {
     }
     /// Bake the displayed world locks into skeleton-local channels before I/O.
     /// Export must never mistake another subject's world coordinates for a pose.
+    /// A joint switched off keeps its stored channels: a lock's solve can bend
+    /// one above it, which follows the animation on screen.
     pub fn snapshot(&self, rig: &Rig, model: Mat4) -> Option<Self> {
         let resolved = self.resolved(rig, model);
         let joints = rig.world_with(&resolved.rotations, Vec3::ZERO, &resolved.positions, &self.scales);
@@ -79,6 +81,7 @@ impl Pose {
             enabled: self.enabled.clone(),
             hold_rotation: self.hold_rotation.clone(),
         };
+        pose.keep_switched_off(self);
         for bone in self.locks.keys() {
             pose.locks.insert(*bone, joints[*bone]);
         }
@@ -96,8 +99,10 @@ impl Pose {
     /// Whether `bone` carries a change of the user on a rotation it took
     /// from the capture: what `release_changed` releases. The measure is the
     /// export's own (`storage::native` writes a track from the same distance).
+    /// Not a joint switched off: an export writes nothing of it, and its
+    /// stored pose stays as it is until it is switched on again.
     fn holds_captured(&self, rig: &Rig, bone: usize) -> bool {
-        !self.exports_in_full(rig, bone) && apart(self.rotations[bone], self.origin[bone])
+        self.enabled[bone] && !self.exports_in_full(rig, bone) && apart(self.rotations[bone], self.origin[bone])
     }
     /// A lock on a chain that still counts from the capture is part of it:
     /// its solve bends that chain on screen, and the export would write the

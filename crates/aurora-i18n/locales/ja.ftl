@@ -14740,6 +14740,7 @@ poser-symmetry-rl = 右→左
 poser-world-lock = ワールド内でロック／ロック解除
 poser-joint-pose = この関節をポーズする
 poser-joint-pose-tip = オフにすると、現在のアニメーションがこの関節を動かします。
+poser-joints-pose-tip = オフにすると、この関節と一緒に選択した関節を、現在のアニメーションが動かします。ミラーでは反対側の関節も切り替わります。
 poser-joint-off = アニメーションに追従
 poser-world-lock-animation-tip = 上位の関節がアニメーションに追従している場合、固定した関節も動くことがあります。
 poser-together = ＋{ $count }箇所の関節が一緒に動きます

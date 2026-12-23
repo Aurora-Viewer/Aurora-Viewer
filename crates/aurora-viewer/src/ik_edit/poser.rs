@@ -905,10 +905,13 @@ fn load_animation(rig: &Rig, session: &mut data::Session, animation: aurora_asse
         positions: session.pose.positions.clone(),
     };
     let bound = Arc::new(BoundAnim::bind(animation, rig));
+    let rotations = matches!(mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
+    // only a joint given a value: an empty track gives none, nor does a
+    // position in a load of the rotations alone
     let mut driven = vec![false; rig.len()];
-    for bone in bound.joints.iter().flatten() {
-        if let Some(d) = driven.get_mut(*bone) {
-            *d = true;
+    for (track, bone) in bound.anim.joints.iter().zip(&bound.joints) {
+        if let Some(d) = bone.and_then(|b| driven.get_mut(b)) {
+            *d |= !track.rot_keys.is_empty() || !rotations && !track.pos_keys.is_empty();
         }
     }
     let sample = ik::animations::Sample {
@@ -918,7 +921,6 @@ fn load_animation(rig: &Rig, session: &mut data::Session, animation: aurora_asse
     };
     ik::animations::apply(rig, &mut pose, Vec3::ZERO, &[sample]);
     let selective = matches!(mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
-    let rotations = matches!(mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
     let edited: Vec<_> = (0..rig.len()).map(|b| session.edited(b)).collect();
     let enabled = session.pose.enabled.clone();
     session.checkpoint();

@@ -14945,6 +14945,7 @@ poser-symmetry-rl = Right → left
 poser-world-lock = Lock / unlock in-world
 poser-joint-pose = Pose this joint
 poser-joint-pose-tip = Turn off to let the current animation move this joint.
+poser-joints-pose-tip = Turn off to let the current animation move this joint and those selected with it. In Mirror, their opposites change too.
 poser-joint-off = Following animation
 poser-world-lock-animation-tip = A pin below a joint following animation can move with that animation.
 poser-together = { $count ->

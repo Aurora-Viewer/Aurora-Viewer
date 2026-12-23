@@ -515,7 +515,7 @@ impl Editor {
                 ui.label(egui::RichText::new(name).size(11.5).monospace().color(p.muted_dim));
                 let mut joint_enabled = enabled;
                 if widgets::switch_labeled(ui, p, &mut joint_enabled, aurora_i18n::tr!("poser-joint-pose"))
-                    .on_hover_text(aurora_i18n::tr!("poser-joint-pose-tip"))
+                    .on_hover_text(aurora_i18n::tr!("poser-joints-pose-tip"))
                     .changed()
                 {
                     self.toggle_selected_pose_joints();

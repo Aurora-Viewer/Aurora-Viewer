@@ -126,6 +126,82 @@ fn a_loaded_animation_switches_its_joints_back_on_and_selective_keeps_posed_ones
         assert_eq!(!chest_kept, chest_loaded, "{mode:?}: the posed chest");
     }
 }
+/// A joint switched off comes back only when the file gives it a value: an
+/// empty track gives none, nor does a position in a load of the rotations.
+#[test]
+fn a_loaded_animation_leaves_off_the_joints_it_gives_no_value() {
+    use aurora_assets::anim::{JointMotion, PosKey, RotKey};
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let mut animation = clip::document::Document::new().meta;
+    let track = |name: &str| JointMotion {
+        joint_name: name.to_owned(),
+        priority: -1,
+        rot_keys: Vec::new(),
+        pos_keys: Vec::new(),
+    };
+    let mut turned = track("mHead");
+    turned.rot_keys.push(RotKey {
+        time: 0.0,
+        rotation: Quat::from_rotation_y(0.5),
+    });
+    let mut moved = track("mPelvis");
+    moved.pos_keys.push(PosKey {
+        time: 0.0,
+        position: Vec3::new(0.0, 0.0, 0.2),
+    });
+    animation.joints.extend([turned, moved, track("mNeck")]);
+    let joints = ["mHead", "mPelvis", "mNeck"].map(|name| rig.names[name]);
+    for (mode, positions) in [
+        (document::LoadMode::All, true),
+        (document::LoadMode::Selective, true),
+        (document::LoadMode::Rotations, false),
+        (document::LoadMode::SelectiveRotations, false),
+    ] {
+        let mut session = data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
+        session.set_joints_enabled(joints, false);
+        super::load_animation(rig, &mut session, animation.clone(), mode);
+        assert_eq!(joints.map(|b| session.pose.enabled[b]), [true, positions, false], "{mode:?}");
+    }
+}
+/// A saved or exported pose bakes the pins, but a joint switched off above
+/// a pinned one keeps its stored pose; the joints that are on keep the solve.
+#[test]
+fn a_snapshot_keeps_the_stored_pose_of_a_joint_switched_off_above_a_pin() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let mut pose = (*editor.poser.sessions[&world.agent_id].base).clone();
+    let (wrist, elbow, shoulder) = (rig.names["mWristLeft"], rig.names["mElbowLeft"], rig.names["mShoulderLeft"]);
+    let mut bent = pose.clone();
+    let at = pose.matrices(rig, Mat4::IDENTITY)[wrist].w_axis.truncate();
+    assert!(bent.move_joint(rig, wrist, at + Vec3::new(0.1, -0.15, -0.2), false));
+    pose.locks.insert(wrist, bent.matrices(rig, Mat4::IDENTITY)[wrist]);
+    let solved = pose.resolved(rig, Mat4::IDENTITY);
+    assert!(!near(solved.rotations[elbow], pose.rotations[elbow]), "the pin bends the elbow");
+    pose.enabled[elbow] = false;
+    let saved = pose.snapshot(rig, Mat4::IDENTITY).unwrap();
+    assert_eq!(saved.rotations[elbow], pose.rotations[elbow]);
+    assert_eq!(saved.positions[elbow], pose.positions[elbow]);
+    assert!(near(saved.rotations[shoulder], solved.rotations[shoulder]));
+}
+/// Also .bvh shows the changed joints as an export writes them; a joint
+/// switched off is not exported and keeps its stored pose until it is on.
+#[test]
+fn showing_the_export_leaves_a_switched_off_joint_as_stored() {
+    let (world, editor, left, _, played) = captured_animation();
+    let rig = &world.avatar_lib.rig;
+    let mut pose = (*editor.poser.sessions[&world.agent_id].base).clone();
+    pose.rotations[left] = (pose.rotations[left] * Quat::from_rotation_y(0.4)).normalize();
+    pose.enabled[left] = false;
+    let stored = pose.clone();
+    assert!(!pose.shows_more_than_export(rig));
+    assert!(!pose.release_changed(rig) && pose == stored);
+    assert!(near(pose.origin[left], played));
+    pose.enabled[left] = true;
+    assert!(pose.shows_more_than_export(rig) && pose.release_changed(rig));
+    assert!(near(pose.origin[left], rig.local_rot[left]) && !near(pose.rotations[left], stored.rotations[left]));
+}
 
 #[test]
 fn poser_joint_toggle_falls_back_tracks_undo_and_survives_saved_pose_loads() {
