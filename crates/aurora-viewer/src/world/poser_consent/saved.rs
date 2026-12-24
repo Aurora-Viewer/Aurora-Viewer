@@ -2,7 +2,8 @@
 //! computer only, one file per account and grid. Nothing about them is
 //! written on the grid or sent to anyone (AGENTS.md, "No data of our own in
 //! shared places"). Their Stop, or a removal from the poser's list, takes
-//! them out of the file for good.
+//! them out of the file for good. Those we answered so ourselves have a list
+//! of the same kind (`super::given`).
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -46,7 +47,8 @@ impl Permissions {
             }
         };
         people.retain(|p| !p.id.is_nil());
-        log::info!("posing permissions: {} saved", people.len());
+        let file = path.file_name().unwrap_or_default().display();
+        log::info!("posing permissions: {} saved ({file})", people.len());
         Self { people, path: Some(path) }
     }
 

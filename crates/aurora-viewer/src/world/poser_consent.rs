@@ -55,6 +55,7 @@ const NAME_BYTES: usize = 128;
 /// after the other.
 const HOLDS: usize = 4;
 
+pub mod given;
 pub mod saved;
 #[derive(Clone, Copy)]
 pub struct Request {
@@ -624,8 +625,9 @@ impl State {
             }
             return;
         }
-        // consent-saved: she said "Yes, always" at an earlier meeting
-        if frame == 450 && mode != "consent-saved" {
+        // consent-saved: she said "Yes, always" at an earlier meeting;
+        // consent-given: she is the one who asks
+        if frame == 450 && !matches!(mode, "consent-saved" | "consent-given") {
             self.request(world, peer, now);
         }
         if frame == 480 {
