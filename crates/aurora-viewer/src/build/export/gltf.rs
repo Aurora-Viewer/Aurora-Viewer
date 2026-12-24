@@ -1381,16 +1381,8 @@ mod tests {
         assert_eq!(m["doubleSided"], true);
         assert_eq!(doc["images"][0]["name"], "Steel_base");
         // a model without transforms declares no extension
-        let (plain, _) = read(
-            &write_glb(
-                &model(),
-                &TextureFiles::default(),
-                &HashMap::new(),
-                &Settings::default(),
-                "Aurora",
-            )
-            .expect("glb"),
-        );
+        let (plain, _) =
+            read(&write_glb(&model(), &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb"));
         assert!(plain.get("extensionsUsed").is_none());
     }
 
