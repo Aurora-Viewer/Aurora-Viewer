@@ -18541,8 +18541,8 @@ What the inventory must show with these scenarios:
   first capture (arrival, teleport, a probe coming in on a walk) draws
   both passes together, ready in six frames as before, and so does the
   default probe (sky and terrain only).
-  - `off`: a face's two passes in the same frame, 60 faces a second,
-    as before.
+  - `off`: a face's two passes in the same frame, at the chosen
+    refresh rate.
   - `alt`: `off` one second in two (chosen when a probe starts). With
     `AURORA_PROFILE=1`, the `probe captures:` lines compare the
     variants (Profiling).
