@@ -683,6 +683,18 @@ fn explorer(
     ui.advance_cursor_after_rect(area);
 }
 
+/// The folder whose list holds `id`'s row in the explorer: its parent, and
+/// My Inventory for the Library, whose own parent is none (`library_last`).
+/// None when that folder is not in the inventory.
+pub(super) fn shown_in(inv: &Inventory, id: Uuid) -> Option<Uuid> {
+    let folder = if !id.is_nil() && id == inv.lib_root {
+        inv.root
+    } else {
+        rules::parent(inv, id)?
+    };
+    inv.folders.contains_key(&folder).then_some(folder)
+}
+
 /// The middle of the explorer: where it is, the columns, the list, and the
 /// selection's card (medium) or the status bar (wide).
 #[allow(clippy::too_many_arguments)]
@@ -758,9 +770,10 @@ fn explorer_list(
         // A revealed entry (Find original, a new item) shows in its folder;
         // a folder to show opened is gone into.
         let mut revealed = false;
+        let waits = |st: &InventoryUi, id| st.pending_select.as_ref().is_some_and(|pending| pending.id == id);
         if let Some(id) = st.reveal {
             let into = st.reveal_path.contains(&id) && inv.folders.contains_key(&id);
-            if let Some(folder) = if into { Some(id) } else { rules::parent(inv, id) } {
+            if let Some(folder) = if into { Some(id) } else { shown_in(inv, id) } {
                 revealed = st.browse != folder;
                 st.browse = folder;
                 // the copied or received folder's own reveal: not the
@@ -768,6 +781,9 @@ fn explorer_list(
                 if st.follows(id) {
                     st.browse_moved_itself();
                 }
+            } else if !waits(st, id) {
+                // no folder lists it: nothing to wait for
+                st.reveal = None;
             }
             st.reveal_path.clear();
             if into {
@@ -794,7 +810,6 @@ fn explorer_list(
         // an entry to reveal that the filter hides would never be drawn and
         // would hold the explorer in this folder: the filter gives way, but
         // for a copied folder, which waits for it (`show_copied_folder`)
-        let waits = |st: &InventoryUi, id| st.pending_select.as_ref().is_some_and(|pending| pending.id == id);
         if let Some(id) = st.reveal
             && !waits(st, id)
             && !st.plain.kept(inv, id)
@@ -843,11 +858,10 @@ fn explorer_list(
         if banded {
             marquee::end(ui, p, st, list_rect, out.id, out.inner_rect);
         }
-        // nor is one the groups do not list ever drawn
-        if group != groups::GroupBy::None
+        // nor is one the list does not hold ever drawn
+        if shown == view::ExplorerView::List
             && let Some(id) = st.reveal
             && !waits(st, id)
-            && rules::parent(inv, id) == Some(browse)
             && !st.plain.order.contains(&id)
         {
             st.reveal = None;
@@ -2947,6 +2961,39 @@ mod tests {
         h.frames(20);
         assert_eq!(h.st.browse, folder);
         assert!(h.st.visible.contains(&item));
+    }
+
+    /// The Library has no parent folder: selected in the narrow window, the
+    /// wide one shows it in My Inventory and can be browsed from there.
+    #[test]
+    fn the_library_selected_in_the_narrow_window_is_shown_in_the_wide_one() {
+        let mut h = Harness::new(DEFAULT_SIZE.x);
+        h.frames(4);
+        let library = h.inv.lib_root;
+        assert!(h.inv.folders.contains_key(&library));
+        h.st.select_here(&h.inv, library);
+        h.frames(20);
+        widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(800.0, 720.0));
+        h.frames(20);
+        assert_eq!(h.st.browse, h.inv.root);
+        assert_eq!(h.st.reveal, None);
+        assert!(h.st.visible.contains(&library));
+        h.st.browse = library;
+        h.frames(4);
+        assert_eq!(h.st.browse, library);
+    }
+
+    /// An entry gone before its row was drawn leaves the folder filter alone.
+    #[test]
+    fn revealing_an_entry_that_is_gone_keeps_the_folder_filter() {
+        let mut h = dated_folders_harness(800.0, 0, false);
+        filter::open(&mut h.st);
+        h.st.folder_filter = Some("sample".into());
+        h.frames(4);
+        h.st.reveal = Some(Uuid::from_u128(99_999_999));
+        h.frames(2);
+        assert_eq!(h.st.reveal, None);
+        assert_eq!(h.st.folder_filter.as_deref(), Some("sample"));
     }
 
     /// An entry shown in the explorer's folder while its filter hides it, or

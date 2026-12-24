@@ -493,6 +493,7 @@ impl PlainTree {
     /// The explorer's folder in its groups: a header row each, then its
     /// entries while it is open.
     fn grouped(&mut self, view: &ViewCache, inv: &Inventory, show_library: bool, folder: Uuid) {
+        let opening = self.opening.take();
         let mut kept = Vec::new();
         for child in view.children_iter(folder, show_library, inv.lib_root) {
             if !self.kept(inv, child) {
@@ -511,7 +512,6 @@ impl PlainTree {
             });
             return;
         }
-        let opening = self.opening.take();
         for (group, members) in super::groups::split(inv, view, &kept, self.group.0, super::view::now()) {
             let index = self.groups.len();
             if opening.is_some_and(|id| members.contains(&id)) {

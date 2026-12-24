@@ -1655,7 +1655,7 @@ impl InventoryUi {
         if self.result_view() {
             return;
         }
-        if !compact && left.is_some() && left == self.selected && rules::parent(inv, left.unwrap_or_default()) != Some(self.browse) {
+        if !compact && left.is_some() && left == self.selected && aurora::shown_in(inv, left.unwrap_or_default()) != Some(self.browse) {
             if self.reveal == left {
                 // the tree's own, not drawn yet
                 self.reveal = None;
@@ -1676,7 +1676,7 @@ impl InventoryUi {
         let listed = (inv.items.contains_key(&id) || inv.folders.contains_key(&id)) && (base == inv.root || rules::under(inv, id, base));
         if listed && (compact || !rules::under(inv, self.browse, id)) {
             self.reveal_item(inv, id);
-            self.explorer_left = (compact && rules::parent(inv, id) != Some(self.browse)).then_some(id);
+            self.explorer_left = (compact && aurora::shown_in(inv, id) != Some(self.browse)).then_some(id);
         }
     }
 
