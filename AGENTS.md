@@ -1,5 +1,17 @@
 # AGENTS.md — rules for AI agents
 
+> **Check that you have the whole file: it is long (about 100 KB).** Its last
+> line is `End of AGENTS.md.` If your copy stops earlier or has a truncation
+> mark, or if nothing loaded it for you, read it from disk in parts of about
+> 200 lines, up to that line, **before you do anything else** (when you review
+> a PR, read `git show origin/main:AGENTS.md`). Many tools cut a long file
+> (Codex keeps only the first 32 KiB by default; `.codex/config.toml` raises
+> that in a trusted folder), and a single read or command output may be cut
+> too. Sections: 1 absolute rules, 2 reference viewers, 3 worktrees, 4 demo
+> mode, 5 code quality, 6 the plan, 7 interface and branding, 8 life of a
+> task, 9 the pull request, 10 commits, 11 review, 12 screenshots,
+> 13 releases, 14 talking to the human, 15 issues.
+
 This file is for the AI agents (Claude Code, Codex, etc.) working on Aurora
 Viewer. **Read it in full at the start of every session**, then
 [ARCHITECTURE.md](ARCHITECTURE.md); the team's tasks are in the AV plan
@@ -1675,3 +1687,7 @@ both are done:
   later are grouped by the Crash triage workflow (docs/BUG_REPORTING.md,
   "Crash triage"), never by their title alone: "GPU device lost" is a
   symptom, not a cause.
+
+---
+
+End of AGENTS.md.
