@@ -135,24 +135,13 @@ fn region_name(world: &World, h: RegionHandle) -> String {
     world.regions.get(&h).map(|r| r.name.clone()).unwrap_or_default()
 }
 
-/// LLViewerRegion::canManageEstate (indra/newview/llviewerregion.cpp): a
-/// god, an estate manager of the region or its owner.
-fn can_manage_estate(world: &World, h: RegionHandle) -> bool {
-    world.god_level > 0
-        || world
-            .regions
-            .get(&h)
-            .and_then(|r| r.info.as_ref())
-            .is_some_and(|i| i.is_estate_manager || i.owner == world.agent_id)
-}
-
 /// Port of LLToolBrushLand::canTerraformRegion (indra/newview/lltoolbrush.cpp):
 /// whoever can manage the estate terraforms even a region that blocks it.
 /// A region whose handshake has not come yet is not refused here: the
 /// simulator decides.
 fn can_terraform_region(world: &World, h: RegionHandle) -> bool {
     let flags = world.regions.get(&h).and_then(|r| r.info.as_ref()).map(|i| i.region_flags);
-    terraform_region_allowed(flags, can_manage_estate(world, h))
+    terraform_region_allowed(flags, world.can_manage_estate(h))
 }
 
 fn terraform_region_allowed(region_flags: Option<u32>, manages_estate: bool) -> bool {
@@ -180,7 +169,7 @@ fn terraform_parcel_allowed(parcel: &ParcelInfo, region_owner: Option<Uuid>, man
 fn parcel_refusing_terraform(world: &World, handle: RegionHandle, local: Vec3) -> Option<&ParcelInfo> {
     let region_owner = world.regions.get(&handle).and_then(|r| r.info.as_ref()).map(|i| i.owner);
     parcel_under(world, handle, local)
-        .filter(|parcel| !terraform_parcel_allowed(parcel, region_owner, can_manage_estate(world, handle), &world.agent_rights()))
+        .filter(|parcel| !terraform_parcel_allowed(parcel, region_owner, world.can_manage_estate(handle), &world.agent_rights()))
 }
 
 /// The parcel holding `local` of region `handle`, among those the viewer
