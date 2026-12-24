@@ -48,6 +48,8 @@ mod credentials;
 mod cursors;
 mod deep_profile;
 mod demo;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod destination_guide;
 mod dev_toolbox;
 mod director;
@@ -65,7 +67,9 @@ mod disk_io;
 mod dof;
 mod editor_sync;
 mod external_url;
+mod far_terrain;
 mod fast_hash;
+mod file_watch;
 mod film_sound;
 mod frame_par;
 mod frame_profile;
@@ -120,6 +124,9 @@ mod overlay_hooks;
 mod own_motion;
 mod physics_editor;
 mod pose_stand;
+mod power_saving;
+mod power_state;
+mod present_gate;
 mod proxy;
 mod raw_mouse;
 mod recorder;
@@ -127,7 +134,13 @@ mod report_abuse;
 mod save_retry;
 mod saves;
 mod scene;
+mod screen_info;
+#[cfg(any(target_os = "linux", test))]
+mod screen_power;
 mod screen_rate;
+mod scroll_bars;
+#[cfg(target_os = "linux")]
+mod session_lock;
 mod settings;
 mod shape_editor;
 mod slapp;
@@ -145,15 +158,20 @@ mod theme;
 mod tolerant;
 mod ui;
 mod ui_sound;
+mod ui_steady;
 mod uninstall;
 mod updater;
 mod url_scheme;
+mod vehicle_hud;
 mod voice;
+#[cfg(target_os = "linux")]
+mod wayland_queue;
 mod wearable_editor;
 mod weather;
 #[cfg(any(windows, test))]
 mod wide_chars;
 mod window_display;
+mod window_hidden;
 mod window_hold;
 mod window_show;
 mod world;
@@ -175,6 +193,7 @@ mod gpu_hints {
 }
 
 fn main() -> anyhow::Result<()> {
+    allocator::refused::this_is_the_main_thread();
     // Preferences › Graphics › Overlays, read from the file alone: nothing
     // else of the viewer has started yet
     let allow_overlays = settings::Settings::allow_overlays_at_start();
@@ -199,6 +218,10 @@ fn main() -> anyhow::Result<()> {
     // the stochastic transparency's measurement switches that weaken it
     // (AURORA_ST_GUARDS) are read by development builds alone
     aurora_render::oit_stochastic::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
+    // the network's measurement variables that ask the grid for more than
+    // a Second Life viewer does (AURORA_THROTTLE_MAX_KBPS,
+    // AURORA_FETCH_SLOTS): development builds alone
+    aurora_net::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // without a window: before the crash watcher, the logs and the link
     // hand-off
     if cli::get().uninstall {
@@ -223,11 +246,19 @@ fn main() -> anyhow::Result<()> {
     {
         return Ok(());
     }
+    // Linux: the menu entry and the icon the window's app_id points to,
+    // before the first window (the splash) maps; logged once the log is up
+    #[cfg(target_os = "linux")]
+    let desktop_entry = desktop_entry::install();
     // on screen at once, while the renderer prepares (splash/)
     splash::start();
     aurora_i18n::select("default", cli::get().language.as_deref());
     crash::start();
     logging::init();
+    // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
+    // source checkout: development builds alone. After the log starts, so
+    // that the folder it found reaches the log
+    aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // #2970: a desktop's 1024 open files run out in a busy region
     open_files::raise();
     // Preferences › Network › Proxy: before the first connection of the
@@ -236,6 +267,8 @@ fn main() -> anyhow::Result<()> {
     // the interface language file, read with the settings before the log
     language_file::report();
     splash::settings();
+    #[cfg(target_os = "linux")]
+    desktop_entry::report(desktop_entry);
     // started by an update: its helper waits while the start moves on
     splash::report_to_update();
     splash::test_slow_start();
@@ -290,8 +323,9 @@ fn main() -> anyhow::Result<()> {
     // the log writer thread ends with the process: its queue first
     logging::drain(logging::DRAIN_WAIT);
     crash::finished(result.is_ok());
-    // on Linux, ended here without the libraries' exit handlers, where the
-    // NVIDIA driver crashed after the session was marked closed
+    // on Linux, and on Windows after a GPU loss or stall, ended here without
+    // the libraries' exit, where the NVIDIA driver crashed after the session
+    // was marked closed
     crash::end_process(result)
 }
 
@@ -352,6 +386,9 @@ fn run_viewer() -> anyhow::Result<()> {
     // the frame's threads one step above normal (frame_priority.rs)
     use aurora_render::frame_priority::{PriorityMode, set_raised};
     set_raised(PriorityMode::from_env() != PriorityMode::Normal);
+    // the main and render threads on the cores kept for them on a hybrid
+    // processor (sys_probe/cores.rs)
+    aurora_render::frame_priority::set_frame_thread_turn(sys_probe::cores::frame_thread_turn);
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(threads.saturating_sub(1).max(2))
         .thread_name(|i| format!("aurora-worker-{i}"))
@@ -402,7 +439,7 @@ fn run_viewer() -> anyhow::Result<()> {
     // a save asked on a way out other than `shutdown` (saves.rs)
     saves::wait(std::time::Duration::from_secs(5));
     // the browsers stop with the app; their private profiles are removed
-    // while the plugins let go of their files
+    // once the plugins have ended (no wait without a private browser)
     let restart_vr = app.requested_vr_restart();
     let restart = app.requested_restart();
     app.leak_session_at_exit();

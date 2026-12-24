@@ -79,6 +79,7 @@ impl Scene {
     }
 
     fn build_huds_in(&mut self, world: &World, size: [u32; 2], visible: bool, model: impl Fn(u32) -> Option<Mat4>, face_sort: bool) {
+        self.lists.selection_occlusion = self.selection_occlusion;
         self.lists.hud_view = None;
         self.lists.hud_opaque.clear();
         self.lists.hud_blend.clear();
@@ -86,6 +87,11 @@ impl Scene {
         self.lists.hud_debug_blue.clear();
         self.hud_own.clear();
         self.lists.hud_select_faces.clear();
+        self.lists.hud_select_root.clear();
+        self.lists.hud_select_child.clear();
+        self.lists.hud_select_outline_root.clear();
+        self.lists.hud_select_outline_child.clear();
+        self.lists.hud_select_outline_prims.clear();
         self.lists.hud_select_pattern.clear();
         if !visible {
             return;
@@ -109,7 +115,8 @@ impl Scene {
             };
             // (the bridge being set up is worn on a HUD point: neither drawn,
             // nor counted in the view, nor picked)
-            if !g.hud || g.owner_avatar != Some(own) || g.geom.is_none() || world.concealed(idx) {
+            // (neither is a HUD hidden beside those RLVa keeps on screen)
+            if !g.hud || g.owner_avatar != Some(own) || g.geom.is_none() || world.concealed(idx) || world.hud_put_away(idx) {
                 continue;
             }
             self.hud_own.push(idx);
@@ -133,6 +140,30 @@ impl Scene {
                     Some((blend_order::FaceDepth::new(model, Vec3::ZERO, Vec3::X), geom))
                 })
                 .flatten();
+            if let Some(&root) = self.selection_contours.get(&idx) {
+                let solid = if root {
+                    &mut self.lists.hud_select_outline_root
+                } else {
+                    &mut self.lists.hud_select_outline_child
+                };
+                g.collect_outline(
+                    self.anchors.of(idx),
+                    root,
+                    self.selection_occlusion,
+                    solid,
+                    &mut self.lists.hud_select_outline_prims,
+                    g.faces.iter().map(|f| f.cmd),
+                );
+            }
+            if let Some(&root) = self.selection_wire.get(&idx) {
+                let wire = if root {
+                    &mut self.lists.hud_select_root
+                } else {
+                    &mut self.lists.hud_select_child
+                };
+                wire.extend(g.faces.iter().map(|f| f.cmd));
+            }
+            let give_target = self.give_marks.1.contains(&idx);
             for (face_order, face) in g.faces.iter().enumerate() {
                 // LLDrawPoolAlpha::renderDebugAlpha also runs in the HUD pass.
                 if self.debug_alpha.is_some() {
@@ -145,9 +176,7 @@ impl Scene {
                         _ => {}
                     }
                 }
-                if super::face_pattern::has_face(&self.selection_faces, idx, face.te_index)
-                    || (self.give_marks.1.contains(&idx) && face.pass != Pass::Hidden)
-                {
+                if (give_target && face.pass != Pass::Hidden) || super::face_pattern::has_face(&self.selection_faces, idx, face.te_index) {
                     self.lists.hud_select_faces.push(face.cmd);
                 }
                 if super::face_pattern::has_face(&self.pattern_faces, idx, face.te_index) {
@@ -182,6 +211,30 @@ impl Scene {
             }
         });
         self.lists.hud_blend.extend(blend.into_iter().map(|(_, _, _, cmd)| cmd));
+    }
+
+    /// Whether hiding every HUD but `kept` (ids of their roots) would take
+    /// something off the screen: a HUD with neither a visible face nor a
+    /// floating text (the bridge, a script holder) does not count. Asked of
+    /// the HUDs worn, not of the last frame's list (`hud_own`), which holds
+    /// the kept ones alone right after the others are asked back.
+    pub fn hud_seen_besides(&self, world: &World, kept: &[uuid::Uuid]) -> bool {
+        let Some(own) = world.objects.index_of_uuid(&world.agent_id) else {
+            return false;
+        };
+        let texted = |idx: usize| {
+            world
+                .objects
+                .get(idx)
+                .is_some_and(|o| !o.text.is_empty() && o.text_color[3] != 0 && world.rlva.hover_visible(o.full_id, true))
+        };
+        self.gpu.iter().enumerate().any(|(idx, g)| {
+            g.hud
+                && g.owner_avatar == Some(own)
+                && (g.faces.iter().any(|f| f.pass != Pass::Hidden) || texted(idx))
+                && !world.concealed(idx)
+                && !world.hud_among(idx, kept)
+        })
     }
 
     /// Left clicks and hover intercept HUD geometry regardless of opacity.
@@ -219,10 +272,20 @@ impl Scene {
             .map(|(idx, point, _)| (idx, point))
     }
 
-    /// Editing and right-click selection also reach CLICK_ACTION_IGNORE
-    /// prims, as LLViewerWindow::cursorIntersect does in build mode.
+    /// Editing reaches CLICK_ACTION_IGNORE prims, as
+    /// LLViewerWindow::cursorIntersect does in build mode.
     pub fn hud_edit_pick(&self, world: &World, cursor: (f32, f32)) -> Option<(usize, Vec3, (Vec3, Vec3))> {
         self.hud_pick_impl(world, cursor, true, true, picking::FacePick::Surface)
+    }
+
+    /// The right-click menu's HUD pick: an IGNORE prim counts only while
+    /// the Build tools are open, as LLVOVolume::lineSegmentIntersect
+    /// refuses it while the Build floater is hidden, HUDs included
+    /// (Firestorm, indra/newview/llvovolume.cpp; #6417). With them closed
+    /// the menu falls through to the next HUD prim, then to the world
+    /// behind, as the world pick does.
+    pub fn hud_menu_pick(&self, world: &World, cursor: (f32, f32), build_open: bool) -> Option<(usize, Vec3, (Vec3, Vec3))> {
+        self.hud_pick_impl(world, cursor, true, build_open, picking::FacePick::Surface)
     }
 
     fn hud_pick_impl(
@@ -252,6 +315,7 @@ impl Scene {
             if !g.hud
                 || g.owner_avatar != Some(own)
                 || world.concealed(idx)
+                || world.hud_put_away(idx)
                 || (!include_hidden
                     && !matches!(
                         mode,
@@ -344,6 +408,90 @@ mod tests {
 
     fn blended_records(scene: &Scene) -> Vec<u32> {
         scene.lists.hud_blend.iter().map(|c| c.record).collect()
+    }
+
+    #[test]
+    fn hud_selection_contour_uses_every_face_once_and_preserves_face_picks() {
+        let (mut world, mut scene, idx) = layered_hud();
+        // The root has opaque, masked, blended and fully transparent faces.
+        scene.gpu[idx].faces[0].pass = Pass::Opaque;
+        let expected: Vec<_> = scene.gpu[idx].faces.iter().map(|f| f.cmd.record).collect();
+        let other = world.objects.index_of_uuid(&crate::demo::action_id(971)).unwrap();
+        scene.gpu[other].hud = true;
+        scene.gpu[other].owner_avatar = scene.gpu[idx].owner_avatar;
+        scene.gpu[other].faces[0].cmd.record = 99;
+        scene.gpu[other].faces[0].pass = Pass::MaskTwoSided;
+        scene.index_objects();
+        scene.set_face_selection(&mut world, [(idx, 1 << 2)].into());
+        scene.set_object_selection(&mut world, Default::default(), [(idx, true), (other, false)].into(), true);
+        scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
+        assert!(scene.lists.hud_opaque.iter().any(|cmd| cmd.record == 99));
+        assert!(scene.lists.hud_select_outline_root.is_empty());
+        assert_eq!(scene.lists.hud_select_outline_child.len(), 1);
+        assert_eq!(scene.lists.hud_select_outline_child[0].record, 99);
+        let mixed = &scene.lists.hud_select_outline_prims;
+        assert_eq!(mixed.prims.len(), 1);
+        assert!(mixed.prims[0].root);
+        assert_eq!(mixed.prims[0].draws, 0..expected.len());
+        assert!(mixed.prims[0].bounds[3] >= scene.gpu[idx].radius);
+        assert_eq!(mixed.draws.iter().map(|c| c.record).collect::<Vec<_>>(), expected);
+        assert_eq!(scene.lists.hud_select_faces.len(), 1);
+        assert_eq!(scene.lists.hud_select_faces[0].record, 12);
+        assert!(scene.lists.hud_select_pattern.is_empty());
+        // A streamed material becoming hidden moves the entire child out of
+        // the shared mask, including its previously masked face.
+        let mut hidden = scene.gpu[other].faces[0];
+        hidden.pass = Pass::Hidden;
+        hidden.cmd.record = 100;
+        scene.gpu[other].faces.push(hidden);
+        scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
+        let mixed = &scene.lists.hud_select_outline_prims;
+        let child = mixed.prims.iter().find(|p| !p.root).unwrap();
+        assert_eq!(mixed.prims.len(), 2);
+        assert_eq!(
+            mixed.draws[child.draws.clone()].iter().map(|c| c.record).collect::<Vec<_>>(),
+            [99, 100]
+        );
+        assert!(scene.lists.hud_select_outline_child.is_empty());
+        scene.set_object_selection(&mut world, Default::default(), Default::default(), true);
+        scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
+        assert!(scene.lists.hud_select_outline_root.is_empty() && scene.lists.hud_select_outline_child.is_empty());
+        assert!(scene.lists.hud_select_outline_prims.prims.is_empty() && scene.lists.hud_select_outline_prims.draws.is_empty());
+        let remaining: Vec<_> = scene.lists.hud_select_faces.iter().map(|cmd| cmd.record).collect();
+        assert_eq!(remaining, [12]);
+    }
+
+    #[test]
+    fn hud_selection_can_reveal_overlapping_solid_prims_in_either_style() {
+        let (mut world, mut scene, root, child) = crate::scene::picking::tests::scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        for (idx, record) in [(root, 10), (child, 20)] {
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = Vec3::ZERO;
+            g.radius = 1.0;
+            g.faces[0].cmd.record = record;
+        }
+        scene.index_objects();
+        let both: std::collections::HashMap<_, _> = [(root, true), (child, false)].into();
+        for occlude in [true, false] {
+            scene.set_object_selection(&mut world, Default::default(), both.clone(), occlude);
+            scene.build_huds(&world, [800, 600], true, |_| None);
+            let lists = &scene.lists;
+            assert_eq!(lists.selection_occlusion, occlude);
+            assert_eq!(lists.hud_select_outline_root.len(), usize::from(occlude));
+            assert_eq!(lists.hud_select_outline_child.len(), usize::from(occlude));
+            assert_eq!(lists.hud_select_outline_prims.prims.len(), if occlude { 0 } else { 2 });
+            assert!(lists.hud_select_root.is_empty() && lists.hud_select_child.is_empty());
+        }
+        scene.set_object_selection(&mut world, both, Default::default(), false);
+        scene.build_huds(&world, [800, 600], true, |_| None);
+        assert_eq!(scene.lists.hud_select_root[0].record, 10);
+        assert_eq!(scene.lists.hud_select_child[0].record, 20);
+        assert!(scene.lists.hud_select_outline_prims.prims.is_empty());
+        scene.build_huds(&world, [800, 600], false, |_| None);
+        assert!(scene.lists.hud_select_root.is_empty() && scene.lists.hud_select_child.is_empty());
     }
 
     #[test]
@@ -524,6 +672,90 @@ mod tests {
         assert!(scene.hud_loaded(&world, child));
         let avatar = world.objects.index_of_uuid(&world.agent_id).unwrap();
         assert!(!scene.hud_loaded(&world, avatar));
+    }
+
+    /// Show HUDs off while RLVa locks one: the locked HUD alone, every prim
+    /// of it, is drawn, measured and picked; the others are not there, as if
+    /// they were hidden, for each kind of pick.
+    #[test]
+    fn only_the_huds_kept_on_screen_are_drawn_and_picked() {
+        let (mut world, mut scene, front, back) = crate::scene::picking::tests::scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let avatar_id = world.objects.get(own).unwrap().key.local_id;
+        for (idx, point, x) in [(front, 31u8, 1.0), (back, 35, 3.0)] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.parent_id = avatar_id;
+            o.state = point.rotate_left(4);
+            o.position = Vec3::new(x, 0.0, 0.0);
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = o.position;
+            g.radius = 1.0;
+        }
+        scene.index_objects();
+        let id = |world: &World, idx: usize| world.objects.get(idx).unwrap().full_id;
+        let (front_id, back_id) = (id(&world, front), id(&world, back));
+        let cursor = (640.0, 360.0);
+        let listed = |scene: &mut Scene, world: &World| {
+            scene.build_huds(world, [1280, 720], true, |_| None);
+            scene.hud_own.clone()
+        };
+        let mut both = vec![front, back];
+        both.sort_unstable();
+        assert_eq!(listed(&mut scene, &world), both);
+        assert_eq!(scene.hud_pick(&world, cursor, true).unwrap().0, front);
+        assert!(scene.hud_seen_besides(&world, &[back_id]), "the front HUD would go");
+        assert!(!scene.hud_seen_besides(&world, &[front_id, back_id]), "every HUD would stay");
+        let whole = scene.lists.hud_view.unwrap();
+
+        world.kept_huds = Some(vec![back_id]);
+        assert!(world.hud_put_away(front) && !world.hud_put_away(back));
+        assert_eq!(listed(&mut scene, &world), [back]);
+        let view = scene.lists.hud_view.unwrap();
+        assert!(
+            view.max_x - view.min_x < whole.max_x - whole.min_x,
+            "measured on the HUD that stays"
+        );
+        assert_eq!(scene.hud_pick(&world, cursor, true).unwrap().0, back);
+        assert_eq!(scene.hud_click_pick(&world, cursor).unwrap().0, back);
+        assert_eq!(scene.hud_move_pick(&world, cursor), Some(back));
+        assert_eq!(scene.hud_drop_pick(&world, cursor).unwrap().0, back);
+        assert_eq!(scene.hud_edit_pick(&world, cursor).unwrap().0, back);
+        assert_eq!(scene.hud_menu_pick(&world, cursor, true).unwrap().0, back);
+        let ray = view.ray(cursor.0, cursor.1);
+        assert_eq!(scene.pipette_face_at_ray(&world, ray, true, f32::INFINITY).unwrap().0, back);
+        assert_eq!(scene.edit_ray_hits(&world, ray, true, true, None), [back]);
+        let mut candidates = Vec::new();
+        let drop = scene.resource_drop_face_at_ray(&world, ray, true, f32::INFINITY, &mut candidates);
+        assert_eq!(drop.unwrap().0, back);
+
+        // whether something would go is asked of the HUDs worn: the front one,
+        // out of this frame's list, still counts, for a visible face or for
+        // its floating text alone
+        assert!(scene.hud_seen_besides(&world, &[back_id]));
+        let mut text = |scene: &mut Scene, text: &str, alpha: u8, pass: Pass| {
+            let o = world.objects.get_mut(front).unwrap();
+            (o.text, o.text_color[3]) = (text.to_owned(), alpha);
+            scene.gpu[front].faces[0].pass = pass;
+            scene.hud_seen_besides(&world, &[back_id])
+        };
+        assert!(!text(&mut scene, "", 255, Pass::Hidden), "nothing to see");
+        assert!(text(&mut scene, "Score", 255, Pass::Hidden));
+        assert!(!text(&mut scene, "Score", 0, Pass::Hidden), "an invisible text");
+        assert!(text(&mut scene, "", 0, Pass::Opaque));
+
+        // a child prim stays or goes with its root
+        let back_local = world.objects.get(back).unwrap().key.local_id;
+        let child = world.objects.get_mut(front).unwrap();
+        child.parent_id = back_local;
+        child.state = 0;
+        assert!(!world.hud_put_away(front));
+        world.kept_huds = Some(Vec::new());
+        assert!(world.hud_put_away(front) && world.hud_put_away(back));
+        assert!(listed(&mut scene, &world).is_empty() && scene.lists.hud_view.is_none());
+        world.kept_huds = None;
+        assert_eq!(listed(&mut scene, &world), both);
     }
 
     #[test]

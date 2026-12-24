@@ -29,28 +29,42 @@ pub(crate) fn inventory_item_label(
     label: egui::text::LayoutJob,
     selected: bool,
     sense: Sense,
-    bold_name: Option<std::sync::Arc<egui::Galley>>,
+    bold: bool,
 ) -> egui::Response {
-    inventory_item_label_tagged(ui, label, selected, sense, bold_name, None)
+    inventory_item_label_tagged(ui, label, selected, sense, bold, &[])
 }
 
-/// `inventory_item_label` with a row tag (`paint_row_tag`), such as "Worn" (active),
-/// in the room `reserve_row_tag` left in `label` before the character `at`.
+/// `inventory_item_label` with row tags (`paint_row_tag`), such as "Worn"
+/// (active) or "Link", each in the room `reserve_row_tag` left in `label`
+/// before its character `at`.
+///
+/// `bold` says the label's first section is a bold name (`embolden`): when
+/// the interface font has no semi-bold face, that name is painted a second
+/// time, `faux_bold_offset` to the right.
 pub(crate) fn inventory_item_label_tagged(
     ui: &mut egui::Ui,
     label: egui::text::LayoutJob,
     selected: bool,
     sense: Sense,
-    bold_name: Option<std::sync::Arc<egui::Galley>>,
-    tag: Option<(&Palette, &str, usize, bool)>,
+    bold: bool,
+    tags: &[(&Palette, &str, usize, bool)],
 ) -> egui::Response {
     inventory_spacing(ui);
+    let bold_name = bold
+        .then(|| faux_bold_offset(ui))
+        .flatten()
+        .and_then(|offset| Some((offset, faux_bold_name(ui, &label)?)));
     let text_id = egui::IdSalt::new("label");
-    let tag = tag.map(|(p, text, at, active)| {
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(label.clone()));
-        let x = galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
-        (p, text, x - row_tag_width(ui, text), active)
-    });
+    let galley = (!tags.is_empty()).then(|| ui.fonts_mut(|fonts| fonts.layout_job(label.clone())));
+    let tags: Vec<_> = galley
+        .iter()
+        .flat_map(|galley| {
+            tags.iter().map(|&(p, text, at, active)| {
+                let x = galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
+                (p, text, x - row_tag_width(ui, text), active)
+            })
+        })
+        .collect();
     ui.add_sized([ui.available_width(), 20.0], |ui: &mut egui::Ui| {
         let response = egui::Button::selectable(selected, "")
             .left_text(egui::Atom::from(label).atom_id(text_id))
@@ -60,17 +74,32 @@ pub(crate) fn inventory_item_label_tagged(
         // LLItemBridge::getLabelStyle: only the worn name is bold; `label`
         // has it in semi-bold, and `bold_name` is its faux bold second pass
         // when the font has no semi-bold face
-        if let Some((name, rect)) = bold_name.zip(response.rect(text_id))
-            && let Some(offset) = faux_bold_offset(ui)
-        {
+        if let Some(((offset, name), rect)) = bold_name.zip(response.rect(text_id)) {
             let color = ui.visuals().text_color();
             ui.painter().galley(rect.min + offset, name, color);
         }
-        if let Some(((p, text, x, active), rect)) = tag.zip(response.rect(text_id)) {
-            paint_row_tag(ui, p, text, active, rect.left() + x, rect.center().y);
+        if let Some(rect) = response.rect(text_id) {
+            for (p, text, x, active) in tags {
+                paint_row_tag(ui, p, text, active, rect.left() + x, rect.center().y);
+            }
         }
         response.response
     })
+}
+
+/// The faux bold second pass of `label`'s bold name: its first section, laid
+/// out with that section's own format, so that both passes have the same
+/// glyphs and advances and only the offset tells them apart (#3624: a copy
+/// laid out in the regular face drifted away from the semi-bold name).
+fn faux_bold_name(ui: &egui::Ui, label: &egui::text::LayoutJob) -> Option<std::sync::Arc<egui::Galley>> {
+    let section = label.sections.first()?;
+    let text = label.text.get(section.byte_range.start.0..section.byte_range.end.0)?.to_owned();
+    let mut job = egui::text::LayoutJob::single_section(text, section.format.clone());
+    job.wrap = label.wrap.clone();
+    job.halign = label.halign;
+    job.justify = label.justify;
+    job.round_output_to_gui = label.round_output_to_gui;
+    Some(ui.fonts_mut(|fonts| fonts.layout_job(job)))
 }
 
 /// The Tabler caret of something that unfolds: down when open.
@@ -393,6 +422,14 @@ pub const FORM_SLIDER_W: f32 = 120.0;
 /// and its value box at the active text size, the controls go under the
 /// label: the Director's form, shared by the tool windows built like it.
 pub fn form_row<R>(ui: &mut egui::Ui, p: &Palette, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut out = None;
+    form_row_dyn(ui, p, label, &mut super::dyn_body(add, &mut out));
+    out.expect("form_row_dyn draws the controls on every path")
+}
+
+/// `form_row` for every row: one copy, not one per control
+/// (`widgets::dyn_body`).
+fn form_row_dyn(ui: &mut egui::Ui, p: &Palette, label: &str, add: &mut dyn FnMut(&mut egui::Ui)) {
     let font = super::control_font(ui, 12.5);
     let label_width = ui
         .painter()
@@ -413,15 +450,13 @@ pub fn form_row<R>(ui: &mut egui::Ui, p: &Palette, label: &str, add: impl FnOnce
     if label_width + ui.spacing().item_spacing.x + field_width > ui.available_width() {
         ui.vertical(|ui| {
             ui.add(label);
-            ui.horizontal_wrapped(add).inner
-        })
-        .inner
+            ui.horizontal_wrapped(add);
+        });
     } else {
         ui.horizontal_top(|ui| {
             ui.add_sized(Vec2::new(label_width, 0.0), label);
-            add(ui)
-        })
-        .inner
+            add(ui);
+        });
     }
 }
 
@@ -468,21 +503,44 @@ pub fn collapsing_forced<R>(
     open: Option<bool>,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Collapsing<R> {
-    // One unit with the body under the header, like the stock header: a
-    // section can sit in a grid, and its id is the one egui gave it there.
-    ui.vertical(|ui| section(ui, p, egui::IdSalt::new(id_salt), title.into(), default_open, open, body))
-        .inner
+    let mut out = None;
+    let header = section_dyn(
+        ui,
+        p,
+        egui::IdSalt::new(id_salt),
+        title.into(),
+        default_open,
+        open,
+        &mut super::dyn_body(body, &mut out),
+    );
+    Collapsing { header, body: out }
 }
 
-fn section<R>(
+/// `collapsing_forced` for every section: one copy, not one per body
+/// (`widgets::dyn_body`). Its header row.
+fn section_dyn(
     ui: &mut egui::Ui,
     p: &Palette,
     id_salt: egui::IdSalt,
     title: egui::WidgetText,
     default_open: bool,
     open: Option<bool>,
-    body: impl FnOnce(&mut egui::Ui) -> R,
-) -> Collapsing<R> {
+    body: &mut dyn FnMut(&mut egui::Ui),
+) -> egui::Response {
+    // One unit with the body under the header, like the stock header: a
+    // section can sit in a grid, and its id is the one egui gave it there.
+    ui.vertical(|ui| section(ui, p, id_salt, title, default_open, open, body)).inner
+}
+
+fn section(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: egui::IdSalt,
+    title: egui::WidgetText,
+    default_open: bool,
+    open: Option<bool>,
+    body: &mut dyn FnMut(&mut egui::Ui),
+) -> egui::Response {
     const CARET: f32 = 12.0;
     let id = ui.make_persistent_id(id_salt);
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
@@ -537,8 +595,8 @@ fn section<R>(
         let text = super::row_text_origin(ui.painter(), &galley, rect.left() + indent, rect.center().y);
         ui.painter().galley(text, galley, p.ink);
     }
-    let body = state.show_body_indented(&header, ui, body).map(|r| r.inner);
-    Collapsing { header, body }
+    state.show_body_indented(&header, ui, body);
+    header
 }
 
 pub fn stat(ui: &mut egui::Ui, p: &Palette, label: &str, value: &str) {
@@ -676,6 +734,9 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "import_animations" => "run",
         "import_materials" => "droplet-filled",
         "import_meshes" => "cube-3d-sphere",
+        // LiveMesh: its toolbar button's icon, never the Blender mark (that
+        // one is for a Blender connection)
+        "blender_live" => "cube-3d-sphere",
         "import_local" => "eye-filled",
         "import_settings" => "settings-filled",
         "toolbar_editor" => "layout-bottombar-filled",
@@ -822,16 +883,24 @@ pub(crate) fn overlay<R>(
     margin: egui::Margin,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    let mut out = None;
+    let response = overlay_dyn(ui, p, margin, &mut super::dyn_body(body, &mut out));
+    egui::InnerResponse::new(out.expect("overlay_dyn draws its body"), response)
+}
+
+/// `overlay` for every panel: one copy, not one per body
+/// (`widgets::dyn_body`). The panel's response.
+fn overlay_dyn(ui: &mut egui::Ui, p: &Palette, margin: egui::Margin, body: &mut dyn FnMut(&mut egui::Ui)) -> egui::Response {
     let mut glass_slot = None;
     let response = overlay_frame(ui.ctx(), p).inner_margin(margin).show(ui, |ui| {
         glass_slot = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
-        body(ui)
+        body(ui);
     });
     if let Some((painter, slot)) = glass_slot {
         let radius = f32::from(ui.ctx().global_style().visuals.window_corner_radius.nw);
         finish_glass(&painter, slot, response.response.rect, p, radius);
     }
-    response
+    response.response
 }
 
 /// What a modal's glass shows under its tint, besides the world: the glass
@@ -883,16 +952,17 @@ impl ModalGround {
 /// Modal dialogs use the same surface and spacing as regular windows. Enter
 /// clicks their main button and their first text field takes the focus
 /// (`modal_keys`).
-pub struct Modal(egui::Modal, Option<(Palette, f32)>);
+/// The egui modal, the login glass, and whether it can be dragged.
+pub struct Modal(egui::Modal, Option<(Palette, f32)>, bool);
 
 impl Modal {
     pub fn new(id: egui::Id) -> Self {
-        Self(egui::Modal::new(id), None)
+        Self(egui::Modal::new(id), None, false)
     }
     /// For a modal that blurs what is behind it (`aurora_render::blurred_backdrop`)
     /// instead of dimming it.
     pub fn transparent_backdrop(self) -> Self {
-        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1)
+        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1, self.2)
     }
 
     /// Login glass includes the sky and account cards, drawn below the modal.
@@ -902,6 +972,16 @@ impl Modal {
             self.0 = self.0.backdrop_color(Color32::TRANSPARENT);
         }
         self
+    }
+
+    /// A modal that can be dragged by its free space (its margins, title and
+    /// labels; its own controls keep their drags), kept on the screen. It
+    /// opens centred, then where it was last dropped (human request,
+    /// 2026-12-03, for the import image preview). egui's modal senses drags
+    /// over its whole frame, so its area cannot be `movable`: the drag moves
+    /// the anchor's offset instead.
+    pub fn movable(self) -> Self {
+        Self(self.0, self.1, true)
     }
 
     /// A denser tint for editors with many fields, keeping the skin's glass.
@@ -919,6 +999,21 @@ impl Modal {
     /// and those over a blurred viewer: quit, update, media pack) stay in
     /// the viewer's window, whose pass holds their backdrop and keys.
     pub fn show<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+        let mut out = None;
+        let shown = self.show_dyn(ctx, &mut super::dyn_body(body, &mut out));
+        egui::ModalResponse {
+            response: shown.response,
+            backdrop_response: shown.backdrop_response,
+            // (egui's `Modal::show` draws its content at every pass)
+            inner: out.expect("a modal draws its body"),
+            is_top_modal: shown.is_top_modal,
+            any_popup_open: shown.any_popup_open,
+        }
+    }
+
+    /// `show` for every dialog: one copy, not one per body
+    /// (`widgets::dyn_body`).
+    fn show_dyn(self, ctx: &egui::Context, body: &mut dyn FnMut(&mut egui::Ui)) -> egui::ModalResponse<()> {
         let of_viewer = self.1.is_some() || self.0.backdrop_color == Color32::TRANSPARENT;
         let window = if of_viewer {
             None
@@ -929,14 +1024,22 @@ impl Modal {
             return self.show_here(ctx, body);
         };
         let viewport = crate::outside::overlay(ctx, window);
-        let mut once = Some((self, body));
+        let mut once = Some(self);
         let shown = ctx.show_viewport_immediate(viewport, egui::ViewportBuilder::default(), |ui, _| {
-            once.take().map(|(modal, body)| modal.show_here(ui.ctx(), body))
+            once.take().map(|modal| modal.show_here(ui.ctx(), &mut *body))
         });
         shown.expect("an immediate viewport runs its pass once")
     }
 
-    fn show_here<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+    fn show_here(self, ctx: &egui::Context, body: &mut dyn FnMut(&mut egui::Ui)) -> egui::ModalResponse<()> {
+        let layer = self.0.area.layer();
+        let (offset_id, rect_id) = (layer.id.with("modal_offset"), layer.id.with("modal_rect"));
+        let mut modal = self.0;
+        let movable = self.2;
+        if movable {
+            let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_id)).unwrap_or_default();
+            modal = modal.area(egui::Modal::default_area(layer.id).anchor(egui::Align2::CENTER_CENTER, offset));
+        }
         // Theme supplies skin colors and radii; per-modal frames remain local.
         let mut frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(18)
@@ -944,16 +1047,45 @@ impl Modal {
         if let Some((p, tint)) = self.1.filter(|(p, _)| p.panel_alpha < 255) {
             // The world sampler cannot include egui cards. The existing modal
             // backdrop blurs lower UI layers on the GPU before drawing this frame.
-            aurora_render::blurred_backdrop(ctx, self.0.area.layer());
+            aurora_render::blurred_backdrop(ctx, layer);
             frame.fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), (f32::from(p.panel_alpha) * tint) as u8);
         }
         let mut glass_slot = None;
-        let keys = super::modal_keys::begin(ctx, self.0.area.layer());
-        let response = self.0.frame(frame).show(ctx, |ui| {
+        let keys = super::modal_keys::begin(ctx, layer);
+        let response = modal.frame(frame).show(ctx, |ui| {
+            // made before the contents: their own widgets keep their drags
+            if movable && let Some(rect) = ctx.data(|d| d.get_temp::<egui::Rect>(rect_id)) {
+                let drag = ui.interact(rect, layer.id.with("modal_drag"), egui::Sense::drag());
+                let start_id = layer.id.with("modal_drag_start");
+                if drag.drag_started() {
+                    let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_id)).unwrap_or_default();
+                    ctx.data_mut(|d| d.insert_temp(start_id, offset));
+                }
+                if drag.dragged() {
+                    // from where it was grabbed, by the whole drag: stopped at
+                    // an edge, it comes back under the cursor only when the
+                    // cursor does. Read before the data lock: the delta takes
+                    // the context's.
+                    let room = ((ctx.content_rect().size() - rect.size()) / 2.0).max(Vec2::ZERO);
+                    let moved = drag.total_drag_delta().unwrap_or_default();
+                    ctx.data_mut(|d| {
+                        let start = d.get_temp::<Vec2>(start_id).unwrap_or_default();
+                        d.insert_temp(offset_id, (start + moved).clamp(-room, room));
+                    });
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    // a modal never leaves the viewer: the cursor stays in
+                    // its window, as for a window dragged by its title
+                    // (app/window_drag_cursor.rs)
+                    super::super::layout::window_dragged(ctx);
+                }
+            }
             glass_slot = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
-            body(ui)
+            body(ui);
         });
         super::modal_keys::end(ctx, keys);
+        if movable {
+            ctx.data_mut(|d| d.insert_temp(rect_id, response.response.rect));
+        }
         if let Some((painter, slot)) = glass_slot {
             let style = ctx.global_style();
             if self.1.is_none() && style.visuals.window_fill.a() < 255 {
@@ -975,12 +1107,160 @@ impl Modal {
 mod tests {
     use super::*;
 
+    /// #3624: a worn row's faux bold second pass is the name exactly as the
+    /// label lays it out (same format, same advances), one offset to the
+    /// right, whatever the display scale.
+    #[test]
+    fn a_worn_row_faux_bold_pass_matches_the_bold_name() {
+        fn collect<'a>(shape: &'a egui::Shape, name: &str, out: &mut Vec<&'a egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with(name) => out.push(text),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, name, out)),
+                _ => {}
+            }
+        }
+        let name = "Jane Doe's worn jacket (Legacy fitted) v2.6";
+        for ppp in [0.75, 0.9, 1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            crate::theme::Theme::default().apply(&ctx, ppp);
+            assert!(!crate::ui::fonts::has_semibold(&ctx), "fresh context uses faux bold at {ppp}");
+            let p = crate::theme::Theme::default().palette();
+            let mut offset = Vec2::ZERO;
+            let mut output = egui::FullOutput::default();
+            for _ in 0..2 {
+                output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        offset = faux_bold_offset(ui).expect("faux bold");
+                        // built as inventory::item_row builds a worn item's label
+                        let mut label = name_with_suffix(name, "", egui::FontId::proportional(13.0), p.ink);
+                        embolden(ui, &mut label.sections[0].format);
+                        let at = reserve_row_tag(ui, &mut label, "Worn", &p);
+                        label.append(" C M T", 0.0, egui::TextFormat::simple(egui::FontId::proportional(12.0), p.muted));
+                        inventory_item_label_tagged(ui, label, false, Sense::click(), true, &[(&p, "Worn", at, true)]);
+                    },
+                );
+                // Headless tests do not submit texture uploads to a renderer.
+                output.textures_delta.clear();
+            }
+            let mut texts = Vec::new();
+            for shape in &output.shapes {
+                collect(&shape.shape, name, &mut texts);
+            }
+            assert_eq!(texts.len(), 2, "the label and its faux bold pass at {ppp}");
+            let (label, bold) = if texts[0].galley.text() == name {
+                (texts[1], texts[0])
+            } else {
+                (texts[0], texts[1])
+            };
+            assert_eq!(bold.galley.text(), name, "the second pass is the name only at {ppp}");
+            assert_ne!(label.galley.text(), name, "the label keeps its tag room and rights at {ppp}");
+            assert_eq!(
+                bold.galley.job.sections[0].format, label.galley.job.sections[0].format,
+                "both passes use the bold name's format at {ppp}"
+            );
+            // every character starts at the same advance (the label's next
+            // section opens with the tag's room, past the name's end)
+            for i in 0..name.chars().count() {
+                let a = label.galley.pos_from_cursor(egui::text::CCursor::new(i)).min.x;
+                let b = bold.galley.pos_from_cursor(egui::text::CCursor::new(i)).min.x;
+                assert!((a - b).abs() < 0.001, "character {i} at the same advance at {ppp}: {a} vs {b}");
+            }
+            assert!(
+                ((bold.pos.x - label.pos.x) - offset.x).abs() < 0.001,
+                "one faux bold offset apart at {ppp}"
+            );
+            assert!((bold.pos.y - label.pos.y).abs() < 0.001, "same baseline at {ppp}");
+        }
+    }
+
+    /// #5102: a worn link's two tags (Link, then Worn, as `rows::row_tags`
+    /// orders them) are painted in their own reserved room, left to right
+    /// after the name, without overlapping each other or the name.
+    #[test]
+    fn two_row_tags_paint_in_order_after_the_name() {
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.pos.x)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+                _ => {}
+            }
+        }
+        let name = "Jane Doe's linked jacket";
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let mut widths = (0.0, 0.0);
+        let mut output = egui::FullOutput::default();
+        for _ in 0..2 {
+            output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut label = name_with_suffix(name, "", egui::FontId::proportional(13.0), p.ink);
+                    let link = reserve_row_tag(ui, &mut label, "Link", &p);
+                    let worn = reserve_row_tag(ui, &mut label, "Worn", &p);
+                    label.append(" C M T", 0.0, egui::TextFormat::simple(egui::FontId::proportional(12.0), p.muted));
+                    widths = (row_tag_width(ui, "Link"), row_tag_width(ui, "Worn"));
+                    inventory_item_label_tagged(
+                        ui,
+                        label,
+                        false,
+                        Sense::click(),
+                        false,
+                        &[(&p, "Link", link, false), (&p, "Worn", worn, true)],
+                    );
+                },
+            );
+            // Headless tests do not submit texture uploads to a renderer.
+            output.textures_delta.clear();
+        }
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut texts);
+        }
+        let x = |text: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == text)
+                .map(|&(_, x)| x)
+                .unwrap_or_else(|| panic!("{text} painted: {texts:?}"))
+        };
+        let label = texts.iter().find(|(t, _)| t.starts_with(name)).expect("label painted");
+        let name_end = label.1
+            + ctx.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(name.to_owned(), egui::FontId::proportional(13.0), p.ink)
+                    .size()
+                    .x
+            });
+        let (link, worn) = (x("Link"), x("Worn"));
+        assert!(link > name_end, "the Link tag after the name: {link} vs {name_end}");
+        assert!(
+            link + widths.0 <= worn,
+            "the Worn tag after the whole Link tag: {link} + {} vs {worn}",
+            widths.0
+        );
+        assert!(widths.1 > 0.0);
+    }
+
     #[test]
     fn every_contents_item_properties_window_keeps_its_icon() {
         let object = uuid::Uuid::from_u128(0xa1);
         let item = uuid::Uuid::from_u128(0xb2);
         assert_eq!(window_icon(&format!("task_item_props_{object}_{item}")), "file-info-filled");
         assert_eq!(window_icon("task_item_props"), "file-info-filled");
+        assert_eq!(
+            window_icon("blender_live"),
+            "cube-3d-sphere",
+            "LiveMesh keeps its toolbar icon, never the Blender mark"
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub enum Step {
     /// "Block particles": the fountain's particles go, then the menu shows
     /// the entry checked.
     Particles,
-    /// "Give my calling card": offered, then accepted by the demo server.
+    /// "Give calling card": offered, then accepted by the demo server.
     Card,
     /// The wolf offers us his calling card.
     CardOffer,

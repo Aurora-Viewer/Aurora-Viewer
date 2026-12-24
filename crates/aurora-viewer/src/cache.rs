@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// Sub-directories managed by the cache. Every folder written through
 /// [`write`] belongs here, or the walks never see it: never trimmed, never
 /// counted.
-pub const DIRS: [&str; 9] = [
+pub const DIRS: [&str; 10] = [
     "tex",
     "mesh",
     "mat",
@@ -23,6 +23,7 @@ pub const DIRS: [&str; 9] = [
     "inventory",
     "sound",
     "settings",
+    "terrain",
     CLIPBOARD_IMAGES,
 ];
 
@@ -44,6 +45,148 @@ pub fn key() -> &'static aurora_assets::sealed::Key {
 /// Write a cache file, sealed (counted towards the size limit).
 pub fn write(path: impl AsRef<Path>, data: &[u8]) -> std::io::Result<()> {
     publish(path.as_ref(), &key().seal(data)?)
+}
+
+/// Each seal has a fresh random salt. Even two identical small records
+/// therefore have distinct publication IDs without changing their format.
+pub(crate) fn write_versioned(path: &Path, data: &[u8]) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let file = key().seal(data)?;
+    publish(path, &file)?;
+    Ok(Sha256::digest(&file).into())
+}
+
+pub(crate) fn read_versioned(path: &Path) -> std::io::Result<(Vec<u8>, [u8; 32])> {
+    use sha2::{Digest, Sha256};
+    let file = std::fs::read(path)?;
+    crate::disk_io::read(origin_of(path), file.len());
+    let version = Sha256::digest(&file).into();
+    Ok((key().open(file)?, version))
+}
+
+/// Avoid a second allocation as large as a high-resolution texture on
+/// each worker. Keep small writes in a single system call.
+pub(crate) fn write_queued(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if data.len() >= 1 << 20 {
+        write_streamed(path, data)
+    } else {
+        write(path, data)
+    }
+}
+
+/// A separate thread for each queue of derived files. Producers never
+/// wait for disk space or I/O. If the queue is full the next visit will
+/// regenerate the file. The byte limit includes the file being written.
+#[derive(Clone)]
+pub(crate) struct Writer {
+    tx: crossbeam_channel::Sender<Publication>,
+    queued: Arc<AtomicU64>,
+    limit: u64,
+}
+
+enum Publication {
+    Save(PathBuf, Vec<u8>, Reservation),
+    Remove(PathBuf, crossbeam_channel::Sender<std::io::Result<()>>),
+    Fence(crossbeam_channel::Sender<()>),
+}
+
+/// A producer may reserve space before building a large file. The charge
+/// follows the file until the worker has finished with it, including on
+/// errors or when the producer abandons an incomplete result.
+pub(crate) struct Reservation {
+    queued: Arc<AtomicU64>,
+    pub size: usize,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.queued.fetch_sub(self.size as u64, Ordering::Relaxed);
+    }
+}
+
+impl Reservation {
+    /// Reserve in the same operation that checks the limit. The producer
+    /// and worker can then release their last references independently.
+    pub(crate) fn claim(queued: &Arc<AtomicU64>, size: usize, limit: u64) -> Option<Self> {
+        let reserved = queued.try_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+            bytes.checked_add(size as u64).filter(|&total| total <= limit)
+        });
+        reserved.ok().map(|_| Self {
+            queued: queued.clone(),
+            size,
+        })
+    }
+}
+
+impl Writer {
+    pub fn start(name: &'static str, limit: u64) -> Option<Self> {
+        // Bound path and channel storage even for tiny texture markers.
+        let (tx, rx) = crossbeam_channel::bounded::<Publication>(4096);
+        let queued = Arc::new(AtomicU64::new(0));
+        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+            crate::scene::jobs::background_pool_thread();
+            for command in rx {
+                match command {
+                    Publication::Save(path, file, _charge) => {
+                        let _ = write_queued(&path, &file);
+                    }
+                    Publication::Remove(path, result) => {
+                        let _ = result.send(remove(path));
+                    }
+                    Publication::Fence(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        match spawned {
+            Ok(_) => Some(Self { tx, queued, limit }),
+            Err(e) => {
+                log::warn!("{name}: cache writer thread: {e}");
+                None
+            }
+        }
+    }
+
+    pub fn reserve(&self, size: usize) -> Option<Reservation> {
+        Reservation::claim(&self.queued, size, self.limit)
+    }
+
+    pub fn write_reserved(&self, path: PathBuf, file: Vec<u8>, charge: Reservation) {
+        debug_assert!(Arc::ptr_eq(&charge.queued, &self.queued));
+        if file.capacity() <= charge.size {
+            let _ = self.tx.try_send(Publication::Save(path, file, charge));
+        }
+    }
+
+    /// Only a cache worker may wait. A guarded texture cannot queue
+    /// another derived file until the worker has checked the old one.
+    pub fn wait_for_writes(&self) -> std::io::Result<()> {
+        let (done, reply) = crossbeam_channel::bounded(1);
+        if self.tx.send(Publication::Fence(done)).is_ok() {
+            reply.recv().map_err(std::io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    /// Only on a background worker during a refresh. A decode may have
+    /// finished while its publication is still sitting in this FIFO.
+    pub fn remove_after_writes(&self, path: &Path) -> std::io::Result<()> {
+        let (done, reply) = crossbeam_channel::bounded(1);
+        if self.tx.send(Publication::Remove(path.to_owned(), done)).is_ok()
+            && let Ok(result) = reply.recv()
+        {
+            return result;
+        }
+        // The writer is gone, so there is no publication left to race.
+        remove(path)
+    }
+
+    pub fn write(&self, path: PathBuf, file: Vec<u8>) {
+        if let Some(charge) = self.reserve(file.capacity()) {
+            self.write_reserved(path, file, charge);
+        }
+    }
 }
 
 /// Write a cache file as it is: for what leaves the viewer as a file (the
@@ -122,25 +265,145 @@ pub fn read(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     open(d, plain_files_read())
 }
 
+/// A cache file's size on disk, without reading it.
+pub fn size(path: impl AsRef<Path>) -> Option<u64> {
+    let path = path.as_ref();
+    let len = |p: &Path| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len());
+    len(path).or_else(|| RENAMES.now(path).then(|| len(path)).flatten())
+}
+
+/// The files of `folder` (one of [`DIRS`]) of the store `dir` that end in
+/// `.ext`, with their sizes, without reading them (the far terrain's saved
+/// regions window).
+pub fn files(dir: &Path, folder: &str, ext: &str) -> Vec<(PathBuf, u64)> {
+    let Ok(entries) = std::fs::read_dir(dir.join(folder)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == ext))
+        .filter_map(|e| Some((e.path(), e.metadata().ok().filter(|m| m.is_file())?.len())))
+        .collect()
+}
+
+/// Pending cache operations need a complete listing. A directory error
+/// must not look like a successful scan with nothing left to recover.
+pub fn pending_files(dir: &Path, folder: &str) -> std::io::Result<Vec<(PathBuf, u64)>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir.join(folder))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "tmp") {
+            match entry.metadata() {
+                Ok(m) if m.is_file() => files.push((path, m.len())),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Delete one cache file (the far terrain's Forget): a missing one is not an
+/// error. The size limit counts it out at its next walk.
+pub fn remove(path: impl AsRef<Path>) -> std::io::Result<()> {
+    let path = path.as_ref();
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && RENAMES.now(path) => match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+/// Open once for both the read and, after validation, the LRU timestamp.
+/// A concurrent replacement must not mark the new file as used.
+fn open_recent(path: &Path) -> std::io::Result<std::fs::File> {
+    let open = || {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES};
+            // Only metadata access in addition to the usual read rights.
+            // A read-only cache must still be usable. Avoid a second open
+            // on a miss, the common case during the first visit.
+            match std::fs::File::options()
+                .read(true)
+                .access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES)
+                .open(path)
+            {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::fs::File::open(path),
+                result => result,
+            }
+        }
+        #[cfg(not(windows))]
+        std::fs::File::open(path)
+    };
+    match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && RENAMES.now(path) => open(),
+        result => result,
+    }
+}
+
 /// Read a cache file and mark it as used.
 pub fn read_touch(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
-    let d = read(path.as_ref())?;
-    touch(path.as_ref());
-    Ok(d)
+    read_touch_if(path.as_ref(), |_| true)
+}
+
+/// Validate before giving LRU credit. Keep the handle open throughout so
+/// a concurrent replacement cannot receive the old file's timestamp.
+pub fn read_touch_if(path: &Path, accept: impl FnOnce(&[u8]) -> bool) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = open_recent(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    crate::disk_io::read(origin_of(path), bytes.len());
+    let data = open(bytes, plain_files_read())?;
+    if !accept(&data) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let _ = file.set_modified(SystemTime::now());
+    Ok(data)
 }
 
 /// A cache file for reads at given places (only those chunks are decrypted).
 pub fn reader(path: impl AsRef<Path>) -> std::io::Result<aurora_assets::sealed::Reader<std::fs::File>> {
-    let path = path.as_ref();
-    let file = match std::fs::File::open(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && RENAMES.now(path) => std::fs::File::open(path)?,
-        file => file?,
-    };
+    let file = open_recent(path.as_ref())?;
     if plain_files_read() {
         aurora_assets::sealed::Reader::new_or_plain(file, key())
     } else {
         aurora_assets::sealed::Reader::new(file, key())
     }
+}
+
+/// Invalidate the verified file through the same handle. An empty store
+/// file is a cache miss. Never unlink by name after the check: another
+/// viewer could already have published a good replacement at that path.
+pub(crate) fn reclaim_if(
+    path: &Path,
+    rejected: impl FnOnce(&mut aurora_assets::sealed::Reader<std::fs::File>) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && RENAMES.now(path) => std::fs::symlink_metadata(path)?,
+        result => result?,
+    };
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("expected a regular cache file"));
+    }
+    let file = std::fs::File::options().read(true).write(true).open(path)?;
+    let mut reader = if plain_files_read() {
+        aurora_assets::sealed::Reader::new_or_plain(file, key())?
+    } else {
+        aurora_assets::sealed::Reader::new(file, key())?
+    };
+    if !rejected(&mut reader)? {
+        return Ok(false);
+    }
+    reader.into_inner().set_len(0)?;
+    Ok(true)
 }
 
 /// Delete the cache folders of the earlier format, which the versions
@@ -278,11 +541,9 @@ pub fn origin_of(path: &Path) -> crate::disk_io::Origin {
     Origin::Other
 }
 
-/// Mark a cache file as recently used (LRU eviction works on mtime).
-pub fn touch(path: &Path) {
-    if let Ok(f) = std::fs::File::options().append(true).open(path) {
-        let _ = f.set_modified(SystemTime::now());
-    }
+/// Mark a validated partial read as recently used (LRU eviction uses mtime).
+pub fn touch_reader(file: aurora_assets::sealed::Reader<std::fs::File>) {
+    let _ = file.into_inner().set_modified(SystemTime::now());
 }
 
 enum Cmd {
@@ -329,6 +590,44 @@ fn scan(root: &Path) -> (Vec<(PathBuf, u64, SystemTime)>, [u64; DIRS.len()]) {
     (files, by_dir)
 }
 
+/// Folders of [`DIRS`] kept out of the cache's limit, each with a limit of
+/// its own (bytes): the far terrain's regions (far_terrain/heights.rs),
+/// small (some KB each) and slow to gather (a visit each), which the
+/// textures of one flight over the mainland would otherwise push out.
+const APART: [(&str, u64); 1] = [("terrain", 1024 * 1024 * 1024)];
+
+/// The limit of the folder of [`DIRS`] `i`, if it is kept apart.
+fn apart(i: usize) -> Option<u64> {
+    APART.iter().find(|(d, _)| DIRS[i] == *d).map(|(_, limit)| *limit)
+}
+
+/// Which of `files` (sorted least recently used first) a trim removes: the
+/// shared folders' down to 85 % of `limit` once they are over it, and each
+/// folder kept apart down to 85 % of its own limit (to avoid churn).
+fn evictions(root: &Path, files: &[(PathBuf, u64, SystemTime)], limit: u64) -> Vec<usize> {
+    let group = |path: &Path| dir_index(root, path).filter(|&i| apart(i).is_some());
+    let mut totals: std::collections::HashMap<Option<usize>, u64> = Default::default();
+    for (path, len, _) in files {
+        *totals.entry(group(path)).or_default() += len;
+    }
+    let max = |g: Option<usize>| g.and_then(apart).unwrap_or(limit);
+    let mut over: std::collections::HashMap<Option<usize>, u64> = totals
+        .iter()
+        .filter(|(g, total)| **total > max(**g))
+        .map(|(g, total)| (*g, total - max(*g) / 100 * 85))
+        .collect();
+    let mut out = Vec::new();
+    for (i, (path, len, _)) in files.iter().enumerate() {
+        let Some(left) = over.get_mut(&group(path)) else { continue };
+        if *left == 0 {
+            continue;
+        }
+        *left = left.saturating_sub(*len);
+        out.push(i);
+    }
+    out
+}
+
 /// The folder of [`DIRS`] a cache file is in.
 fn dir_index(root: &Path, path: &Path) -> Option<usize> {
     let first = path.strip_prefix(root).ok()?.components().next()?;
@@ -373,7 +672,12 @@ impl DiskCache {
                             // estimate from the bytes written; walk only when needed
                             let estimate = usage.load(Ordering::Relaxed) + WRITTEN.swap(0, Ordering::Relaxed);
                             usage.store(estimate, Ordering::Relaxed);
-                            if estimate <= limit.load(Ordering::Relaxed) && last_walk.elapsed() < Duration::from_secs(1800) {
+                            // (the folders kept apart count apart)
+                            let apart_bytes: u64 = (0..DIRS.len())
+                                .filter(|&i| apart(i).is_some())
+                                .map(|i| by_dir[i].load(Ordering::Relaxed))
+                                .sum();
+                            if estimate <= limit.load(Ordering::Relaxed) + apart_bytes && last_walk.elapsed() < Duration::from_secs(1800) {
                                 continue;
                             }
                             Cmd::Trim
@@ -399,22 +703,19 @@ impl DiskCache {
                             WRITTEN.store(0, Ordering::Relaxed);
                             let (mut files, mut sizes) = scan(&root);
                             let mut total: u64 = files.iter().map(|f| f.1).sum();
-                            let max = limit.load(Ordering::Relaxed);
-                            if total > max {
-                                // least recently used first; trim to 85 % to avoid churn
-                                files.sort_by_key(|f| f.2);
-                                let target = max / 100 * 85;
+                            // least recently used first
+                            files.sort_by_key(|f| f.2);
+                            let gone = evictions(&root, &files, limit.load(Ordering::Relaxed));
+                            if !gone.is_empty() {
                                 let before = total;
                                 let mut removed = 0usize;
-                                for (path, len, _) in files {
-                                    if total <= target {
-                                        break;
-                                    }
-                                    if std::fs::remove_file(&path).is_ok() {
-                                        total = total.saturating_sub(len);
+                                for i in gone {
+                                    let (path, len, _) = &files[i];
+                                    if std::fs::remove_file(path).is_ok() {
+                                        total = total.saturating_sub(*len);
                                         removed += 1;
-                                        if let Some(i) = dir_index(&root, &path) {
-                                            sizes[i] = sizes[i].saturating_sub(len);
+                                        if let Some(i) = dir_index(&root, path) {
+                                            sizes[i] = sizes[i].saturating_sub(*len);
                                         }
                                     }
                                 }
@@ -488,6 +789,51 @@ impl DiskCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_removes_even_the_last_queued_publication() {
+        let writer = Writer::start("test-cache-refresh", 2 << 20).unwrap();
+        let path = std::env::temp_dir().join(format!("aurora-{}.bc7", uuid::Uuid::new_v4()));
+        writer.write(path.clone(), vec![3; 1 << 20]);
+        writer.write(path.clone(), vec![4; 4]);
+        writer.remove_after_writes(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(writer.queued.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn cache_writers_share_one_byte_limit_and_refund_failed_sends() {
+        // Keep the receiver idle so no bytes can leave during the test.
+        let (tx, rx) = crossbeam_channel::bounded(3);
+        let writer = Writer {
+            tx,
+            queued: Arc::default(),
+            limit: 10,
+        };
+        // Spare capacity counts too, including a file supplied directly
+        // by another cache using this writer.
+        writer.write(PathBuf::new(), Vec::with_capacity(11));
+        assert!(rx.is_empty());
+        let charge = writer.reserve(9).unwrap();
+        assert!(writer.reserve(2).is_none());
+        drop(charge);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let sender = writer.clone();
+                scope.spawn(move || sender.write(PathBuf::new(), vec![0; 3]));
+            }
+        });
+        assert_eq!(rx.len(), 3);
+        assert_eq!(writer.queued.load(Ordering::Relaxed), 9);
+        writer.write(PathBuf::new(), vec![0]);
+        assert_eq!(writer.queued.load(Ordering::Relaxed), 9);
+        for file in rx.try_iter() {
+            drop(file);
+        }
+        drop(rx);
+        writer.write(PathBuf::new(), vec![0]);
+        assert_eq!(writer.queued.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn files_count_under_their_folder() {
@@ -578,6 +924,39 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_read_marks_only_the_file_actually_read() {
+        use std::io::Read;
+        let root = std::env::temp_dir().join(format!("aurora-touch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let (file, previous) = (root.join("level.tg"), root.join("old.tg"));
+        let past = SystemTime::now() - Duration::from_secs(300);
+        let put = |bytes: &[u8]| {
+            write(&file, bytes).unwrap();
+            std::fs::File::options()
+                .append(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(past)
+                .unwrap();
+        };
+        put(&[1, 2, 3]);
+        let mut reading = reader(&file).unwrap();
+        let mut head = [0; 2];
+        reading.read_exact(&mut head).unwrap();
+        assert_eq!(head, [1, 2]);
+        std::fs::rename(&file, &previous).unwrap();
+        put(&[4, 5, 6]);
+        let modified = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let initial = modified(&file);
+        touch_reader(reading);
+        assert_eq!(modified(&file), initial);
+        assert!(modified(&previous) > initial);
+        assert_eq!(read_touch(&file).unwrap(), [4, 5, 6]);
+        assert!(modified(&file) > initial);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn evicts_least_recently_used() {
         let root = std::env::temp_dir().join(format!("aurora-cache-test-{}", uuid::Uuid::new_v4()));
         let cache = DiskCache::new(root.clone(), 1);
@@ -589,7 +968,7 @@ mod tests {
             std::fs::File::options().append(true).open(&p).unwrap().set_modified(t).unwrap();
         }
         // "a" is the oldest but was just used
-        touch(&root.join("tex").join("a"));
+        read_touch(root.join("tex").join("a")).unwrap();
         cache.trim();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while root.join("tex").join("b").exists() && std::time::Instant::now() < deadline {
@@ -598,6 +977,31 @@ mod tests {
         assert!(!root.join("tex").join("b").exists(), "least recently used evicted");
         assert!(root.join("tex").join("a").exists(), "touched file kept");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_far_terrain_s_regions_are_kept_apart_from_the_limit() {
+        let root = PathBuf::from("/cache");
+        let at = SystemTime::UNIX_EPOCH;
+        let file = |dir: &str, name: &str, len: u64| (root.join(dir).join(name), len, at);
+        let gb = 1024 * 1024 * 1024;
+        // least recently used first: two old regions, then textures over a 1 MB limit
+        let files = [
+            file("terrain", "a.far", 9 * 1024),
+            file("terrain", "b.far", 9 * 1024),
+            file("tex", "old", 600 * 1024),
+            file("tex", "new", 600 * 1024),
+        ];
+        assert_eq!(evictions(&root, &files, 1024 * 1024), vec![2], "the oldest texture, never a region");
+        // the regions over their own limit: the oldest of them, and no texture
+        let files = [
+            file("terrain", "a.far", gb / 2),
+            file("tex", "t", 10),
+            file("terrain", "b.far", gb / 2),
+            file("terrain", "c.far", gb / 4),
+        ];
+        assert_eq!(evictions(&root, &files, 1024 * 1024), vec![0]);
+        assert!(evictions(&root, &files[1..], 1024 * 1024).is_empty(), "within both limits");
     }
 
     #[test]

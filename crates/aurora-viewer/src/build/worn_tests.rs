@@ -1,12 +1,19 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llselectmgr.cpp, newview/llselectmgr.h,
-//   newview/llviewerobject.cpp, newview/llviewerobject.h,
-//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
+//     newview/llselectmgr.h, newview/llviewerobject.cpp,
+//     newview/llviewerobject.h, newview/llviewerwindow.cpp,
+//     newview/llviewerwindow.h, llmath/v3math.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, attachment spinners)
+//   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -86,10 +93,10 @@ fn small_rotated_attachment_keeps_its_edit_bounds_at_altitude() {
 
 #[test]
 fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_altitude() {
+    use crate::scene::anchors;
     use egui::{Pos2, Shape};
 
     let mut world = world();
-    let scene = Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
     let avatar = world.objects.index_of_uuid(&world.agent_id).unwrap();
     let (root, _) = worn(&world);
     let o = world.objects.get_mut(root).unwrap();
@@ -99,22 +106,33 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
     let key = o.key;
     let start = Vec3::new(0.00022, -0.13038, -0.03169);
     let settings = BuildSettings::default();
+    let tool = BuildTool {
+        open: true,
+        selection: vec![key],
+        selection_linked: true,
+        ..Default::default()
+    };
+    for detailed in [false, true] {
+        let style = BuildSettings {
+            show_detailed_selection: detailed,
+            ..Default::default()
+        };
+        let highlights = tool.prepare_highlights(&world, &style, false);
+        let selected = if detailed { &highlights.wire } else { &highlights.contours };
+        assert_eq!(selected.get(&root), Some(&true));
+    }
     let ctx = egui::Context::default();
-    let mut cache = silhouette::Cache::default();
     let now = Instant::now();
-    let mut paint = |world: &World, cam: &Cam| {
-        let mut edges = Vec::new();
+    let paint_handles = |world: &World, cam: &Cam| {
         let mut handles = Vec::new();
         let mut center = None;
         let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
             let mut p = draw::Painter3d::new(ui.painter().clone(), cam, crate::theme::Theme::default().palette());
-            cache.draw(&p, world, &scene, &[(root, true)], false);
             manip::Manip::default().draw(&mut p, world, &settings, &[key], true, EditMode::Move, now);
             p.flush();
         }));
         for s in output.shapes {
             match s.shape {
-                Shape::LineSegment { points, stroke } if stroke.color == silhouette::color(true) => edges.extend(points),
                 Shape::LineSegment { points, .. } => handles.extend(points),
                 Shape::Circle(c) => {
                     center = Some(c.center);
@@ -125,8 +143,8 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
                 _ => {}
             }
         }
-        assert!(edges.len() >= 24 && handles.len() > 100, "missing cube or move handles");
-        ([edges, handles], center.expect("move handle center"))
+        assert!(handles.len() > 100, "missing move handles");
+        (handles, center.expect("move handle center"))
     };
     for orbit in [false, true] {
         let mut worst = [[0.0f32; 2]; 2];
@@ -155,28 +173,34 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
                 let view = glam::camera::rh::view::look_to_mat4(eye, dir, Vec3::Z);
                 let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.01);
                 let cam = Cam::for_world(eye, eye + dir * 100.0, view, proj, 1.0, [1280.0, 800.0], 1.0);
-                let (actual, center) = paint(&world, &cam);
-                // The GPU subtracts the eye from the anchor before multiplying
-                // by the prim's local model, including its rotated vertices.
-                let basis = r * a.rot;
+                let (handles, center) = paint_handles(&world, &cam);
                 let o = world.objects.get(root).unwrap();
-                let gpu = |v: Vec3| {
-                    let relative = (anchor - eye) + basis * (pos + o.rotation * (v * o.scale));
-                    cam.clip_to_screen(aurora_render::eye_view_proj(proj, view, eye, true) * relative.extend(1.0))
-                };
+                // Both selection styles draw the object's local model from its GPU anchor.
+                // Subtract the eye from the anchor first, as placed_model does in object.wgsl.
+                let (record, lp, lr) = anchors::anchored(&world, o, |_, slot| Some(u32::from(slot))).unwrap();
+                assert_eq!(record.wearer as usize, avatar);
+                assert_eq!(Some(record.slot), anchors::anchor_slot(&world.avatar_lib, 2));
+                let model = glam::Mat4::from_rotation_translation(r * a.rot, anchor - eye)
+                    * glam::Mat4::from_scale_rotation_translation(o.scale, lr, lp);
+                let vp = aurora_render::eye_view_proj(proj, view, eye, true);
+                let gpu = |v: Vec3| cam.clip_to_screen(vp * (model * v.extend(1.0)));
                 assert!(center.distance(gpu(Vec3::ZERO)) < 0.025);
-                let corners: [Pos2; 8] = std::array::from_fn(|i| {
-                    let sign = |bit: usize| if (i & (1 << bit)) == 0usize { -0.5 } else { 0.5 };
-                    gpu(Vec3::new(sign(0), sign(1), sign(2)))
-                });
-                for &v in &actual[0] {
-                    assert!(
-                        (0..8).any(|i| [1, 2, 4]
-                            .iter()
-                            .any(|bit| { geom::seg_distance(v, corners[i], corners[i ^ bit]).0 < 0.025 })),
-                        "outline vertex {v:?} left the rendered cube at {altitude} m"
-                    );
-                }
+                let (pivot, rotation, _) = anchors::edit_transform(&world, root, now).unwrap();
+                let edit_cam = cam.relative_to(pivot);
+                let corners = (0..8)
+                    .map(|i| {
+                        let sign = |bit: usize| if (i & (1 << bit)) == 0usize { -0.5 } else { 0.5 };
+                        let vertex = Vec3::new(sign(0), sign(1), sign(2));
+                        let projected = gpu(vertex);
+                        let edited = edit_cam.project(rotation * (vertex * o.scale)).unwrap();
+                        assert!(
+                            edited.distance(projected) < 0.025,
+                            "corner {i} left the rendered cube at {altitude} m"
+                        );
+                        projected
+                    })
+                    .collect();
+                let actual = [corners, handles];
                 if let Some(expected) = &reference {
                     for (i, (actual, expected)) in actual.iter().zip(expected).enumerate() {
                         assert_eq!(actual.len(), expected.len());
@@ -194,7 +218,7 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
                 }
             }
         }
-        eprintln!("orbit={orbit}, maximum outline and handle errors in pixels at 20/3000 m: {worst:?}");
+        eprintln!("orbit={orbit}, maximum cube corner and handle errors in pixels at 20/3000 m: {worst:?}");
         assert!(worst.iter().flatten().all(|&d| d < 0.025));
     }
 }
@@ -508,14 +532,66 @@ fn a_worn_object_moves_without_the_modify_right_but_its_parts_need_it() {
     assert!(tool.out.is_empty());
     world.objects.get_mut(root).unwrap().update_flags |= OBJECT_MODIFY;
     tool.set_transform(&mut world, &s, Some(Vec3::new(0.0, 0.1, 0.2)), None, None, true);
-    assert!(
-        world
-            .objects
-            .get(child)
-            .unwrap()
-            .position
-            .abs_diff_eq(Vec3::new(0.0, 0.1, 0.2), 1e-5)
-    );
+    // typed relative to the attachment point, kept relative to the root
+    let r = world.objects.get(root).unwrap();
+    let expected = r.rotation.inverse() * (Vec3::new(0.0, 0.1, 0.2) - r.position);
+    assert!(world.objects.get(child).unwrap().position.abs_diff_eq(expected, 1e-5));
+}
+
+/// A worn child reads and is typed relative to the attachment point, as its
+/// root is, not relative to the root (Firestorm and Alchemy:
+/// LLViewerObject::getPositionEdit / getRotationEdit, LLPanelObject::
+/// sendPosition / sendRotation): the Object tab, the readout and the
+/// manipulator's world grid then all speak of the same frame.
+#[test]
+fn a_worn_child_reads_and_is_typed_relative_to_the_attachment_point() {
+    let mut world = world();
+    let (root, child) = worn(&world);
+    let mut s = BuildSettings::default();
+    let mut tool = BuildTool::default();
+    tool.click_select(&mut world, &s, Some(root), false);
+    // a root moved and turned on its point, so the two frames differ
+    let root_rotation = Quat::from_rotation_z(0.7) * Quat::from_rotation_x(0.3);
+    tool.set_transform(&mut world, &s, Some(Vec3::new(0.1, -0.05, 0.2)), None, Some(root_rotation), true);
+    let (rp, rr) = {
+        let r = world.objects.get(root).unwrap();
+        (r.position, r.rotation)
+    };
+    let (cp, cr) = {
+        let c = world.objects.get(child).unwrap();
+        (c.position, c.rotation)
+    };
+    assert_eq!(worn_edit_values(&world, root), Some((rp, rr)), "the root reads its own values");
+    let (shown_pos, shown_rot) = worn_edit_values(&world, child).unwrap();
+    assert!(shown_pos.abs_diff_eq(rp + rr * cp, 1e-5));
+    assert!(shown_rot.abs_diff_eq(rr * cr, 1e-5));
+
+    s.edit_linked = true;
+    tool.click_select(&mut world, &s, Some(child), false);
+    // typing back what is shown changes nothing
+    tool.set_transform(&mut world, &s, Some(shown_pos), None, Some(shown_rot), true);
+    let c = world.objects.get(child).unwrap();
+    assert!(c.position.abs_diff_eq(cp, 1e-5) && c.rotation.abs_diff_eq(cr, 1e-5));
+
+    // a typed value lands where the attachment point's frame puts it
+    tool.out.clear();
+    let (typed_pos, typed_rot) = (Vec3::new(0.05, 0.1, -0.1), Quat::from_rotation_y(0.5));
+    tool.set_transform(&mut world, &s, Some(typed_pos), None, Some(typed_rot), true);
+    let (shown_pos, shown_rot) = worn_edit_values(&world, child).unwrap();
+    assert!(shown_pos.abs_diff_eq(typed_pos, 1e-5));
+    assert!(shown_rot.abs_diff_eq(typed_rot, 1e-5) || shown_rot.abs_diff_eq(-typed_rot, 1e-5));
+    let now = Instant::now();
+    let (point, frame) = edit_parent(&world, root, now).unwrap();
+    let (wp, wr, _) = Scene::object_transform(&world, child, now, 0).unwrap();
+    assert!(wp.abs_diff_eq(point + frame * typed_pos, 1e-4));
+    assert!(wr.abs_diff_eq(frame * typed_rot, 1e-4) || wr.abs_diff_eq(-(frame * typed_rot), 1e-4));
+    // the simulator still gets the child relative to its root
+    let c = world.objects.get(child).unwrap();
+    assert!(matches!(&tool.out[..], [NetCommand::Build(BuildCmd::Transform { updates, .. })]
+        if !updates[0].linked
+            && updates[0].position.unwrap().abs_diff_eq(c.position, 1e-6)
+            && updates[0].rotation.unwrap().abs_diff_eq(c.rotation, 1e-6)));
+    assert!(c.position.abs_diff_eq(rr.inverse() * (typed_pos - rp), 1e-5));
 }
 
 #[test]
@@ -787,4 +863,53 @@ fn undo_after_link_or_unlink_in_the_demo_does_not_throw_a_prim_away() {
         "{:?} vs {unlinked_at:?}",
         region_pos(&world)
     );
+}
+
+/// A position pasted from the system clipboard onto what we wear keeps its
+/// signs, relative to the attachment point, where the region clamp of an
+/// object in the world made it 0; a worn child's typed position stays within
+/// MAX_ATTACHMENT_DIST of the point, as its root's (Firestorm's onPastePos and
+/// sendPosition clamp every attachment's vector to that length).
+#[test]
+fn a_worn_prims_pasted_position_keeps_its_signs_and_a_child_stays_within_reach() {
+    let mut world = world();
+    let (root, child) = worn(&world);
+    let mut s = BuildSettings::default();
+    let mut tool = BuildTool::default();
+    tool.click_select(&mut world, &s, Some(root), false);
+    tool.paste_vector(&mut world, &s, 0, "<-0.2, -0.3, 0.1>");
+    assert!(
+        world
+            .objects
+            .get(root)
+            .unwrap()
+            .position
+            .abs_diff_eq(Vec3::new(-0.2, -0.3, 0.1), 1e-5)
+    );
+
+    s.edit_linked = true;
+    tool.click_select(&mut world, &s, Some(child), false);
+    tool.paste_vector(&mut world, &s, 0, "<-0.1, 0.05, -0.2>");
+    let (shown, _) = worn_edit_values(&world, child).unwrap();
+    assert!(shown.abs_diff_eq(Vec3::new(-0.1, 0.05, -0.2), 1e-5));
+    tool.set_transform(&mut world, &s, Some(Vec3::new(3.5, 3.5, 0.0)), None, None, true);
+    let (shown, _) = worn_edit_values(&world, child).unwrap();
+    assert!((shown.length() - MAX_ATTACHMENT_DIST).abs() < 1e-4, "{shown}");
+    assert!(shown.normalize().abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4));
+}
+
+/// A pasted position whose length overflows f32 still comes to
+/// MAX_ATTACHMENT_DIST along its direction, as LLVector3::clampLength
+/// salvages it, instead of the zero an f32 length would give.
+#[test]
+fn a_worn_prims_huge_pasted_position_keeps_its_direction() {
+    let mut world = world();
+    let (root, _) = worn(&world);
+    let s = BuildSettings::default();
+    let mut tool = BuildTool::default();
+    tool.click_select(&mut world, &s, Some(root), false);
+    tool.paste_vector(&mut world, &s, 0, "<1e38, 1e38, 0>");
+    let at = world.objects.get(root).unwrap().position;
+    assert!((at.length() - MAX_ATTACHMENT_DIST).abs() < 1e-4, "{at}");
+    assert!(at.normalize().abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4), "{at}");
 }

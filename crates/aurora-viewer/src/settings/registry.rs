@@ -250,26 +250,39 @@ pub fn set(settings: &mut Settings, key: &str, value: Value) -> Result<(), Strin
     patch(&mut doc, key, value)?;
     let mut next: Settings = serde_json::from_value(doc).map_err(|e| e.to_string())?;
     next.keep_session(settings);
+    let hold = next.test_hold.take();
+    let entered = hold.is_some().then(|| next.clone());
     *settings = next.sanitized();
+    // the user's own even when a test variable had set this very value
+    if let (Some(hold), Some(entered)) = (&hold, entered) {
+        hold.chosen(key, &entered, settings);
+    }
+    settings.test_hold = hold;
     Ok(())
 }
 
 impl Settings {
     /// What the file does not hold and a change of one setting must not lose.
-    fn keep_session(&mut self, current: &Settings) {
+    pub(super) fn keep_session(&mut self, current: &Settings) {
         self.debug = current.debug;
         self.hover_height_account = current.hover_height_account;
         self.autoresponse_account = current.autoresponse_account.clone();
+        self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.photo_held = current.photo_held.clone();
         self.draw_stepping = current.draw_stepping;
         // (Autotune's hold: without it, the tuned values would become the
         // user's and be saved)
         self.autotune_hold = current.autotune_hold;
+        // (nor the test variables')
+        self.test_hold = current.test_hold.clone();
         self.newer_file = current.newer_file.clone();
         self.new_profile = current.new_profile;
+        // (a file that could not be read is still never written over)
+        self.save_blocked = current.save_blocked;
         self.camera_limits_restored = current.camera_limits_restored;
         self.mfa_hash = current.mfa_hash.clone();
+        self.mfa_hash_for = current.mfa_hash_for.clone();
         self.build.select_probes = current.build.select_probes;
         self.radar.alert_sounds = current.radar.alert_sounds;
         self.world_overlays.land_owners = current.world_overlays.land_owners;

@@ -1,4 +1,5 @@
 //! One-eye desktop mirror: reuse a submitted eye image, never draw the world again.
+use crate::outside::NoImage;
 use crate::pipeline_cache::CachedPipelines;
 use std::time::{Duration, Instant};
 
@@ -79,6 +80,12 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
             last: None,
         }
     }
+    /// An image of the window's swapchain was let go without a present: the
+    /// driver gets it back only with a new swapchain, made at the next
+    /// present.
+    pub fn image_let_go(&mut self) {
+        self.configured = false;
+    }
     pub fn present(
         &mut self,
         device: &wgpu::Device,
@@ -98,16 +105,18 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
         if !self.configured || self.config.width != width || self.config.height != height {
             self.config.width = width;
             self.config.height = height;
-            crate::present::configure(surface, device, &self.config);
+            crate::present::configure(surface, device, lost, &self.config);
             self.configured = true;
         }
-        let target = match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.configured = false;
+        let target = match crate::outside::image(surface.get_current_texture()) {
+            Ok(t) => t,
+            Err(why) => {
+                crate::present::main_no_image(why);
+                if matches!(why, NoImage::Lost | NoImage::Outdated) {
+                    self.configured = false;
+                }
                 return false;
             }
-            _ => return false,
         };
         let slot = self.bindings.iter().position(|(texture, _)| texture == source).unwrap_or_else(|| {
             let view = source.create_view(&Default::default());
