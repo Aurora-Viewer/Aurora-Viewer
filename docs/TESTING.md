@@ -11045,17 +11045,21 @@ Viewer's upload window.
 - **`AURORA_DEMO_THUMBNAILS_SCROLL=on|off`**: Preferences › Chat › "Scroll
   the thumbnails with arrows" for the run, the setting left alone (off by
   default). `off`: as before #3552, a "+N" slot lists the conversations
-  that do not fit, the strip takes the room it needs and the dock stands
-  after it. `on`: left and right scroll arrows step one thumbnail per
-  click, per wheel notch over the strip, or while an arrow is held, when
+  that do not fit, the strip takes the room it needs and a dock without
+  a chat block stands after it. `on`: left and right scroll arrows step
+  one thumbnail per click, per wheel notch over the strip, or while an
+  arrow is held, when
   both arrows and one square fit (unread behind an arrow shows above that
   arrow; else the "+N" slot), beside the chat bar and at the top right;
   and a screen-centred dock with no aligned block or stretch separator
   stays put when the gap before it holds a strip with a face (when it
   cannot, no square or only a lone "+N" in that gap, the strip stays left
-  of the dock). Shipped presets with a start-aligned chat block move with
-  the strip either way. Compare both with `AURORA_DEMO_THUMBNAILS=bar` and
-  `AURORA_DEMO_CONV=many`.
+  of the dock). With the chat a block of the bottom bar (the shipped
+  layout), the chat never moves for the strip, `on` or `off`: the strip
+  stands after the chat's block, else before the row, else after it, else
+  at the top right. The dock keeps its place too; in the Legacy bar the
+  buttons after the chat may shrink or shift. Compare both with
+  `AURORA_DEMO_THUMBNAILS=bar` and `AURORA_DEMO_CONV=many`.
 - **`AURORA_DEMO_UNREAD_MARK=tick|pulse|glow`**: how the Conversations
   column of the Aurora and Compact styles marks a conversation with unread
   messages for the run (`ui/chat/sidebar.rs`), Preferences › Chat ›

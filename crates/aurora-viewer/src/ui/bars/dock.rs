@@ -1119,6 +1119,29 @@ mod tests {
         assert_eq!(aligned.thumbs.width(), 80.0, "{:?}", aligned.thumbs);
     }
 
+    /// #3552: the chat's block ends at every separator side by side after it
+    /// (a default gap and a stretched one), never at one before it.
+    #[test]
+    fn the_chat_block_ends_at_the_separators_right_after_it() {
+        use crate::ui::toolbar::structure::separator;
+        let button = |command: &str| crate::ui::skin::ToolButton {
+            icon: String::new(),
+            command: command.into(),
+            tooltip: String::new(),
+        };
+        let (chat, map) = (|| button("bar_chat"), || button("map"));
+        assert_eq!(chat_block_end(&[map(), separator("a")]), ChatBlock::Absent);
+        assert_eq!(chat_block_end(&[map(), separator("a"), chat()]), ChatBlock::Ends(None));
+        assert_eq!(
+            chat_block_end(&[chat(), map(), separator("a"), map()]),
+            ChatBlock::Ends(Some((2, 2)))
+        );
+        assert_eq!(
+            chat_block_end(&[separator("a"), chat(), separator("b"), separator("c"), map(), separator("d")]),
+            ChatBlock::Ends(Some((2, 3)))
+        );
+    }
+
     /// #3552: with the chat as the dock's start block, its thumbnails stand
     /// after its island, and neither the chat nor the dock moves.
     #[test]

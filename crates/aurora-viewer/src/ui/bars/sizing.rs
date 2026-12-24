@@ -860,6 +860,9 @@ mod tests {
         // after the chat, the row's last block, to the bar's end
         assert_eq!(spare[0], (drawn[2].1 + pad + gap, room));
         assert_eq!(spare[1], (0.0, drawn[0].0 - pad - gap));
+        // a strip wider than the room after it: a narrower row would fit,
+        // but centred further left, so it is refused
+        assert_eq!(row_for(centred, room, 2, None, &[false, true, false], 500.0), centred(room));
         // start-aligned with the chat last: the row keeps its place and the
         // thumbnails stand right after the chat
         let start = |room: f32| {
