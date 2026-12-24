@@ -53,24 +53,24 @@ pub(super) enum Operation {
 }
 impl Editor {
     /// One undo step for the chosen joint and, in Mirror mode, its counterpart.
-    pub(super) fn toggle_pose_joint(&mut self, rig: &Rig, bone: usize) {
+    pub(super) fn toggle_pose_joint(&mut self, bone: usize) {
         let on = !self.joint_posed(bone);
-        self.set_pose_joints(rig, &[bone], on);
+        self.set_pose_joints(&[bone], on);
     }
     /// The joint pane's switch: the selected joint and those selected with
     /// it all take its new state (Firestorm's
     /// FSFloaterPoser::onClickToggleSelectedBoneEnabled loops over
     /// getUiSelectedPoserJoints, indra/newview/fsfloaterposer.cpp; it flips
     /// each joint on its own, here they follow the one switch shown).
-    pub(super) fn toggle_selected_pose_joints(&mut self, rig: &Rig) {
+    pub(super) fn toggle_selected_pose_joints(&mut self) {
         let Some(bone) = self.selected else { return };
         let on = !self.joint_posed(bone);
         let joints: Vec<usize> = std::iter::once(bone).chain(self.followers()).collect();
-        self.set_pose_joints(rig, &joints, on);
+        self.set_pose_joints(&joints, on);
     }
     /// Switch `joints` (and in Mirror their counterparts) on or off, in one
     /// undo step; a gizmo drag under way ends.
-    fn set_pose_joints(&mut self, rig: &Rig, joints: &[usize], on: bool) {
+    fn set_pose_joints(&mut self, joints: &[usize], on: bool) {
         let mirror = self.poser.side == Side::Mirror;
         let counterparts: Vec<usize> = joints
             .iter()
@@ -78,7 +78,7 @@ impl Editor {
             .filter_map(|b| self.mirrors.counterpart(*b))
             .collect();
         if let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) {
-            session.set_joints_enabled(rig, joints.iter().copied().chain(counterparts), on);
+            session.set_joints_enabled(joints.iter().copied().chain(counterparts), on);
             self.refresh = true;
             self.gizmo.cancel();
             self.poser.scale_gizmo.cancel();
@@ -528,7 +528,7 @@ impl Editor {
                     .on_hover_text(aurora_i18n::tr!("poser-joints-pose-tip"))
                     .changed()
                 {
-                    self.toggle_selected_pose_joints(rig);
+                    self.toggle_selected_pose_joints();
                 }
                 if !joint_enabled {
                     ui.label(egui::RichText::new(aurora_i18n::tr!("poser-joint-off")).size(11.5).color(p.muted));

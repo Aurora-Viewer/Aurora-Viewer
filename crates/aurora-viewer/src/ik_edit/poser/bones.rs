@@ -348,7 +348,7 @@ impl Editor {
                     "mPelvis",
                 );
                 if toggled {
-                    self.toggle_pose_joint(rig, rig.pelvis);
+                    self.toggle_pose_joint(rig.pelvis);
                 }
                 if selected {
                     self.clear_together();
@@ -419,7 +419,7 @@ impl Editor {
             let enabled = self.poser.sessions.get(&self.poser.subject).is_none_or(|s| s.pose.enabled[bone]);
             let (selected, toggled) = self.joint_row(ui, p, &label(&base), selected, edited, enabled, &names);
             if toggled {
-                self.toggle_pose_joint(rig, bone);
+                self.toggle_pose_joint(bone);
             }
             if selected {
                 let add = ui.input(|i| together::adds_to_selection(i.modifiers));
@@ -587,7 +587,7 @@ impl Editor {
                         self.click_pose_bone(bone, rig, frame, add);
                     }
                     if joint_check(ui, p, allocation.id, check, enabled, &rig.canonical_names[bone]) {
-                        self.toggle_pose_joint(rig, bone);
+                        self.toggle_pose_joint(bone);
                     }
                 }
             });

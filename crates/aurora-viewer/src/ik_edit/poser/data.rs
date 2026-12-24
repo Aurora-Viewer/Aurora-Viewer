@@ -444,7 +444,7 @@ impl Session {
     /// Switch these joints on or off in one undo step; their pins go. The
     /// values they keep come back when they are switched on again
     /// (FSPosingMotion::removeJointFromState keeps the joint's state).
-    pub fn set_joints_enabled(&mut self, rig: &Rig, joints: impl IntoIterator<Item = usize>, on: bool) {
+    pub fn set_joints_enabled(&mut self, joints: impl IntoIterator<Item = usize>, on: bool) {
         let joints: Vec<usize> = joints.into_iter().filter(|b| *b < self.pose.enabled.len()).collect();
         if joints.is_empty() {
             return;
