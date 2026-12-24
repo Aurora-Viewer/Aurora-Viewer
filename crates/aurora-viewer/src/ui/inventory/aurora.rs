@@ -782,7 +782,7 @@ fn explorer_list(
                     st.browse_moved_itself();
                 }
             } else if !waits(st, id) {
-                // no folder lists it: nothing to wait for
+                // no loaded folder lists it: the explorer does not wait
                 st.reveal = None;
             }
             st.reveal_path.clear();
@@ -861,9 +861,8 @@ fn explorer_list(
         if banded {
             marquee::end(ui, p, st, list_rect, out.id, out.inner_rect);
         }
-        // nor is one the list does not hold ever drawn
-        if shown == view::ExplorerView::List
-            && let Some(id) = st.reveal
+        // nor is one the list or the tiles do not hold ever drawn
+        if let Some(id) = st.reveal
             && revealing == Some(id)
             && !waits(st, id)
             && !st.plain.order.contains(&id)
@@ -2985,6 +2984,42 @@ mod tests {
         h.st.browse = library;
         h.frames(4);
         assert_eq!(h.st.browse, library);
+    }
+
+    /// With "Show Library" off the explorer draws no Library, as a row or as
+    /// a tile: revealed there, it does not hold the explorer in My Inventory.
+    #[test]
+    fn a_hidden_library_does_not_hold_the_explorer_in_any_view() {
+        use view::ExplorerView::*;
+        for shown in [List, Gallery, Combination, Compact, Tiles] {
+            let mut h = Harness::new(DEFAULT_SIZE.x);
+            h.prefs.explorer.view = shown;
+            h.frames(4);
+            let (library, root) = (h.inv.lib_root, h.inv.root);
+            let elsewhere = h
+                .inv
+                .folders
+                .values()
+                .find(|folder| folder.parent == root && folder.id != library)
+                .map(|folder| folder.id)
+                .expect("a folder in My Inventory");
+            h.st.select_here(&h.inv, library);
+            h.prefs.show_library = false;
+            h.frames(4);
+            widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(800.0, 720.0));
+            h.frames(20);
+            // by the change of layout, then in the wide window itself
+            for again in [false, true] {
+                if again {
+                    h.st.show_original(&h.inv, library);
+                    h.frames(4);
+                }
+                assert_eq!(h.st.reveal, None, "{shown:?}, again {again}");
+                h.st.browse = elsewhere;
+                h.frames(4);
+                assert_eq!(h.st.browse, elsewhere, "{shown:?}, again {again}");
+            }
+        }
     }
 
     /// A link to a folder elsewhere, double-clicked in the explorer, takes it
