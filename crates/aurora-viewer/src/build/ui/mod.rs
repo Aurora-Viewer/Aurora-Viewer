@@ -403,6 +403,8 @@ impl FloaterState {
             pbr_channel: old.pbr_channel,
             bp_channel: old.bp_channel,
             contents_filters: old.contents_filters,
+            contents_filters_open: old.contents_filters_open,
+            bulk_perms_open: old.bulk_perms_open,
             contents_rights: old.contents_rights,
             weights_open: old.weights_open,
             grid_options_open: old.grid_options_open,
