@@ -6,6 +6,7 @@
 //! head in both eyes whenever the VR HUD is visible.
 
 use aurora_render::{MAX_VR_NAME_TAGS, VrNameTagBatch, VrNameTagQuad};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, FontId, Pos2, Rect, Shape, Stroke, epaint::ClippedShape};
 use glam::Vec3;
 use std::time::Instant;
@@ -17,6 +18,7 @@ use crate::world::World;
 
 const ATLAS_W: u32 = 1024;
 const ROW_GAP: f32 = 4.0;
+const SECTION_GAP: f32 = 3.0;
 const CELL_PAD_X: f32 = 12.0;
 const CELL_PAD_Y: f32 = 5.0;
 const NAME_FONT_SIZE: f32 = 22.0;
@@ -25,7 +27,7 @@ const MAX_CELL_W: f32 = 480.0;
 const MIN_CELL_W: f32 = 72.0;
 const MIN_EYE_DIST_M: f32 = 0.8;
 
-const MAX_BUBBLE_LINES: usize = 2;
+const MAX_BUBBLE_ROWS: usize = 4;
 
 struct TagEntry {
     head_pos: Vec3,
@@ -33,6 +35,7 @@ struct TagEntry {
     name: Option<String>,
     subtitle: Option<String>,
     bubble_lines: Vec<String>,
+    bubble_opacity: f32,
     name_color: Color32,
     border_color: Color32,
     alpha: f32,
@@ -108,11 +111,8 @@ pub fn build_batch(
         if !scene.portal_keeps_point(idx, head_pos) {
             continue;
         }
-        let vis_alpha = if chatting {
-            1.0
-        } else {
-            visibility.alpha(o.full_id, egui_now, settings)
-        };
+        let vis_alpha = visibility.alpha(o.full_id, egui_now, settings);
+        let vis_alpha = if chatting { 1.0 } else { vis_alpha };
         if vis_alpha <= 0.0 {
             continue;
         }
@@ -132,14 +132,16 @@ pub fn build_batch(
         };
         let name = (show_name || chatting).then_some(raw_name).filter(|n| !n.trim().is_empty());
         let mut bubble_lines: Vec<String> = Vec::new();
+        let mut bubble_opacity = 0.0_f32;
         if chatting && let Some(b) = bubbles.as_ref() {
+            bubble_opacity = b.opacity.clamp(0.0, 1.0);
             let all_lines: Vec<String> = b
                 .chat
                 .lines(&o.full_id, b.now)
-                .map(|(u, _)| u.text.trim().to_owned())
+                .map(|(u, _)| super::chat_bubbles::line_text(world, u).trim().to_owned())
                 .filter(|t| !t.is_empty())
                 .collect();
-            let start = all_lines.len().saturating_sub(MAX_BUBBLE_LINES);
+            let start = all_lines.len().saturating_sub(MAX_BUBBLE_ROWS);
             bubble_lines.extend(all_lines[start..].iter().cloned());
             if bubble_lines.is_empty() {
                 bubble_lines.push("...".to_owned());
@@ -180,6 +182,7 @@ pub fn build_batch(
             name,
             subtitle,
             bubble_lines,
+            bubble_opacity,
             name_color,
             border_color,
             alpha,
@@ -199,6 +202,8 @@ pub fn build_batch(
     struct Packed {
         entry: TagEntry,
         rect: Rect,
+        tag_size: Option<egui::Vec2>,
+        bubble_size: Option<egui::Vec2>,
         height_mult: f32,
         name_galley: Option<std::sync::Arc<egui::Galley>>,
         sub_galley: Option<std::sync::Arc<egui::Galley>>,
@@ -223,43 +228,94 @@ pub fn build_batch(
                 fonts.layout_no_wrap(sub.clone(), sub_font.clone(), sub_color)
             });
             let bubble_color = p.ink.gamma_multiply(entry.alpha);
-            let bubble_galleys: Vec<_> = entry
-                .bubble_lines
-                .iter()
-                .map(|line| fonts.layout(line.clone(), sub_font.clone(), bubble_color, MAX_CELL_W - CELL_PAD_X * 2.0))
-                .collect();
-            let mut content_w = name_galley.as_ref().map_or(0.0, |g| g.size().x);
-            if let Some(g) = &sub_galley {
-                content_w = content_w.max(g.size().x);
+            let mut bubble_galleys: Vec<std::sync::Arc<egui::Galley>> = Vec::new();
+            let mut used_rows = 0usize;
+            for line in entry.bubble_lines.iter().rev() {
+                if used_rows >= MAX_BUBBLE_ROWS {
+                    break;
+                }
+                let mut job = LayoutJob::single_section(
+                    line.clone(),
+                    TextFormat {
+                        font_id: sub_font.clone(),
+                        color: bubble_color,
+                        ..Default::default()
+                    },
+                );
+                job.wrap = TextWrapping {
+                    max_width: MAX_CELL_W - CELL_PAD_X * 2.0,
+                    max_rows: MAX_BUBBLE_ROWS - used_rows,
+                    ..Default::default()
+                };
+                let galley = fonts.layout_job(job);
+                used_rows += galley.rows.len().max(1);
+                bubble_galleys.push(galley);
             }
-            for g in &bubble_galleys {
-                content_w = content_w.max(g.size().x);
+            bubble_galleys.reverse();
+
+            let tag_size = if name_galley.is_some() || sub_galley.is_some() {
+                let mut w = name_galley.as_ref().map_or(0.0, |g| g.size().x);
+                if let Some(g) = &sub_galley {
+                    w = w.max(g.size().x);
+                }
+                let mut h = 0.0_f32;
+                if let Some(g) = &name_galley {
+                    h += g.size().y;
+                }
+                if let Some(g) = &sub_galley {
+                    if name_galley.is_some() {
+                        h += 2.0;
+                    }
+                    h += g.size().y;
+                }
+                Some(egui::vec2(
+                    (w + CELL_PAD_X * 2.0).clamp(MIN_CELL_W, MAX_CELL_W).ceil(),
+                    (h + CELL_PAD_Y * 2.0).ceil(),
+                ))
+            } else {
+                None
+            };
+
+            let bubble_size = if !bubble_galleys.is_empty() {
+                let w = bubble_galleys.iter().map(|g| g.size().x).fold(0.0_f32, f32::max);
+                let h =
+                    bubble_galleys.iter().map(|g| g.size().y).sum::<f32>() + SECTION_GAP * bubble_galleys.len().saturating_sub(1) as f32;
+                Some(egui::vec2(
+                    (w + CELL_PAD_X * 2.0).clamp(MIN_CELL_W, MAX_CELL_W).ceil(),
+                    (h + CELL_PAD_Y * 2.0).ceil(),
+                ))
+            } else {
+                None
+            };
+
+            let cell_w = tag_size
+                .map_or(0.0, |s| s.x)
+                .max(bubble_size.map_or(0.0, |s| s.x))
+                .clamp(MIN_CELL_W, MAX_CELL_W);
+            let cell_h = tag_size.map_or(0.0, |s| s.y)
+                + bubble_size.map_or(0.0, |s| s.y)
+                + if tag_size.is_some() && bubble_size.is_some() {
+                    SECTION_GAP
+                } else {
+                    0.0
+                };
+            if cell_h <= 0.0 || cell_h + ROW_GAP * 2.0 > max_atlas_h {
+                continue;
             }
-            let cell_w = (content_w + CELL_PAD_X * 2.0).clamp(MIN_CELL_W, MAX_CELL_W).ceil();
-            let mut content_h = 0.0_f32;
-            let mut first = true;
-            if let Some(g) = &name_galley {
-                content_h += g.size().y;
-                first = false;
+            let (place_x, place_y, wrapped) = if cursor_x + cell_w + ROW_GAP > ATLAS_W as f32 {
+                (ROW_GAP, cursor_y + row_h + ROW_GAP, true)
+            } else {
+                (cursor_x, cursor_y, false)
+            };
+            if place_y + cell_h + ROW_GAP > max_atlas_h {
+                continue;
             }
-            if let Some(g) = &sub_galley {
-                content_h += g.size().y + if first { 0.0 } else { 2.0 };
-                first = false;
-            }
-            for g in &bubble_galleys {
-                content_h += g.size().y + if first { 0.0 } else { 3.0 };
-                first = false;
-            }
-            let cell_h = (content_h + CELL_PAD_Y * 2.0).ceil();
-            if cursor_x + cell_w + ROW_GAP > ATLAS_W as f32 {
+            if wrapped {
                 cursor_x = ROW_GAP;
-                cursor_y += row_h + ROW_GAP;
+                cursor_y = place_y;
                 row_h = 0.0;
             }
-            if cursor_y + cell_h + ROW_GAP > max_atlas_h {
-                break;
-            }
-            let rect = Rect::from_min_size(Pos2::new(cursor_x, cursor_y), egui::vec2(cell_w, cell_h));
+            let rect = Rect::from_min_size(Pos2::new(place_x, place_y), egui::vec2(cell_w, cell_h));
             let base_h = NAME_FONT_SIZE + CELL_PAD_Y * 2.0;
             let height_mult = (cell_h / base_h).clamp(1.0, 2.8);
             cursor_x += cell_w + ROW_GAP;
@@ -267,6 +323,8 @@ pub fn build_batch(
             packed.push(Packed {
                 entry,
                 rect,
+                tag_size,
+                bubble_size,
                 height_mult,
                 name_galley,
                 sub_galley,
@@ -285,50 +343,66 @@ pub fn build_batch(
     let inv_h = 1.0 / atlas_h as f32;
 
     let corner = ctx.global_style().visuals.window_corner_radius;
-    let mut shapes: Vec<ClippedShape> = Vec::with_capacity(packed.len() * 4);
+    let mut shapes: Vec<ClippedShape> = Vec::with_capacity(packed.len() * 5);
     let mut quads: Vec<VrNameTagQuad> = Vec::with_capacity(packed.len());
     for item in packed {
         let clip = item.rect;
-        let bg = p.panel.gamma_multiply(0.85 * item.entry.alpha);
-        let border = item.entry.border_color.gamma_multiply(item.entry.alpha);
-        shapes.push(ClippedShape {
-            clip_rect: clip,
-            shape: Shape::rect_filled(item.rect, corner, bg),
-            transform_after_tessellation: Default::default(),
-        });
-        shapes.push(ClippedShape {
-            clip_rect: clip,
-            shape: Shape::rect_stroke(item.rect.shrink(1.0), corner, Stroke::new(1.5, border), egui::StrokeKind::Inside),
-            transform_after_tessellation: Default::default(),
-        });
         let cx = item.rect.center().x;
-        let mut y = item.rect.top() + CELL_PAD_Y;
-        if let Some(name_galley) = item.name_galley {
-            let name_pos = Pos2::new(cx - name_galley.size().x * 0.5, y);
-            y += name_galley.size().y + 2.0;
+        let mut section_y = item.rect.top();
+        if let Some(tag_size) = item.tag_size {
+            let tag_rect = Rect::from_min_size(Pos2::new((cx - tag_size.x * 0.5).round(), section_y), tag_size);
+            let bg = p.panel.gamma_multiply(0.85 * item.entry.alpha);
+            let border = item.entry.border_color.gamma_multiply(item.entry.alpha);
             shapes.push(ClippedShape {
                 clip_rect: clip,
-                shape: Shape::galley(name_pos, name_galley, p.ink),
+                shape: Shape::rect_filled(tag_rect, corner, bg),
                 transform_after_tessellation: Default::default(),
             });
+            shapes.push(ClippedShape {
+                clip_rect: clip,
+                shape: Shape::rect_stroke(tag_rect.shrink(1.0), corner, Stroke::new(1.5, border), egui::StrokeKind::Inside),
+                transform_after_tessellation: Default::default(),
+            });
+            let mut y = tag_rect.top() + CELL_PAD_Y;
+            if let Some(name_galley) = item.name_galley {
+                let name_pos = Pos2::new(cx - name_galley.size().x * 0.5, y);
+                y += name_galley.size().y + 2.0;
+                shapes.push(ClippedShape {
+                    clip_rect: clip,
+                    shape: Shape::galley(name_pos, name_galley, p.ink),
+                    transform_after_tessellation: Default::default(),
+                });
+            }
+            if let Some(sub) = item.sub_galley {
+                let sub_pos = Pos2::new(cx - sub.size().x * 0.5, y);
+                shapes.push(ClippedShape {
+                    clip_rect: clip,
+                    shape: Shape::galley(sub_pos, sub, p.ink),
+                    transform_after_tessellation: Default::default(),
+                });
+            }
+            section_y = tag_rect.bottom() + SECTION_GAP;
         }
-        if let Some(sub) = item.sub_galley {
-            let sub_pos = Pos2::new(cx - sub.size().x * 0.5, y);
-            y += sub.size().y + 3.0;
-            shapes.push(ClippedShape {
-                clip_rect: clip,
-                shape: Shape::galley(sub_pos, sub, p.ink),
-                transform_after_tessellation: Default::default(),
-            });
-        }
-        for bubble in item.bubble_galleys {
-            let b_pos = Pos2::new(cx - bubble.size().x * 0.5, y);
-            y += bubble.size().y + 3.0;
-            shapes.push(ClippedShape {
-                clip_rect: clip,
-                shape: Shape::galley(b_pos, bubble, p.ink),
-                transform_after_tessellation: Default::default(),
-            });
+        if let Some(bubble_size) = item.bubble_size {
+            let bubble_rect = Rect::from_min_size(Pos2::new((cx - bubble_size.x * 0.5).round(), section_y), bubble_size);
+            if item.entry.bubble_opacity > 0.0 {
+                let bubble_bg = p.bar.gamma_multiply(item.entry.bubble_opacity * item.entry.alpha);
+                shapes.push(ClippedShape {
+                    clip_rect: clip,
+                    shape: Shape::rect_filled(bubble_rect, corner, bubble_bg),
+                    transform_after_tessellation: Default::default(),
+                });
+            }
+            let mut y = bubble_rect.top() + CELL_PAD_Y;
+            for bubble in item.bubble_galleys {
+                let b_pos = Pos2::new(cx - bubble.size().x * 0.5, y);
+                y += bubble.size().y + SECTION_GAP;
+                shapes.push(ClippedShape {
+                    clip_rect: clip,
+                    shape: Shape::galley(b_pos, bubble, p.ink),
+                    transform_after_tessellation: Default::default(),
+                });
+            }
         }
         quads.push(VrNameTagQuad {
             head_pos: item.entry.head_pos.to_array(),

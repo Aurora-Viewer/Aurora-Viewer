@@ -846,6 +846,10 @@ impl Scene {
         hits.into_iter().map(|(idx, _)| idx).collect()
     }
 
+    fn is_own_attachment(&self, g: &ObjGpu) -> bool {
+        self.agent_idx.is_some() && g.owner_avatar == self.agent_idx
+    }
+
     /// Pure-CPU 3D world ray pick for VR controllers (no GPU depth readback).
     /// Checks visible objects, avatars (skipping our own avatar in first person),
     /// and terrain occlusion/hits along `ray`.
@@ -871,9 +875,9 @@ impl Scene {
         let (mut hit_point, mut hit_idx) = if left && !build {
             let (base_point, base_idx) =
                 self.selection_pick_mode(world, Some(ray), None, false, false, far, FacePick::Left, false, skip_own);
-            let action_pt = self.action_point(world, Some(ray), base_point, false, far);
+            let action_pt = self.action_point_filtered(world, Some(ray), base_point, false, far, skip_own);
             let resolved_idx = action_pt
-                .and_then(|pt| self.left_interaction_at_ray(world, pt, ray, false))
+                .and_then(|pt| self.left_interaction_at_ray_filtered(world, pt, ray, true, skip_own))
                 .or(base_idx);
             (action_pt.or(base_point), resolved_idx)
         } else {
@@ -1848,10 +1852,25 @@ impl Scene {
         now: Instant,
         among: Option<&[usize]>,
     ) -> bool {
+        self.ignored_before_filtered(world, ray, depth, far, now, among, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ignored_before_filtered(
+        &self,
+        world: &World,
+        ray: (Vec3, Vec3),
+        depth: Option<Vec3>,
+        far: f32,
+        now: Instant,
+        among: Option<&[usize]>,
+        skip_own: bool,
+    ) -> bool {
         let limit = depth.map_or(far, |p| (p - ray.0).dot(ray.1) + 0.1);
         self.pick_objects(among).any(|(idx, g)| {
             !g.faces.is_empty()
                 && !g.hud
+                && !(skip_own && self.is_own_attachment(g))
                 && world
                     .objects
                     .get(idx)
@@ -2062,6 +2081,21 @@ impl Scene {
         among: Option<&[usize]>,
         mode: FacePick,
     ) -> Option<Vec3> {
+        self.transparent_action_point_filtered(world, ray, depth, include_hidden, far, among, mode, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transparent_action_point_filtered(
+        &self,
+        world: &World,
+        ray: (Vec3, Vec3),
+        depth: Option<Vec3>,
+        include_hidden: bool,
+        far: f32,
+        among: Option<&[usize]>,
+        mode: FacePick,
+        skip_own: bool,
+    ) -> Option<Vec3> {
         let mut nearest = depth.map_or(far, |p| (p - ray.0).dot(ray.1));
         let mut found = false;
         let props = HashMap::new();
@@ -2069,6 +2103,7 @@ impl Scene {
             let Some(o) = world.objects.get(idx) else { continue };
             if g.hud
                 || g.is_avatar
+                || (skip_own && self.is_own_attachment(g))
                 || o.extra.reflection_probe.is_some()
                 || o.click_action == crate::interaction::code::IGNORE
                 || !ray_may_hit(g, ray)
@@ -2177,6 +2212,18 @@ impl Scene {
     }
 
     pub fn action_point(&self, world: &World, ray: Option<(Vec3, Vec3)>, depth: Option<Vec3>, build: bool, far: f32) -> Option<Vec3> {
+        self.action_point_filtered(world, ray, depth, build, far, false)
+    }
+
+    fn action_point_filtered(
+        &self,
+        world: &World,
+        ray: Option<(Vec3, Vec3)>,
+        depth: Option<Vec3>,
+        build: bool,
+        far: f32,
+        skip_own: bool,
+    ) -> Option<Vec3> {
         if build {
             return depth;
         }
@@ -2187,9 +2234,9 @@ impl Scene {
         // tests, same order, same answer (AURORA_HOVER_CHECK compares).
         let mut candidates = Vec::new();
         self.pick.point_candidates(ray, depth, &mut candidates);
-        let point = self.action_point_among(world, ray, depth, far, Some(&candidates));
+        let point = self.action_point_among_filtered(world, ray, depth, far, Some(&candidates), skip_own);
         if super::hover::check_enabled() {
-            let full = self.action_point_among(world, ray, depth, far, None);
+            let full = self.action_point_among_filtered(world, ray, depth, far, None, skip_own);
             if full != point {
                 log::warn!("click index check: action point {point:?} from the index, {full:?} from every object");
             }
@@ -2206,12 +2253,25 @@ impl Scene {
         far: f32,
         among: Option<&[usize]>,
     ) -> Option<Vec3> {
-        let point = if self.ignored_before(world, ray, depth, far, Instant::now(), among) {
-            self.point_behind_ignored_mode(world, ray, far, Instant::now(), among, FacePick::Left)
+        self.action_point_among_filtered(world, ray, depth, far, among, false)
+    }
+
+    fn action_point_among_filtered(
+        &self,
+        world: &World,
+        ray: (Vec3, Vec3),
+        depth: Option<Vec3>,
+        far: f32,
+        among: Option<&[usize]>,
+        skip_own: bool,
+    ) -> Option<Vec3> {
+        let now = Instant::now();
+        let point = if self.ignored_before_filtered(world, ray, depth, far, now, among, skip_own) {
+            self.point_behind_ignored_filtered(world, ray, far, now, among, FacePick::Left, skip_own)
         } else {
             depth
         };
-        self.left_action_surfaces(world, ray, point, far, among)
+        self.left_action_surfaces_filtered(world, ray, point, far, among, skip_own)
     }
 
     /// The pick pass already went through ignored volumes, including opaque
@@ -2219,26 +2279,28 @@ impl Scene {
     pub fn drawn_action_point(&self, world: &World, ray: (Vec3, Vec3), depth: Option<Vec3>, far: f32) -> Option<Vec3> {
         let mut candidates = Vec::new();
         self.pick.point_candidates(ray, depth, &mut candidates);
-        self.left_action_surfaces(world, ray, depth, far, Some(&candidates))
+        self.left_action_surfaces_filtered(world, ray, depth, far, Some(&candidates), false)
     }
 
-    fn left_action_surfaces(
+    fn left_action_surfaces_filtered(
         &self,
         world: &World,
         ray: (Vec3, Vec3),
         depth: Option<Vec3>,
         far: f32,
         among: Option<&[usize]>,
+        skip_own: bool,
     ) -> Option<Vec3> {
-        let point = self.transparent_action_point_mode(world, ray, depth, true, far, among, FacePick::Left);
+        let point = self.transparent_action_point_filtered(world, ray, depth, true, far, among, FacePick::Left, skip_own);
         // Unlike HUDs and worn clickers, world Blend faces let alpha-zero
         // texels through (#1574). Hover keeps its existing geometric policy.
-        let blend = self.blend_hit_mode(world, ray, point, far, among, FacePick::LeftBlend);
+        let blend = self.blend_hit_filtered(world, ray, point, far, among, FacePick::LeftBlend, skip_own);
         let point = blend.map(|(t, _)| ray.0 + ray.1 * t).or(point);
         // `point_candidates` already covers the full ray, including a
         // scripted surface behind the first transparent hit, without the
         // rigged meshes whose posed surfaces come from the GPU.
-        self.visible_action_point(world, ray, point, far, among).or(point)
+        self.visible_action_point_filtered(world, ray, point, far, among, skip_own)
+            .or(point)
     }
 
     /// LLToolPie::handleMouseDown compares two picks: the transparent one
@@ -2256,11 +2318,23 @@ impl Scene {
         far: f32,
         candidates: Option<&[usize]>,
     ) -> Option<Vec3> {
+        self.visible_action_point_filtered(world, ray, point, far, candidates, false)
+    }
+
+    fn visible_action_point_filtered(
+        &self,
+        world: &World,
+        ray: (Vec3, Vec3),
+        point: Option<Vec3>,
+        far: f32,
+        candidates: Option<&[usize]>,
+        skip_own: bool,
+    ) -> Option<Vec3> {
         let actionable = |idx: usize| {
             crate::interaction::target(world, idx, &HashMap::new()).is_some_and(|t| t.action != crate::interaction::Action::Disabled)
         };
         let attachment = |idx: usize| self.gpu.get(idx).is_some_and(|g| g.owner_avatar.is_some());
-        let transparent = self.nearest_at_ray(world, point?, ray, true, candidates, FacePick::Left)?;
+        let transparent = self.nearest_at_ray_filtered(world, point?, ray, true, candidates, FacePick::Left, skip_own)?;
         if attachment(transparent) || actionable(transparent) {
             return None;
         }
@@ -2268,7 +2342,7 @@ impl Scene {
         let (t, visible) = self
             .pick_objects(candidates)
             .filter_map(|(idx, g)| {
-                if g.hud || g.is_avatar {
+                if g.hud || g.is_avatar || (skip_own && self.is_own_attachment(g)) {
                     return None;
                 }
                 let t = self.left_hit_distance(world, idx, ray, now, false, candidates)?;
@@ -2292,10 +2366,11 @@ impl Scene {
         far: f32,
         among: Option<&[usize]>,
     ) -> Option<(f32, usize)> {
-        self.blend_hit_mode(world, ray, point, far, among, FacePick::LeftBlend)
+        self.blend_hit_filtered(world, ray, point, far, among, FacePick::LeftBlend, false)
     }
 
-    fn blend_hit_mode(
+    #[allow(clippy::too_many_arguments)]
+    fn blend_hit_filtered(
         &self,
         world: &World,
         ray: (Vec3, Vec3),
@@ -2303,6 +2378,7 @@ impl Scene {
         far: f32,
         among: Option<&[usize]>,
         mode: FacePick,
+        skip_own: bool,
     ) -> Option<(f32, usize)> {
         let limit = point.map_or(far, |p| (p - ray.0).dot(ray.1)).min(far);
         let now = Instant::now();
@@ -2312,6 +2388,7 @@ impl Scene {
             if g.hud
                 || g.is_avatar
                 || g.rigged
+                || (skip_own && self.is_own_attachment(g))
                 || (g.owner_avatar.is_some() && o.visual_volume().is_mesh())
                 || o.extra.reflection_probe.is_some()
                 || o.click_action == crate::interaction::code::IGNORE
@@ -2350,7 +2427,7 @@ impl Scene {
     /// depth point bounds the ray so terrain and avatars still occlude objects.
     /// Among the objects around the ray and the point (`action_point`).
     pub fn interaction_at_ray(&self, world: &World, point: Vec3, ray: (Vec3, Vec3), include_hidden: bool) -> Option<usize> {
-        self.indexed_interaction_at_ray(world, point, ray, include_hidden, FacePick::Surface)
+        self.indexed_interaction_at_ray(world, point, ray, include_hidden, FacePick::Surface, false)
     }
 
     fn indexed_interaction_at_ray(
@@ -2360,12 +2437,13 @@ impl Scene {
         ray: (Vec3, Vec3),
         include_hidden: bool,
         mode: FacePick,
+        skip_own: bool,
     ) -> Option<usize> {
         let mut candidates = Vec::new();
         self.pick.point_candidates(ray, Some(point), &mut candidates);
-        let idx = self.interaction_at_ray_mode(world, point, ray, include_hidden, Some(&candidates), mode);
+        let idx = self.interaction_at_ray_mode(world, point, ray, include_hidden, Some(&candidates), mode, skip_own);
         if super::hover::check_enabled() {
-            let full = self.interaction_at_ray_mode(world, point, ray, include_hidden, None, mode);
+            let full = self.interaction_at_ray_mode(world, point, ray, include_hidden, None, mode, skip_own);
             if full != idx {
                 log::warn!("click index check: object {idx:?} at {point:?} from the index, {full:?} from every object");
             }
@@ -2374,7 +2452,7 @@ impl Scene {
     }
 
     pub(super) fn left_interaction_among(&self, world: &World, point: Vec3, ray: (Vec3, Vec3), among: Option<&[usize]>) -> Option<usize> {
-        self.interaction_at_ray_mode(world, point, ray, true, among, FacePick::Left)
+        self.interaction_at_ray_mode(world, point, ray, true, among, FacePick::Left, false)
     }
 
     /// `interaction_at_ray` for the left button: a texel of a world Blend
@@ -2382,7 +2460,18 @@ impl Scene {
     /// the point, so a frame texture with a clear middle in front of a
     /// button leaves the button the target.
     pub fn left_interaction_at_ray(&self, world: &World, point: Vec3, ray: (Vec3, Vec3), include_hidden: bool) -> Option<usize> {
-        self.indexed_interaction_at_ray(world, point, ray, include_hidden, FacePick::Left)
+        self.left_interaction_at_ray_filtered(world, point, ray, include_hidden, false)
+    }
+
+    fn left_interaction_at_ray_filtered(
+        &self,
+        world: &World,
+        point: Vec3,
+        ray: (Vec3, Vec3),
+        include_hidden: bool,
+        skip_own: bool,
+    ) -> Option<usize> {
+        self.indexed_interaction_at_ray(world, point, ray, include_hidden, FacePick::Left, skip_own)
     }
 
     /// `interaction_at_ray` over the objects of `among` (None: all).
@@ -2394,9 +2483,10 @@ impl Scene {
         include_hidden: bool,
         among: Option<&[usize]>,
     ) -> Option<usize> {
-        self.interaction_at_ray_mode(world, point, ray, include_hidden, among, FacePick::Surface)
+        self.interaction_at_ray_mode(world, point, ray, include_hidden, among, FacePick::Surface, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn interaction_at_ray_mode(
         &self,
         world: &World,
@@ -2405,8 +2495,9 @@ impl Scene {
         include_hidden: bool,
         among: Option<&[usize]>,
         mode: FacePick,
+        skip_own: bool,
     ) -> Option<usize> {
-        let picked = self.nearest_at_ray(world, point, ray, include_hidden, among, mode);
+        let picked = self.nearest_at_ray_filtered(world, point, ray, include_hidden, among, mode, skip_own);
         if mode != FacePick::Left || !include_hidden {
             return picked;
         }
@@ -2421,13 +2512,14 @@ impl Scene {
         if attachment(picked_idx) || actionable(picked_idx) {
             return picked;
         }
-        match self.nearest_at_ray(world, point, ray, false, among, mode) {
+        match self.nearest_at_ray_filtered(world, point, ray, false, among, mode, skip_own) {
             Some(v) if attachment(v) || actionable(v) => Some(v),
             _ => picked,
         }
     }
 
-    fn nearest_at_ray(
+    #[allow(clippy::too_many_arguments)]
+    fn nearest_at_ray_filtered(
         &self,
         world: &World,
         point: Vec3,
@@ -2435,6 +2527,7 @@ impl Scene {
         include_hidden: bool,
         among: Option<&[usize]>,
         mode: FacePick,
+        skip_own: bool,
     ) -> Option<usize> {
         let now = Instant::now();
         const TOLERANCE: f32 = 0.06;
@@ -2446,6 +2539,7 @@ impl Scene {
             if (g.faces.is_empty() && g.geom.is_none())
                 || g.hud
                 || g.is_avatar
+                || (skip_own && self.is_own_attachment(g))
                 // (of a worn mesh, only the invisible faces of one without a
                 // skin: `worn_unrigged_mesh`)
                 || (g.owner_avatar.is_some() && o.visual_volume().is_mesh() && !(include_hidden && worn_unrigged_mesh(o, g)))
@@ -5861,5 +5955,25 @@ pub(crate) mod tests {
             });
             assert_eq!(found, None, "face at {at} m");
         }
+    }
+
+    #[test]
+    fn vr_first_person_left_pick_skips_own_attachment_in_action_point() {
+        let (mut world, mut scene, front, back) = indexed_scene_with_two_objects();
+        let own_avatar = 99;
+        scene.agent_idx = Some(own_avatar);
+        scene.first_person = Some(true);
+        // `front` is a visible, non-rigged own attachment sitting in front of
+        // the world object `back` (which has no click action, so `visible_action_point`
+        // would prefer an attachment in front unless `skip_own` filters it out).
+        scene.gpu[front].owner_avatar = Some(own_avatar);
+        world.objects.get_mut(back).unwrap().click_action = crate::interaction::code::NONE;
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let (_, picked) = scene.vr_world_pick(&world, ray, true, false, false, false, 100.0);
+        assert_eq!(picked, Some(back));
+        // Outside first-person, the attachment in front is still picked.
+        scene.first_person = None;
+        let (_, picked_third_person) = scene.vr_world_pick(&world, ray, true, false, false, false, 100.0);
+        assert_eq!(picked_third_person, Some(front));
     }
 }
