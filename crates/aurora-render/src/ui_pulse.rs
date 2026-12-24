@@ -25,7 +25,8 @@ use std::sync::Arc;
 /// How long one lasts (s), down the body and out over the ground.
 pub const LASTS: f32 = 2.8;
 
-/// How far it goes (m).
+/// Past all it reaches over the ground (m), its tongues left out: how far the
+/// shader looks.
 const REACH: f32 = 2.6;
 
 /// The shader, with the way a gift's light goes.

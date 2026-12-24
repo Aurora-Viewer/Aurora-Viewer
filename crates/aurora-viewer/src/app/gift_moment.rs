@@ -83,7 +83,10 @@ impl App {
                 Action::Answer(id, _) if self.previews.answered(id) => {}
                 Action::Answer(id, response) => answers.push((id, response)),
                 Action::Show(object) => {
-                    self.inventory_ui.show_notified(&self.world.inventory, object);
+                    // (a preview's is nothing to look for)
+                    if !object.is_nil() {
+                        self.inventory_ui.show_notified(&self.world.inventory, object);
+                    }
                     crate::ui::widgets::open_floater(ctx, "inventory", &mut self.panels.inventory);
                 }
                 Action::Profile(giver) => self

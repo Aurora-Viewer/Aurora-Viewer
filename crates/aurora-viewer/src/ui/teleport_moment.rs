@@ -311,6 +311,13 @@ impl TeleportMomentUi {
         }
     }
 
+    /// The invitation just given was a preview's: nobody comes.
+    pub fn not_invited(&mut self) {
+        if let Some((who, _)) = self.invited.take() {
+            self.awaited.retain(|a| a.who != who);
+        }
+    }
+
     /// We stay where we are: refused, cancelled or failed.
     pub fn stay(&mut self) {
         self.going = None;
@@ -1308,6 +1315,10 @@ mod tests {
         assert!(moved.come.is_none() && moved.awaited.is_empty());
         // nor is one whose name RLVa hides ever pointed at
         assert!(invited(&Offer { pointed: false, ..asks(1) }).awaited.is_empty());
+        // a preview's
+        let mut shown = invited(&asks(1));
+        shown.not_invited();
+        assert!(shown.awaited.is_empty() && !shown.sparked(NOVA));
     }
 
     #[test]

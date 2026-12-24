@@ -58,20 +58,25 @@ impl Previews {
         self.friends.retain(|r| !over(r.id));
     }
 
+    /// The session ends: nothing of it stays, its pictures' colours neither.
     pub fn clear(&mut self) {
-        self.drop_if(|_| true);
+        *self = Previews {
+            made: self.made,
+            ..Default::default()
+        };
     }
 }
 
 impl App {
-    /// The nearest avatar in view, ours left out.
+    /// The nearest avatar in view, ours left out, and those whose name RLVa
+    /// hides (as `World::note_given`).
     pub(super) fn nearest_in_view(&self) -> Option<Uuid> {
         let (eye, forward) = (self.camera.position, self.camera.forward());
         let me = self.world.agent_id;
         self.world
             .objects
             .avatars()
-            .filter(|(_, o)| o.full_id != me)
+            .filter(|(_, o)| o.full_id != me && self.world.rlva_shows_name(NameScope::World, o.full_id))
             .filter_map(|(_, o)| Some((o.full_id, crate::ui::context::avatar_position(&self.world, &o.full_id)?)))
             .filter(|(_, at)| (*at - eye).normalize_or_zero().dot(forward) > 0.7)
             .min_by(|a, b| a.1.distance(eye).total_cmp(&b.1.distance(eye)))
@@ -93,10 +98,7 @@ impl App {
         if let Some(who) = near.filter(|_| tool == "V6") {
             return self.gift_moment.given(who, false);
         }
-        // (RLVa hides their names: from us, rather than around that)
-        let from = near
-            .filter(|who| self.world.rlva_shows_name(NameScope::World, *who))
-            .unwrap_or(self.world.agent_id);
+        let from = near.unwrap_or(self.world.agent_id);
         let name = known_name(&self.world, &from);
         match tool {
             "V1" => self.preview_gift(from, &name),
@@ -247,8 +249,12 @@ mod tests {
             let (sent, url) = list.respond(second, answer, |_| Uuid::nil(), Uuid::nil());
             assert!(sent.is_empty() && url.is_none());
         }
+        let made = previews.made;
+        previews.aside = Some(9.0);
         previews.clear();
-        assert!(previews.gifts.is_empty());
+        assert!(previews.gifts.is_empty() && previews.aside.is_none() && previews.pictures.is_empty());
+        // (their numbers are not used again)
+        assert_eq!(previews.made, made);
     }
 
     #[test]

@@ -60,7 +60,8 @@ impl App {
         let mut answers = Vec::new();
         for action in actions {
             match action {
-                Action::Answer(id, _) if self.previews.answered(id) => {}
+                // (no invitation has left)
+                Action::Answer(id, _) if self.previews.answered(id) => self.teleport_moment.not_invited(),
                 Action::Answer(id, response) => answers.push((id, response)),
                 Action::Profile(who) => self
                     .profile_ui
