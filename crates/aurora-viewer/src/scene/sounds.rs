@@ -197,6 +197,11 @@ struct Source {
     asked_by_packet: bool,
     /// Whether the queued successor's `queued_since` came from a packet.
     queued_by_packet: bool,
+    /// A nil snapshot ended this request's identity while its playback
+    /// continues: the next non-nil snapshot is a fresh request (its own
+    /// ask, reached through the replacement path), not a gain-only
+    /// re-apply of the still-playing sound.
+    invalidated: bool,
     /// llPlaySound queue (LL_SOUND_FLAG_QUEUE): next sound once this one ends.
     queued: Option<Uuid>,
     /// When the queued successor was asked for: promoted because its
@@ -301,6 +306,7 @@ fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant, carry_
             s.pending = Some(since);
             s.asked = since;
             s.asked_by_packet = carry_ask && queued_by_packet;
+            s.invalidated = false;
         }
     }
 }
@@ -660,8 +666,10 @@ impl SoundManager {
                 }
                 // a nil snapshot ends the request: a later snapshot of
                 // the same sound is a fresh ask of its own, not an
-                // unchanged replay of the expired packet
+                // unchanged replay of the expired packet — and not a
+                // gain-only re-apply of the still-playing sound either
                 s.asked_by_packet = false;
+                s.invalidated = true;
             }
             return;
         }
@@ -693,6 +701,7 @@ impl SoundManager {
             && s.flags == flags
             && s.playing.is_none()
             && s.pending.is_some()
+            && !s.invalidated
         {
             s.gain = gain;
             // a packet's own ask is the deadline: the object's first
@@ -710,11 +719,14 @@ impl SoundManager {
         // Matched by sound and flags, not by ask time: a queued successor
         // promoted after its predecessor played runs on its promotion
         // deadline while its stored snapshot still carries its packet ask.
+        // Not after an intervening nil: that ended the request, so the
+        // next snapshot of the same sound starts it afresh below.
         if !new_request
             && flags & FLAG_LOOP == 0
             && let Some(s) = self.sources.get_mut(&object)
             && s.sound == sound
             && s.flags == flags
+            && !s.invalidated
             && s.playing.is_some()
         {
             s.gain = gain;
@@ -758,6 +770,7 @@ impl SoundManager {
             pending: None,
             asked,
             asked_by_packet: new_request,
+            invalidated: false,
             queued: None,
             queued_since: None,
             queued_by_packet: false,
@@ -803,6 +816,7 @@ impl SoundManager {
         s.pending = Some(asked);
         s.asked = asked;
         s.asked_by_packet = new_request;
+        s.invalidated = false;
         // a new request replaces any suspended playback's identity and
         // gets its own missing-object patience; a stop of the previous
         // playback that the queue dropped still gates this source's
@@ -2594,6 +2608,42 @@ mod tests {
             sounds.sources[&child].playing.is_some(),
             "the fresh ask plays on its own deadline, not the expired packet's"
         );
+    }
+
+    /// A nil snapshot while a one-shot plays does not stop it, but it
+    /// ends the request: the next snapshot of the same sound starts it
+    /// afresh instead of matching the still-playing sound as gain-only.
+    #[test]
+    fn a_snapshot_after_a_nil_restarts_a_playing_oneshot() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let asset = Uuid::from_u128(51);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 48000], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, asset, 0.6, 0, t0, true, t0);
+        sounds.update(None, &world, &listener, t0);
+        let voice = sounds.sources[&child].playing.expect("the one-shot plays").voice;
+        // nil without stop: playback continues, identity ends
+        sounds.attach_at(None, child, Uuid::nil(), 0.0, 0, t0 + Duration::from_secs(1), false, t0);
+        assert_eq!(
+            sounds.sources[&child].playing.expect("still playing").voice,
+            voice,
+            "nil alone does not stop it"
+        );
+        // the same sound again, stamped fresh by the store
+        sounds.attach_at(None, child, asset, 0.6, 0, t0 + Duration::from_secs(2), false, t0);
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(2));
+        let restarted = sounds.sources[&child].playing.expect("the fresh ask plays").voice;
+        assert_ne!(restarted, voice, "restarted as a new request, not gain-only");
     }
 
     /// A triggered one-shot refused at the deadline leaves no tentative
