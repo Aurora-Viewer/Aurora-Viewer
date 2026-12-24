@@ -111,8 +111,10 @@ fn mist(p: vec3<f32>, time: f32) -> Mist {
     m.fine = noise(p * 5.3 + rise * 3.0 + 7.0) - 0.5;
     // thin veins where two bent noises cross their middle
     let bent = p + vec3<f32>(a, b, a + b - 1.0) * 0.9;
-    let v = 1.0 - abs(noise(bent * 2.3 - rise * 2.0) * 2.0 - 1.0);
-    let w = 1.0 - abs(noise(bent * 4.9 + rise * 2.5 + 31.0) * 2.0 - 1.0);
+    // (a card may round the noise a little out of 0 to 1, and pow of a
+    // negative base is undefined)
+    let v = max(1.0 - abs(noise(bent * 2.3 - rise * 2.0) * 2.0 - 1.0), 0.0);
+    let w = max(1.0 - abs(noise(bent * 4.9 + rise * 2.5 + 31.0) * 2.0 - 1.0), 0.0);
     m.wisps = pow(v, 9.0) + 0.5 * pow(w, 9.0) * smoothstep(0.3, 0.8, v);
     m.bare = smoothstep(0.32, 0.66, b + m.fine * 0.35);
     return m;
@@ -262,8 +264,10 @@ fn place(at: vec2<f32>, depth: f32, size: vec2<f32>) -> vec3<f32> {
 // From one texel to the next along an axis, on the side that is the same
 // surface: the one whose depth differs least.
 fn along(texel: vec2<i32>, by: vec2<i32>, depth: f32, p: vec3<f32>, size: vec2<f32>) -> vec3<f32> {
-    let after = depth_at(texel + by, size);
-    let before = depth_at(texel - by, size);
+    // (the sky, on both sides of a hair, is far but somewhere: at 0 it has no
+    // place, and what cards make of that differs)
+    let after = max(depth_at(texel + by, size), 1e-7);
+    let before = max(depth_at(texel - by, size), 1e-7);
     let middle = vec2<f32>(texel) + 0.5;
     if abs(after - depth) < abs(before - depth) {
         return place(middle + vec2<f32>(by), after, size) - p;

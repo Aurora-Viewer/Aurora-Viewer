@@ -161,7 +161,9 @@ fn rays_at(k: u32, a: f32) -> vec4<f32> {
     let s = sheet_of(k);
     let time = l.scale.z;
     let turn = a * 13.0 * s.scale + s.seed * 5.0 + time * s.drift * 6.0 + 1.1 * sin(a * 5.0 + s.seed - time * s.drift * 4.0);
-    let fold = pow(0.5 + 0.5 * sin(turn), 2.2);
+    // (some cards' sines go a little under -1, and pow of a negative base is
+    // undefined)
+    let fold = pow(max(0.5 + 0.5 * sin(turn), 0.0), 2.2);
     let rays = 0.55 * noise(vec2<f32>(a * 46.0 * s.scale + s.seed * 13.0 + time * s.drift * 9.0, time * 0.3 + s.seed))
         + 0.45 * noise(vec2<f32>(a * 105.0 * s.scale + time * s.drift * 14.0, time * 0.45 + s.seed * 2.0));
     let long = noise(vec2<f32>(a * 17.0 * s.scale + s.seed * 3.0 + time * s.drift * 3.0, time * 0.12 + s.seed));
@@ -317,7 +319,7 @@ fn fs_stage(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let time = l.scale.z;
     let gain = l.scale.w;
     let rise = l.stage.x;
-    let split = l.stage.y;
+    let split = min(l.stage.y, 1.0);
     let half_line = l.stage.w;
     let u = (px - l.centre.xy) / unit;
     var light = vec3<f32>(0.0);
