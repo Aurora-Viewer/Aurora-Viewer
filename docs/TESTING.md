@@ -779,8 +779,16 @@ replace the owner's view or save that temporary pose as the ordinary shot.
 After handback, the ordinary shot must still be available. Stop a joystick
 flycam with a lens different from the camera preference, reopen Photo Mode
 on a different saved shot and close it: the handed-back lens must return.
-Repeat with a camera reset or a new flycam flight during Photo Mode: the old
-handed-back lens must not be revived.
+Repeat with the Controls window's rear-view reset button during Photo Mode:
+the old handed-back lens must not be revived. Escape closes the Aurora
+viewfinder instead of resetting the camera. Repeat with a new joystick
+flycam flight during the restored photo, choose a different lens, and
+close Photo Mode both while flying and after handing back the new view.
+The new lens must survive the next camera update; a subsequent deliberate
+lens edit must take effect normally. In ordinary Photo Mode, change the
+lens, let the new angle appear on screen, and immediately close the
+viewfinder. Reopening with Keep the framing on must restore the last
+displayed lens, not the preceding frame's lens.
 
 `AURORA_DEMO_SNAPSHOT`: `viewfinder` opens the photo mode in its
 viewfinder at frame 600 (whatever Preferences › Aurora › Photo window

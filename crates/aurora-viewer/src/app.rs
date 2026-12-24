@@ -13095,6 +13095,9 @@ impl App {
         self.outfit_portrait_frame(&gfx.renderer);
         self.photo_update(&mut gfx.renderer);
         self.studio_photo_frame(&mut gfx.renderer);
+        // Keep an already-open viewfinder's rendered framing after the
+        // final camera update. Skip the opening frame as before.
+        let keep_photo_view = self.viewfinder_on() && self.snapshots.fov_before.is_some();
         self.viewfinder_frame(&mut gfx.renderer);
         self.director_frame(dt);
         self.director_pointer(&gfx.window);
@@ -13975,6 +13978,9 @@ impl App {
                         ..current
                     });
                 }
+            }
+            if keep_photo_view && studio_view.is_none() {
+                self.vf_keep_view();
             }
             // a turn made on purpose leaves with the controls just handed over
             if std::mem::take(&mut self.force_agent_update) {

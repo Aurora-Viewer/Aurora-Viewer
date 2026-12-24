@@ -389,6 +389,13 @@ struct Tool {
     steering: bool,
 }
 
+/// Lens ownership while restored photographic framing is active.
+#[derive(Clone, Copy)]
+enum PhotoFramingLens {
+    Displaced(Option<(f32, f32)>),
+    NewFlight,
+}
+
 #[derive(Clone)]
 pub struct Camera {
     pub mode: CameraMode,
@@ -489,9 +496,9 @@ pub struct Camera {
     pub flycam: Option<crate::joystick::flycam::Flycam>,
     /// Lens retained when flycam stops, until a reset or avatar movement.
     flycam_lens: Option<(f32, f32)>,
-    /// The handed-back flycam lens temporarily displaced by a restored photo.
-    /// The same camera resets that discard a flycam lens discard this too.
-    photo_return_lens: Option<(f32, f32)>,
+    /// Restored photo framing may displace a lens or be followed by a new
+    /// flight. Only the current owner may retain its lens on close.
+    photo_framing_lens: Option<PhotoFramingLens>,
     /// A passing pan of the view only (the region restart's shake,
     /// `world::region_restart::view_shake`): the eye and what it looks at
     /// move together, the camera itself does not.
@@ -637,7 +644,7 @@ impl Default for Camera {
             free: None,
             flycam: None,
             flycam_lens: None,
-            photo_return_lens: None,
+            photo_framing_lens: None,
             fixed_view: None,
             fixed_real_position: None,
             shake: Vec3::ZERO,
@@ -1542,7 +1549,9 @@ impl Camera {
     }
 
     pub fn start_flycam(&mut self, s: &CameraSettings, from_mouselook: bool) {
-        self.photo_return_lens = None;
+        if self.photo_framing_lens.is_some() {
+            self.photo_framing_lens = Some(PhotoFramingLens::NewFlight);
+        }
         self.clear_avatar_pan();
         // A mode switch precedes the next camera update: fov_y still holds
         // the previous frame's first-person zoom, even after its lens resets.
@@ -1578,7 +1587,10 @@ impl Camera {
     pub fn clear_flycam(&mut self) {
         let pose = self.flycam.take().is_some();
         let lens = self.flycam_lens.take().is_some();
-        let photo_lens = self.photo_return_lens.take().is_some();
+        let photo_lens = matches!(self.photo_framing_lens, Some(PhotoFramingLens::Displaced(Some(_))));
+        if self.photo_framing_lens.is_some() {
+            self.photo_framing_lens = Some(PhotoFramingLens::Displaced(None));
+        }
         if pose || lens || photo_lens {
             self.roll = 0.0;
         }
@@ -1815,18 +1827,29 @@ impl Camera {
         self.fov_zoom = 0.0;
         self.current_fov_zoom = 0.0;
         self.flycam_lens = None;
-        self.photo_return_lens = return_lens;
+        self.photo_framing_lens = Some(PhotoFramingLens::Displaced(return_lens));
     }
 
-    /// Return the displaced lens with its original preference on close.
-    /// A reset or another flycam flight may already have invalidated it.
-    pub(crate) fn close_photo_framing_lens(&mut self, fov: f32) {
-        if let Some(lens) = self.photo_return_lens.take()
-            && lens.0 == fov
-            && self.flycam.is_none()
-            && self.flycam_lens.is_none()
-        {
-            self.flycam_lens = Some(lens);
+    /// Return the displaced lens, or preserve its successor across the
+    /// photo preference rollback. A reset invalidates both kinds of lens.
+    pub(crate) fn close_photo_framing_lens(&mut self, photo_fov: f32, fov: f32) {
+        match self.photo_framing_lens.take() {
+            Some(PhotoFramingLens::Displaced(Some(lens))) if lens.0 == fov && self.flycam.is_none() && self.flycam_lens.is_none() => {
+                self.flycam_lens = Some(lens);
+            }
+            Some(PhotoFramingLens::NewFlight) => {
+                // Honour a lens edit not yet processed by update, then
+                // rebase the reference without changing the flight's angle
+                // or its zoom-reset reference.
+                self.sync_flycam_lens_preference(photo_fov);
+                if let Some((original, lens)) = &mut self.flycam_lens {
+                    *original = fov;
+                    if let Some(flycam) = &self.flycam {
+                        *lens = flycam.fov;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2725,16 +2748,20 @@ impl Camera {
         self.frame_rotation(agent) * (self.offset_initial(s) * self.zoom_fraction * self.offset_scale(s))
     }
 
-    fn update_unrestricted(&mut self, world: &mut World, s: &CameraSettings, f: &FrameInput) {
-        self.gamepad_ml_zoom.update(s.fov, f.dt, f.aspect, self.mouselook());
-        if self.flycam_lens.is_some_and(|(original, _)| original != s.fov) {
+    fn sync_flycam_lens_preference(&mut self, fov: f32) {
+        if self.flycam_lens.is_some_and(|(original, _)| original != fov) {
             // A subsequent lens edit takes ownership of the value, including
             // when the user later returns to the pre-flight preference.
-            self.flycam_lens = Some((s.fov, s.fov));
+            self.flycam_lens = Some((fov, fov));
             if let Some(flycam) = &mut self.flycam {
-                flycam.set_fov(s.fov);
+                flycam.set_fov(fov);
             }
         }
+    }
+
+    fn update_unrestricted(&mut self, world: &mut World, s: &CameraSettings, f: &FrameInput) {
+        self.gamepad_ml_zoom.update(s.fov, f.dt, f.aspect, self.mouselook());
+        self.sync_flycam_lens_preference(s.fov);
         let dt = f.dt.max(0.0);
         self.dt = dt;
         self.draw_distance = f.draw_distance;
@@ -5007,16 +5034,16 @@ mod tests {
             cam.reset_photo_framing_lens(saved);
             settle(&mut cam, &mut world, &photo);
             assert!((cam.fov_y - photo.fov).abs() < 1e-6);
-            cam.close_photo_framing_lens(s.fov);
+            cam.close_photo_framing_lens(photo.fov, s.fov);
             settle(&mut cam, &mut world, &s);
             assert!((cam.fov_y - handed_back).abs() < 1e-6);
-            assert!(cam.photo_return_lens.is_none());
+            assert!(cam.photo_framing_lens.is_none());
 
             // A deliberate reset must invalidate the displaced lens too.
             let saved = cam.photo_framing_return_lens(s.fov);
             cam.reset_photo_framing_lens(saved);
             cam.clear_flycam();
-            cam.close_photo_framing_lens(s.fov);
+            cam.close_photo_framing_lens(photo.fov, s.fov);
             settle(&mut cam, &mut world, &s);
             assert!((cam.fov_y - s.fov).abs() < 1e-6);
             assert!(cam.flycam_lens.is_none());
@@ -5025,22 +5052,76 @@ mod tests {
             cam.flycam_lens = Some((s.fov, handed_back));
             let saved = cam.photo_framing_return_lens(s.fov);
             cam.reset_photo_framing_lens(saved);
-            cam.close_photo_framing_lens(photo.fov);
+            cam.close_photo_framing_lens(photo.fov, photo.fov);
             assert!(cam.flycam_lens.is_none());
-            assert!(cam.photo_return_lens.is_none());
-
-            // A new flight owns its lens instead of restoring an older one.
-            cam.flycam_lens = Some((s.fov, handed_back));
-            let saved = cam.photo_framing_return_lens(s.fov);
-            cam.reset_photo_framing_lens(saved);
-            cam.start_flycam(&photo, false);
-            let new_lens = 0.5 * s.fov;
-            cam.flycam.as_mut().expect("new flight").set_fov(new_lens);
-            cam.retain_flycam_view(&mut world.agent, &photo);
-            cam.close_photo_framing_lens(s.fov);
-            assert_eq!(cam.flycam_lens, Some((photo.fov, new_lens)));
-            assert!(cam.photo_return_lens.is_none());
+            assert!(cam.photo_framing_lens.is_none());
         }
+    }
+
+    #[test]
+    fn restored_photo_framing_preserves_a_successor_flycam_lens_after_update() {
+        let ordinary = CameraSettings::default();
+        let photo = CameraSettings {
+            fov: ordinary.fov * 0.8,
+            ..ordinary.clone()
+        };
+        let edited = CameraSettings {
+            fov: ordinary.fov * 0.7,
+            ..ordinary.clone()
+        };
+        for handed_back in [false, true] {
+            for displaced in [None, Some((ordinary.fov, ordinary.fov * 0.6))] {
+                for pending_edit in [false, true] {
+                    let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+                    let mut cam = Camera::default();
+                    settle(&mut cam, &mut world, &ordinary);
+                    cam.flycam_lens = displaced;
+                    cam.reset_photo_framing_lens(displaced);
+                    settle(&mut cam, &mut world, &photo);
+                    cam.start_flycam(&photo, false);
+                    let new_lens = ordinary.fov * 0.5;
+                    cam.flycam.as_mut().expect("new flight").set_fov(new_lens);
+                    if handed_back {
+                        cam.retain_flycam_view(&mut world.agent, &photo);
+                    }
+                    let current = if pending_edit { edited.fov } else { photo.fov };
+                    let expected = if pending_edit { edited.fov } else { new_lens };
+                    cam.close_photo_framing_lens(current, ordinary.fov);
+                    settle(&mut cam, &mut world, &ordinary);
+                    assert!((cam.fov_y - expected).abs() < 1e-6);
+                    assert_eq!(cam.flycam_lens, Some((ordinary.fov, expected)));
+                    assert_eq!(cam.flycam.is_none(), handed_back);
+                    assert!(cam.photo_framing_lens.is_none());
+                    // A subsequent deliberate preference edit still owns the lens.
+                    let next = CameraSettings {
+                        fov: ordinary.fov * 0.9,
+                        ..ordinary.clone()
+                    };
+                    settle(&mut cam, &mut world, &next);
+                    assert!((cam.fov_y - next.fov).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn restored_photo_framing_does_not_revive_a_reset_successor_lens() {
+        let ordinary = CameraSettings::default();
+        let photo = CameraSettings {
+            fov: ordinary.fov * 0.8,
+            ..ordinary.clone()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut world, &ordinary);
+        cam.reset_photo_framing_lens(Some((ordinary.fov, ordinary.fov * 0.6)));
+        settle(&mut cam, &mut world, &photo);
+        cam.start_flycam(&photo, false);
+        cam.clear_flycam();
+        cam.close_photo_framing_lens(photo.fov, ordinary.fov);
+        settle(&mut cam, &mut world, &ordinary);
+        assert!(cam.flycam_lens.is_none());
+        assert!((cam.fov_y - ordinary.fov).abs() < 1e-6);
     }
 
     /// #5098: Escape after a photo left the free camera on the last shot.
