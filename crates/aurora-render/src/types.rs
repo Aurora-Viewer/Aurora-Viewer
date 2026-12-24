@@ -4227,7 +4227,14 @@ mod tests {
             let start = object.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
             object[start..start + object[start..].find("\n}").expect("end")].to_string()
         };
-        for name in ["fs_depth_mask", "fs_depth_mask_normal", "fs_mask", "fs_mask_g", "fs_reflect"] {
+        for name in [
+            "fs_depth_mask",
+            "fs_depth_mask_normal",
+            "fs_mask",
+            "fs_mask_g",
+            "fs_reflect",
+            "fs_reflect_depth",
+        ] {
             assert!(body(name).contains("lod_fade_clip(rec, in.clip.xy);"), "{name}");
         }
         assert!(body("fs_shadow").contains("lod_fade_hides(rec, in.clip.xy, shadow_params.anim_clock.x, false)"));
