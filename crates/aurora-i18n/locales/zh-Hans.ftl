@@ -1299,7 +1299,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = 请检查文件名、文件夹与设置。
 import-service-unavailable = 此区域不提供所需的上传服务。
 import-rejected = 服务器拒绝了此导入。您的草稿已保留。
-import-price-failed = 无法获取“{ $name }”的价格。未上传任何内容，你的草稿已保留。
+import-price-failed = 无法获取“{ $name }”的价格。未上传任何内容，您的草稿已保留。
 import-error-http = HTTP 响应 { $status }
 import-error-code = 代码：{ $code }
 import-error-no-details = 服务器未提供进一步原因。
@@ -2846,6 +2846,21 @@ app-graphics-start-failed-advice =
     • 如果电脑有两块显卡，请在设备管理器中确认两块显卡均已启用，并确认显示器连接到负责绘图的显卡。
     • 如果笔记本电脑同时配有 AMD 和 NVIDIA 显卡，请从 AMD 网站更新 AMD 驱动，并同时更新 NVIDIA 驱动。
     • 重启电脑。
+
+    详细信息：{ $e }
+app-graphics-start-unlisted =
+    { $count ->
+        [one] Windows 显示了一张显卡（{ $gpu }），但 Aurora Viewer 用于渲染的 Vulkan 未列出任何显卡。该显卡的 Vulkan 驱动程序可能缺失或已损坏。
+       *[other] Windows 显示了多张显卡（{ $gpu }），但 Aurora Viewer 用于渲染的 Vulkan 未列出任何显卡。它们的 Vulkan 驱动程序可能缺失或已损坏。
+    }
+
+    可尝试的方法：
+    { $count ->
+        [one] • 从显卡制造商官网（{ $site }）安装最新驱动程序，如有“清洁安装”选项请勾选：来自计算机厂商或 Windows 更新的驱动程序可能不包含 Vulkan；
+       *[other] • 从各自制造商官网（{ $site }）安装每张显卡的最新驱动程序，如有“清洁安装”选项请勾选：来自计算机厂商或 Windows 更新的驱动程序可能不包含 Vulkan；
+    }
+    • 重启计算机；
+    • 如果仍然失败，请关闭会添加虚拟屏幕或在游戏中叠加显示的程序，然后重新启动 Aurora Viewer。
 
     详细信息：{ $e }
 app-graphics-start-log = 本次启动的日志：{ $log }
@@ -4889,10 +4904,13 @@ ui-options-surface-color = 窗口背景
 ui-options-surface-color-help = 状态栏、输入框和按钮跟随变化。
 ui-options-text-color = 文本
 ui-options-text-color-help = 次要文本跟随变化。为确保在背景上可读，必要时会调亮或调暗。
+ui-options-teal-color = 高亮颜色
+ui-options-teal-color-help = 界面皮肤的青绿色：已穿戴或已启用项的标签、头顶铭牌中的群组头衔、通知图标、菜单中的标签以及进度条末端。聊天中的链接有单独的颜色，可在“颜色”选项卡中设置。
 ui-options-all-interface-colors = 所有界面颜色
 ui-options-reset-all = 全部重置
-ui-options-interface-colors-text-adjusted = 已调整文本以在此背景上保持可读（对比度至少 4.5:1）。
-ui-options-interface-colors-accent-adjusted = 已调整强调色以在此背景上保持可见（对比度至少 3:1）。
+ui-options-interface-colors-text-adjusted = 已调整文本，以确保在此背景上清晰可读（对比度至少 4.5:1）。
+ui-options-interface-colors-accent-adjusted = 已调整强调色，以确保在此背景上清晰可读（对比度至少 3:1）。
+ui-options-interface-colors-teal-adjusted = 已调整高亮颜色，以确保在此背景上清晰可读（对比度至少为 4.5:1）。
 ui-options-color-blindness = 色盲
 ui-options-color-blindness-help = 界面颜色会适配您的色觉：靠颜色区分的信息（在线、离开、忙碌、成功、警告、错误…）仍易于分辨。状态圆点也会以形状区分。
 ui-options-color-blindness-strength = 强度
@@ -5286,7 +5304,12 @@ ui-display-name-cannot-set-this-name-because-it-contains-a-prohibited = { "无�
 ui-display-name-could-not-set-your-display-name-please-try-again = 无法设置您的显示名。请稍后再试。
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = 无法禁用脚本。整个区域已启用伤害，因此必须允许脚本才能让武器生效。
 ui-land-files-could-not-read-the-file = 无法读取文件。
-build-mod-cannot-take-objects-from-multiple-regions-at-once = 无法同时从多个区域取得物件
+build-mod-cannot-take-objects-from-multiple-regions-at-once = 无法同时从多个区域拿取物件
+build-take-no-permitted-objects = 无法从所选内容中拿取任何物件
+build-take-properties-unavailable = 由于未收到物件权限信息，无法完成拿取。请重试。
+build-take-region-changed = 由于区域已变更，无法完成拿取
+build-take-objects-changed = 由于某个物件已不可用，或其权限或限制已变更，无法完成拿取
+build-take-folder-changed = 由于目标文件夹已不可用，无法完成拿取
 build-copy-no-permission = 无法复制，因为您没有复制物件“{ $name }”的权限。
 build-copy-no-permission-unnamed = 无法复制，因为您没有复制该物件的权限。
 world-groups-could-not-join-the-session-it-no-longer-exists = 无法加入对话（它已不存在）。
@@ -5609,7 +5632,7 @@ ui-options-camera-avatar-hover-height-also-moves-the-camera = 化身悬浮高度
 ui-land-access-the-imported-list-contains-entries-but-only-slots-are = { "导入的列表包含 " }{ $value0 }{ " 个条目，但只有 " }{ $available }{ " 个空位可用。" }
 ui-options-camera-the-mouse-wheel-does-not-move-the-camera-closer = 鼠标滚轮不会让相机靠近或远离
 ui-land-environment-the-parcel-must-be-at-least-128-square-meters = 地块至少需 128 平方米才能支持环境。
-ui-contacts-this-person-can-modify-delete-or-take-your-objects = 此人可以修改、删除或取得您的物件
+ui-contacts-this-person-can-modify-delete-or-take-your-objects = 此人可以修改、删除或拿取您的物件
 ui-contacts-this-person-can-see-when-you-are-online = 此人可以看到您何时在线
 ui-contacts-this-person-can-locate-you = 此人可以定位您
 app-inventory-thumbnail-could-not-encode-the-picture = 无法编码缩略图。
@@ -5943,7 +5966,7 @@ ui-bars-block-list = 屏蔽列表
 world-mutes-block-list-full-entries = 屏蔽列表已满（{ $MUTE_LIMIT }{ " 个条目）。" }
 build-ui-tools-local = 本地
 ui-land-general-when-land-is-deeded-to-a-group-the-previous = 土地转让给群组时，原所有者还会捐赠足够的土地使用额度。
-ui-contacts-granting-modify-rights-lets-another-resident-change-delete-or = { "授予修改权限会让其他居民能够更改、删除或取得您的任何 Second Life 物件。授予前请慎重考虑。\u000A您真的想将修改权限授予 " }{ $value0 }？
+ui-contacts-granting-modify-rights-lets-another-resident-change-delete-or = { "授予修改权限会让其他居民能够更改、删除或拿取您的任何 Second Life 物件。授予前请慎重考虑。\u000A您真的想将修改权限授予 " }{ $value0 }？
 demo-wolf = 狼
 demo-violet-wolf = 紫色之狼
 demo-lone-wolf-weekend-builder-my-partner-secondlife-app-agent = { "孤狼，周末建造者。\u000A\u000A我的搭档：secondlife:///app/agent/" }{ $DEMO_NOVA }{ "/about\u000A我的站点：https://example.com/loup 🐺\u000A我的家：http://maps.secondlife.com/secondlife/Aurora%20D%C3%A9mo/140/120/25" }
@@ -6159,7 +6182,7 @@ inventory-thumbnail-crop-help = 拖动缩略图取景，然后点击使用裁剪
 inventory-thumbnail-upload-complete = 缩略图已保存。
 inventory-thumbnail-save-not-confirmed = 无法确认缩略图已保存。请重试。
 ui-appearance-gallery-edit-your-outfit = 编辑您的装扮
-ui-profile-modify-delete-or-take-my-objects = 修改、删除或取得我的物件
+ui-profile-modify-delete-or-take-my-objects = 修改、删除或拿取我的物件
 ui-chat-moderator-click-profile = 主持人 · 点击：个人档案
 ui-chat-moderator-options = 管理员选项
 ui-chat-eject-from-group = 从群组踢出
@@ -6375,7 +6398,7 @@ build-mod-object-unlinked = 物件已解除联结
 world-inventory-demo-no-copy-object = 不可复制物件
 world-inventory-demo-non-transferable-object = 不可转让物件
 ui-sound-object-offered = 物件赠送
-ui-sound-object-taken = 已取得物件
+ui-sound-object-taken = 已拿取物件
 ui-appearance-temporary-object = 临时物件
 ui-appearance-temporary-tip = 由体验或脚本附着，库存中没有对应项目：退出登录后不会保留。
 common-object-2 = { "物件 " }{ $value0 }
@@ -6800,15 +6823,18 @@ world-profiles-lifetime-premium-plus = 终身高级 Plus 会员
 world-profiles-lifetime-premium = 终身高级会员
 world-profiles-premium = 高级会员
 world-profiles-premium-plus = 高级 Plus 会员
-ui-context-take = 取得
+ui-context-take = 拿取
+ui-context-take-not-owned = 你并非所拿取全部物件的所有者。
+ui-context-take-permissions-warning = 如果继续，系统将应用下一任所有者权限，这可能会限制你修改或复制这些物件。
+ui-context-take-question = 你确定要拿取这些项目吗？
 world-notifications-take-l-from-your-account = 从您的账号扣除 L$
 world-notifications-take-control-of-your-keys = 控制您的按键
-ui-context-take-copy = 取得副本
-ui-context-take-multiple = 取得多个
-ui-context-take-combined = 作为合并项目取得
-ui-context-take-copy-combined = 作为合并项目取得副本
-ui-context-take-separate = 作为独立项目取得
-ui-context-take-copy-separate = 作为独立项目取得副本
+ui-context-take-copy = 拿取副本
+ui-context-take-multiple = 拿取多个
+ui-context-take-combined = 作为合并项目拿取
+ui-context-take-copy-combined = 作为合并项目拿取副本
+ui-context-take-separate = 作为独立项目拿取
+ui-context-take-copy-separate = 作为独立项目拿取副本
 ui-inventory-thumbnail-take-snapshot = 拍摄快照
 ui-profile-take-notes-about-this-person-nobody-else-can-see = 记录关于此人的备注，其他人看不到。
 build-ui-features-prim = 基本体
@@ -7879,6 +7905,8 @@ ui-emoji-favorites = 收藏
 ui-emoji-favorite = 收藏
 ui-emoji-no-favorites = 还没有收藏：右键某个表情即可收藏到这里。
 ui-options-vertical-synchronization = 垂直同步
+ui-options-direct-present = 直接显示
+ui-options-direct-present-tip = 可降低延迟并可能提高帧率。快速转动镜头时画面可能会出现撕裂。默认关闭。
 ui-options-borderless-fullscreen = 无边框全屏
 ui-options-borderless-fullscreen-help = 填满当前显示器，无边框。使用 Alt+Enter 即可开启或关闭（打字时按下无效）。
 ui-options-graphics-card = 显卡
@@ -9460,7 +9488,7 @@ ui-inventory-properties-you-can = 您可以：
 ui-contacts-you-can-locate-this-person = 您可以在地图定位这位居民
 build-ui-general-you-can-edit-these-objects = 您可以编辑这些物件
 build-ui-general-you-can-edit-this-object = 您可以编辑此物件
-ui-contacts-you-can-edit-delete-or-take-this-person-s = 您可以编辑、删除或取得这位居民的物件
+ui-contacts-you-can-edit-delete-or-take-this-person-s = 您可以编辑、删除或拿取这位居民的物件
 ui-contacts-you-can-track-your-friends-on-the-map-and = { "您可以在地图上追踪好友，并查看他们何时登录。\u000A\u000A向 " }{ $value0 } 发出好友请求吗？
 world-notifications-teleport = 瞬间传送
 ui-places-teleport-to = { "瞬间传送到 " }{ $title }？
@@ -9840,7 +9868,7 @@ ui-profile-aurora-in-common-short = { $count } 个共同项
 ui-profile-aurora-contact-set = 联系人分组
 ui-profile-aurora-their-online = 查看他们何时在线
 ui-profile-aurora-their-map = 在地图上找到他们
-ui-profile-aurora-their-objects = 修改、删除或取得他们的物件
+ui-profile-aurora-their-objects = 修改、删除或拿取他们的物件
 ui-profile-aurora-received-tip = { $right }：{ $state }
 ui-profile-aurora-tab-profile = 个人档案
 ui-profile-aurora-tab-picks = 精选
@@ -11370,6 +11398,7 @@ ui-context-sit-stand = 坐下 / 起立
 ui-context-save-backup = 备份
 ui-context-save-collada = Collada
 ui-context-save-obj = OBJ
+ui-context-save-gltf = glTF
 ui-context-remove-from-display-exceptions = 从显示例外中移除
 script-color-hint = 可能的颜色：点击打开颜色选择器。
 script-edit-line-comment = 切换行注释（Ctrl+K 或 Ctrl+/）
@@ -12661,7 +12690,7 @@ ui-land-p-of-max = 共 { $max }
 ui-land-p-for = 用于
 ui-land-p-nearby = 附近
 ui-land-p-nearby-tip = 按上方所选时长立即封锁他们。
-ui-land-p-choose-tip = 可从你的好友、附近的人、按名称搜索或 UUID 中选择。
+ui-land-p-choose-tip = 可从您的好友、附近的人、按名称搜索或 UUID 中选择。
 ui-land-p-permanent = 永久
 ui-land-p-sent = 封锁与清单更改会立即发送。每项都可撤销。
 ui-land-people-tab = 人员
@@ -16254,6 +16283,9 @@ object-export-collada = Collada (.dae)
 object-export-obj = Wavefront OBJ (.obj)
 object-export-collada-files = Collada 文件
 object-export-obj-files = Wavefront OBJ 文件
+object-export-gltf = glTF 二进制 (.glb)
+object-export-gltf-files = glTF 二进制文件
+object-export-gltf-png = glTF 文件会以 PNG 格式将纹理内嵌其中。
 object-export-object-info = 物件信息
 object-export-prims = 可导出基本体：{ $count }/{ $total }
 object-export-textures = 可导出纹理：{ $count }/{ $total }
@@ -16531,7 +16563,7 @@ admin-menu = 管理
 admin-object = 物件
 admin-parcel = 地块
 admin-region = 区域
-admin-take-copy = 取得副本
+admin-take-copy = 拿取副本
 admin-force-owner = 强制设定所有者为我
 admin-force-permissive = 强制所有者权限开放
 admin-delete = 删除
@@ -17973,6 +18005,8 @@ import-checks-open = { $count ->
    *[other] { $count } 项待查看
     }
 import-checks-nothing = 没有需要修复的内容。可以按原样上传。
+import-checks-nothing-unsure = 文件中无需修复，但它可能已在您的库存中。
+import-checks-unsure = 先检查库存
 import-check-leave = 忽略
 import-check-undo = 撤销
 import-check-left = 已忽略：{ $head }
