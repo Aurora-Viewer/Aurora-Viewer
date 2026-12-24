@@ -20951,7 +20951,9 @@ earlier dump's writer is still running past its wait when the viewer goes out, a
 newer active recording is not written over that writer's explicit path — it goes
 to the default timestamped name in the `profiles` folder instead (and prunes
 that folder like any default dump), so neither dump replaces the other; the
-`profile trace: wrote <n> frames to <path>` line names where it went. An older
+`profile trace: wrote <n> frames to <path>` line names where it went. The exit
+dump's waits share one ten-second deadline, so a stopped filesystem cannot hold
+shutdown longer. An older
 kept capture waiting on the same explicit path is then not retried at all (the
 log says so). Recording turns
 measuring on without
@@ -21043,9 +21045,11 @@ are kept outside the frame ring and the event cap (bounded the same
 way), so they are still there when the trace is dumped after the
 loading screen faded and the connection then failed. They record
 what the viewer observed and in what order: a milestone that never
-appears means the viewer never saw that step, which narrows where
-the arrival stopped, but the trace alone cannot prove what the grid
-did on its side.
+appears means the viewer never saw that step, unless a `milestones
+truncated` marker at the start of the lane says how many older entries
+were dropped at the bound (the newest 1024 are kept): that narrows
+where the arrival stopped, but the trace alone cannot prove what the
+grid did on its side.
 Before sharing a trace beyond support, note what it carries besides
 timings and counters: the header names that region, the teleport
 and region-change marks name their places, and the optional

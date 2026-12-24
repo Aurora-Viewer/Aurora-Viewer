@@ -1425,6 +1425,10 @@ pub struct FrameProfile {
     /// milestone is a handful per arrival, so always queuing them
     /// costs nothing measurable without a recording.
     net_pending: std::collections::VecDeque<(Instant, String, String)>,
+    /// Milestones dropped from the front of `net_pending` at its
+    /// bound, handed to the next recording so its lane can mark the
+    /// older entries as truncated rather than absent.
+    net_pending_evicted: u64,
     /// Which firsts of the current arrival the timeline has
     /// reported (see `profile_trace::NetArrivalSeen`).
     net_seen: crate::profile_trace::NetArrivalSeen,
@@ -1717,6 +1721,7 @@ impl FrameProfile {
             trace_snapshot_seq: 0,
             trace_snapshot: None,
             net_pending: std::collections::VecDeque::new(),
+            net_pending_evicted: 0,
             net_seen: crate::profile_trace::NetArrivalSeen::default(),
         }
     }
@@ -1799,6 +1804,7 @@ impl FrameProfile {
     fn note_network_at(&mut self, at: Instant, name: &str, detail: &str) {
         if self.net_pending.len() >= crate::profile_trace::NET_MILESTONE_CAP {
             self.net_pending.pop_front();
+            self.net_pending_evicted = self.net_pending_evicted.saturating_add(1);
         }
         self.net_pending.push_back((at, name.to_string(), detail.to_string()));
     }
@@ -1834,6 +1840,8 @@ impl FrameProfile {
             return;
         };
         let pending: Vec<(Instant, String, String)> = self.net_pending.drain(..).collect();
+        let dropped = std::mem::take(&mut self.net_pending_evicted);
+        rec.record_net_milestones_evicted(dropped);
         rec.record_net_milestones(pending);
     }
 
@@ -2237,6 +2245,15 @@ impl FrameProfile {
     /// and joined here, so the process cannot go out mid-write; joining
     /// blocks only these shutdown frames, never a measured one.
     pub fn dump_trace_on_exit(&mut self) {
+        self.dump_trace_on_exit_within(EXIT_DUMP_WAIT);
+    }
+
+    /// [`Self::dump_trace_on_exit`] with an explicit wait bound
+    /// (tests): one shared deadline bounds every writer wait in the
+    /// exit dump, so a pending writer and a newer active recording
+    /// together cannot hold shutdown beyond it.
+    fn dump_trace_on_exit_within(&mut self, wait: Duration) {
+        let deadline = Instant::now() + wait;
         // Settle finished dump results before choosing a retry, in
         // order: a manual dump that already succeeded clears an
         // older failed capture (its retry must not overwrite the
@@ -2245,13 +2262,7 @@ impl FrameProfile {
         // settles its result the same way.
         self.queue_finished_writer();
         self.apply_trace_results();
-        let joined = self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
-        // each wait bounded on its own: the still-writing dump got
-        // one bound above, and this dump a full bound of its own
-        // started after it, so the first cannot eat the second's
-        // time and leave it detached at the deadline; a stopped
-        // filesystem still cannot hold shutdown indefinitely (the
-        // waits are at most two bounds in the worst case)
+        let joined = self.join_writer(Some(deadline));
         let active_due = self.trace.is_some() && !self.trace_dumped;
         let snapshot_due = self.trace.is_none() && self.trace_snapshot.is_some();
         // A writer left detached at the bound may already have
@@ -2278,7 +2289,7 @@ impl FrameProfile {
         } else if snapshot_due {
             log::warn!("profile trace: a dump is still writing at shutdown; the older kept capture is not retried over it");
         }
-        self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
+        self.join_writer(Some(deadline));
     }
 
     /// Measure the frames without AURORA_PROFILE (the resource monitor
@@ -2317,6 +2328,8 @@ impl FrameProfile {
         // the queued network milestones and what the arrival
         // already reported cross with the recording
         self.net_pending = std::mem::take(&mut other.net_pending);
+        self.net_pending_evicted = other.net_pending_evicted;
+        other.net_pending_evicted = 0;
         self.net_seen = other.net_seen;
         self.trace_dumped = other.trace_dumped;
         self.live = other.live;
@@ -2506,12 +2519,13 @@ impl FrameProfile {
         let ready = aurora_render::drain_ready_packets();
         // login / network milestones queued since the last recorded
         // frame (reaching back to before this recording started)
-        let net_pending: Vec<(Instant, String, String)> = if self.trace.is_some() {
-            self.net_pending.drain(..).collect()
+        let (net_pending, net_dropped): (Vec<(Instant, String, String)>, u64) = if self.trace.is_some() {
+            (self.net_pending.drain(..).collect(), std::mem::take(&mut self.net_pending_evicted))
         } else {
-            Vec::new()
+            (Vec::new(), 0)
         };
         if let Some(rec) = &mut self.trace {
+            rec.record_net_milestones_evicted(net_dropped);
             rec.record_net_milestones(net_pending);
             if !compiles.is_empty() {
                 rec.record_compiles(compiles);
@@ -3977,6 +3991,51 @@ mod tests {
         );
         assert!(gone < started, "queue order kept: {json}");
         p.set_trace(false);
+    }
+
+    #[test]
+    fn milestones_evicted_from_the_pending_queue_are_marked_in_the_trace() {
+        // more arrivals than the pending queue keeps before recording:
+        // the oldest are dropped and the recording's lane says how many
+        let mut p = FrameProfile::new(false);
+        let cap = crate::profile_trace::NET_MILESTONE_CAP;
+        for i in 0..cap + 2 {
+            p.note_network(&format!("m{i}"), "");
+        }
+        assert_eq!(p.net_pending.len(), cap);
+        p.set_trace(true);
+        p.drain_net_pending();
+        let json = p.trace.as_ref().expect("recording").to_json();
+        assert!(json.contains("\"name\":\"milestones truncated\""), "{json}");
+        assert!(json.contains("\"dropped\":2"), "{json}");
+        assert!(json.contains("\"name\":\"m2\""), "newest kept: {json}");
+        assert!(!json.contains("\"name\":\"m0\""), "oldest dropped: {json}");
+        p.set_trace(false);
+    }
+
+    #[test]
+    fn exit_dump_waits_share_one_deadline() {
+        // a pending writer detached at the bound does not reset the
+        // deadline for the writer that follows it
+        let mut p = FrameProfile::new(false);
+        let deadline = Instant::now() + Duration::from_millis(60);
+        let (tx1, rx1) = std::sync::mpsc::channel::<()>();
+        let (tx2, rx2) = std::sync::mpsc::channel::<()>();
+        p.trace_dump_seq = 1;
+        p.trace_writer = Some(std::thread::spawn(move || {
+            let _ = rx1.recv();
+            (1, Err("writing failed".to_string()), None)
+        }));
+        assert!(!p.join_writer(Some(deadline)), "the first writer is left at the bound");
+        p.trace_writer = Some(std::thread::spawn(move || {
+            let _ = rx2.recv();
+            (2, Err("writing failed".to_string()), None)
+        }));
+        let after = Instant::now();
+        assert!(!p.join_writer(Some(deadline)), "the second writer sees the same deadline");
+        assert!(after.elapsed() < Duration::from_millis(50), "no second full wait");
+        drop(tx1);
+        drop(tx2);
     }
 
     #[test]

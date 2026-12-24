@@ -229,6 +229,10 @@ pub struct Recorder {
     /// frames from before the window are long gone. Bounded alone
     /// (`NET_MILESTONE_CAP`), oldest dropped first.
     net_milestones: std::collections::VecDeque<(Instant, String, String)>,
+    /// Milestones dropped at the bound (from the profiler's pending
+    /// queue or this lane), exported as a truncation marker so an
+    /// absent milestone is not read as one the viewer never saw.
+    net_evicted: u64,
     /// Page-fault counter at the previous probe sample (the rate is
     /// the difference over the interval).
     last_page_faults: Option<(u32, Instant)>,
@@ -285,6 +289,7 @@ impl Default for Recorder {
             scalars_order: std::collections::VecDeque::new(),
             event_estimate: 0,
             net_milestones: std::collections::VecDeque::new(),
+            net_evicted: 0,
             last_page_faults: None,
             header_gpu: None,
             header_fg: None,
@@ -1246,6 +1251,16 @@ impl Recorder {
         if self.net_milestones.len() > NET_MILESTONE_CAP {
             let excess = self.net_milestones.len() - NET_MILESTONE_CAP;
             self.net_milestones.drain(..excess);
+            self.net_evicted = self.net_evicted.saturating_add(excess as u64);
+        }
+    }
+
+    /// Milestones dropped before reaching this recording (the
+    /// profiler's pending queue bound): counted for the lane's
+    /// truncation marker.
+    pub fn record_net_milestones_evicted(&mut self, dropped: u64) {
+        if dropped > 0 {
+            self.net_evicted = self.net_evicted.saturating_add(dropped);
         }
     }
 
@@ -1599,7 +1614,8 @@ impl Recorder {
             meta(out, &mut first, &compile_lane_name(tid), tid);
         }
         // the login / network lane, only when a milestone rides it
-        if !self.net_milestones.is_empty() {
+        // (or a truncation marker says earlier ones were dropped)
+        if !self.net_milestones.is_empty() || self.net_evicted > 0 {
             meta(out, &mut first, "login / network", NET_TID);
         }
         // the aggregated lane, only when a total rides it
@@ -1936,6 +1952,14 @@ impl Recorder {
                 step_cursor += dur;
             }
             steps_end = step_cursor;
+        }
+        // a milestone was dropped at the bound (the pending queue
+        // or this lane): mark the lane at its first retained entry so
+        // an absent milestone is not read as one never observed
+        if self.net_evicted > 0 {
+            let at = self.net_milestones.front().map_or(0, |m| self.at(m.0));
+            let args = format!("{{\"dropped\":{}}}", self.net_evicted);
+            instant_net(out, &mut first, "milestones truncated", at, &args);
         }
         // login / network milestones, on their own lane at their
         // observed instants, whether or not frames from their time
@@ -3620,6 +3644,33 @@ mod tests {
             json.find("\"name\":\"AgentMovementComplete\"").expect("complete"),
         );
         assert!(login < circuit && circuit < complete, "time order: {json}");
+    }
+
+    #[test]
+    fn evicted_net_milestones_leave_a_truncation_marker() {
+        // more milestones than the lane keeps: the oldest are dropped,
+        // and the lane opens with a marker saying how many, so their
+        // absence does not read as never observed
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let cap = NET_MILESTONE_CAP;
+        let input: Vec<_> = (0..cap + 3)
+            .map(|i| (t0 + Duration::from_millis(i as u64), format!("m{i}"), String::new()))
+            .collect();
+        rec.record_net_milestones(input);
+        let json = rec.to_json();
+        assert!(json.contains("\"name\":\"milestones truncated\""), "{json}");
+        assert!(json.contains("\"dropped\":3"), "{json}");
+        assert!(!json.contains("\"name\":\"m0\""), "oldest dropped: {json}");
+        assert!(!json.contains("\"name\":\"m2\""), "oldest dropped: {json}");
+        assert!(json.contains("\"name\":\"m3\""), "newest kept: {json}");
+        // dropped from the profiler's pending queue before the recording
+        let mut rec = Recorder::default();
+        rec.record_net_milestones_evicted(5);
+        rec.record_net_milestones(vec![(t0, "login started".to_string(), String::new())]);
+        let json = rec.to_json();
+        assert!(json.contains("\"name\":\"milestones truncated\""), "{json}");
+        assert!(json.contains("\"dropped\":5"), "{json}");
     }
 
     #[test]
