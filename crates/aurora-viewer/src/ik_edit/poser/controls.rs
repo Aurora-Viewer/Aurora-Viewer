@@ -171,20 +171,21 @@ impl Editor {
                     pose.locks.remove(&b);
                 }
             }
-            Operation::ResetAll => *pose = (*session.base).clone(),
+            Operation::ResetAll => {
+                *pose = (*session.base).clone();
+                pose.leave_switched_off(&before);
+            }
             Operation::TPose => {
                 // which joints are posed stays as it was
                 // (FSPoserAnimator::setAllAvatarStartingRotationsToZero)
-                *pose = SubjectPose {
-                    enabled: before.enabled.clone(),
-                    ..(*session.base).clone()
-                };
+                *pose = (*session.base).clone();
                 pose.rotations.clone_from(&rig.local_rot);
                 // from here on the whole pose is the user's: it exports in
                 // full (FSPoserAnimator::setAllAvatarStartingRotationsToZero)
                 pose.origin.clone_from(&rig.local_rot);
                 pose.hold_rotation.fill(true);
                 pose.locks.clear();
+                pose.leave_switched_off(&before);
             }
             Operation::WorldLock => {
                 // one state for all: the selected joint's decides
@@ -276,7 +277,11 @@ impl Editor {
                 Some(false) => name.ends_with("Right"),
                 None => name.ends_with("Left") || name.ends_with("Right"),
             };
-            if applies && let Some(&bone) = rig.names.get(name) {
+            // (a finger switched off keeps the pose it has: `leave_switched_off`)
+            if applies
+                && let Some(&bone) = rig.names.get(name)
+                && pose.enabled[bone]
+            {
                 // X, then Y, then Z, like LLMatrix3(roll, pitch, yaw)
                 // (indra/llmath/m3math.cpp, setRot) in
                 // FSPoserAnimator::translateRotationToQuaternion: the curled

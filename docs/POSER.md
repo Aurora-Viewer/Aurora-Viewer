@@ -152,7 +152,8 @@ hollow markers and greyed transform controls; their saved pose values stay
 available when switched back on. Mirror changes both sides in one undo step.
 The pane's switch changes every selected joint (and, in Mirror, their
 opposites). A joint switched off takes no edit: the joints selected with it,
-Mirror, Reset joint and the world pin leave it, and the chain a Position drag
+Mirror, Flip, Reset joint, Reset all, T-pose, the hand presets and the world
+pin leave it, and the chain a Position drag
 bends stops below it. Ticking **Also .bvh** leaves its stored pose too: it
 shows what an export writes once it is switched on again.
 A joint below a switched-off joint is edited where it is drawn, under the

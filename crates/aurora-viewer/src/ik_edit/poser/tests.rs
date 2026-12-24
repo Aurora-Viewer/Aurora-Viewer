@@ -336,6 +336,82 @@ fn a_loaded_switched_off_joint_neither_pins_nor_bends_the_arm() {
     assert!(document.apply(rig, &mut session, document::LoadMode::SelectiveRotations, Mat4::IDENTITY));
     assert!(session.pose.enabled[wrist] && session.pose.locks.contains_key(&wrist));
 }
+/// A joint switched off keeps its pose, unseen, through what changes the
+/// whole pose, and shows it again once switched on.
+#[test]
+fn a_switched_off_joint_keeps_its_pose_through_whole_pose_changes() {
+    for step in ["reset", "t-pose", "preset"] {
+        let (world, mut editor) = fixture();
+        let rig = world.avatar_lib.rig.clone();
+        let frame = Frame::new(&world).unwrap();
+        let (finger, other) = (rig.names["mHandIndex1Left"], rig.names["mHandMiddle1Left"]);
+        editor.select(finger, &rig, &frame);
+        let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+        let own = Quat::from_rotation_z(0.37);
+        for bone in [finger, other] {
+            Arc::make_mut(&mut session.pose).rotations[bone] = own;
+        }
+        session.set_joints_enabled([finger], false);
+        let before = session.pose.clone();
+        match step {
+            "reset" => editor.pose_operation(&rig, &frame, controls::Operation::ResetAll),
+            "t-pose" => editor.pose_operation(&rig, &frame, controls::Operation::TPose),
+            _ => {
+                editor.poser.preset = 1;
+                editor.hand_preset(&rig, Some(true));
+            }
+        }
+        let pose = &editor.poser.sessions[&world.agent_id].pose;
+        assert!(!pose.enabled[finger], "{step}: still off");
+        assert_eq!(pose.rotations[finger], own, "{step}");
+        assert_eq!(pose.origin[finger], before.origin[finger], "{step}");
+        assert_eq!(pose.hold_rotation[finger], before.hold_rotation[finger], "{step}");
+        assert!(!near(pose.rotations[other], own), "{step}: the others change");
+        if step == "reset" {
+            assert!(!editor.reset_available(true), "nothing is left to reset");
+        }
+    }
+}
+/// A selective load fits a whole place without turning the joints above it
+/// that it keeps.
+#[test]
+fn a_selective_load_never_bends_a_joint_it_keeps() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (wrist, elbow, shoulder) = (rig.names["mWristLeft"], rig.names["mElbowLeft"], rig.names["mShoulderLeft"]);
+    let fresh = || data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
+    let base = fresh();
+    let mut value = serde_json::to_value(document::Document::capture(rig, &base, "Wrist".into(), 4)).unwrap();
+    let joints = value["joints"].as_array_mut().unwrap();
+    joints.retain(|j| j["name"] == "mWristLeft");
+    let place = base.base.positions[wrist] + Vec3::new(0.0, 0.0, -0.1);
+    joints[0]["translation"] = serde_json::to_value(place.to_array()).unwrap();
+    let mut document: document::Document = serde_json::from_value(value).unwrap();
+    document.channels = document::Channels::LegacyAbsolute;
+    let own = Quat::from_rotation_z(0.4);
+    for (mode, held) in [(document::LoadMode::All, false), (document::LoadMode::Selective, true)] {
+        for kept in [elbow, shoulder] {
+            let mut session = fresh();
+            Arc::make_mut(&mut session.pose).rotations[kept] = own;
+            assert!(document.apply(rig, &mut session, mode, Mat4::IDENTITY));
+            if held {
+                assert!(near(session.pose.rotations[kept], own), "{mode:?} {kept}");
+            }
+            assert!(
+                session.pose.positions[wrist].abs_diff_eq(base.base.positions[wrist], 1e-5),
+                "{mode:?}"
+            );
+        }
+    }
+    // without it, the arm does bend to reach the file's place
+    let mut session = fresh();
+    assert!(document.apply(rig, &mut session, document::LoadMode::Selective, Mat4::IDENTITY));
+    assert!(
+        !near(session.pose.rotations[shoulder], base.pose.rotations[shoulder])
+            || !near(session.pose.rotations[elbow], base.pose.rotations[elbow])
+    );
+}
 /// The place a file stores for a switched-off pelvis moves the whole body as
 /// one: the joints below are solved the same with it or without it.
 #[test]

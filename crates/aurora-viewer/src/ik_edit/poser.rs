@@ -927,14 +927,13 @@ fn load_animation(rig: &Rig, session: &mut data::Session, animation: aurora_asse
     };
     ik::animations::apply(rig, &mut pose, Vec3::ZERO, &[sample]);
     let selective = matches!(mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
-    let edited: Vec<_> = (0..rig.len()).map(|b| session.edited(b)).collect();
-    let enabled = session.pose.enabled.clone();
+    let held = session.held_by(selective);
     session.checkpoint();
     let current = Arc::make_mut(&mut session.pose);
-    let mut released = vec![false; edited.len()];
-    let mut whole = vec![false; edited.len()];
-    for (bone, edited) in edited.iter().enumerate() {
-        if selective && *edited && enabled[bone] {
+    let mut released = vec![false; held.len()];
+    let mut whole = vec![false; held.len()];
+    for (bone, held) in held.iter().enumerate() {
+        if *held {
             continue;
         }
         // a joint the file drives is the file's, not the capture's
@@ -956,5 +955,5 @@ fn load_animation(rig: &Rig, session: &mut data::Session, animation: aurora_asse
     // a joint kept in a selective load keeps its lock, unless the file now
     // drives its chain (`Pose::forget_locks`)
     current.forget_locks(rig, &released);
-    current.keep_offsets(rig, &session.base, &whole);
+    current.keep_offsets(rig, &session.base, &whole, &held);
 }

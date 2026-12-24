@@ -288,7 +288,7 @@ impl SubjectPose {
         let local = parent_q.inverse() * (position - parent_p) / parent_scale;
         local.is_finite().then_some(local)
     }
-    fn move_joint_for_import(&mut self, rig: &Rig, bone: usize, position: Vec3) -> bool {
+    fn move_joint_for_import(&mut self, rig: &Rig, bone: usize, position: Vec3, held: &[bool]) -> bool {
         // a joint left to the animation is not moved, nor does it bend the
         // joints above it, as in `move_joint`
         if !self.enabled[bone] {
@@ -299,17 +299,18 @@ impl SubjectPose {
             positions: self.positions.clone(),
         };
         let mode = if rig.parent[bone].is_none() { Mode::Direct } else { Mode::Ik };
-        // the chain stops below a joint switched off, as in `move_joint`: the
-        // file's place is then only approached, and a joint right under one
-        // keeps its offset
-        let root = below_switched_off(rig, bone, ik::default_root(rig, bone), &self.enabled);
+        // the chain stops below a joint switched off, as in `move_joint`, or
+        // one a selective load keeps (`held`): the file's place is then only
+        // approached, and a joint right under one keeps its offset
+        let free: Vec<bool> = self.enabled.iter().zip(held).map(|(on, held)| *on && !held).collect();
+        let root = below_switched_off(rig, bone, ik::default_root(rig, bone), &free);
         if mode == Mode::Ik && root == bone {
             return false;
         }
         if !solve(rig, &mut pose, &self.scales, bone, position, None, root, mode) {
             return false;
         }
-        for joint in (0..self.enabled.len()).filter(|b| !self.enabled[*b]) {
+        for joint in (0..free.len()).filter(|b| !free[*b]) {
             pose.rotations[joint] = self.rotations[joint];
             pose.positions[joint] = self.positions[joint];
         }
@@ -328,8 +329,9 @@ impl SubjectPose {
     /// on itself: mSpine1 stands where mTorso does). A joint switched off does
     /// not show, so nothing bends to reach its place: it only takes this
     /// body's for a whole one, and the joints below are read with it where it
-    /// shows, at this body's place.
-    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self, whole: &[bool]) {
+    /// shows, at this body's place. Nor does one the load keeps as the user
+    /// posed it (`held`, `Session::held_by`).
+    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self, whole: &[bool], held: &[bool]) {
         let translated: Vec<_> = rig
             .order
             .iter()
@@ -356,7 +358,7 @@ impl SubjectPose {
         }
         for bone in translated {
             if self.enabled[bone] {
-                self.move_joint_for_import(rig, bone, requested[bone].w_axis.truncate());
+                self.move_joint_for_import(rig, bone, requested[bone].w_axis.truncate(), held);
             }
         }
         for (bone, rotation, position) in kept {

@@ -65,6 +65,22 @@ impl Pose {
             && self.scales.iter().all(|s| scale_valid(*s))
             && self.locks.iter().all(|(b, m)| *b < rig.len() && m.is_finite())
     }
+    /// The joints switched off as `before` keeps them: a change of the whole
+    /// pose leaves them, as an edit of one joint does. Firestorm's T-pose and
+    /// hand presets write them too (FSPosingMotion::
+    /// setAllRotationsToZeroAndClearUndo, FSPoserAnimator::loadJointRotation),
+    /// unseen until the joint is switched on again and its pose is gone.
+    pub fn leave_switched_off(&mut self, before: &Self) {
+        for b in (0..before.enabled.len()).filter(|b| !before.enabled[*b]) {
+            self.enabled[b] = false;
+            self.rotations[b] = before.rotations[b];
+            self.positions[b] = before.positions[b];
+            self.scales[b] = before.scales[b];
+            self.origin[b] = before.origin[b];
+            self.hold_rotation[b] = before.hold_rotation[b];
+            self.locks.remove(&b);
+        }
+    }
     /// Bake the displayed world locks into skeleton-local channels before I/O.
     /// Export must never mistake another subject's world coordinates for a pose.
     /// A joint switched off keeps its stored channels: a lock's solve can bend
@@ -472,6 +488,13 @@ impl Session {
             || self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999
             || self.pose.positions[bone].distance_squared(self.base.positions[bone]) > 1e-10
             || self.pose.scales[bone].distance_squared(self.base.scales[bone]) > 1e-10
+    }
+    /// The joints a load leaves as the user posed them: in a selective one,
+    /// those edited and still posed.
+    pub fn held_by(&self, selective: bool) -> Vec<bool> {
+        (0..self.pose.enabled.len())
+            .map(|b| selective && self.pose.enabled[b] && self.edited(b))
+            .collect()
     }
     /// The pose an export writes: the user's changes on the rest skeleton,
     /// without what the captured pose brought (FSPoserAnimator::

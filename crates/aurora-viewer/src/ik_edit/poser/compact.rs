@@ -908,7 +908,9 @@ impl Editor {
         };
         let changed = |b: usize| session.edited(b) || session.pose.locks.contains_key(&b);
         if whole {
-            return !session.pose.locks.is_empty() || (0..session.pose.rotations.len()).any(|b| session.edited(b));
+            // (`Pose::leave_switched_off`: a joint switched off stays as it is)
+            return !session.pose.locks.is_empty()
+                || (0..session.pose.rotations.len()).any(|b| session.pose.enabled[b] && session.edited(b));
         }
         self.reset_joints().into_iter().any(changed)
     }
