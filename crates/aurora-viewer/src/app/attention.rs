@@ -179,6 +179,28 @@ pub(super) fn account_label(first: &str, last: &str) -> Option<String> {
     Some(crate::world::social::format_name(first, last.trim()))
 }
 
+/// Holds the account's place while the catalogue writes the title around
+/// it. The name goes in last: the localization layer writes the grid's
+/// currency for every "L$" of what it formats, a name's too. Neither a name
+/// (`account_label`) nor a command line can hold this character.
+const ACCOUNT_SLOT: &str = "\0";
+
+/// The title with the account in its place. Only the account gives way in a
+/// title too long: what stands around it is measured first, the statuses
+/// included, wherever and however often the catalogue puts the title. None
+/// when not even its first letter has room.
+fn place_account(around: &str, account: &str) -> Option<String> {
+    let slots = around.matches(ACCOUNT_SLOT).count();
+    let room = MAX_TITLE.saturating_sub(around.chars().count() - slots) / slots.max(1);
+    if account.chars().count() <= room {
+        return Some(around.replace(ACCOUNT_SLOT, account));
+    }
+    (room >= 2).then(|| {
+        let shortened: String = account.chars().take(room - 1).chain(std::iter::once('…')).collect();
+        around.replace(ACCOUNT_SLOT, &shortened)
+    })
+}
+
 /// What the main window's title says beside the account.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct TitleInputs {
@@ -208,23 +230,9 @@ impl TitleInputs {
 
     fn compose(self, base: &crate::cli::TitleParts<'_>, account: Option<&str>) -> String {
         if let Some(account) = account {
-            let prefix = unread_prefix(self.unread);
-            // Only the account gives way in a title too long: what stands
-            // around it is measured first, the statuses included, wherever
-            // the catalogue puts them.
-            let around = self.annotate(format!("{prefix}{}", base.render(Some(""))));
-            let budget = MAX_TITLE.saturating_sub(around.chars().count());
-            let shortened;
-            let account = if account.chars().count() <= budget {
-                Some(account)
-            } else if budget >= 2 {
-                shortened = account.chars().take(budget - 1).chain(std::iter::once('…')).collect::<String>();
-                Some(shortened.as_str())
-            } else {
-                None
-            };
-            if let Some(account) = account {
-                return self.annotate(format!("{prefix}{}", base.render(Some(account))));
+            let named = format!("{}{}", unread_prefix(self.unread), base.render(Some(ACCOUNT_SLOT)));
+            if let Some(title) = place_account(&self.annotate(named), account) {
+                return title;
             }
         }
         self.annotate(titled(&base.render(None), self.unread, true))
@@ -465,9 +473,13 @@ impl App {
     fn update_main_title(&mut self) {
         if let Some(g) = &self.gfx {
             let inputs = self.main_title_inputs();
-            self.attention
-                .title
-                .update(g.window.id(), inputs, |title| g.window.set_title(title));
+            self.attention.title.update(g.window.id(), inputs, |title| {
+                g.window.set_title(title);
+                // still on screen until the new one has drawn (gpu_recovery.rs)
+                if let Some(old) = &self.retired_window {
+                    old.set_title(title);
+                }
+            });
         }
     }
 
@@ -794,6 +806,17 @@ mod tests {
             let base = crate::cli::title_with(Some(&tag), "debug", "1.2.3");
             assert_eq!(inputs.compose(&base, Some("名名名")), base.render(shown));
         }
+    }
+
+    #[test]
+    fn the_account_goes_in_as_it_is_wherever_the_catalogue_puts_the_title() {
+        assert_eq!(
+            place_account("[Pause] A - \0", "L$ Example").as_deref(),
+            Some("[Pause] A - L$ Example")
+        );
+        assert_eq!(place_account("A \0 | A \0", "Example").as_deref(), Some("A Example | A Example"));
+        let twice = place_account("A \0 | A \0", &"名".repeat(MAX_TITLE)).unwrap();
+        assert!(twice.chars().count() <= MAX_TITLE && twice.ends_with("名…"));
     }
 
     #[test]
