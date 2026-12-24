@@ -6622,10 +6622,6 @@ appearance-xml-export-failed = 无法保存外观文件。
 appearance-xml-export-refused = 导出需要此项目的修改权限。
 appearance-xml-export-mine = 导出我的外观 XML…
 appearance-xml-saved = 外观已保存到 { $file }。
-appearance-xml-left-out = { $count ->
-    [one] 有 1 个穿戴项目被排除：导出需要其修改权限。
-   *[other] 有 { $count } 个穿戴项目被排除：导出需要其修改权限。
-    }
 common-unmute = 取消静音
 ui-options-restore-default-shortcuts = 恢复默认快捷键
 ui-options-restore-the-local-environment-selected-sky-water-and-day = 下次登录时恢复本地环境（所选天空、水体与昼夜循环）

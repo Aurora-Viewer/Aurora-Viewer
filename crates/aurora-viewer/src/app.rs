@@ -5163,7 +5163,7 @@ impl App {
                 // before the Area Search filter, which can drop the answer
                 self.ik_editor.update_poser_subject_names(&props);
                 let props = self.area_search_build_properties(props, &area_reads);
-                self.build.on_properties(&self.world, props);
+                self.build.on_properties(&self.world, props, self.object_menu.take_property_ids());
             }
             NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
@@ -15686,7 +15686,7 @@ impl App {
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
             self.command_search.demo_input(self.frame_count, &mut raw);
-            raw.events.extend(ui::menu::search_demo_events(self.frame_count));
+            raw.events.extend(ui::menu::search_demo_events(&ctx, self.frame_count));
             raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
             raw.events.extend(ui::widgets::demo::worn_events(&ctx, self.frame_count));

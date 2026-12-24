@@ -2170,15 +2170,19 @@ when unfocused") is ignored during a screenshot.
   selector's presets. After its background inventory scan completes, search a
   preset name and press Enter. Check the local sky, water or cycle changes and
   that environment restrictions prevent selection.
-- **`AURORA_DEMO_MENU_SEARCH=<query>`**: the wolf menu of the top islands
-  (the default bars; the click misses the wolf of the Legacy bars) is
-  clicked at frames 540–541 and `query` is typed into its search field at
-  560 (the field takes the keyboard when the menu opens). Capture frame
+- **`AURORA_DEMO_MENU_SEARCH=<query>`**: the wolf menu is clicked at
+  frames 540–541, wherever its button is (the islands or the Legacy bars),
+  and `query` is typed into its search field at 560 (the field takes the
+  keyboard when the menu opens). Capture frame
   620: the matching entries of every sub-menu under their path heading
   (`home`: Teleport home under Me, Set home to here under World), or the "No
   entry matches" line. A broad query (`e`) scrolls under the field, and a
   path met again (Me after Me › Avatar health) gets a divider, not its
-  heading a second time.
+  heading a second time. With `AURORA_DEMO_TOOLBAR=aurora-menu-bottom`
+  (`aurora-menu-left`, `aurora-menu-right`) the button is in that bar, for
+  this run only: with `e`, captures at frames 620, 621 and 622 show the menu
+  at the same place, clear of its button and on the screen
+  ([#6968](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/6968)).
 - **`AURORA_DEMO_DOUBLECLICK=walk|run|tp[,x,y]`**: the double-click action
   of the session (the saved one is left alone), and a double click of the
   left button at pixel (x, y) at frames 700 to 703 (ground ahead and to the
@@ -3723,8 +3727,9 @@ button order and full label tooltips in both notification styles.
 `symbols` (#6686): a script's dialog drawn as Firestorm's, every triangle
 as text (▶ ◀ and their look-alikes on plain buttons, ▶ with U+FE0E or
 U+FE0F); the message holds text symbols, the same with U+FE0F (text too),
-then ⌚ ⭐ ☕ ⚡ as text and ✅ ✨ ❌ ⏯ ❣ 🔥 🌡 as pictures (⏯ and ❣ have no
-text glyph: never an empty box).
+then ⌚ ☕ ⚡ ⬜ as text, and as pictures ⭐ ⏱ ⏩ ❓ ❗ ⚽ ⛔ ⬛, which no text font
+of Firestorm has, and ✅ ✨ ❌ ⏯ ❣ 🔥 🌡 (⏯ and ❣ have no text glyph: never
+an empty box).
 `scripted`: every window a
 scripted object sends at once (an llDialog menu, an llTextBox, an
 llRequestPermissions question, an llLoadURL link and an object's
@@ -4243,7 +4248,35 @@ object receives commands, and list/radial menus share visibility and ordering.
 Show Textures on an avatar or attachment opens the same grid;
 changing avatars replaces the inspected bakes without exposing full asset UUIDs.
 
-**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+`take-locked` locks the bell and opens Take's mandatory OK/Cancel warning at
+frame 740. `take-other` makes the bell another resident's modifiable and
+transferable object and warns about next-owner permissions. `take-separate`
+selects the bell and crate, locks the bell and makes the crate non-owned, then
+chooses Take as separate items; both warnings appear in one dialog. Capture
+at frame 780. The `-yes` modes confirm at frame 820; the result at frame 900
+should show the bell gone, and for separate items the crate gone as well.
+Without confirmation both objects stay; Cancel or Escape must leave them in
+the world. On the grid, also verify an unlocked owned object takes immediately,
+locked owned no-copy objects still ask, Take Copy does not ask, and the original
+combined/separate mode and destination are retained. Check both list and pie
+menus. Select an owned object and a non-transferable object owned by another
+resident. Both Take and Take as separate items must ask before sending DeRez;
+OK takes only the owned object and leaves the non-transferable one in the world.
+A changed or missing initially eligible root, newly forbidden Take or newly
+required warning must refuse the delayed confirmation and report the reason in
+the Build window's status. An initially ineligible root must not become a new
+target even if its permissions change while the question is open. When object
+properties are still pending, either mode waits before presenting the
+confirmation. Cancel or a timeout leaves every object in the world; a received
+permission denial excludes that root. When the wait ends, the eligible roots
+determine the destination from their rez folders (or Objects when there is no
+common usable folder); the destination stays fixed while the confirmation is
+open. The original selection policy still applies when the confirmation is answered. Pending Take retains the required
+property replies while Area Search is active and through cache trimming.
+For a reachable clicked surface, verify that the delayed Take respects the
+original menu selection policy and revalidates it at confirmation.
+
 `profile` opens the bell's actual demo ObjectProperties in the directly editable
 General form: name/description, group and share/deed, everyone/next-owner rights,
 click action, sale type/price and search inclusion, plus actual pathfinding flags.
@@ -8131,6 +8164,8 @@ other names the item's place, and works on an account that has an item of that
 name in folders of those names.
 
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Customize interface" window at frame 300;
+`aurora-menu-bottom`, `aurora-menu-left` and `aurora-menu-right` put the Aurora
+menu's button in that bar (see `AURORA_DEMO_MENU_SEARCH`);
 `split-controls` shows the independent status, balance, clock, FPS and three
 audio controls in the composed top row. `split-controls-side` and
 `split-controls-bottom` move those controls to the sides and bottom;
@@ -14475,9 +14510,11 @@ items, and has no route for another avatar. Mesh override diagnostics and
 rigged extents from the reference debug dump are not separate XML records;
 the current joint transforms already include the applied pose/overrides.
 The Legacy Viewer’s wearable importer and Aurora's Import XML button (shape,
-physics and layer editors) consume the parameter IDs and values. The
-parameters of a worn item the agent may not modify are left out (stricter
-than the Legacy Viewer), and the notice says how many worn items were.
+physics and layer editors) consume the parameter IDs and values. Every worn
+item is written whatever its permissions, as in the Second Life viewer: with
+`AURORA_DEMO_SHAPE=readonly` as well (a worn shape without modify rights),
+the file still holds the `wearable="shape"` parameters, and the notice only
+says where it was saved.
 
 In My Outfits, double-click an unworn attachment or clothing item to add it
 beside the current outfit; double-click a worn one to take it off. Worn and
