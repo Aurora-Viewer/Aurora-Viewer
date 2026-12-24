@@ -242,14 +242,15 @@ pub fn bell(ui: &mut egui::Ui, p: &Palette, icons: &Icons, unread: usize, open: 
     resp.on_hover_text(tip)
 }
 
-/// The bell's tooltip: `main`, then what its right click does (#491).
+/// The bell's tooltip describes its notification panel and shortcut.
 pub fn bell_tip(main: String, dnd: bool) -> String {
     let hint = if dnd {
         aurora_i18n::tr!("ui-notifications-bell-dnd-off-hint")
     } else {
         aurora_i18n::tr!("ui-notifications-bell-dnd-on-hint")
     };
-    format!("{main}\n{hint}")
+    let panel = aurora_i18n::tr!("ui-notifications-bell-panel-hint");
+    format!("{main}\n{panel}\n{hint}")
 }
 
 /// The online status a right click on the bell asks for (#491): do not
@@ -1273,6 +1274,8 @@ pub fn show(
                             });
                         });
                         ui.add_space(4.0);
+                        super::notification_center::notification_controls(ui, p, list, dnd, &mut asks);
+                        ui.add_space(4.0);
                         // the history, as in Aurora's center
                         if super::notification_center::tabs(ui, p, &mut nui.center.tab) {
                             ui.add_space(4.0);
@@ -1413,6 +1416,118 @@ mod tests {
 
     /// NotificationTipToastLifeTime's default (settings.xml).
     const TOAST_TIP: f64 = 10.0;
+
+    #[test]
+    fn paused_group_notices_stay_listed_without_a_popup_in_either_style() {
+        use super::super::notification_center::{self, Moment};
+
+        let mut list = Notifications::default();
+        let group = list.push(Kind::Group, "Workshop", "Bring the kit", Data::None);
+        list.list.last_mut().unwrap().quiet = true;
+        let alert = list.push(Kind::Alert, "Alert", "Shown", Data::None);
+        let mut legacy = NotifUi::default();
+        let mut center = notification_center::CenterUi::default();
+        update_toasts(&mut list, &mut legacy, 1.0, 30.0, TOAST_TIP, false, false);
+        notification_center::update(
+            &list,
+            &mut center,
+            Moment {
+                now: 1.0,
+                ..Default::default()
+            },
+            30.0,
+        );
+
+        assert_eq!(shown_toasts(&list, &legacy, false, false).0, [alert]);
+        assert_eq!(center.peek.iter().map(|peek| peek.id).collect::<Vec<_>>(), [alert]);
+        assert!(list.listed().any(|notice| notice.id == group && !notice.read));
+        assert_eq!(notification_center::bell_count(&list, &center), 1);
+    }
+
+    #[test]
+    fn empty_notification_panels_offer_do_not_disturb_and_a_group_notice_pause() {
+        use super::super::notification_center::{self, Ask};
+        use crate::ui::widgets::elide_tests::Frames;
+
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let icons = Icons::default();
+        let images = HashMap::new();
+        let mut emoji = super::super::emoji::Emoji::load();
+        for draw in [show, notification_center::show] {
+            let mut frames = Frames::new();
+            theme.apply(&frames.ctx, 1.0);
+            let mut list = Notifications::default();
+            let mut hist = Default::default();
+            let mut nui = NotifUi {
+                open: true,
+                bell: Some(egui::Rect::from_min_size(egui::pos2(550.0, 12.0), egui::vec2(32.0, 32.0))),
+                ..Default::default()
+            };
+            let mut env = ToastEnv {
+                pics: &images,
+                images: &images,
+                emoji: &mut emoji,
+                hidden: false,
+                scripts_in_view: false,
+                message_seconds: 30.0,
+                tip_seconds: TOAST_TIP,
+                restart: None,
+                presence_at: Default::default(),
+                classic_bars: true,
+                toast_gap: crate::settings::TOAST_GAP,
+            };
+            let mut frame = |list: &mut Notifications, dnd, events| {
+                let mut asks = Vec::new();
+                let texts = frames.run(events, |ui| {
+                    asks.extend(draw(ui.ctx(), &p, &icons, &world, list, &mut hist, &mut nui, &mut env, dnd).1);
+                });
+                (texts, asks)
+            };
+            let mut texts = Vec::new();
+            for _ in 0..20 {
+                texts = frame(&mut list, false, vec![]).0;
+            }
+            let label = aurora_i18n::tr!("common-do-not-disturb");
+            let pause = aurora_i18n::tr!("ui-notifications-pause-group-notices", minutes = 30);
+            let resume = aurora_i18n::tr!("ui-notifications-resume-group-notices");
+            let at = |texts: &[crate::ui::widgets::elide_tests::Text], label: &str| {
+                texts
+                    .iter()
+                    .find(|text| text.source == label)
+                    .expect("control visible")
+                    .rect
+                    .center()
+            };
+            let click = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let pos = at(&texts, label);
+            assert!(
+                frame(&mut list, false, vec![egui::Event::PointerMoved(pos), click(pos, true)])
+                    .1
+                    .is_empty()
+            );
+            assert_eq!(frame(&mut list, false, vec![click(pos, false)]).1, [Ask::SetDnd(true)]);
+
+            let texts = frame(&mut list, true, vec![]).0;
+            let pos = at(&texts, &pause);
+            frame(&mut list, true, vec![egui::Event::PointerMoved(pos), click(pos, true)]);
+            assert_eq!(frame(&mut list, true, vec![click(pos, false)]).1, [Ask::SetGroupNoticePause(true)]);
+            list.set_group_notice_pause(std::time::Instant::now(), true);
+            let texts = frame(&mut list, false, vec![]).0;
+            let pos = at(&texts, resume);
+            frame(&mut list, false, vec![egui::Event::PointerMoved(pos), click(pos, true)]);
+            assert_eq!(
+                frame(&mut list, false, vec![click(pos, false)]).1,
+                [Ask::SetGroupNoticePause(false)]
+            );
+        }
+    }
 
     /// Close Window reaches the Legacy Viewer's script floaters (a dialog,
     /// a text box, a URL, an object's offer) and Aurora's stacked permission

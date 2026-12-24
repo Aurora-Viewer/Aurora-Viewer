@@ -1121,8 +1121,10 @@ Click a gap between blocks in editing mode to open its individual size/stretch s
 Block/bar layout operations are grouped in customization mode. Split native controls
 show their own properties: clock settings on the clock, graphics presets on FPS,
 and status choices on status. Cross-field visibility switches stay in Preferences.
-Right-click the bug
-button for **Copy viewer version**, or the notification bell for **Do not disturb**.
+Right-click the bug button for **Copy viewer version**. Click the notification
+bell to find **Do Not Disturb** and **Pause group notice pop-ups for 30 minutes**.
+Paused group notices and their attachments are still available in the list.
+The bell's right-click menu also offers **Do Not Disturb**.
 
 Each bar has its own alignment and defaults. A block's context menu or settings
 gear changes only that block's icon/label mode and Auto/Fixed/Fill sizing. Fixed

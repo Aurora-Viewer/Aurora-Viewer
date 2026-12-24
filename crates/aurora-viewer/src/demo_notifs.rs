@@ -9,6 +9,8 @@
 //! insignia and an attachment; `group-notice-saved` saves that attachment,
 //! `group-notice-chat` closes both cards and shows the Aurora Builders
 //! chat, where its notice left a line.
+//! `group-notice-pause` (or `legacy-group-notice-pause`) repeats a batch of
+//! group notices with an unrelated offer, to try pausing and resuming.
 //! `purchase` delivers a Marketplace purchase: the grid's notice in the
 //! nearby chat; `purchase-open` then clicks its Received Items link.
 //! `fees` sends a group invitation with a membership fee and a question
@@ -175,6 +177,23 @@ fn fee_samples(agent: Uuid, short: bool) -> Vec<NetEvent> {
 /// The events of `frame`.
 pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
     use super::{DEMO_NOVA, DEMO_TESS};
+    if mode().is_some_and(|m| m.ends_with("group-notice-pause")) {
+        return if matches!(frame, 700 | 1300 | 1900 | 2500) {
+            vec![
+                group_notice(
+                    agent,
+                    super::DEMO_GROUP2,
+                    (friend(), "Orion Exemple"),
+                    aurora_i18n::tr!("demo-group-notice-workshop"),
+                    aurora_i18n::tr!("demo-group-notice-workshop-body"),
+                    Some((aurora_i18n::tr!("demo-group-notice-workshop-kit"), 6)),
+                ),
+                gift(agent, u128::from(frame)),
+            ]
+        } else {
+            Vec::new()
+        };
+    }
     // two group notices at frame 700: Aurora Builders (no insignia) without
     // an attachment, Northern Wolves (an insignia) with one
     if mode().is_some_and(|m| m.ends_with("group-notice") || m == "group-notice-saved" || m == "group-notice-chat") {

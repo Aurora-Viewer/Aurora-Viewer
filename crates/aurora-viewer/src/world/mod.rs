@@ -6422,8 +6422,12 @@ impl World {
                 );
             }
             d::GROUP_NOTICE => {
+                let quiet = self.notifications.group_notice_pause_remaining(Instant::now()).is_some();
+                self.push_group_notice(im, &from, quiet);
+                if quiet {
+                    return true;
+                }
                 self.ui_sounds.push(UiSound::GroupNotice);
-                self.push_group_notice(im, &from);
             }
             d::FRIENDSHIP_ACCEPTED => {
                 self.social.form_friendship(im.from_agent_id);
@@ -6553,7 +6557,7 @@ impl World {
     /// first in the text ("Sent by"), the group's insignia beside it and its
     /// attachment offered on the card. A notice whose bucket cannot be read
     /// still shows, titled by its sender as before.
-    fn push_group_notice(&mut self, im: &InstantMessage, from: &str) {
+    fn push_group_notice(&mut self, im: &InstantMessage, from: &str, quiet: bool) {
         use notifications::{Data, Kind, NameTarget, NoticeAttachment};
         // "subject|message"
         let parts = im.message.split_once('|');
@@ -6592,6 +6596,9 @@ impl World {
             self.group_notice_to_chat(group, from, parts.map_or("", |p| p.0), body);
         }
         let id = self.notifications.push(Kind::Group, title, text, data);
+        if let Some(n) = self.notifications.list.last_mut().filter(|n| n.id == id) {
+            n.quiet = quiet;
+        }
         if let (Some(group), Some(name)) = (group, group_name) {
             self.notifications.link_name(id, name, NameTarget::Group(group));
         }

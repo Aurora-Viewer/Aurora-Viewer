@@ -37,7 +37,7 @@ use super::notification_history::{self as history, Entry, Follow, Look, Outcome}
 pub use super::notification_history::{NameLink, NameTarget};
 use aurora_net::NetCommand;
 use std::collections::{HashMap, HashSet};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
 /// IM dialogs (llinstantmessage.h).
@@ -648,6 +648,7 @@ impl Default for ToastPrefs {
 pub struct Notifications {
     pub list: Vec<Notification>,
     next: u64,
+    group_notice_pause_until: Option<Instant>,
     /// Our legacy full name ("First Last"), for the answers that carry it.
     pub own_name: String,
     pub toasts: ToastPrefs,
@@ -679,6 +680,18 @@ pub struct Notifications {
 const MAX: usize = 100;
 
 impl Notifications {
+    pub const GROUP_NOTICE_PAUSE: Duration = Duration::from_secs(30 * 60);
+
+    pub fn set_group_notice_pause(&mut self, now: Instant, paused: bool) {
+        self.group_notice_pause_until = paused.then(|| now + Self::GROUP_NOTICE_PAUSE);
+    }
+
+    pub fn group_notice_pause_remaining(&self, now: Instant) -> Option<Duration> {
+        self.group_notice_pause_until
+            .and_then(|until| until.checked_duration_since(now))
+            .filter(|remaining| !remaining.is_zero())
+    }
+
     /// Refresh an active notification's presentation, including the entry
     /// snapshot used if it departs before the next history tick.
     pub fn update_body(&mut self, id: u64, body: String) {

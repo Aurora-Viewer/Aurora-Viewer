@@ -7637,12 +7637,14 @@ impl App {
         self.settings.notifications_style == crate::settings::NotificationsStyle::Aurora
     }
 
-    /// A click in the center besides an answer: the paused bell's banner, an
-    /// entry of the history.
+    /// A notification panel control or a history entry.
     fn on_notification_ask(&mut self, ctx: &egui::Context, ask: ui::notification_center::Ask) {
         use crate::world::notification_history::Follow;
         match ask {
-            ui::notification_center::Ask::EndDnd => self.world.set_dnd(false),
+            ui::notification_center::Ask::SetDnd(on) => self.world.set_dnd(on),
+            ui::notification_center::Ask::SetGroupNoticePause(paused) => {
+                self.world.notifications.set_group_notice_pause(Instant::now(), paused);
+            }
             ui::notification_center::Ask::Follow(e) => match e.follow.clone() {
                 Follow::None => {}
                 Follow::Restore => {

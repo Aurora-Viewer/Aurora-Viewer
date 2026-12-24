@@ -2329,6 +2329,12 @@ and Marketplace. URI commands use the same inventory/search/map openings for
 all text sources. `ui/uri_restore_tests.rs` renders real destination windows
 to check reopening and intentional minimization between requests.
 
+The notification panels share a Do Not Disturb switch and a group-notice pause.
+The 30-minute pause belongs to the current session. The group notice handler
+still lists and logs each notice and keeps the attachment available. It marks
+arrivals during the pause quiet, so neither notification style replays their
+pop-ups after the pause ends, and skips that notice's sound and desktop attention.
+
 Notification identity names carry typed avatar/group/experience/object targets in
 `world/notifications.rs`, retained by `world/notification_history.rs` across sessions.
 `ui/notifications/text.rs` styles and hit-tests their exact text spans with the
