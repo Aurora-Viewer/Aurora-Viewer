@@ -929,6 +929,11 @@ pub struct Settings {
     /// (`aurora_render::vulkan_layers`), read by `allow_overlays_at_start`.
     pub allow_overlays: bool,
     pub vsync: bool,
+    /// Direct presentation (Preferences › Graphics › Smoothness; off): with
+    /// vsync off, on Windows with an NVIDIA card, the window leaves the
+    /// driver's slow path and may tear (aurora-render's present.rs
+    /// `VsyncFirst`). `AURORA_DIRECT_PRESENT` forces it for a launch.
+    pub direct_present: bool,
     pub shadows: bool,
     pub force_midday: bool,
     /// Local time of day: 0 shared (region EEP), 1 sunrise, 2 noon, 3 sunset, 4 midnight.
@@ -1875,9 +1880,9 @@ pub struct Settings {
     /// Preferences › Accessibility › Scrolling: the width, look and
     /// behaviour of every scroll bar (`crate::scroll_bars`).
     pub scroll_bars: crate::scroll_bars::ScrollBars,
-    /// Preferences › Appearance › Skin: the accent, background and text
-    /// colours of the interface (`crate::interface_colors`), each the
-    /// skin's by default.
+    /// Preferences › Appearance › Skin: the accent, background, text and
+    /// teal of the interface (`crate::interface_colors`), each the skin's
+    /// by default.
     pub interface_colors: crate::interface_colors::InterfaceColors,
     /// Firestorm's camera and movement windows (floater_camera.xml,
     /// floater_moveview.xml) instead of `ui/controls.rs`.
@@ -2598,7 +2603,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 57;
+const SETTINGS_VERSION: u32 = 58;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3055,6 +3060,7 @@ impl Default for Settings {
             gpu_driver_dismissed: String::new(),
             allow_overlays: false,
             vsync: false,
+            direct_present: false,
             shadows: true,
             force_midday: false,
             time_of_day: 0,
@@ -4466,6 +4472,12 @@ impl Settings {
             // on once, and turning it off since stays
             self.lod_lighten = true;
         }
+        if self.settings_version < 58 {
+            // Alt+Shift+C, the second default key of Show / hide HUDs
+            // (human request, 2026-12-24): every earlier file wrote the
+            // former empty slot; the user's own shortcuts stay
+            self.keybinds.add_second_huds_key();
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -5164,6 +5176,14 @@ impl Settings {
     pub fn normals_high(&self) -> bool {
         let traced = self.shadow_quality > 0 && self.ray_tracing.enabled && self.ray_tracing.reflections;
         self.normal_precision().high(true, traced)
+    }
+
+    /// What the window's presentation follows: vsync and direct presentation.
+    pub fn presentation(&self) -> aurora_render::present::Presentation {
+        aurora_render::present::Presentation {
+            vsync: self.vsync,
+            direct: self.direct_present,
+        }
     }
 
     pub fn render_settings(&self) -> aurora_render::RenderSettings {
@@ -7333,6 +7353,24 @@ mod tests {
         }
         let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "lod_lighten": false }));
         assert!(!chosen.lod_lighten);
+    }
+
+    /// Show / hide HUDs has a second default key since version 58: an
+    /// earlier file gets it once, and clearing it since stays.
+    #[test]
+    fn the_second_huds_key_comes_once() {
+        use crate::keybinds::Action::ShowHuds;
+        let default = Settings::default();
+        let keys = default.keybinds.get(ShowHuds);
+        assert!(keys.iter().all(Option::is_some));
+        for (version, expected) in [(56, keys.clone()), (57, keys.clone()), (SETTINGS_VERSION, [keys[0].clone(), None])] {
+            let mut file = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            file.keybinds.set(ShowHuds, 1, None);
+            assert_eq!(file.sanitized().keybinds.get(ShowHuds), expected, "version {version}");
+        }
     }
 
     /// The bandwidth is the Second Life viewer's 3,000 by default since
