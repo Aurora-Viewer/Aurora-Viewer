@@ -6349,7 +6349,8 @@ both open states and the selection count. Capture at frame 620.
   flies that way, `slow` the pictures come a few a second, `towns` what was
   seen of the regions around from above (houses and towers drawn as plain
   blocks), `objects` the same towns as light objects (houses with roofs and
-  see-through trees, in place of the blocks), a number alone the distance in km (16). A red sign hangs 70 m over
+  see-through trees, in place of the blocks), `cliff` those and one huge one,
+  a rock as large as a region 140 m east of the plaza, a number alone the distance in km (16). A red sign hangs 70 m over
   the plaza; `30:flat:90d:10p:256w:4` with
   `AURORA_DEMO_FAR_SURVEY=<file.png>` surveys the demo's region in 16 squares
   (about 30 s, `far survey:` in the log) and writes what it keeps, where the
@@ -6370,6 +6371,12 @@ both open states and the selection count. Capture at frame 620.
   no hole in a wall, far houses thinning out with the distance, and the
   demo's own objects giving way to their light copies past the draw distance
   after about 15 s, with nothing missing and nothing twice.
+  With `cliff`, what is near can still be pointed at although the sphere
+  around the rock holds it (#7170): `30:flat:350w:4:cliff` with
+  `AURORA_DEMO_CAM=1` (the camera stays behind the avatar),
+  `AURORA_DEMO_SNAPSHOT=viewfinder-focus` and
+  `AURORA_DEMO_SNAPSHOT_FRAME=1100`, the log gives `viewfinder: focus asked
+  at 3.0 m` or so, not `1000.00 m`.
   Capture from `AURORA_CAPTURE_FRAMES=1000` (the map answers one block
   a second; `AURORA_DEMO_UI_FEATURE=off` hides the interface).
 - **`AURORA_DEMO_CLOUDS=fair|broken|stratocumulus|overcast`**: turns on
