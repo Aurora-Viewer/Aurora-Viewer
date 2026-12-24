@@ -513,7 +513,8 @@ mod tests {
         assert!(region(cell) && visited(DOME.0, DOME.1));
         let dome = dome();
         assert_eq!(dome.radius, DOME_RADIUS);
-        assert!(((1 - DOME.0) * 256) as f32 - 128.0 < DOME_RADIUS + 128.0);
+        // (as far as the demo's far side)
+        assert!(((1 - DOME.0) * 256) as f32 - 128.0 < DOME_RADIUS);
         assert!(RegionObjects::of(0, vec![dome]).model(1).is_some());
     }
 

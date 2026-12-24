@@ -168,11 +168,15 @@ impl FarModelDraw {
     /// then all lost (#7096).
     pub(crate) fn covers(&self, eye: Vec3, p: Vec3, draw_distance: f32) -> bool {
         let at = p - self.corner();
-        if at.cmplt(self.model.min).any() || at.cmpgt(self.model.max).any() {
+        let near = NEAR + eye.distance(p) * NEAR_FAR;
+        // (its vertices are all within the span, however far its spheres
+        // reach: the hover asks each frame, and none of a far dome is read)
+        let lo = self.model.min.max(Vec3::new(LOWEST, LOWEST, f32::MIN)) - near;
+        let hi = self.model.max.min(Vec3::new(LOWEST + SPAN, LOWEST + SPAN, f32::MAX)) + near;
+        if at.cmplt(lo).any() || at.cmpgt(hi).any() {
             return false;
         }
         let eye = eye - self.corner();
-        let near = NEAR + eye.distance(at) * NEAR_FAR;
         self.model.objects.iter().enumerate().any(|(k, o)| {
             let c = Vec3::new(o[0], o[1], o[2]);
             let shown = !self.loaded || eye.distance(c) - o[3] > draw_distance;

@@ -6255,10 +6255,13 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_DEMO_FAR_SURVEY=<file.png>` surveys the demo's region in 16 squares
   (about 30 s, `far survey:` in the log) and writes what it keeps, where the
   sign must not be. `AURORA_FAR_TERRAIN=0` with it is the "before".
-  `10:flat:90d:14p:128w:dome` with `AURORA_FAR_TERRAIN=4` and
-  `AURORA_DEMO_CLICKS=4000,640,640,menu`: the dome's sphere holds the demo's
+  `10:flat:90d:14p:128w:dome` with `AURORA_FAR_TERRAIN=4`,
+  `AURORA_FAR_OBJECTS_TIER=high` (`low` does not reach the dome),
+  `AURORA_WINDOW_SIZE=1280,800` and
+  `AURORA_DEMO_CLICKS=4000,640,400,menu`: the dome's sphere holds the demo's
   region, and a right click on the land must open the land menu, as it does
-  with `AURORA_FAR_TERRAIN=1` (the dome's region is then out of reach).
+  with `AURORA_FAR_TERRAIN=1` (the dome's region is then out of reach);
+  `AURORA_DEMO_ACTIONS=1` logs it (`demo menu: Ground`).
   What to look at: `300:flat` and `300`, no hole nor step between the
   patches, distant land melting into the haze, with the curvature sinking
   under the horizon (`100:1000r`); `60:flat:90d:14p:64w`, the real land
