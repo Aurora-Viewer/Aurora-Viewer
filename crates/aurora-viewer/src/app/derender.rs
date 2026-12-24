@@ -61,7 +61,7 @@ impl App {
 
     /// derenderObject on one linkset or worn object (from its root), or on
     /// one prim alone (`part`), or LLAvatarActions::derender on an avatar.
-    fn derender_one(&mut self, id: Uuid, permanent: bool, part: bool) {
+    pub(super) fn derender_one(&mut self, id: Uuid, permanent: bool, part: bool) {
         let w = &self.world;
         if id == w.agent_id || id.is_nil() {
             return;

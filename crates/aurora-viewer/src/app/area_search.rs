@@ -533,8 +533,10 @@ impl App {
                 }
             }
             Action::Blacklist(ids) => {
+                // the rows chosen, never the rest of a selection of the build
+                // tools one of them is in
                 for id in ids {
-                    self.derender(id, true);
+                    self.derender_one(id, true, false);
                 }
             }
             Action::Buy(id) => self.on_ctx_action(CtxAction::Buy(id)),
