@@ -15600,6 +15600,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_STREAM_TITLE=[window\|history\|text][,stop]` | Stream title window with changing titles and their history |
 | `AURORA_DEMO_MEDIA_FILTER=ask`, `first`, `data`, `script`, `music`, `list`, `worn` or `hud` | Media filter question or list; media on our own worn items |
 | `AURORA_DEMO_SOUND=1`, `ui`, `hud` or `parcel-open\|parcel-local\|parcel-source` | World/HUD chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
+| `AURORA_DEMO_AUDIO_SYSTEM=stuck`, `no-mic` or `no-output`, then `:<seconds>` | The PC's audio system answering nothing, without a microphone or without an output, for 20 s from the start or that long (see Details) |
 | `AURORA_DEMO_SOUND_OCCLUSION=1` | Three looping sounds: in the open, behind a wall, shut in a box; each one's occlusion in the log |
 | `AURORA_SOUND_OCCLUSION=0` or `1` | "Muffle sounds behind walls" forced off or on for this launch, without saving it |
 | `AURORA_DEMO_SOUND_HRTF=1`, `circle` or `updown` | A sound circling the listener and one rising above it and falling, for the 3D sound for headphones |
@@ -16162,6 +16163,19 @@ What the inventory must show with these scenarios:
   The cube, other world audio settings and interface sounds remain usable.
   Live crossings, changing either parcel's restriction and a real rain
   emitter still need human grid validation.
+- **`AURORA_DEMO_AUDIO_SYSTEM=stuck|no-mic|no-output[:<seconds>]`**: what
+  the viewer does while the PC's audio system is in trouble, from its start
+  and for 20 s or the seconds given; then the system is itself again. Add
+  `AURORA_DEMO_TALK=1` for the microphone and `AURORA_DEMO_SOUND=1` for the
+  chime. `stuck` answers nothing, as Windows' audio service does now and
+  then: the window must appear as fast as without the variable and the
+  frames go on, the log says `audio output: no answer from the audio system
+  for 10 s` and `audio input: no answer from the audio system for 10 s`
+  once each, then the chime and the microphone come by themselves when it
+  ends. `no-mic` has no microphone: `audio input unavailable: no audio
+  device` once, no frame slower, and the microphone taken within a second
+  of its return, as one just plugged in. `no-output` has no output: `audio
+  disabled: no audio device`, and no sound until the next launch.
 - **`AURORA_DEMO_SOUND_OCCLUSION=1`**: our avatar starts on an open slope
   west of the plaza (108, 150), three looping sources ahead of it, each
   with its own pitch, lit, and a label: on the left one in
