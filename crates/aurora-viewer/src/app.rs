@@ -15042,12 +15042,15 @@ impl App {
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.fitted_probe_slots(self.settings.probe_count.clamp(8, 256));
-            if self.probes.slots != slots || self.probes.level != self.settings.reflection_probes {
+            // AURORA_PROBE_LEVEL for this launch (0 to 3), else the setting
+            let level = crate::scene::probes::level_override().unwrap_or(self.settings.reflection_probes);
+            if self.probes.slots != slots || self.probes.level != level {
                 self.probes.slots = slots;
-                self.probes.level = self.settings.reflection_probes.min(3);
+                self.probes.level = level;
                 self.probes.reset();
             }
             self.probes.range = self.settings.probe_range.min(self.settings.draw_distance);
+            self.probes.refresh_per_sec = crate::scene::probes::refresh_rate(self.settings.probe_refresh);
             if self.probes.hdr != self.settings.hdr_emissive {
                 self.probes.hdr = self.settings.hdr_emissive;
                 self.probes.refresh();
@@ -18876,7 +18879,7 @@ impl App {
         self.frame_profile.settings(|| {
             format!(
                 "{width}x{height} vsync={} direct={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
-                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} {:?}",
+                 max_avatars={} shadows={} shadow_quality={} probes={} probe_refresh={} mirrors={} pbr_enabled={} {:?}",
                 s.vsync,
                 s.direct_present,
                 if s.fps_cap { s.fps_limit } else { 0 },
@@ -18885,7 +18888,8 @@ impl App {
                 s.max_avatars,
                 s.shadows,
                 s.shadow_quality,
-                s.reflection_probes,
+                crate::scene::probes::level_override().unwrap_or(s.reflection_probes),
+                crate::scene::probes::refresh_rate(s.probe_refresh),
                 s.mirrors,
                 s.pbr_enabled,
                 s.render_settings(),
