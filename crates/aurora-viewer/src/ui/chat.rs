@@ -3948,7 +3948,8 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             }
             lines_id = Some(content.id);
             to_field = select_lines(ui, &content, &drawn, selection, &copied);
-            navigate_transcript(ui, &content, st.selected, viewport.translate(egui::vec2(0.0, correction)));
+            let drafting = st.drafts.get(&st.selected).is_some_and(|draft| !draft.is_empty());
+            navigate_transcript(ui, &content, st.selected, drafting, viewport.translate(egui::vec2(0.0, correction)));
             if matches!(rows, Rows::Thread(_)) {
                 line_menu::demo_mark(ui, &drawn);
                 let first = clock.first;
@@ -3997,7 +3998,15 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     to_field
 }
 
-fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation: Option<uuid::Uuid>, viewport: egui::Rect) {
+/// Page Up / Down and Home / End from the lines or the message field. A field
+/// that holds a draft (`drafting`) keeps Home and End for its caret.
+fn navigate_transcript(
+    ui: &egui::Ui,
+    transcript: &egui::Response,
+    conversation: Option<uuid::Uuid>,
+    mut drafting: bool,
+    viewport: egui::Rect,
+) {
     use egui::{Event, Key, Modifiers, PointerButton};
 
     let composer = egui::Id::unique(("conv_input", conversation));
@@ -4032,11 +4041,19 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
             })
             .collect()
     });
+    // `Some(true)`: the message field has the keyboard; `Some(false)`: the lines
     let mut focused = ui.memory(|m| {
-        if presses.is_empty() {
-            m.has_focus(transcript.id) || m.has_focus(composer)
+        let has = |id| {
+            if presses.is_empty() {
+                m.has_focus(id)
+            } else {
+                m.had_focus_last_frame(id)
+            }
+        };
+        if has(composer) {
+            Some(true)
         } else {
-            m.had_focus_last_frame(transcript.id) || m.had_focus_last_frame(composer)
+            has(transcript.id).then_some(false)
         }
     });
     let composer_rect = ctx
@@ -4045,9 +4062,13 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
     let mut presses = presses
         .into_iter()
         .map(|(pos, button)| {
-            button == PointerButton::Primary
-                && ctx.layer_id_at(pos).unwrap_or(egui::LayerId::background()) == ui.layer_id()
-                && (transcript.interact_rect.contains(pos) || composer_rect.contains(pos))
+            if button != PointerButton::Primary || ctx.layer_id_at(pos).unwrap_or(egui::LayerId::background()) != ui.layer_id() {
+                None
+            } else if composer_rect.contains(pos) {
+                Some(true)
+            } else {
+                transcript.interact_rect.contains(pos).then_some(false)
+            }
         })
         .collect::<Vec<_>>()
         .into_iter();
@@ -4061,15 +4082,23 @@ fn navigate_transcript(ui: &egui::Ui, transcript: &egui::Response, conversation:
         i.events.retain(|event| {
             match event {
                 Event::PointerButton { pressed: true, .. } => {
-                    focused = presses.next().unwrap_or(false);
+                    focused = presses.next().flatten();
                     return true;
                 }
+                // text typed earlier in this frame is a draft already
+                Event::Text(_) | Event::Paste(_) if focused == Some(true) => {
+                    drafting = true;
+                    return true;
+                }
+                Event::Key {
+                    key: Key::Home | Key::End, ..
+                } if focused == Some(true) && drafting => return true,
                 Event::Key {
                     key,
                     pressed: true,
                     modifiers: Modifiers::NONE,
                     ..
-                } if focused => {
+                } if focused.is_some() => {
                     offset = match key {
                         Key::PageUp => (offset - page).max(0.0),
                         Key::PageDown => (offset + page).min(end),
@@ -6514,6 +6543,7 @@ mod tests {
         let transcript = Id::unique("transcript");
         let composer = Id::unique(("conv_input", Option::<uuid::Uuid>::None));
         let elsewhere = Id::unique(("conv_input", Some(uuid::Uuid::from_u128(1))));
+        let drafting = std::cell::Cell::new(false);
         let frame_with_correction = |focus, keys: &[Key], modifiers, focused, correction: f32, height| {
             let events = keys.iter().map(|&key| transcript_key(key, modifiers)).collect();
             let mut offset = 0.0;
@@ -6534,7 +6564,13 @@ mod tests {
                             let (_, rect) = ui.allocate_space(egui::vec2(50.0, 500.0));
                             let response = ui.interact(rect, transcript, Sense::click_and_drag());
                             ui.scroll_with_delta(egui::vec2(0.0, -correction));
-                            super::navigate_transcript(ui, &response, None, viewport.translate(egui::vec2(0.0, correction)));
+                            super::navigate_transcript(
+                                ui,
+                                &response,
+                                None,
+                                drafting.get(),
+                                viewport.translate(egui::vec2(0.0, correction)),
+                            );
                         });
                     offset = out.state.unclamped_offset().y;
                 },
@@ -6554,6 +6590,15 @@ mod tests {
         assert_eq!(frame(composer, &[Key::Home], Modifiers::NONE, true), 0.0);
         assert_eq!(frame(transcript, &[Key::PageUp, Key::PageDown], Modifiers::NONE, true), 90.0);
         assert_eq!(frame(transcript, &[Key::End, Key::PageUp], Modifiers::NONE, true), older);
+        assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
+        // a draft keeps Home and End for the field's caret, not the page keys
+        drafting.set(true);
+        assert_eq!(frame(composer, &[Key::Home], Modifiers::NONE, true), end);
+        assert_eq!(frame(composer, &[Key::PageUp], Modifiers::NONE, true), older);
+        assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), older);
+        assert_eq!(frame(transcript, &[Key::Home], Modifiers::NONE, true), 0.0);
+        assert_eq!(frame(composer, &[Key::PageDown], Modifiers::NONE, true), 90.0);
+        drafting.set(false);
         assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
         assert_eq!(
             frame_with_correction(composer, &[Key::Home], Modifiers::NONE, true, 30.0, 100.0),
@@ -6606,7 +6651,7 @@ mod tests {
                         .show_viewport(ui, |ui, viewport| {
                             let (_, rect) = ui.allocate_space(egui::vec2(50.0, 500.0));
                             let response = ui.interact(rect, Id::unique("test_transcript"), Sense::click_and_drag());
-                            super::navigate_transcript(ui, &response, None, viewport);
+                            super::navigate_transcript(ui, &response, None, false, viewport);
                         });
                     offset = out.state.unclamped_offset().y;
                     let input = ui.add(TextEdit::singleline(&mut draft).id(composer));
