@@ -1261,10 +1261,17 @@ mod tests {
                 vertical: false,
                 over: None,
             };
-            let ends = [
-                Pos2::new(slot.rect.left() + 3.0, slot.rect.center().y),
-                Pos2::new(slot.rect.right() - 3.0, slot.rect.center().y),
-            ];
+            // a square, then each end of the strip ("+N", the arrows); a
+            // toolbar's own block pads its squares, so only squares there
+            let probes = if block {
+                [1, 0, 2].map(|index| slot.square(index).center())
+            } else {
+                [
+                    slot.rect.center() + Vec2::new(6.0, 0.0),
+                    Pos2::new(slot.rect.left() + 3.0, slot.rect.center().y),
+                    Pos2::new(slot.rect.right() - 3.0, slot.rect.center().y),
+                ]
+            };
             let bench = || {
                 let ctx = egui::Context::default();
                 crate::theme::Theme::default().apply(&ctx, 1.0);
@@ -1276,7 +1283,7 @@ mod tests {
                 panels.chat = false;
                 (ctx, World::new(library.clone()), st, panels)
             };
-            for at in [slot.rect.center() + Vec2::new(6.0, 0.0), ends[0], ends[1]] {
+            for at in probes {
                 let (ctx, mut world, mut st, mut panels) = bench();
                 let mut time = 0.0;
                 let mut frame = |events| {
