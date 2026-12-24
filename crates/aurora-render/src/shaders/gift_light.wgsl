@@ -13,9 +13,21 @@ struct WrapOut {
     @location(2) @interpolate(flat) own: vec2<f32>,
     @location(3) @interpolate(flat) first: vec3<f32>,
     @location(4) @interpolate(flat) second: vec3<f32>,
+    @location(5) normal: vec3<f32>,
 }
 
 const WRAP_STEPS: f32 = 96.0;
+
+// The middle of a band at `u`, from their feet.
+fn wrap_over(u: f32, band: f32, side: f32, time: f32, tall: f32) -> vec3<f32> {
+    let h = wrap_start(band) * wrap_height(u);
+    let lying = smoothstep(0.65, 1.2, u);
+    let angle = wrap_angle(u, band, side);
+    // it floats a little off them, as silk does in the air it moves
+    let float_ = 0.05 + 0.028 * sin(u * 8.0 + band * 2.1 - time * 1.9);
+    let round = wrap_round(h) * tall + float_ + wrap_beyond(u);
+    return vec3<f32>(cos(angle) * round, sin(angle) * round, h * tall + 0.05 + 0.05 * lying * (1.0 + sin(u * 9.0 + band * 2.0)));
+}
 
 @vertex
 fn vs_wrap(
@@ -36,15 +48,29 @@ fn vs_wrap(
     let band = first.w;
     let time = touch.w;
     let tall = feet.w;
+    if (first.w >= f32(WRAP_BANDS)) {
+        // the flash: a soft glow that faces the eye, a little before them
+        let to_eye = normalize(frame.camera_pos.xyz - touch.xyz);
+        let aside = normalize(cross(vec3<f32>(0.0, 0.0, 1.0), to_eye) + vec3<f32>(1e-5, 0.0, 0.0));
+        let above = cross(to_eye, aside);
+        let q = vec2<f32>(c.x * 2.0 - 1.0, c.y);
+        let far = tall * (0.16 + 0.2 * smoothstep(0.0, 0.5, time));
+        var flash: WrapOut;
+        // (six vertices of them all; the others make nothing)
+        flash.world = touch.xyz + to_eye * 0.3 + (aside * q.x + above * q.y) * select(0.0, far, vertex < 6u);
+        flash.clip = world_clip(flash.world);
+        flash.at = vec4<f32>(q, 0.0, 0.0);
+        flash.normal = to_eye;
+        flash.own = vec2<f32>(first.w, time);
+        flash.first = first.rgb;
+        flash.second = second.rgb;
+        return flash;
+    }
     let u = max(wrap_head(time, band) - s * WRAP_LONG, 0.0);
-    let h = wrap_start(band) * wrap_height(u);
     let lying = smoothstep(0.65, 1.2, u);
     let angle = wrap_angle(u, band, second.w);
     let way = vec3<f32>(cos(angle), sin(angle), 0.0);
-    // it floats a little off them, as silk does in the air it moves
-    let float_ = 0.05 + 0.028 * sin(u * 8.0 + band * 2.1 - time * 1.9);
-    let round = wrap_round(h) * tall + float_ + wrap_beyond(u);
-    let over = way * round + vec3<f32>(0.0, 0.0, h * tall + 0.05 + 0.05 * lying * (1.0 + sin(u * 9.0 + band * 2.0)));
+    let over = wrap_over(u, band, second.w, time, tall);
     let wide = mix(0.125, 0.4, lying) * tall * 0.55 * smoothstep(0.0, 0.3, s) * (1.0 - 0.45 * s);
     let up = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), way + vec3<f32>(0.0, 0.0, 0.12), lying));
     // all of it leaves the place the gift touched
@@ -55,6 +81,7 @@ fn vs_wrap(
     out.world = world;
     out.at = vec4<f32>(s, c.y, u, lying);
     out.own = vec2<f32>(band, time);
+    out.normal = normalize(cross(wrap_over(u + 0.01, band, second.w, time, tall) - over, up));
     out.first = first.rgb;
     out.second = second.rgb;
     return out;
@@ -62,7 +89,14 @@ fn vs_wrap(
 
 @fragment
 fn fs_wrap(in: WrapOut) -> @location(0) vec4<f32> {
-    let across = cross(dpdx(in.world), dpdy(in.world));
+    if (in.own.x >= f32(WRAP_BANDS)) {
+        let r = dot(in.at.xy, in.at.xy);
+        let halo = pow(max(1.0 - r, 0.0), 3.0);
+        let core = exp(-r * 26.0);
+        let close = smoothstep(0.25, 0.9, distance(frame.camera_pos.xyz, in.world));
+        let flash = mix(in.first, vec3<f32>(1.0), 0.2) * halo * 0.4 + mix(in.first, vec3<f32>(1.0), 0.75) * core * 0.9;
+        return vec4<f32>(flash * wrap_flash(in.own.y) * close, 0.0);
+    }
     let s = in.at.x;
     let x = in.at.y;
     let u = in.at.z;
@@ -92,8 +126,8 @@ fn fs_wrap(in: WrapOut) -> @location(0) vec4<f32> {
     let glow = tone * (sheet * 1.15) + mix(tone, vec3<f32>(1.0), 0.25) * heart * 0.55;
     // where it turns to go behind them it is seen edge on: thinner and thinner
     // there, not cut
-    let facing = abs(dot(across, normalize(frame.camera_pos.xyz - in.world))) / max(length(across), 1e-12);
-    let turned = mix(smoothstep(0.04, 0.5, facing), 1.0, lying);
-    let there = left * near * clear * turned * wrap_gathered(u);
+    let facing = abs(dot(normalize(in.normal), normalize(frame.camera_pos.xyz - in.world)));
+    let turned = mix(smoothstep(0.05, 0.75, facing), smoothstep(0.03, 0.4, facing), lying * lying);
+    let there = left * near * clear * turned * wrap_gathered(u) * wrap_dawn(time);
     return vec4<f32>(glow * there, sheet * 0.3 * there);
 }

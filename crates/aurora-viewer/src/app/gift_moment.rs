@@ -125,7 +125,7 @@ impl App {
             height: light.height,
             strength: 0.62,
             waves,
-            wrap: gifts.then(|| light.side()),
+            wrap: gifts.then(|| [light.side(), light.from.z - light.feet.z]),
         };
         let painter = ctx.layer_painter(egui::LayerId::background());
         aurora_render::ui_pulse::paint(&painter, ctx.content_rect(), pulse);

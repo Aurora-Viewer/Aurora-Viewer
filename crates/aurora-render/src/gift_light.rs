@@ -19,6 +19,8 @@ pub const LASTS: f32 = 4.4;
 /// The bands, and the vertices of one: `WRAP_BANDS` in gift_wrap.wgsl,
 /// `WRAP_STEPS` in gift_light.wgsl.
 pub(crate) const BANDS: u32 = 3;
+/// What is drawn for a gift: its bands, then the flash they come out of.
+const PARTS: usize = BANDS as usize + 1;
 pub(crate) const VERTICES: u32 = 96 * 6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,7 +45,7 @@ pub(crate) fn bands(lights: &[GiftLight]) -> Vec<Band> {
 }
 
 /// The bytes of the most there can be.
-pub(crate) const BYTES: u64 = (MOST * BANDS as usize * std::mem::size_of::<Band>()) as u64;
+pub(crate) const BYTES: u64 = (MOST * PARTS * std::mem::size_of::<Band>()) as u64;
 
 /// A band as `vs_wrap` takes it: the debris' instances, four vec4.
 #[repr(C)]
@@ -72,7 +74,7 @@ impl GiftLight {
         way.y.atan2(way.x)
     }
 
-    fn bands(&self) -> Option<[Band; BANDS as usize]> {
+    fn bands(&self) -> Option<[Band; PARTS]> {
         let [first, second] = self.colours;
         let drawn = (0.0..LASTS).contains(&self.time) && self.feet.is_finite() && self.from.is_finite() && self.height > 0.0;
         drawn.then(|| {
@@ -134,7 +136,7 @@ mod tests {
     fn the_bands_are_there_while_it_lasts_and_agree_with_the_shaders() {
         assert!(light(-0.1).bands().is_none() && light(LASTS).bands().is_none());
         assert!(light(1.0).bands().is_some_and(|b| b[2].first[3] == 2.0));
-        assert_eq!(bands(&[light(0.5), light(-0.1), light(1.0)]).len(), 6);
+        assert_eq!(bands(&[light(0.5), light(-0.1), light(1.0)]).len(), 8);
         assert_eq!(std::mem::size_of_val(&bands(&[light(1.0); 9])[..]) as u64, BYTES);
         let wrap = include_str!("shaders/gift_wrap.wgsl");
         assert!(wrap.contains(&format!("const WRAP_LASTS: f32 = {LASTS:?};")));

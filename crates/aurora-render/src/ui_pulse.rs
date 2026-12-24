@@ -55,9 +55,9 @@ pub struct Pulse {
     pub strength: f32,
     /// The latest first.
     pub waves: Vec<Wave>,
-    /// The side the light of gifts came from (`GiftLight::side`): each wave
-    /// is one's, with the light that winds around the resident on its way.
-    pub wrap: Option<f32>,
+    /// Where the light of gifts came from, its side (`GiftLight::side`) and
+    /// its height above the feet (m): each wave is one's, with the light that winds around the resident on its way.
+    pub wrap: Option<[f32; 2]>,
 }
 
 /// Draw `pulse` in `rect`, over the view and under what comes next.
@@ -104,7 +104,8 @@ struct Locals {
     /// Two for each wave: its first colour and its time (negative: none),
     /// its second colour.
     waves: [[f32; 4]; 2 * WAVES],
-    /// Whether they are gifts' light (1), and the side it came from.
+    /// Whether they are gifts' light (1), the side it came from and how high
+    /// above the feet.
     wrap: [f32; 4],
 }
 
@@ -253,7 +254,7 @@ impl UiPulse {
                 slot[0] = [r, g, b, wave.time];
                 slot[1] = [r2, g2, b2, 0.0];
             }
-            let wrap = pulse.wrap.map_or([0.0; 4], |side| [1.0, side, 0.0, 0.0]);
+            let wrap = pulse.wrap.map_or([0.0; 4], |[side, high]| [1.0, side, high, 0.0]);
             let locals = Locals {
                 to_world: view_proj.inverse().to_cols_array_2d(),
                 feet: pulse.feet.extend(pulse.height).to_array(),

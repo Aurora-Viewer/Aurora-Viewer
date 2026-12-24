@@ -53,6 +53,17 @@ fn wrap_beyond(u: f32) -> f32 {
     return WRAP_OUT * pow(max(u - 0.75, 0.0) / (WRAP_END - 0.75), 1.3);
 }
 
+// The flash where the gift touches them, as the wave in the air leaves: there
+// at once, gone in half a second.
+fn wrap_flash(time: f32) -> f32 {
+    return smoothstep(0.0, 0.1, time) * exp(-max(time - 0.1, 0.0) / 0.2);
+}
+
+// The bands come out of it: from nothing, while it dies.
+fn wrap_dawn(time: f32) -> f32 {
+    return smoothstep(0.12, 1.05, time);
+}
+
 // How strong the light is there: faint where it starts, it gathers on its way
 // down and is whole as it reaches the ground.
 fn wrap_gathered(u: f32) -> f32 {
