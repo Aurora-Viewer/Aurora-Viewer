@@ -17890,6 +17890,13 @@ impl App {
                 self.camera.forward(),
             );
         }
+        // the view of AURORA_DEMO_PLANTS=hedge
+        if self.demo
+            && let Some((eye, target)) = crate::demo::plants::view(self.frame_count)
+        {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
         // AURORA_DEMO_LAMP_BLINK: a lamp switched off and on
         if let Some(demo) = &mut self.lamp_demo {
             demo.tick(self.frame_count, &mut self.world, self.camera.position, self.camera.forward());
