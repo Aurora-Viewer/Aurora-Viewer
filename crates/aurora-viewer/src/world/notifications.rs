@@ -608,8 +608,9 @@ pub enum Response {
     /// llTextBox: send the typed text.
     SendText,
     /// llTextBox: drop the window and the typed text, without replying
-    /// (LLToastScriptTextbox::onClickIgnore). Not `Dismiss`: a toast closed
-    /// by its cross only hides, and the window waits in the list.
+    /// (LLToastScriptTextbox::onClickIgnore, Second Life viewer,
+    /// indra/newview/lltoastscripttextbox.cpp). Not `Dismiss`: in the Legacy
+    /// style, a toast closed by its cross only hides and waits in the list.
     Ignore,
     OpenUrl,
     /// The card itself was clicked: open what it is about (`Notification::opens`).
@@ -1136,10 +1137,6 @@ impl Notifications {
         let mut url = None;
         let accept = matches!(r, Response::Accept);
         match (&n.data, &r) {
-            // onClickIgnore answers with the plain template: no button is
-            // chosen (option -1), so callback_script_dialog sends nothing,
-            // where an empty text submitted is an empty reply
-            (_, Response::Ignore) => {}
             (_, Response::Dismiss) => {
                 // closing an offer declines it, like Firestorm's toasts
                 match &n.data {
@@ -1213,6 +1210,11 @@ impl Notifications {
                     });
                 }
             }
+            // onClickIgnore answers with the plain template: no button is
+            // chosen (option -1), so callback_script_dialog (Second Life
+            // viewer, indra/newview/llviewermessage.cpp) sends nothing,
+            // where an empty text submitted is an empty reply
+            (Data::TextBox { .. }, Response::Ignore) => {}
             (Data::TextBox { sender, object, channel }, Response::SendText) => {
                 let mut label = n.text.clone();
                 clamp_text_box_reply(&mut label);
