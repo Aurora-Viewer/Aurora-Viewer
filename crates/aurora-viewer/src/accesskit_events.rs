@@ -25,6 +25,7 @@ pub(crate) fn for_window(event: accesskit_winit::Event, window_id: WindowId) -> 
 }
 
 /// Same filter with comparable ids, for unit tests that do not open a window.
+#[cfg(test)]
 pub(crate) fn for_matching_id<Id: PartialEq>(
     event_window: Id,
     ours: Id,
@@ -64,6 +65,7 @@ pub(crate) fn apply(route: Route, ctx: &egui::Context, egui_state: &mut egui_win
 
 /// Applies a route that only needs the egui context (enable / disable) or
 /// pushes an action onto a [`egui::RawInput`] (for tests without egui-winit).
+#[cfg(test)]
 pub(crate) fn apply_to_input(route: Route, ctx: &egui::Context, input: &mut egui::RawInput) -> bool {
     match route {
         Route::Enable => {
