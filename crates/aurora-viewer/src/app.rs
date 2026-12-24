@@ -29640,7 +29640,9 @@ impl ApplicationHandler for App {
                     }
                     // Escape ends the spinning cat's show, and nothing else;
                     // the palette over it closes first, giving the focus back.
-                    if pressed && code == KeyCode::Escape && self.oiia.playing() && !self.command_search.is_open() {
+                    if pressed
+                        && command_search::escape_stops_the_cat(code == KeyCode::Escape, self.oiia.playing(), self.command_search.is_open())
+                    {
                         self.oiia.stop();
                         return;
                     }

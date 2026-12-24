@@ -7411,6 +7411,10 @@ mod tests {
     /// defaults, and version 58's own migration does not run again.
     #[test]
     fn a_file_saved_at_version_58_takes_command_search_as_older() {
+        // main's second Show / hide HUDs key is version 58: back at 58, a
+        // version 58 build would read this file as its own and drop the
+        // palette's values on save
+        const _: () = assert!(SETTINGS_VERSION > 58);
         use crate::keybinds::Action::ShowHuds;
         let mut saved = Settings {
             settings_version: 58,

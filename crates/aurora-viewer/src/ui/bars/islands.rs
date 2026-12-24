@@ -1668,6 +1668,24 @@ pub(crate) mod tests {
         assert!(action.is_none());
     }
 
+    /// Enter before anything is typed, or with the first letters in one
+    /// frame (a slow frame, a paste), keeps the field's focus: the query
+    /// typed after it still filters, and its Enter runs the row.
+    #[test]
+    fn command_search_enter_on_an_empty_query_keeps_the_field() {
+        let query = aurora_i18n::tr!("common-world-map");
+        let text = || egui::Event::Text(query.to_owned());
+        let early = vec![vec![], vec![], vec![enter_key()], vec![text()], vec![], vec![enter_key()]];
+        let (panels, action) = palette_frames(early, Default::default(), false);
+        assert!(panels.world_map, "Enter on the empty query, then the query and Enter");
+        assert!(action.is_none());
+        let at_once = vec![vec![], vec![], vec![text(), enter_key()], vec![], vec![]];
+        let (panels, action) = palette_frames(at_once, Default::default(), false);
+        assert!(panels.world_map, "the whole query and Enter in one frame");
+        assert!(!panels.minimap);
+        assert!(action.is_none());
+    }
+
     fn saved(name: &str, n: u128) -> crate::world::landmarks::SavedPlace {
         crate::world::landmarks::SavedPlace {
             name: name.into(),
@@ -1780,6 +1798,16 @@ pub(crate) mod tests {
         menu::listed()
     }
 
+    fn enter_key() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
     /// The palette opened, `query` typed, then Enter: on a frame of its own,
     /// or with the query's last letter (`together`: the rest of the query
     /// typed on the frame before, as a person types it).
@@ -1789,6 +1817,31 @@ pub(crate) mod tests {
         hide_location: bool,
         together: bool,
     ) -> (Panels, Option<crate::ui::command_search::Action>) {
+        let text = |s: &str| egui::Event::Text(s.to_owned());
+        let frames = if together {
+            let last = query.char_indices().last().map_or(0, |(i, _)| i);
+            vec![
+                vec![],
+                vec![],
+                vec![text(&query[..last])],
+                vec![text(&query[last..]), enter_key()],
+                vec![],
+                // no second Enter: only the one typed with the last letter
+                // may have run the row
+                vec![],
+            ]
+        } else {
+            vec![vec![], vec![], vec![text(query)], vec![], vec![enter_key()], vec![enter_key()]]
+        };
+        palette_frames(frames, sources, hide_location)
+    }
+
+    /// The palette opened, then these frames of input; what it ran.
+    fn palette_frames(
+        frames: Vec<Vec<egui::Event>>,
+        sources: crate::ui::command_search::Sources<'_>,
+        hide_location: bool,
+    ) -> (Panels, Option<crate::ui::command_search::Action>) {
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
         let settings = crate::settings::Settings::default();
@@ -1797,32 +1850,9 @@ pub(crate) mod tests {
         panels.world_map = false;
         panels.minimap = false;
         search.toggle(&ctx);
-        let enter = egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
         let mut status = status(false, false);
         status.location_hidden = hide_location;
         let mut result = None;
-        let text = |s: &str| egui::Event::Text(s.to_owned());
-        let frames = if together {
-            let last = query.char_indices().last().map_or(0, |(i, _)| i);
-            [
-                vec![],
-                vec![],
-                vec![text(&query[..last])],
-                vec![text(&query[last..]), enter],
-                vec![],
-                // no second Enter: only the one typed with the last letter
-                // may have run the row
-                vec![],
-            ]
-        } else {
-            [vec![], vec![], vec![text(query)], vec![], vec![enter.clone()], vec![enter]]
-        };
         for events in frames {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),

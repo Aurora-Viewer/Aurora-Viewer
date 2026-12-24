@@ -11,6 +11,13 @@ fn dismisses(code: KeyCode, logical: &Key) -> bool {
     code == KeyCode::Escape && !matches!(logical, Key::Named(NamedKey::Process))
 }
 
+/// Whether Escape ends the spinning cat's show (`crate::oiia`): not while
+/// the palette is open over it, which closes first and gives the focus back
+/// (`command_search_input`); the next Escape stops the show.
+pub(super) fn escape_stops_the_cat(escape: bool, playing: bool, palette_open: bool) -> bool {
+    escape && playing && !palette_open
+}
+
 impl App {
     pub(super) fn handle_command_search(&mut self, action: crate::ui::command_search::Action) {
         use crate::ui::command_search::Action;
@@ -154,7 +161,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::dismisses;
+    use super::{dismisses, escape_stops_the_cat};
     use winit::keyboard::{Key, KeyCode, NamedKey};
 
     #[test]
@@ -162,5 +169,13 @@ mod tests {
         assert!(dismisses(KeyCode::Escape, &Key::Named(NamedKey::Escape)));
         assert!(!dismisses(KeyCode::Escape, &Key::Named(NamedKey::Process)));
         assert!(!dismisses(KeyCode::KeyP, &Key::Character("p".into())));
+    }
+
+    #[test]
+    fn escape_closes_the_palette_before_it_stops_the_cat() {
+        assert!(escape_stops_the_cat(true, true, false));
+        assert!(!escape_stops_the_cat(true, true, true), "the palette over the show closes first");
+        assert!(!escape_stops_the_cat(true, false, false));
+        assert!(!escape_stops_the_cat(false, true, false));
     }
 }

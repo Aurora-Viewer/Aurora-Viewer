@@ -2270,16 +2270,18 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     }
     // taken before the field sees them, and only while it has the keyboard
     // (Tab onto its clear button leaves Enter to that button): a one-line
-    // field has no use for the arrows, and Enter, even with nothing found,
-    // would only drop its focus
+    // field has no use for the arrows, and Enter, even on an empty query or
+    // with nothing found, would only drop its focus; the arrows only move
+    // through a filtered list
     let focused = state.field.is_some_and(|f| ui.memory(|m| m.has_focus(f)));
-    let (down, up, enter) = if !focused || query_words(&state.query).is_empty() {
+    let (down, up, enter) = if !focused {
         (false, false, false)
     } else {
+        let filtering = !query_words(&state.query).is_empty();
         ui.input_mut(|i| {
-            let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
-            let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
-            let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) && state.count > 0;
+            let down = filtering && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+            let up = filtering && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
             (down, up, enter)
         })
     };
@@ -2300,7 +2302,9 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     };
     // Enter typed with the query's last key clicks what that query selects,
     // once its rows are known (on the next frame)
-    let activate = (enter || state.enter_pending) && !query_changed;
+    // (an Enter with the keys that changed the query waits for its rows,
+    // even when the query before had none)
+    let activate = ((enter && state.count > 0) || state.enter_pending) && !query_changed;
     let scroll = down || up || state.reveal;
     state.enter_pending = enter && query_changed;
     state.reveal = query_changed;

@@ -396,7 +396,7 @@ impl App {
         };
         // (a menu open in the window reads the keyboard too: the text it is
         // handed then goes to no field)
-        let Some(text) = self.ctrl_alt_text_in(key, self.outside.reads_keys(id)) else {
+        let Some(text) = self.ctrl_alt_text_in(key, self.outside.reads_keys(id), false) else {
             return false;
         };
         // typing like any other: activity for auto-away
