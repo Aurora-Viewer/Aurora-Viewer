@@ -274,7 +274,7 @@ impl PlainTree {
     }
 
     /// Whether the folder filter keeps `id`.
-    fn kept(&self, inv: &Inventory, id: Uuid) -> bool {
+    pub fn kept(&self, inv: &Inventory, id: Uuid) -> bool {
         if self.filter.is_empty() {
             return true;
         }

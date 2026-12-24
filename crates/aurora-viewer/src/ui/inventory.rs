@@ -705,15 +705,16 @@ impl Editing {
     }
 }
 
-/// "Copy to inventory"'s folder once selected (`select_copied`). Its items
-/// keep arriving, and each one can move it in a date order, a folder
-/// sorting by its newest item (`ViewCache::prepare`): the list follows it so
+/// "Copy to inventory"'s folder once selected (`select_copied`), or what a
+/// kept offer gave (`show_received`). Its items keep arriving, and each one
+/// can move it in a date order, a folder sorting by its newest item (`ViewCache::prepare`): the list follows it so
 /// that it stays where it was on screen (`pin_copied_folder`), as
 /// LLFolderView::update (Firestorm, indra/llui/llfolderview.cpp) pins the selected
 /// item's place "when new items arrive". A change of the selection or of the
 /// view ends it, as it ends the waiting selection, and so does the wheel, a
 /// press or a drag on the list (mouse capture stops LLFolderView's scroll);
-/// a folder already out of sight is not brought back.
+/// a folder already out of sight is not brought back. The explorer's tile
+/// views do not follow it.
 struct CopiedPin {
     since: PendingSelect,
     /// The selection the folder replaced (`selected`, `selection`,
@@ -1082,6 +1083,9 @@ pub struct InventoryUi {
     pub selected: Option<Uuid>,
     rename: Option<InlineRename>,
     reveal: Option<Uuid>,
+    /// The selection the explorer had when the window became the tree, which
+    /// revealed it (`reveal_in_new_layout`).
+    explorer_left: Option<Uuid>,
     /// A selection waiting for its row to be drawn (`show_copied_folder`).
     pending_select: Option<PendingSelect>,
     /// The copied folder kept in place while its items arrive (`CopiedPin`).
@@ -1642,10 +1646,20 @@ impl InventoryUi {
     /// The window just went from the explorer to the tree (`compact`) or
     /// back: each has its own list, and only the one drawn had shown the
     /// selection. The other one reveals it now. A search or a filter lists
-    /// its results in both, and an explorer already inside the selected
-    /// folder stays there.
+    /// its results in both. Back in the explorer, the folder it had shown
+    /// stays, unless something else was chosen in the tree meanwhile; so does
+    /// an explorer already inside the selected folder.
     fn reveal_in_new_layout(&mut self, inv: &Inventory, compact: bool) {
+        let left = self.explorer_left.take();
         if self.result_view() {
+            return;
+        }
+        if !compact && left.is_some() && left == self.selected {
+            if self.reveal == left {
+                // the tree's own, not drawn yet
+                self.reveal = None;
+                self.reveal_path.clear();
+            }
             return;
         }
         let id = match self.reveal {
@@ -1657,9 +1671,11 @@ impl InventoryUi {
                 None => return,
             },
         };
-        let known = inv.items.contains_key(&id) || inv.folders.contains_key(&id);
-        if known && (compact || !rules::under(inv, self.browse, id)) {
+        let base = aurora::base(inv, self);
+        let listed = (inv.items.contains_key(&id) || inv.folders.contains_key(&id)) && (base == inv.root || rules::under(inv, id, base));
+        if listed && (compact || !rules::under(inv, self.browse, id)) {
             self.reveal_item(inv, id);
+            self.explorer_left = compact.then_some(id);
         }
     }
 
@@ -2208,6 +2224,7 @@ impl InventoryUi {
     /// (indra/newview/llpanelmaininventory.cpp): reopen the selected path
     /// without replacing the selection or the window's current tab/filters.
     fn reveal_item(&mut self, inv: &Inventory, id: Uuid) {
+        self.explorer_left = None;
         self.reveal = Some(id);
         self.reveal_path.clear();
         let mut parent = rules::parent(inv, id);
@@ -3108,10 +3125,10 @@ fn moves_into(change: &Mutation, folder: Uuid) -> bool {
 }
 
 /// The revealed row, once drawn: centred, and the reveal done. The list's
-/// offset already brought it in sight; "Copy to inventory"'s folder takes no
-/// scroll animation on top, since one still running when its first items
-/// land (up to egui's 0.3 s) would pull the list back from the place
-/// `pin_copied_folder` keeps it at.
+/// offset already brought it in sight; a folder the list follows
+/// (`InventoryUi::follows`) takes no scroll animation on top, since one still
+/// running when its first items land (up to egui's 0.3 s) would pull the list
+/// back from the place `pin_copied_folder` keeps it at.
 fn revealed_row(ui: &egui::Ui, row: &egui::Response, st: &mut InventoryUi, id: Uuid) {
     st.note_row_rect(ui, id, row.rect);
     if st.reveal != Some(id) {

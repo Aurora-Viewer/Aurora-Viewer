@@ -28234,8 +28234,12 @@ impl ApplicationHandler for App {
                     if view == "large" {
                         self.inventory_ui.search = aurora_i18n::tr!("app-item").into();
                     }
-                    if matches!(view.as_str(), "many-folders" | "aurora-many-folders") || view.starts_with("aurora-received-folder") {
+                    if matches!(view.as_str(), "many-folders" | "aurora-many-folders") {
                         crate::world::inventory::demo::seed_many_folders(&mut self.world.inventory, 300);
+                    }
+                    if view.starts_with("aurora-received-folder") {
+                        crate::world::inventory::demo::seed_many_folders(&mut self.world.inventory, 300);
+                        self.settings.inventory.sort.folders_by_name = false;
                     }
                     if matches!(view.as_str(), "smart" | "aurora-smart" | "aurora-smart-wide") {
                         // advanced search: objects or scripts (an Any

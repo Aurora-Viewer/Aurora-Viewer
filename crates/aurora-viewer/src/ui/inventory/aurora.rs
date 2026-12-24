@@ -791,6 +791,20 @@ fn explorer_list(
         }
         st.folder_filter_at = Some(browse);
         st.plain.set_filter(st.folder_filter.as_deref().unwrap_or_default());
+        // an entry to reveal that the filter hides would never be drawn and
+        // would hold the explorer in this folder: the filter gives way, but
+        // for a copied folder, which waits for it (`show_copied_folder`)
+        let waits = |st: &InventoryUi, id| st.pending_select.as_ref().is_some_and(|pending| pending.id == id);
+        if let Some(id) = st.reveal
+            && !waits(st, id)
+            && !st.plain.kept(inv, id)
+        {
+            if let Some(text) = &mut st.folder_filter {
+                text.clear();
+            }
+            st.folder_filter_emptied();
+            st.plain.set_filter("");
+        }
         // the Details list's groups (the tiles keep their own order)
         let group = if shown == view::ExplorerView::List {
             prefs.explorer.group_by
@@ -822,6 +836,15 @@ fn explorer_list(
         };
         if banded {
             marquee::end(ui, p, st, list_rect, out.id, out.inner_rect);
+        }
+        // nor is one in a closed group ever drawn
+        if group != groups::GroupBy::None
+            && let Some(id) = st.reveal
+            && !waits(st, id)
+            && rules::parent(inv, id) == Some(browse)
+            && !st.plain.order.contains(&id)
+        {
+            st.reveal = None;
         }
         // The keys act on the folder listed, as its rows, menus and arrows
         // do: Enter goes into a folder (`keyboard::open_selected`) instead of
@@ -2860,6 +2883,70 @@ mod tests {
         resize(&mut h, DEFAULT_SIZE.x);
         assert_eq!(h.st.reveal, None);
         assert_eq!(h.st.list_shown.map(|shown| shown.offset), Some(0.0));
+    }
+
+    /// The explorer keeps the folder the user had gone to, and its Forward,
+    /// when the window is made narrow and wide again with the same selection.
+    #[test]
+    fn the_explorer_keeps_its_folder_through_the_narrow_window() {
+        let resize = |h: &mut Harness, width: f32| {
+            widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(width, 720.0));
+            h.frames(20);
+        };
+        let mut h = dated_folders_harness(800.0, 0, false);
+        h.st.show_original(&h.inv, Uuid::from_u128(30_000_100));
+        h.frames(20);
+        for folder in [20_000_050, 20_000_060] {
+            h.st.browse = Uuid::from_u128(folder);
+            h.frames(4);
+        }
+        let back = h.st.history.back(1).expect("a folder to go back to");
+        h.st.browse = back.folder;
+        h.frames(4);
+        assert!(h.st.history.can_forward());
+        let folder = h.st.browse;
+        for _ in 0..2 {
+            resize(&mut h, DEFAULT_SIZE.x);
+            assert!(h.st.visible.contains(&Uuid::from_u128(30_000_100)), "the tree shows the selection");
+            resize(&mut h, 800.0);
+            assert_eq!(h.st.browse, folder);
+            assert!(h.st.history.can_forward());
+        }
+    }
+
+    /// An entry shown in the explorer's folder while its filter hides it, or
+    /// in a closed group, does not hold the explorer there.
+    #[test]
+    fn revealing_a_hidden_entry_does_not_hold_the_explorer_in_its_folder() {
+        for grouped in [false, true] {
+            let mut h = dated_folders_harness(800.0, 0, false);
+            h.st.browse = h.inv.root;
+            h.frames(4);
+            if grouped {
+                h.prefs.explorer.group_by = groups::GroupBy::Kind;
+                h.frames(4);
+                let names: Vec<String> = h.st.flat.groups.iter().map(|(name, _)| name.clone()).collect();
+                for name in names {
+                    h.st.flat.toggle_group(&name);
+                }
+            } else {
+                filter::open(&mut h.st);
+                h.st.folder_filter = Some("sample folder 01".into());
+            }
+            h.frames(4);
+            h.st.show_received(&h.inv, &h.prefs, COPIED);
+            h.frames(20);
+            assert_eq!(h.st.reveal, None, "grouped {grouped}");
+            if !grouped {
+                assert_eq!(h.st.folder_filter.as_deref(), Some(""), "the filter gives way");
+                assert_eq!(h.st.selected, Some(COPIED));
+                assert!(h.st.visible.contains(&COPIED));
+            }
+            let elsewhere = Uuid::from_u128(20_000_000);
+            h.st.browse = elsewhere;
+            h.frames(4);
+            assert_eq!(h.st.browse, elsewhere, "grouped {grouped}");
+        }
     }
 
     /// The same with the batches landing on consecutive frames, the first of

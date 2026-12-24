@@ -985,7 +985,8 @@ remain the default until the shared Use default folders choice is unchecked.
 filing and applies the saved `Settings::auto_accept_inventory` preference
 (off by default). Automatic answers use `World::respond_notification` before
 creating a conversation card or raising attention, preserving native reply
-destinations, filing, notification history and optional ShowInInventory.
+destinations, filing, notification history and optional ShowInInventory
+(`app/received_folder_demo.rs`: its offline scenario with a folder).
 Mute/flood filtering still runs first; give-to-RLVa offers retain consent.
 The independent `auto_accept_inventory_chat` and `auto_accept_inventory_notify`
 preferences default on, following the reference viewer. Accepted offers emit

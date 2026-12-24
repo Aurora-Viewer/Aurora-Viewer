@@ -10082,7 +10082,8 @@ Viewer's upload window.
   frame 900.
 - **`AURORA_DEMO_INVENTORY=aurora-received-folder|aurora-received-folder-compact|aurora-received-folder-narrowed`**:
   an object's kept offer whose folder arrives before its items, among 300
-  empty folders, "Show accepted items in the inventory" on. At frame 700 the
+  empty folders, "Show accepted items in the inventory" on and the folders
+  sorted by date (by default they sort by name). At frame 700 the
   empty "Gift from a scripted object" is selected near the end of the list
   (it has no date yet); at frame 800 its ten items land and move it up among
   the dated folders: it stays selected and in sight. The first mode shows
