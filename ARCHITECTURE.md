@@ -2977,8 +2977,9 @@ in metres while changing forward flexion. Segment lengths and authored bends
 survive small contact corrections; precise rotation arcs retain submillimetre
 adjustments without a near-parallel identity dead zone. Near-straight joints
 cannot amplify their inward taper. Priority 5/6 legs or pelvis, control avatars, seating, flight and import
-previews keep control. Editing pauses the placement clock; teleports and shape
-changes reset it. Foot/body elevation and support normals settle over about
+previews keep control. A held pose (world freeze, selected attachment) keeps
+the control its last running frame gave. Editing pauses the placement clock;
+teleports and shape changes reset it. Foot/body elevation and support normals settle over about
 500 ms; disabling fades only this pass's pose deltas in 500 ms;
 enabling seeds terrain offsets and body height from the uncorrected pose or
 the visible fade pose, including after a completed fade, instead of jumping

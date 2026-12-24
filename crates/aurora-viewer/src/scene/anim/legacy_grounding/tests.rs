@@ -305,24 +305,28 @@ fn a_frozen_priority_pose_keeps_its_legs_from_aurora_foot_placement() {
         );
         output.iter().map(Mat4::from_cols_array_2d).collect::<Vec<_>>()
     };
-    let running = render(&mut controller, 1.0);
-    controller.set_paused(true, f.at + Duration::from_secs(1));
-    for elapsed in [1.1, 1.5, 3.0] {
-        let frozen = render(&mut controller, elapsed);
-        for name in [
-            "mPelvis",
-            "mHipLeft",
-            "mKneeLeft",
-            "mAnkleLeft",
-            "mHipRight",
-            "mKneeRight",
-            "mAnkleRight",
-        ] {
-            let j = f.rig.names[name];
-            assert!(
-                running[j].abs_diff_eq(frozen[j], 1e-5),
-                "{name} moved after the freeze ({elapsed} s)"
-            );
+    // The second freeze, after a thaw, holds its own last running frame.
+    for freeze_at in [1.0_f32, 4.0] {
+        controller.set_paused(false, f.at + Duration::from_secs_f32(freeze_at));
+        let running = render(&mut controller, freeze_at);
+        controller.set_paused(true, f.at + Duration::from_secs_f32(freeze_at));
+        for held in [0.1, 0.5, 2.0] {
+            let frozen = render(&mut controller, freeze_at + held);
+            for name in [
+                "mPelvis",
+                "mHipLeft",
+                "mKneeLeft",
+                "mAnkleLeft",
+                "mHipRight",
+                "mKneeRight",
+                "mAnkleRight",
+            ] {
+                let j = f.rig.names[name];
+                assert!(
+                    running[j].abs_diff_eq(frozen[j], 1e-5),
+                    "{name} moved {held} s after the freeze at {freeze_at} s"
+                );
+            }
         }
     }
 }
