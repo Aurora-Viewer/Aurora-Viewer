@@ -35,6 +35,10 @@ pub(crate) struct Pose {
     /// The user chose a complete T-pose. Its rotations are authored even
     /// where numerically equal to rest; a joint reset can release one again.
     pub hold_rotation: Vec<bool>,
+    /// The place of a joint a file loaded switched off, when it is not this
+    /// body's: it is fitted to the body when the joint is switched on
+    /// (`fit_loaded`), as a load does for the joints it poses.
+    pub unfitted: Vec<bool>,
 }
 impl Pose {
     pub fn capture(rig: &Rig, frame: &Frame) -> Option<Self> {
@@ -47,6 +51,7 @@ impl Pose {
             scales,
             locks: HashMap::new(),
             enabled: vec![true; rig.len()],
+            unfitted: vec![false; rig.len()],
         })
     }
     pub fn valid(&self, rig: &Rig) -> bool {
@@ -56,6 +61,7 @@ impl Pose {
             && self.origin.len() == rig.len()
             && self.enabled.len() == rig.len()
             && self.hold_rotation.len() == rig.len()
+            && self.unfitted.len() == rig.len()
             && self
                 .rotations
                 .iter()
@@ -80,6 +86,7 @@ impl Pose {
             origin: self.origin.clone(),
             enabled: self.enabled.clone(),
             hold_rotation: self.hold_rotation.clone(),
+            unfitted: self.unfitted.clone(),
         };
         pose.keep_switched_off(self);
         for bone in self.locks.keys() {
@@ -117,21 +124,27 @@ impl Pose {
         std::iter::successors(Some(bone), move |&b| if b == root { None } else { rig.parent[b] }).take(12)
     }
     /// The joints the lock of `bone` bends that still count from the
-    /// capture, root first: what keeps that lock from holding while the
+    /// capture or are switched off, root first: what keeps that lock from holding while the
     /// pose shows what an export writes (`keep_exported_locks`). A move of
     /// the joint does not always reach them (its chain stops before the
     /// torso, and some joints move directly), so the window names them.
     pub(super) fn lock_holders(&self, rig: &Rig, bone: usize) -> Vec<usize> {
-        let mut held: Vec<usize> = Self::lock_chain(rig, bone).filter(|&b| !self.exports_in_full(rig, b)).collect();
+        let mut held: Vec<usize> = Self::lock_chain(rig, bone).filter(|&b| !self.exports_solved(rig, b)).collect();
         held.reverse();
         held
     }
     /// Whether a lock bends a joint that still counts from its captured
-    /// rotation.
+    /// rotation, or one switched off.
     fn locks_on_captured(&self, rig: &Rig) -> bool {
         self.locks
             .keys()
-            .any(|&bone| Self::lock_chain(rig, bone).any(|b| !self.exports_in_full(rig, b)))
+            .any(|&bone| Self::lock_chain(rig, bone).any(|b| !self.exports_solved(rig, b)))
+    }
+    /// Whether an export holds what a lock's solve does to `bone`: written in
+    /// full, and not switched off, since an export writes nothing of a joint
+    /// left to the animation.
+    fn exports_solved(&self, rig: &Rig, bone: usize) -> bool {
+        self.enabled[bone] && self.exports_in_full(rig, bone)
     }
     /// While the pose shows what an export writes, a lock holds only a chain
     /// that exports in full: the others go. Port of the rule of
@@ -139,12 +152,14 @@ impl Pose {
     /// fsposeranimator.cpp, originally LGPL 2.1): with "Also save BVH"
     /// ticked, a pin whose joint, parent or grandparent still has a base
     /// rotation is cleared at its first solve, so that no captured rotation
-    /// is rewritten by a pin. True when a lock went.
+    /// is rewritten by a pin. Nor one with a joint switched off, whose share
+    /// of the solve the export leaves out. True when a lock went.
     fn keep_exported_locks(&mut self, rig: &Rig) -> bool {
         let before = self.locks.len();
-        let origin = &self.origin;
+        let (origin, enabled) = (&self.origin, &self.enabled);
+        // (`exports_solved`)
         self.locks
-            .retain(|&bone, _| Self::lock_chain(rig, bone).all(|b| !apart(origin[b], rig.local_rot[b])));
+            .retain(|&bone, _| Self::lock_chain(rig, bone).all(|b| enabled[b] && !apart(origin[b], rig.local_rot[b])));
         self.locks.len() != before
     }
     /// `forget_locks` for whatever made a joint count from the rest rotation
@@ -436,7 +451,7 @@ impl Session {
     /// Switch these joints on or off in one undo step; their pins go. The
     /// values they keep come back when they are switched on again
     /// (FSPosingMotion::removeJointFromState keeps the joint's state).
-    pub fn set_joints_enabled(&mut self, joints: impl IntoIterator<Item = usize>, on: bool) {
+    pub fn set_joints_enabled(&mut self, rig: &Rig, joints: impl IntoIterator<Item = usize>, on: bool) {
         let joints: Vec<usize> = joints.into_iter().filter(|b| *b < self.pose.enabled.len()).collect();
         if joints.is_empty() {
             return;
@@ -447,6 +462,7 @@ impl Session {
             pose.enabled[bone] = on;
             pose.locks.remove(&bone);
         }
+        pose.fit_loaded(rig, &self.base);
     }
     /// One step back, or forward again. False when there was none.
     pub fn history(&mut self, redo: bool) -> bool {
@@ -482,6 +498,7 @@ impl Session {
             origin: rig.local_rot.clone(),
             enabled: self.pose.enabled.clone(),
             hold_rotation: resolved.hold_rotation,
+            unfitted: resolved.unfitted,
         };
         pose.valid(rig).then_some(pose)
     }

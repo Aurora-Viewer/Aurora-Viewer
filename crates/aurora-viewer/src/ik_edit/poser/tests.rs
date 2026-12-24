@@ -160,7 +160,7 @@ fn a_loaded_animation_leaves_off_the_joints_it_gives_no_value() {
         (document::LoadMode::SelectiveRotations, false),
     ] {
         let mut session = data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
-        session.set_joints_enabled(joints, false);
+        session.set_joints_enabled(rig, joints, false);
         super::load_animation(rig, &mut session, animation.clone(), mode);
         assert_eq!(joints.map(|b| session.pose.enabled[b]), [true, positions, false], "{mode:?}");
     }
@@ -189,7 +189,7 @@ fn a_loaded_translation_leaves_the_stored_pose_of_switched_off_joints() {
     let load = |off: &[usize]| {
         let mut session = data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
         Arc::make_mut(&mut session.pose).positions[other] += Vec3::new(0.0, 0.0, -0.1);
-        session.set_joints_enabled(off.iter().copied(), false);
+        session.set_joints_enabled(rig, off.iter().copied(), false);
         let before = session.pose.clone();
         super::load_animation(rig, &mut session, animation.clone(), document::LoadMode::All);
         assert!(session.pose.valid(rig));
@@ -240,7 +240,7 @@ fn a_loaded_pose_file_leaves_the_place_of_a_switched_off_joint_it_does_not_name(
     ] {
         let mut session = fresh();
         Arc::make_mut(&mut session.pose).positions[wrist] += Vec3::new(0.0, 0.0, -0.1);
-        session.set_joints_enabled([wrist], false);
+        session.set_joints_enabled(rig, [wrist], false);
         let before = session.pose.clone();
         assert!(document.apply(rig, &mut session, mode, Mat4::IDENTITY));
         assert_eq!(session.pose.positions[wrist], before.positions[wrist], "{mode:?}");
@@ -260,7 +260,7 @@ fn a_saved_pose_brings_back_the_place_of_a_switched_off_joint() {
     for off in [vec![wrist], vec![elbow, wrist]] {
         let mut source = fresh();
         Arc::make_mut(&mut source.pose).positions[wrist] += Vec3::new(0.0, 0.0, -0.1);
-        source.set_joints_enabled(off.iter().copied(), false);
+        source.set_joints_enabled(rig, off.iter().copied(), false);
         let saved = document::Document::capture(rig, &source, "Off".into(), 4);
         for mode in [document::LoadMode::All, document::LoadMode::Rotations] {
             let mut session = fresh();
@@ -433,7 +433,7 @@ fn poser_joint_toggle_falls_back_tracks_undo_and_survives_saved_pose_loads() {
     let mut positions = rig.local_pos.clone();
     rotations[bone] = animated_rotation;
     positions[bone] = animated_position;
-    session.set_joints_enabled([bone], false);
+    session.set_joints_enabled(rig, [bone], false);
     assert!(!session.pose.enabled[bone]);
     let actual = session
         .pose
@@ -518,7 +518,7 @@ fn poser_joint_rework_selective_load_reenables_an_already_off_edited_joint() {
     let document = document::Document::capture(rig, &source, "Selective disabled joint".into(), 4);
     for mode in [document::LoadMode::Selective, document::LoadMode::SelectiveRotations] {
         let mut destination = data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
-        destination.set_joints_enabled([head], false);
+        destination.set_joints_enabled(rig, [head], false);
         let pose = Arc::make_mut(&mut destination.pose);
         pose.rotations[head] = (rig.local_rot[head] * Quat::from_rotation_x(-0.5)).normalize();
         pose.rotations[neck] = (rig.local_rot[neck] * Quat::from_rotation_y(0.2)).normalize();
@@ -665,7 +665,7 @@ fn poser_joint_rework_off_joint_slider_ignores_pointer_edits() {
         let frame = editor.editor_frame(&world).unwrap();
         let bone = editor.selected.unwrap();
         if !enabled {
-            editor.toggle_pose_joint(bone);
+            editor.toggle_pose_joint(rig, bone);
         }
         let before = editor.poser.sessions[&world.agent_id].pose.rotations[bone];
         let undo = editor.poser.sessions[&world.agent_id].undo.len();
@@ -714,28 +714,118 @@ fn poser_joint_rework_live_ancestor_keeps_animation_priority_over_child_pin() {
     assert!(actual[head].is_finite());
 }
 
-/// Pinning a joint below one switched off leaves it where it shows, whatever
-/// the animation does above it.
+/// Pinning a joint below one switched off leaves every joint where it shows,
+/// whatever the animation does above it: the head under the neck, a wrist
+/// under the elbow with the shoulder animated too, and with a second pin.
+/// (Nearly: the solver settles a limb's middle joint on its own bend plane at
+/// any pin, with every joint posed too. The pin on the place shown, which this
+/// replaced, moved the joints several times further.)
 #[test]
 fn pinning_below_a_switched_off_joint_does_not_move_the_joint() {
-    let (mut world, mut editor) = fixture();
-    let lib = world.avatar_lib.clone();
-    let rig = &lib.rig;
-    let (neck, head) = (rig.names["mNeck"], rig.names["mHead"]);
-    editor.mirrors.initialize(rig);
-    editor.toggle_pose_joint(neck);
-    let stored = editor.poser.sessions[&world.agent_id].pose.clone();
-    let mut live = stored.rotations.clone();
-    live[neck] = (live[neck] * Quat::from_rotation_z(0.6)).normalize();
-    let shown = render_live(&mut world, &editor, &live, &stored.positions);
-    let frame = Frame::new(&world).unwrap();
-    editor.select(head, rig, &frame);
-    editor.pose_operation(rig, &frame, controls::Operation::WorldLock);
-    assert!(editor.poser.sessions[&world.agent_id].pose.locks.contains_key(&head));
-    let pinned = render_live(&mut world, &editor, &live, &stored.positions);
-    for bone in 0..rig.len() {
-        assert!(pinned[bone].abs_diff_eq(shown[bone], 1e-4), "{}", rig.canonical_names[bone]);
+    for (off, pins) in [
+        (vec!["mNeck"], vec!["mHead"]),
+        (vec!["mElbowRight"], vec!["mWristRight"]),
+        (vec!["mElbowRight", "mShoulderRight"], vec!["mWristRight"]),
+        (vec!["mElbowRight"], vec!["mWristRight", "mWristLeft"]),
+        (vec!["mNeck", "mElbowRight"], vec!["mWristRight", "mHead"]),
+    ] {
+        let (mut world, mut editor) = fixture();
+        let lib = world.avatar_lib.clone();
+        let rig = &lib.rig;
+        editor.mirrors.initialize(rig);
+        for name in &off {
+            editor.toggle_pose_joint(rig, rig.names[*name]);
+        }
+        let stored = editor.poser.sessions[&world.agent_id].pose.clone();
+        let mut live = stored.rotations.clone();
+        for name in &off {
+            let bone = rig.names[*name];
+            assert!(!stored.enabled[bone]);
+            live[bone] = (live[bone] * Quat::from_rotation_z(0.6)).normalize();
+        }
+        let shown = render_live(&mut world, &editor, &live, &stored.positions);
+        for (at, name) in pins.iter().enumerate() {
+            let frame = Frame::new(&world).unwrap();
+            let bone = rig.names[*name];
+            editor.select(bone, rig, &frame);
+            let mut on_shown = (*editor.poser.sessions[&world.agent_id].pose).clone();
+            on_shown.locks.insert(bone, frame.joints[bone]);
+            let on_shown = on_shown.matrices_with_animation(rig, frame.model, &live, &stored.positions, Vec3::ZERO);
+            editor.pose_operation(rig, &frame, controls::Operation::WorldLock);
+            assert!(editor.poser.sessions[&world.agent_id].pose.locks.contains_key(&bone));
+            let pinned = render_live(&mut world, &editor, &live, &stored.positions);
+            let moved = |after: &[Mat4]| {
+                let far = after.iter().zip(&shown).map(|(a, s)| a.w_axis.distance(s.w_axis));
+                far.fold(0.0f32, f32::max)
+            };
+            let (now, then) = (moved(&pinned), moved(&on_shown));
+            assert!(now < 0.02, "{off:?} off, {name} pinned: a joint moved {now} m");
+            // (the first pin alone: a second one is solved beside it)
+            assert!(
+                at > 0 || now * 3.0 < then,
+                "{off:?} off, {name} pinned: {now} m, {then} m on the place shown"
+            );
+        }
     }
+}
+
+/// A joint a file loads switched off is fitted to this body when it is
+/// switched on: its bone keeps its length and the joints above bend, as in a
+/// load of the same joint posed. A place the user gave comes back as it was.
+#[test]
+fn a_joint_loaded_off_is_fitted_to_the_body_when_switched_on() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (wrist, elbow) = (rig.names["mWristRight"], rig.names["mElbowRight"]);
+    let base = SubjectPose::capture(rig, &frame).unwrap();
+    let place = base.positions[wrist] + Vec3::new(0.03, 0.05, -0.02);
+    let loaded = |on: bool| {
+        let mut source = data::Session::new(base.clone());
+        let pose = Arc::make_mut(&mut source.pose);
+        pose.positions[wrist] = place;
+        pose.enabled[wrist] = on;
+        let document = document::Document::capture(rig, &source, "Wrist".into(), 4);
+        let mut session = data::Session::new(base.clone());
+        assert!(document.apply(rig, &mut session, document::LoadMode::All, frame.model));
+        session
+    };
+    let mut session = loaded(false);
+    assert!(session.pose.unfitted[wrist] && session.pose.positions[wrist].abs_diff_eq(place, 1e-5));
+    session.set_joints_enabled(rig, [wrist], true);
+    let posed = loaded(true);
+    assert_eq!(session.pose.positions[wrist], base.positions[wrist], "the bone keeps its length");
+    assert!(session.pose.rotations[elbow].abs_diff_eq(posed.pose.rotations[elbow], 1e-4));
+    assert!(
+        session.pose.rotations[elbow].angle_between(base.rotations[elbow]) > 1e-3,
+        "the arm bends"
+    );
+    assert!(!session.pose.unfitted[wrist] && !posed.pose.unfitted[wrist]);
+    // the user's own
+    let mut session = data::Session::new(base.clone());
+    Arc::make_mut(&mut session.pose).positions[wrist] = place;
+    session.set_joints_enabled(rig, [wrist], false);
+    session.set_joints_enabled(rig, [wrist], true);
+    assert_eq!(session.pose.positions[wrist], place);
+}
+
+/// While the pose shows what an export writes, a pin whose solve bends a
+/// joint switched off goes: the export would leave that share out.
+#[test]
+fn an_exported_pose_keeps_no_pin_through_a_switched_off_joint() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let (wrist, elbow) = (rig.names["mWristRight"], rig.names["mElbowRight"]);
+    let mut pose = SubjectPose::capture(rig, &frame).unwrap();
+    pose.rotations.clone_from(&rig.local_rot);
+    pose.origin.clone_from(&rig.local_rot);
+    pose.locks.insert(wrist, frame.joints[wrist]);
+    assert!(!pose.release_changed(rig) && pose.locks.contains_key(&wrist));
+    pose.enabled[elbow] = false;
+    assert!(pose.shows_more_than_export(rig));
+    assert_eq!(pose.lock_holders(rig, wrist), [elbow]);
+    assert!(pose.release_changed(rig) && pose.locks.is_empty());
 }
 
 /// Whether `bone`'s rotation, position, scale or pin differ between two poses.
@@ -802,7 +892,7 @@ fn poser_joint_off_parent_edits_work_in_the_drawn_frame_and_keep_the_off_pose() 
                 pose.scales[head] = head_scale;
             }
         }
-        editor.toggle_pose_joint(neck);
+        editor.toggle_pose_joint(rig, neck);
         let stored = editor.poser.sessions[&world.agent_id].pose.clone();
         assert!(!stored.enabled[neck]);
         let mut live = stored.rotations.clone();
@@ -868,7 +958,7 @@ fn poser_joint_off_ancestor_stops_the_position_chain() {
     let frame = Frame::new(&world).unwrap();
     let (wrist, elbow, shoulder) = (rig.names["mWristLeft"], rig.names["mElbowLeft"], rig.names["mShoulderLeft"]);
     editor.mirrors.initialize(rig);
-    editor.toggle_pose_joint(elbow);
+    editor.toggle_pose_joint(rig, elbow);
     let before = editor.poser.sessions[&world.agent_id].pose.clone();
     editor.poser.transform = 1;
     editor.select(wrist, rig, &frame);
@@ -910,7 +1000,7 @@ fn poser_joint_off_followers_take_no_change() {
         let pose = Arc::make_mut(&mut session.pose);
         pose.rotations[wrist] = (pose.rotations[wrist] * Quat::from_rotation_y(0.4)).normalize();
     }
-    editor.toggle_pose_joint(wrist);
+    editor.toggle_pose_joint(rig, wrist);
     let start = editor.poser.sessions[&world.agent_id].pose.clone();
     let unchanged = |editor: &Editor, what: &str| {
         let pose = &editor.poser.sessions[&world.agent_id].pose;
@@ -1031,7 +1121,7 @@ fn poser_joint_off_selected_joint_takes_no_edit_from_any_window() {
     let rig = &world.avatar_lib.rig;
     let frame = Frame::new(&world).unwrap();
     let head = rig.names["mHead"];
-    editor.toggle_pose_joint(head);
+    editor.toggle_pose_joint(rig, head);
     let start = editor.poser.sessions[&world.agent_id].pose.clone();
     let undo = editor.poser.sessions[&world.agent_id].undo.len();
     for transform in 0..3 {
@@ -1070,7 +1160,7 @@ fn poser_joint_pane_switch_toggles_every_selected_joint() {
         }
         let undo = editor.poser.sessions[&world.agent_id].undo.len();
         for (step, on) in [false, true].into_iter().enumerate() {
-            editor.toggle_selected_pose_joints();
+            editor.toggle_selected_pose_joints(rig);
             let session = &editor.poser.sessions[&world.agent_id];
             for &joint in &joints {
                 assert_eq!(session.pose.enabled[joint], on, "{}", rig.canonical_names[joint]);
@@ -3218,6 +3308,7 @@ fn poser_exports_nothing_of_a_captured_animation_through_any_format() {
         origin: rig.local_rot.clone(),
         enabled: vec![true; rig.len()],
         hold_rotation: vec![false; rig.len()],
+        unfitted: vec![false; rig.len()],
     });
     assert!(decoded.apply(rig, &mut other, document::LoadMode::All, Mat4::IDENTITY));
     assert!(

@@ -336,17 +336,39 @@ impl SubjectPose {
             self.rotations[bone] = rotation;
             self.positions[bone] = position;
         }
+        for (unfitted, on) in self.unfitted.iter_mut().zip(&self.enabled) {
+            *unfitted &= !on;
+        }
+    }
+    /// The retargeting of the joints a file loaded switched off, once they
+    /// are switched on: their file's place is reached by bending the joints
+    /// above, without moving them from this body's (`keep_offsets`). A place
+    /// the user gave a joint is not a file's and comes back as it was.
+    pub(super) fn fit_loaded(&mut self, rig: &Rig, reference: &Self) {
+        let fitted: Vec<_> = rig.order.iter().copied().filter(|&b| self.unfitted[b] && self.enabled[b]).collect();
+        self.reach_with_offsets(rig, reference, fitted.clone());
+        for bone in fitted {
+            self.unfitted[bone] = false;
+        }
     }
     /// Retarget imported translations without changing the subject's shaped
     /// parent offsets. Only an unparented root may translate freely.
     fn keep_offsets(&mut self, rig: &Rig, reference: &Self) {
-        let requested = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
-        let translated: Vec<_> = rig
+        let translated = rig
             .order
             .iter()
             .copied()
             .filter(|b| rig.parent[*b].is_some() && self.positions[*b] != reference.positions[*b])
             .collect();
+        self.reach_with_offsets(rig, reference, translated);
+    }
+    /// Give these joints (parents first) the reference's offsets, and bend
+    /// the joints above them towards the places they had.
+    fn reach_with_offsets(&mut self, rig: &Rig, reference: &Self, translated: Vec<usize>) {
+        if translated.is_empty() {
+            return;
+        }
+        let requested = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
         for &bone in &translated {
             self.positions[bone] = reference.positions[bone];
         }

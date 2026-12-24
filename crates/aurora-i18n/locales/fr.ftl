@@ -14995,6 +14995,7 @@ poser-saved-to = Pose enregistrée dans { $path }.
 poser-saved-with-bvh = Pose enregistrée dans { $path }, et le .bvh dans { $bvh }.
 poser-export-shown = Les articulations modifiées montrent maintenant ce que contient l'export : vos changements, sans l'animation qui jouait.
 poser-lock-needs-export = « Aussi en .bvh » est activé : une articulation ne peut être bloquée que si toutes celles que son blocage plie montrent ce que contient l'export. Tournez d'abord : { $joints }.
+poser-lock-needs-switched-on = « Aussi en .bvh » est activé : une articulation ne peut pas être bloquée tant que son blocage plie une articulation désactivée, que l'export laisse de côté. Activez d'abord : { $joints }.
 poser-save-as = Enregistrer sous…
 poser-pose-filter = Pose Aurora
 poser-format-limits = Le format local conserve les échelles et les volumes de collision. Les animations natives et le BVH n’ont pas de pistes d’échelle ; le BVH exclut aussi les volumes de collision. L’import ouvre toujours l’aperçu et la confirmation du prix.

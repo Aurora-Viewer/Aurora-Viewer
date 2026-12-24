@@ -14981,6 +14981,7 @@ poser-saved-to = Pose saved to { $path }.
 poser-saved-with-bvh = Pose saved to { $path }, and the .bvh to { $bvh }.
 poser-export-shown = The joints you changed now show what the export holds: your changes, without the animation that was playing.
 poser-lock-needs-export = Also .bvh is on: a joint can be locked once every joint its lock bends shows what the export holds. Turn these first: { $joints }.
+poser-lock-needs-switched-on = Also .bvh is on: a joint cannot be locked while its lock bends a joint that is switched off, which the export leaves out. Switch these on first: { $joints }.
 poser-save-as = Save as…
 poser-pose-filter = Aurora pose
 poser-format-limits = The local pose format retains scales and collision volumes. Native animations and BVH do not contain scale tracks; BVH also omits collision volumes. Upload always opens the normal preview and fee confirmation.

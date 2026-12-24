@@ -705,6 +705,8 @@ impl Editor {
             let Some(session) = self.poser.sessions.get_mut(&subject) else {
                 continue;
             };
+            // the last load's answer goes with it (a refusal, a failure)
+            self.poser.storage.message = None;
             match loaded {
                 storage::Loaded::Pose(document, mode) => {
                     if document.apply(&world.avatar_lib.rig, session, mode, model) {
@@ -822,13 +824,13 @@ impl Editor {
             if mode == "poser-connected" {
                 self.pose_operation(rig, &pose, controls::Operation::TPose);
             } else if mode == "poser-joint-off" {
-                self.toggle_pose_joint(rig.names["mHead"]);
+                self.toggle_pose_joint(rig, rig.names["mHead"]);
             } else if mode == "poser-finger-off" {
                 self.poser.group = 2;
                 self.set_pose_side(Side::Mirror, rig, &pose);
                 let bone = rig.names["mHandIndex1Left"];
                 self.select(bone, rig, &pose);
-                self.toggle_pose_joint(bone);
+                self.toggle_pose_joint(rig, bone);
             } else if mode == "poser-scale" {
                 self.poser.transform = 2;
             } else if mode == "poser-hands" {
