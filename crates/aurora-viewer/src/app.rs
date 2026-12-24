@@ -3126,6 +3126,22 @@ impl App {
             crate::world::rlva::Boundary::Send => {}
             crate::world::rlva::Boundary::Dropped => return,
             crate::world::rlva::Boundary::Refused => {
+                if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                    object_id,
+                    item_id,
+                    running,
+                    ..
+                }) = &cmd
+                {
+                    self.build.running_refused(*object_id, *item_id, *running);
+                    self.script_editors.running_refused(
+                        aurora_net::scripts::ScriptTarget {
+                            object: *object_id,
+                            item: *item_id,
+                        },
+                        *running,
+                    );
+                }
                 // (what a "restricted" notice stood for: the log names the
                 // command, never its content)
                 log::info!(
@@ -5171,6 +5187,11 @@ impl App {
                     running,
                     compile,
                 );
+                let target = aurora_net::scripts::ScriptTarget {
+                    object: object_id,
+                    item: item_id,
+                };
+                self.retry_script_running_confirmation(target, running);
             }
             NetEvent::PhysicsProperties(list) => {
                 for (local_id, params) in list {
