@@ -795,10 +795,14 @@ impl SoundManager {
             s.queued = Some(sound);
             s.queued_since = Some(asked);
             s.queued_by_packet = new_request;
-            // the fresh request is established as the queued successor:
-            // its snapshot identity is spent, unchanged snapshots of the
-            // playing sound are gain-only again
-            s.invalidated = false;
+            // queueing the current sound again spends its invalidation
+            // (the fresh request is the queued successor); queueing a
+            // different sound preserves it, so a fresh ask of the
+            // playing sound still replaces the queue instead of
+            // matching it as gain-only
+            if sound == s.sound {
+                s.invalidated = false;
+            }
             s.flags = flags;
             return;
         }
@@ -2621,6 +2625,40 @@ mod tests {
         let s = &sounds.sources[&child];
         assert!(s.playing.is_some() && s.sound == second, "the fresh request plays next");
         assert_ne!(s.playing.expect("playing").voice, voice, "as its own playback");
+    }
+
+    /// Queueing a different sound behind a nil-invalidated playback
+    /// preserves the invalidation: a fresh ask of the playing sound
+    /// then replaces the queue instead of matching as gain-only.
+    #[test]
+    fn a_fresh_ask_replaces_the_queue_after_a_nil() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let first = Uuid::from_u128(54);
+        let second = Uuid::from_u128(55);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 48000], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, first, 0.6, FLAG_QUEUE, t0, true, t0);
+        sounds.update(None, &world, &listener, t0);
+        let voice = sounds.sources[&child].playing.expect("the first sound plays").voice;
+        sounds.attach_at(None, child, Uuid::nil(), 0.0, 0, t0, false, t0);
+        sounds.attach_at(None, child, second, 0.6, FLAG_QUEUE, t0, true, t0);
+        assert_eq!(sounds.sources[&child].queued, Some(second), "queued behind the first");
+        // a fresh ask of the playing sound, stamped by the store after the nil
+        sounds.attach_at(None, child, first, 0.6, FLAG_QUEUE, t0 + Duration::from_secs(2), false, t0);
+        let s = &sounds.sources[&child];
+        assert_eq!(s.playing.expect("still playing").voice, voice, "not restarted, not swallowed");
+        assert_eq!(s.queued, Some(first), "the fresh ask replaces the queued successor");
     }
 
     /// A triggered one-shot refused at the deadline leaves no tentative
