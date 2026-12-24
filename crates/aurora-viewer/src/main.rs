@@ -48,6 +48,8 @@ mod credentials;
 mod cursors;
 mod deep_profile;
 mod demo;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod destination_guide;
 mod dev_toolbox;
 mod director;
@@ -67,6 +69,7 @@ mod editor_sync;
 mod external_url;
 mod far_terrain;
 mod fast_hash;
+mod file_watch;
 mod film_sound;
 mod frame_par;
 mod frame_profile;
@@ -123,6 +126,7 @@ mod physics_editor;
 mod pose_stand;
 mod power_saving;
 mod power_state;
+mod present_gate;
 mod proxy;
 mod raw_mouse;
 mod recorder;
@@ -189,6 +193,7 @@ mod gpu_hints {
 }
 
 fn main() -> anyhow::Result<()> {
+    allocator::refused::this_is_the_main_thread();
     // Preferences › Graphics › Overlays, read from the file alone: nothing
     // else of the viewer has started yet
     let allow_overlays = settings::Settings::allow_overlays_at_start();
@@ -241,6 +246,10 @@ fn main() -> anyhow::Result<()> {
     {
         return Ok(());
     }
+    // Linux: the menu entry and the icon the window's app_id points to,
+    // before the first window (the splash) maps; logged once the log is up
+    #[cfg(target_os = "linux")]
+    let desktop_entry = desktop_entry::install();
     // on screen at once, while the renderer prepares (splash/)
     splash::start();
     aurora_i18n::select("default", cli::get().language.as_deref());
@@ -258,6 +267,8 @@ fn main() -> anyhow::Result<()> {
     // the interface language file, read with the settings before the log
     language_file::report();
     splash::settings();
+    #[cfg(target_os = "linux")]
+    desktop_entry::report(desktop_entry);
     // started by an update: its helper waits while the start moves on
     splash::report_to_update();
     splash::test_slow_start();

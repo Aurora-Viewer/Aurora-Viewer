@@ -1018,6 +1018,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
     let n = normalize(in.normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let dist = distance(in.world_pos, frame.camera_pos.xyz);
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     let sh = sun_shadow(in.world_pos, n, dist, in.clip.xy);
     var wet_light=vec3<f32>(0.0);
     if(wet>0.0) {
@@ -1056,6 +1057,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
     let dy = dpdy(in.region_pos);
     let blend_dx = dpdx(vec2<f32>(in.comp, in.blend_noise));
     let blend_dy = dpdy(vec2<f32>(in.comp, in.blend_noise));
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     let geo = normalize(in.normal);
     let material = terrain_material(in, dx, dy, blend_dx, blend_dy, false, lin_clamp);
     let base_only = records[in.record].legacy.w < 0.0;
@@ -1625,6 +1627,94 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
 // 1 / 255 / 1000 of the white the surface is capped at.
 const WATER_GLINT_FLOOR: f32 = 0.0000039;
 
+// The planar reflection as a wave's facet sees it, along its own reflected
+// ray. The picture is the world turned over the still water, seen by the
+// main camera: the same ray turned over goes through it as a ray goes
+// through the screen, and the picture's depth tells where it meets
+// something. A point seen in still water sends its ray along the view's own
+// line, which is one pixel of the picture: a mirror-flat sea's reflection is
+// the plain one. (The picture was read at the pixel's own place, moved a few
+// pixels by the slope: an island stood across the waves' faces that look at
+// the sky, as if the sea were flat.) Aurora's own: the reference viewers
+// have no planar reflection, their water reads the probes along the waves'
+// normal (class3/environment/waterF.glsl).
+fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let origin = vec3<f32>(surface.xy, 2.0 * frame.params.y - surface.z);
+    let ray = vec3<f32>(dir.xy, -dir.z);
+    let size = vec2<f32>(textureDimensions(water_refl_depth));
+    let last = vec2<i32>(size) - 1;
+    // `world_clip` along the ray, worked out once: a line, and the planet's
+    // drop (apply_curvature), which goes with the distance squared
+    let from_eye = origin.xy - frame.curvature.xy;
+    let drop = frame.curvature.z * vec3<f32>(dot(from_eye, from_eye), 2.0 * dot(from_eye, ray.xy), dot(ray.xy, ray.xy));
+    let down = frame.view_proj[2];
+    let start = frame.view_proj * vec4<f32>(origin, 1.0) - down * drop.x;
+    let along = frame.view_proj * vec4<f32>(ray, 0.0);
+    let way = along - down * drop.y;
+    let bend = down * drop.z;
+    // from 1 m to 2 km off (what is nearer is found from 0 below), 9 steps
+    // at Medium water quality to 13 at Ultra (Low has no trace)
+    let steps = 7u + water_fx.counts.w * 2u;
+    let growth = pow(2000.0, 1.0 / f32(steps - 1u));
+    var t = 1.0;
+    var before = 0.0;
+    var reached = start.w;
+    for (var i = 0u; i < steps; i++) {
+        let c = start + (way - bend * t) * t;
+        if (c.w <= 0.01) { break; }
+        // (a little past the picture's edge, what stands at the edge goes on:
+        // ripples along the screen's sides keep their reflection)
+        let out_at = c.xy / c.w * vec2<f32>(0.5, -0.5) + 0.5;
+        let at = clamp(out_at, vec2<f32>(0.0), vec2<f32>(1.0));
+        if (distance(out_at, at) > 0.15) { break; }
+        // (reversed depth, near / distance with clip z the near distance:
+        // what is drawn there stands before the ray when its own is larger)
+        let depth = textureLoad(water_refl_depth, min(vec2<i32>(at * size), last), 0);
+        if (depth * c.w > c.z) {
+            // (met on this step only if it is no nearer than the last one
+            // reached: else the ray passes behind it. With some room, as
+            // the step's pixel may show a surface a little nearer than where
+            // the ray crossed it (the ground, seen low), but less than a
+            // quarter of the step: on the first ones, a post just before
+            // the wave stays out of its reflection. None on the very first,
+            // which starts at the wave: nothing nearer can be met)
+            let floor_w = select(reached - min(0.1 * reached, 0.25 * max(c.w - reached, 0.0)), reached, i == 0u);
+            if (depth * floor_w < c.z) {
+                var lo = before;
+                var hi = t;
+                var hit = at;
+                for (var k = 0u; k < 4u; k++) {
+                    let mid = (lo + hi) * 0.5;
+                    let m = start + (way - bend * mid) * mid;
+                    let u = m.xy / m.w * vec2<f32>(0.5, -0.5) + 0.5;
+                    let d = textureLoad(water_refl_depth, clamp(vec2<i32>(u * size), vec2<i32>(0), last), 0);
+                    // (the same rule: what the ray passes behind is not met)
+                    if (d * m.w > m.z && d * floor_w < m.z) {
+                        hi = mid;
+                        hit = u;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                return textureSampleLevel(water_refl_tex, lin_clamp, hit, 0.0).rgb;
+            }
+        }
+        before = t;
+        reached = c.w;
+        t *= growth;
+    }
+    // Nothing on the way: the picture's far end, the sky with its clouds. A
+    // steep facet looks past the picture's edge, higher than it goes: it
+    // takes the sky at the edge. Where something nearer stands in front of
+    // that sky, a boat between the camera and the wave, the ray left it
+    // behind: the plain sky, or its colours would be strewn over the waves
+    // far past it.
+    let far = clamp(along.xy / max(along.w, 0.001) * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(0.001), vec2<f32>(0.999));
+    let depth = textureLoad(water_refl_depth, min(vec2<i32>(far * size), last), 0);
+    if (depth * 2000.0 * max(along.w, 0.5) > start.z) { return sky_color(dir); }
+    return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
+}
+
 fn water_pixel(in: WaterOut) -> vec4<f32> {
     if(water_excluded(in.world_pos)){discard;}
     if(water_fx_on(1u) || water_fx_on(16u)) {
@@ -2155,10 +2245,42 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     }
     var radiance = vec3<f32>(0.0);
     if (frame_misc().z > 0.5) {
-        // the planar reflection stands for the sky and the probes: neither
-        // is read under it
-        let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
-        radiance = textureSampleLevel(water_refl_tex, lin_clamp, ruv, 0.0).rgb;
+        // (not at Low water quality: the trace adds a third to the water's
+        // time there, 0.65 ms on an RTX 2070 at 1600 x 900, and Low is for
+        // the weakest GPUs)
+        if (water_fx_on(1u) && water_fx.counts.w > 0u) {
+            // Enhanced water's waves: each one looks along its own ray. By
+            // the waves' own slope, with a third of the ripples' on it: in
+            // full, neighbouring pixels looked at the sky, the shore and the
+            // next wave in turn, a grain over the whole sea. Far off, where
+            // a pixel spans the waves, it settles to their mean.
+            let far_off = smoothstep(0.15, 1.2, footprint);
+            // (the ripples much sooner: on a crest seen edge-on, two pixels side
+            // by side are on two ripples, and one took the sky, the other the
+            // pier over it, a speckle)
+            let ripple_off = smoothstep(0.02, 0.25, footprint);
+            let wave = -swell.gradient;
+            let ripple = n.xy / max(n.z, 0.2) - wave;
+            let tilt = wave * mix(1.0, 0.5, far_off) + ripple * mix(0.35, 0.08, ripple_off);
+            let ray = reflect(view_vec, normalize(vec3<f32>(tilt, 1.0)));
+            // What stands low over the sea is hidden from a tilted facet by
+            // the waves around it, all of it once its ray goes well down: it
+            // meets the next wave there. None of this without a slope, where
+            // every ray goes up.
+            let slope = length(tilt);
+            let hidden = (1.0 - smoothstep(-0.35 * slope - 0.05, 0.15 * slope, ray.z)) * (1.0 - far_off);
+            if (hidden < 1.0 && legacy_reflects) {
+                radiance = water_mirror(in.world_pos, normalize(vec3<f32>(ray.xy, max(ray.z, 0.001))));
+            }
+            // (the next wave's near face: mostly the water's own colour,
+            // with a little of the sky)
+            radiance = mix(radiance, mix(fb, frame.sky_horizon.rgb * 0.3, 0.25), hidden);
+        } else {
+            // the planar reflection stands for the sky and the probes:
+            // neither is read under it
+            let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
+            radiance = textureSampleLevel(water_refl_tex, lin_clamp, ruv, 0.0).rgb;
+        }
     } else {
         radiance = sky_color(vec3<f32>(sky_dir.x, sky_dir.y, abs(sky_dir.z)));
         if (probes_on()) {
@@ -2454,6 +2576,33 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         color = weather_fog(color, vec3<f32>(in.world_pos.xy, in.level));
     }
     return vec4<f32>(color, 1.0);
+}
+
+// The planar water reflection's gate (water_gate.rs): [0..4) the counts the
+// reflection's draws read (its terrain, PBR terrain and objects lists, its
+// GPU bin), shut (zeros) before the main view's water is tested here;
+// [4..8) the same counts kept for them; [8] open. (Before `fs_water`: the
+// water's entries from there are compiled alone by a test.)
+@group(3) @binding(40) var<storage, read_write> water_gate: array<u32, 12>;
+
+// The main view's water against the prepass's depth, with the water's own
+// vertex stage and depth test: the test comes first (`force`), so only a
+// fragment the water pass would draw runs, and the first opens the gate
+// (the others read it open: no write).
+// Plain words, not atomics: every visible pixel of the water reads the flag,
+// and an atomic read goes past the shader cores' caches to the same word of
+// memory each time. Nothing needs the order: whoever writes a word writes
+// the same value, a fragment that still reads the gate shut writes the same
+// counts again, and the reflection's draws read them after the pass.
+@fragment
+@early_depth_test(force)
+fn fs_water_seen(in:WaterOut) {
+    if (water_gate[8] == 0u) {
+        for (var i = 0u; i < 4u; i++) {
+            water_gate[i] = water_gate[4u + i];
+        }
+        water_gate[8] = 1u;
+    }
 }
 
 @fragment
@@ -4448,49 +4597,65 @@ fn rain_terrain_shape(xy: vec2<f32>, h: f32) -> vec2<f32> {
     return vec2<f32>(around / 8.0 - h, length(vec2<f32>(gx, gy)));
 }
 
-// The ground's shape over about 30 cm around a point, from the depth: its
-// facing across several triangles (xyz), how much higher the point is than
-// around it (w: > 0 on a bump, < 0 in a dip); none (w 1e3) where both
-// points of a side are off the ground (holes in foliage, a narrow gap).
-// A point around that is on something standing on the ground (a box's side,
+// The ground on both sides of a point, along one axis of the screen.
+struct RainSides {
+    a: vec3<f32>,
+    b: vec3<f32>,
+    // no ground on either side
+    none: bool,
+};
+
+// The ground `r` pixels away from `world` (facing `n`) on both sides, along
+// `axis`. A point that is on something standing on the ground (a box's side,
 // a stem: much steeper than ground can be) is left out, its opposite stands
 // for it mirrored, so that objects keep no dry ring around them.
+// Where both are (the floor seen between an arm and the waist, or beside the
+// neck, over the shoulder and under the head), the ground is looked for
+// closer: without it the puddle stopped there, a dark outline around the
+// avatar. Only between two things that rise from it: where a side drops,
+// the point may be on a stone's round top, which water runs off.
+// Closer, whole pixels: between two, the depth is a neighbour's, which
+// tilts so short a side.
+fn rain_sides(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>, r: f32, axis: vec2<f32>) -> RainSides {
+    var reach = r;
+    for (var i = 0; i < 6; i++) {
+        let o = axis * reach * frame.screen.zw;
+        let a = world_from_depth(uv + o, scene_depth_at(uv + o));
+        let b = world_from_depth(uv - o, scene_depth_at(uv - o));
+        var off_a = rain_off_ground(world, a) || rain_off_plane(world, n, a);
+        var off_b = rain_off_ground(world, b) || rain_off_plane(world, n, b);
+        if (!off_a && !off_b) {
+            // a lopsided pair: the side much higher or lower than the other
+            // is on something else (a plank's or a stone's edge, a low box)
+            let za = abs(a.z - world.z);
+            let zb = abs(b.z - world.z);
+            off_a = za > zb * 2.0 + 0.02;
+            off_b = zb > za * 2.0 + 0.02;
+        }
+        if (!off_a || !off_b) {
+            return RainSides(select(a, world * 2.0 - b, off_a), select(b, world * 2.0 - a, off_b), false);
+        }
+        reach = floor(reach * 0.5);
+        if (reach < 1.0 || min(a.z, b.z) <= world.z) { break; }
+    }
+    return RainSides(world, world, true);
+}
+
+// The ground's shape over about 30 cm around a point, from the depth: its
+// facing across several triangles (xyz), how much higher the point is than
+// around it (w: > 0 on a bump, < 0 in a dip); none (w 1e3) where there is no
+// ground on either side of it (`rain_sides`).
 fn rain_area_shape(uv: vec2<f32>, world: vec3<f32>) -> vec4<f32> {
     let cam = frame.camera_pos.xyz;
     let dist = max(distance(world, cam), 0.5);
     let r = clamp(0.3 * frame.screen.y / (1.15 * dist), 2.0, 40.0);
-    let o = r * frame.screen.zw;
-    var pr = world_from_depth(uv + vec2<f32>(o.x, 0.0), scene_depth_at(uv + vec2<f32>(o.x, 0.0)));
-    var pl = world_from_depth(uv - vec2<f32>(o.x, 0.0), scene_depth_at(uv - vec2<f32>(o.x, 0.0)));
-    var pd = world_from_depth(uv + vec2<f32>(0.0, o.y), scene_depth_at(uv + vec2<f32>(0.0, o.y)));
-    var pu = world_from_depth(uv - vec2<f32>(0.0, o.y), scene_depth_at(uv - vec2<f32>(0.0, o.y)));
     let n0 = rain_depth_normal(uv, world);
-    var br = rain_off_ground(world, pr) || rain_off_plane(world, n0, pr);
-    var bl = rain_off_ground(world, pl) || rain_off_plane(world, n0, pl);
-    var bd = rain_off_ground(world, pd) || rain_off_plane(world, n0, pd);
-    var bu = rain_off_ground(world, pu) || rain_off_plane(world, n0, pu);
-    // a lopsided pair: the side much higher or lower than the other is on
-    // something else (a plank's or a stone's edge, a low box)
-    let zr = abs(pr.z - world.z);
-    let zl = abs(pl.z - world.z);
-    let zd = abs(pd.z - world.z);
-    let zu = abs(pu.z - world.z);
-    if (!br && !bl) {
-        br = zr > zl * 2.0 + 0.02;
-        bl = zl > zr * 2.0 + 0.02;
-    }
-    if (!bd && !bu) {
-        bd = zd > zu * 2.0 + 0.02;
-        bu = zu > zd * 2.0 + 0.02;
-    }
-    if ((br && bl) || (bd && bu)) { return vec4<f32>(0.0, 0.0, 1.0, 1e3); }
-    if (br) { pr = world * 2.0 - pl; }
-    if (bl) { pl = world * 2.0 - pr; }
-    if (bd) { pd = world * 2.0 - pu; }
-    if (bu) { pu = world * 2.0 - pd; }
-    var n = normalize(cross(pr - pl, pd - pu));
+    let across = rain_sides(uv, world, n0, r, vec2<f32>(1.0, 0.0));
+    let along = rain_sides(uv, world, n0, r, vec2<f32>(0.0, 1.0));
+    if (across.none || along.none) { return vec4<f32>(0.0, 0.0, 1.0, 1e3); }
+    var n = normalize(cross(across.a - across.b, along.a - along.b));
     if (dot(n, cam - world) < 0.0) { n = -n; }
-    return vec4<f32>(n, world.z - (pr.z + pl.z + pd.z + pu.z) * 0.25);
+    return vec4<f32>(n, world.z - (across.a.z + across.b.z + along.a.z + along.b.z) * 0.25);
 }
 
 // A point around is not on the same ground: rising or dropping more than
@@ -5653,7 +5818,10 @@ fn rain_oct_decode(e_in: vec2<f32>) -> vec3<f32> {
 // facings (G-buffer) at the point and at eight points about 15 and 30 cm
 // around it. A floor faces up everywhere; a log, a rock's top or a mound
 // curves away within a few centimetres. Points on something standing on
-// the floor (much higher or lower) are left out, as in `rain_area_shape`.
+// the floor (much higher or lower) are left out, as in `rain_sides`. Seen
+// low over the floor, an avatar's back is far enough from the floor behind
+// it to pass for a slope of it: what rises above the floor's plane is left
+// out too (rises only: a log or a mound drops away, and must tell).
 fn rain_build_level(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
     let dist = max(distance(world, frame.camera_pos.xyz), 0.5);
     let r = clamp(0.3 * frame.screen.y / (1.15 * dist), 2.0, 40.0);
@@ -5673,7 +5841,7 @@ fn rain_build_level(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
         let d = scene_depth_at(at);
         if (d <= 0.0) { continue; }
         let p = world_from_depth(at, d);
-        if (rain_off_ground(world, p)) { continue; }
+        if (rain_off_ground(world, p) || p.z - world.z > 0.03 + 0.08 * distance(p, world)) { continue; }
         let g = textureLoad(rain_gbuf, vec2<i32>(at * frame.screen.xy), 0);
         if (abs(g.x - 0.5) < 0.004 && abs(g.y - 0.5) < 0.004 && g.z > 0.996 && g.w < 0.004) { continue; }
         var gn = rain_oct_decode(g.xy);

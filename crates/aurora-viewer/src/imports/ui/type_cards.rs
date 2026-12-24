@@ -203,19 +203,6 @@ pub(in crate::imports::ui) fn card_stroke(p: &Palette) -> egui::Stroke {
     crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.raised.lerp_to_gamma(p.muted_dim, 0.18)))
 }
 
-/// A surface painted over `rect` rather than a Frame (the try band's dock
-/// and live tile): its `fill` at the cards' radius, with no line, or in high
-/// contrast the light border every island takes (`widgets::border_stroke`).
-pub(in crate::imports::ui) fn paint_surface(ui: &egui::Ui, p: &Palette, rect: egui::Rect, fill: egui::Color32) {
-    ui.painter().rect(
-        rect,
-        ui.visuals().window_corner_radius,
-        fill,
-        crate::ui::widgets::border_stroke(p, egui::Stroke::NONE),
-        egui::StrokeKind::Inside,
-    );
-}
-
 /// A card that is only its header, with a control at its right end (the
 /// texture's Size menu, coherence mockup board 3).
 pub(super) fn header_card(ui: &mut egui::Ui, p: &Palette, title: &str, note: &str, control: impl FnOnce(&mut egui::Ui)) {
@@ -822,10 +809,15 @@ pub(super) fn checks_card(
         Some(Source::Mesh(draft)) => draft.progress.load(std::sync::atomic::Ordering::Relaxed),
         _ => 0,
     };
+    // the file may be fine, but an earlier upload of it may have reached the
+    // inventory: the card never says that it can go as it is
+    let unsure = entry.unsure.is_some();
     let note = if !open.is_empty() {
         aurora_i18n::tr!("import-checks-open", count = open.len())
     } else if analyzing {
         aurora_i18n::tr!("import-checks-checking").to_owned()
+    } else if unsure {
+        aurora_i18n::tr!("import-checks-unsure").to_owned()
     } else {
         aurora_i18n::tr!("import-checks-all-good").to_owned()
     };
@@ -833,8 +825,13 @@ pub(super) fn checks_card(
     let mut skip = None;
     let mut undo = None;
     // the check when all is well; while tips wait, each tip carries its own
-    // triangle, so the title has none (human request, 2026-12-07)
-    let mark = (open.is_empty() && !analyzing).then_some(("circle-check-filled", p.success));
+    // triangle, so the title has none (human request, 2026-12-07). A doubt
+    // about the inventory has no tip: the title takes the row's triangle
+    let mark = (open.is_empty() && !analyzing).then_some(if unsure {
+        ("alert-triangle-filled", p.warn)
+    } else {
+        ("circle-check-filled", p.success)
+    });
     super::mesh_panel::card_marked(ui, p, mark, aurora_i18n::tr!("import-checks"), &note, |ui| {
         // one list of rows, as the levels' and the AO's (human request,
         // 2026-12-07: stacked bordered banners read as alarms): what is being
@@ -874,8 +871,13 @@ pub(super) fn checks_card(
             });
         }
         if open.is_empty() && answered.is_empty() && !analyzing {
-            // the header's check already says it: the sentence alone
-            ui.label(RichText::new(aurora_i18n::tr!("import-checks-nothing")).color(p.muted));
+            // the header's mark already says it: the sentence alone
+            let said = if unsure {
+                aurora_i18n::tr!("import-checks-nothing-unsure")
+            } else {
+                aurora_i18n::tr!("import-checks-nothing")
+            };
+            ui.label(RichText::new(said).color(p.muted));
         }
         if !chips.is_empty() {
             ui.add_space(2.0);
@@ -1303,38 +1305,4 @@ fn left_words(kind: crate::imports::checks::Kind) -> String {
         Kind::JointPositions => aurora_i18n::tr!("import-check-joints-left"),
     };
     aurora_i18n::tr!("import-check-left", head = head)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The try band's surfaces take the light border of high contrast, and
-    /// no line otherwise.
-    #[test]
-    fn painted_surfaces_take_the_high_contrast_border() {
-        for high_contrast in [false, true] {
-            let mut p = crate::theme::Theme::default().palette();
-            p.high_contrast = high_contrast;
-            let ctx = egui::Context::default();
-            let output = ctx.run_ui(Default::default(), |ui| {
-                paint_surface(
-                    ui,
-                    &p,
-                    egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(80.0, 30.0)),
-                    card_face(&p),
-                );
-            });
-            let stroke = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect) => Some(rect.stroke),
-                _ => None,
-            });
-            crate::ui::login::test_output(output);
-            let stroke = stroke.expect("the surface");
-            assert_eq!(stroke.width > 0.0, high_contrast, "high contrast: {high_contrast}");
-            if high_contrast {
-                assert_eq!(stroke.color, p.muted_dim);
-            }
-        }
-    }
 }

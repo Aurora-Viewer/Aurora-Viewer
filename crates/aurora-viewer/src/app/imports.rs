@@ -127,17 +127,7 @@ impl App {
         } else {
             30
         };
-        for entry in &mut self.imports.entries {
-            if let Some(Source::Mesh(draft)) = &mut entry.source {
-                if !self.imports.confirm
-                    && !matches!(entry.status, crate::imports::Status::Uploading)
-                    && draft.quoted_at.is_some_and(|at| at.elapsed().as_secs() >= 300)
-                {
-                    draft.invalidate_quote();
-                }
-                self.imports.discarded_quotes.append(&mut draft.discarded_quotes);
-            }
-        }
+        self.imports.expire_quotes();
         let discarded: Vec<_> = std::mem::take(&mut self.imports.discarded_quotes);
         for token in discarded {
             self.send(NetCommand::DiscardMeshQuote(token));
@@ -171,7 +161,7 @@ impl App {
                 .quote_mesh(id, ctx, &self.scene.jobs, &self.world, &self.settings.inventory, rights);
         }
         if self.demo
-            && matches!(self.imports.demo_mode.as_str(), "bulk-upload" | "folders-upload")
+            && matches!(self.imports.demo_mode.as_str(), "bulk-upload" | "bulk-slow" | "folders-upload")
             && !self.imports.demo_upload_started
             && self.imports.pending_files.is_none()
             && !self.imports.entries.is_empty()
@@ -209,6 +199,16 @@ impl App {
                 self.imports
                     .start_confirmed(&self.world, &self.settings.inventory, &self.settings.imports, &prices);
             }
+        }
+        // `bulk-slow`: each upload is answered after a while, the last file
+        // never, so that the footer stays as it is during an upload
+        if let Some((sent, ..)) = &self.imports.demo_slow_upload
+            && sent.elapsed() >= std::time::Duration::from_secs(4)
+            && let (done, all) = self.imports.upload_progress()
+            && done + 1 < all
+            && let Some((_, request, upload)) = self.imports.demo_slow_upload.take()
+        {
+            self.demo_upload_answer(request, upload);
         }
         let local_demo = self.demo
             && self.imports.demo_mode.starts_with("local-")
@@ -439,6 +439,10 @@ impl App {
                 .filter(|a| self.ao_runtime.plays(&a.id))
                 .map(|a| a.id)
                 .collect();
+            // the mesh preview's pose menu: its still poses, and our AO's
+            // moves
+            crate::imports::mesh::preview::keep_still_poses(&mut self.scene.anims, &self.scene.avatar_lib.rig);
+            self.imports.ao_moves = self.import_ao_moves();
             for entry in &mut self.imports.entries {
                 if active_before.contains(&entry.id)
                     && let Some(Source::Mesh(draft)) = &entry.source
@@ -624,6 +628,7 @@ impl App {
                         }
                     }
                 }
+                Action::OpenAo => crate::ui::widgets::open_floater(&self.egui_ctx, "ao", &mut self.panels.ao),
                 Action::AnimationModel(id) => {
                     let own = self.settings.imports.animation_own_avatar;
                     if self
@@ -836,23 +841,7 @@ impl App {
         for id in models {
             self.imports.request_model(id, &self.scene.jobs, ctx, self.scene.avatar_lib.clone());
         }
-        let locals: Vec<_> = self
-            .imports
-            .entries
-            .iter()
-            .filter(|e| {
-                // Local images/materials must be selectable before their
-                // first application. Mesh resources still load on demand.
-                (e.local_published
-                    || e.local_restore_active
-                    || (e.local && matches!(e.source, Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. }))))
-                    && e.source.is_some()
-                    && !e.local_pending
-                    && (!e.local_published || e.local_generation != e.preview_generation)
-                    && e.local_failed_generation != Some(e.preview_generation)
-            })
-            .map(|e| e.id)
-            .collect();
+        let locals: Vec<_> = self.imports.entries.iter().filter(|e| e.wants_local()).map(|e| e.id).collect();
         for id in locals {
             self.publish_local_import(id, ctx);
         }
@@ -1380,7 +1369,7 @@ impl App {
                 continue;
             };
             if entry.preview_generation != prepared.generation {
-                entry.local_pending = false;
+                entry.local_outdated(prepared.generation);
                 self.scene.jobs.discard(prepared);
                 continue;
             }
@@ -1552,6 +1541,14 @@ impl App {
     }
 
     pub(super) fn demo_asset_upload(&mut self, request: uuid::Uuid, upload: aurora_net::inventory::upload::Request) {
+        if self.imports.demo_mode == "bulk-slow" {
+            self.imports.demo_slow_upload = Some((std::time::Instant::now(), request, upload));
+        } else {
+            self.demo_upload_answer(request, upload);
+        }
+    }
+
+    fn demo_upload_answer(&mut self, request: uuid::Uuid, upload: aurora_net::inventory::upload::Request) {
         // `bulk-failed`: the first upload gets no usable answer, as after an HTTP 500
         let fails = self.imports.demo_mode == "bulk-failed" && !std::mem::replace(&mut self.imports.demo_upload_failed, true);
         let body = if fails {

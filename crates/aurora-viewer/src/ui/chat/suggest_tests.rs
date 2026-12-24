@@ -345,3 +345,52 @@ fn names_around_are_predicted_unless_the_option_is_off() {
     f.type_text("x");
     assert_eq!(f.chat.input, "hi janx");
 }
+
+/// The lists of the chat bar stand on its field, whatever the bars' scale
+/// and wherever the pointer is.
+#[test]
+fn the_lists_stand_on_the_chat_bars_field_at_every_bar_scale() {
+    use crate::ui::bar_scale;
+    for ratio in [0.8, 1.0, 1.01, 1.25] {
+        for (typed, list) in [("/h", "chat_suggest_list"), (":hea", "emoji_codes_list")] {
+            let mut f = Fixture::new();
+            bar_scale::set_ratio(&f.ctx, ratio);
+            let mut field = egui::Rect::NOTHING;
+            let mut frame = |f: &mut Fixture, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0))),
+                    events,
+                    ..Default::default()
+                };
+                let p = crate::theme::Theme::default().palette();
+                let _ = crate::ui::login::test_output(f.ctx.run_ui(raw, |ui| {
+                    bar_scale::show(ui, egui::Id::unique("test_bars"), |ui| {
+                        egui::Panel::bottom("test_bottom").exact_size(40.0).resizable(false).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(300.0);
+                                bar(ui, &p, &mut f.chat, &f.gestures, 400.0);
+                            });
+                        });
+                    });
+                    bar_scale::end_frame(ui.ctx());
+                }));
+                let shown = f.ctx.read_response(egui::Id::unique("nearby_chat_input")).expect("the field");
+                field = bar_scale::layer_rect_on_screen(&f.ctx, shown.layer_id, shown.rect);
+            };
+            // the pointer far above the list, at its right
+            frame(&mut f, vec![egui::Event::PointerMoved(egui::pos2(1100.0, 20.0))]);
+            for c in typed.chars() {
+                frame(&mut f, vec![egui::Event::Text(c.to_string())]);
+            }
+            for _ in 0..4 {
+                frame(&mut f, Vec::new());
+            }
+            let id = egui::Id::unique(list);
+            let rect = f.ctx.memory(|m| m.area_rect(id)).unwrap_or_else(|| panic!("{list} at {ratio}"));
+            let shown = bar_scale::layer_rect_on_screen(&f.ctx, egui::LayerId::new(egui::Order::Foreground, id), rect);
+            let at = format!("{list} at {ratio}: {shown:?} on the field {field:?}");
+            assert!((shown.left() - field.left()).abs() < 2.0, "{at}");
+            assert!((field.top() - shown.bottom() - 4.0).abs() < 2.0, "{at}");
+        }
+    }
+}
