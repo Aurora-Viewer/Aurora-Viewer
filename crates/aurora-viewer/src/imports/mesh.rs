@@ -17,6 +17,9 @@
 //   [Second Life viewer] newview/gltf/llgltfloader.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloatermodelpreview.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llmeshrepository.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -45,6 +48,9 @@ use aurora_assets::{
 use aurora_llsd::{Llsd, llsd_map};
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// How long a price is good for once nothing holds it (`Imports::expire_quotes`).
+pub(super) const QUOTE_KEPT: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LodSource {
@@ -1139,6 +1145,27 @@ impl Imports {
             let _ = tx.send(Worker::MeshPrepared(id, request_id, result));
             wake.request_repaint();
         });
+    }
+    /// Drops the prices held for too long, and gathers those to give back to
+    /// the session. The queue is one: a price waits as long as another one is
+    /// asked, the confirmation is open or an upload runs, and its time counts
+    /// from there, or the first prices of a long queue would go before the
+    /// last one came, or before their turn to be sent. (The Second Life
+    /// viewer keeps its one price without a limit: onModelPhysicsFeeReceived,
+    /// indra/newview/llfloatermodelpreview.cpp.)
+    pub fn expire_quotes(&mut self) {
+        let asked = |entry: &Entry| matches!(&entry.source, Some(Source::Mesh(draft)) if draft.pending.is_some());
+        let held = self.confirm || self.busy() || self.entries.iter().any(asked);
+        for entry in &mut self.entries {
+            if let Some(Source::Mesh(draft)) = &mut entry.source {
+                if held {
+                    draft.quoted_at = draft.quoted_at.map(|_| std::time::Instant::now());
+                } else if draft.quoted_at.is_some_and(|at| at.elapsed() >= QUOTE_KEPT) {
+                    draft.invalidate_quote();
+                }
+                self.discarded_quotes.append(&mut draft.discarded_quotes);
+            }
+        }
     }
     pub fn mesh_quoted(&mut self, request: Uuid, result: Result<aurora_net::inventory::mesh_upload::Quote, Error>) {
         for entry in &mut self.entries {

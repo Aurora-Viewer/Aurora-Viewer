@@ -2793,6 +2793,15 @@ app-graphics-start-failed-advice =
     ・ＰＣを再起動する。
 
     詳細：{ $e }
+app-graphics-start-unlisted =
+    Windowsはグラフィックカード{ $count }機種（{ $gpu }）を認識していますが、Auroraビューアが描画に使うVulkanはカードを１つも検出していません。カードのVulkanドライバがないか、壊れている可能性があります。
+
+    試すべきこと：
+    ・それぞれのカードのメーカーのウェブサイト（{ $site }）から、最新のドライバをインストールしてください。「クリーンインストール」を選べる場合は選んでください。ＰＣメーカーやWindows UpdateのドライバにはVulkanが含まれていないことがあります。
+    ・ＰＣを再起動してください。
+    ・それでも起動しない場合は、仮想画面を追加するプログラムやゲームの上に描画するプログラムを停止してから、Auroraビューアをもう一度起動してください。
+
+    詳細：{ $e }
 app-graphics-start-log = 今回の起動のログ：{ $log }
 app-graphics-start-log-session = Auroraビューアはログを書き込めませんでした。今回の起動の内容はコピーに残っていますが、このメッセージを閉じると削除されることがあります：{ $log }
 app-graphics-start-no-log = Auroraビューアは今回の起動のログを書き込めませんでした。ログのフォルダが読み取り専用か、ディスクがいっぱいの可能性があります。
@@ -4831,10 +4840,13 @@ ui-options-surface-color = ウィンドウの背景
 ui-options-surface-color-help = バー、入力欄、ボタンの色はこの色に合わせて調整されます。
 ui-options-text-color = テキスト
 ui-options-text-color-help = 補助テキストにも適用します。背景に対する読みやすさを保つため、必要に応じて明るさを調整します。
+ui-options-teal-color = ハイライトカラー
+ui-options-teal-color-help = スキンの青緑色です。着用中やアクティブを示すタグ、名前タグのグループタイトル、通知のアイコン、メニューのタグ、進行状況バーの終端に適用します。チャットのリンクの色は「色」タブで別に設定します。
 ui-options-all-interface-colors = すべてのインターフェース色
 ui-options-reset-all = すべてリセット
 ui-options-interface-colors-text-adjusted = 背景上で読みやすくなるよう、テキストの色を調整しました（コントラスト比4.5:1以上）。
 ui-options-interface-colors-accent-adjusted = 背景上で見やすくなるよう、アクセント色を調整しました（コントラスト比3:1以上）。
+ui-options-interface-colors-teal-adjusted = 背景上で読みやすくなるよう、ハイライトカラーを調整しました（コントラスト比4.5:1以上）。
 ui-options-color-blindness = 色覚
 ui-options-color-blindness-help = インターフェースの色を色覚に合わせて調整します。オンライン、離席中、取り込み中、成功、警告、エラーなど、色で示される情報を見分けやすくします。ステータスの点は形も変わります。
 ui-options-color-blindness-strength = 強さ
@@ -5223,6 +5235,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = 表示名を�
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = スクリプトを無効にできません。このリージョンではダメージが有効なため、武器を使うにはスクリプトを許可する必要があります。
 ui-land-files-could-not-read-the-file = ファイルを読み込めませんでした。
 build-mod-cannot-take-objects-from-multiple-regions-at-once = 複数のリージョンから同時にオブジェクトを取得できません。
+build-take-no-permitted-objects = この選択範囲のオブジェクトは取得できません
+build-take-properties-unavailable = オブジェクトの権限情報を受信できなかったため、取得できませんでした。もう一度お試しください。
+build-take-region-changed = リージョンが変更されたため、オブジェクトを取得できません
+build-take-objects-changed = オブジェクトが存在しないか、権限や制限が変更されたため、取得できません
+build-take-folder-changed = 取得先のフォルダーが利用できなくなったため、オブジェクトを取得できません
 build-copy-no-permission = あなたには、オブジェクト「{ $name }」の複製権限がないため、複製に失敗しました。
 build-copy-no-permission-unnamed = あなたには、オブジェクトの複製権限がないため、複製に失敗しました。
 world-groups-could-not-join-the-session-it-no-longer-exists = セッションに参加できませんでした（すでに存在しません）。
@@ -6725,6 +6742,9 @@ world-profiles-lifetime-premium = 永久プレミアム
 world-profiles-premium = プレミアム
 world-profiles-premium-plus = プレミアム・プラス
 ui-context-take = 取る
+ui-context-take-not-owned = 取ろうとしているオブジェクトの中に、あなたが所有していないものがあります。
+ui-context-take-permissions-warning = 続行すると、次の所有者の権限が適用され、これらのオブジェクトの修正やコピーが制限される場合があります。
+ui-context-take-question = これらのアイテムを取ってもよろしいですか？
 world-notifications-take-l-from-your-account = あなたのアカウントからL$を取得する
 world-notifications-take-control-of-your-keys = あなたのキー操作を制御する
 ui-context-take-copy = コピーを取る
@@ -7413,7 +7433,6 @@ appearance-xml-export-failed = 容姿のファイルを保存できませんで�
 appearance-xml-export-refused = エクスポートにはこのアイテムの修正権限が必要です。
 appearance-xml-export-mine = 自分の容姿をＸＭＬでエクスポート…
 appearance-xml-saved = 容姿を{ $file }に保存しました。
-appearance-xml-left-out = 着用中のアイテム{ $count }件を除外しました。エクスポートには修正権限が必要です。
 common-unmute = ミュート解除
 ui-options-restore-default-shortcuts = デフォルトのショートカットを復元
 ui-options-restore-the-local-environment-selected-sky-water-and-day = 次回ログイン時にローカルの環境（選択した空、水面、デイサイクル）を復元
@@ -7794,6 +7813,8 @@ ui-emoji-favorites = お気に入り
 ui-emoji-favorite = お気に入り
 ui-emoji-no-favorites = お気に入りはまだありません。絵文字を右クリックするとここに保存できます。
 ui-options-vertical-synchronization = 垂直同期
+ui-options-direct-present = ダイレクト表示
+ui-options-direct-present-tip = 遅延を減らし、フレームレートが上がることがあります。カメラを速く回すと、画面にティアリングが出ることがあります。デフォルトでは無効
 ui-options-borderless-fullscreen = 全画面表示
 ui-options-borderless-fullscreen-help = 現在のモニター全体を枠なしで表示します。Alt+Enter でオン／オフを切り替えます（入力中を除く）。
 ui-options-graphics-card = グラフィックカード
@@ -11277,6 +11298,7 @@ ui-context-sit-stand = 座る／立つ
 ui-context-save-backup = バックアップ
 ui-context-save-collada = Collada
 ui-context-save-obj = OBJ
+ui-context-save-gltf = glTF
 ui-context-remove-from-display-exceptions = 表示の例外から削除する
 
 script-color-hint = 色の可能性があります：クリックでカラーピッカーを開きます。
@@ -16168,6 +16190,9 @@ object-export-collada = Collada（.dae）
 object-export-obj = Wavefront OBJ（.obj）
 object-export-collada-files = Colladaファイル
 object-export-obj-files = Wavefront OBJファイル
+object-export-gltf = glTFバイナリ（.glb）
+object-export-gltf-files = glTFバイナリファイル
+object-export-gltf-png = glTFファイルはテクスチャをＰＮＧとして内部に保存します。
 object-export-object-info = オブジェクト情報
 object-export-prims = エクスポート可能なプリム数：全{ $total }個中{ $count }個
 object-export-textures = エクスポート可能なテクスチャ数：全{ $total }枚中{ $count }枚
@@ -17920,6 +17945,8 @@ import-checks = 自動チェック
 import-checks-all-good = 問題なし
 import-checks-open = 確認が { $count } 件あります
 import-checks-nothing = 直すところはありません。このままアップロードできます。
+import-checks-nothing-unsure = ファイルに直すところはありませんが、すでにインベントリにある可能性があります。
+import-checks-unsure = インベントリを確認
 import-check-leave = 無視する
 import-check-undo = 元に戻す
 import-check-left = 無視しました：{ $head }
