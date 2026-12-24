@@ -134,19 +134,25 @@ fn user_file() -> PathBuf {
 pub fn load() {
     let spawned = std::thread::Builder::new().name("aurora-autoreplace".into()).spawn(|| {
         let path = user_file();
-        match std::fs::read(&path) {
-            Ok(bytes) => match parse_lists(&bytes) {
-                Ok(lists) => *LISTS.write() = shared(lists),
-                Err(e) => log::warn!("autoreplace: {}: {e}", path.display()),
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => log::warn!("autoreplace: {}: {e}", path.display()),
+        let file = crate::tolerant::read_list(path.clone());
+        REFUSED.store(file.save_to.is_none(), Ordering::Release);
+        match file.bytes.as_deref().map(parse_lists) {
+            Some(Ok(lists)) => *LISTS.write() = shared(lists),
+            Some(Err(e)) => {
+                log::warn!("autoreplace: {}: {e}", path.display());
+                crate::tolerant::backup(&path);
+            }
+            None => {}
         }
     });
     if let Err(e) = spawned {
         log::warn!("autoreplace: no thread: {e}");
     }
 }
+
+/// The user's file is there and could not be read: this session's lists do
+/// not replace it.
+static REFUSED: AtomicBool = AtomicBool::new(false);
 
 pub fn lists() -> Arc<Vec<List>> {
     LISTS.read().clone()
@@ -157,6 +163,10 @@ pub fn lists() -> Arc<Vec<List>> {
 pub fn set_lists(lists: Vec<List>) {
     let xml = lists_to_xml(&lists);
     *LISTS.write() = shared(lists);
+    if REFUSED.load(Ordering::Acquire) {
+        log::warn!("autoreplace: the lists changed are not saved, their file could not be read at start");
+        return;
+    }
     let spawned = std::thread::Builder::new().name("aurora-autoreplace-save".into()).spawn(move || {
         let path = user_file();
         if let Err(e) = OWED.write(&path, xml.into_bytes()) {

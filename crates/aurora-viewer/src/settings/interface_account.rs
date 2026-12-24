@@ -82,21 +82,28 @@ pub(crate) struct Binding {
     written: Arc<Mutex<Option<Account>>>,
 }
 
-/// The saved interface of an account; `Ok(None)` when it has none yet. A
+/// The saved interface of an account, none when it has none yet or this
+/// build cannot use it, and the file to save to. A file this build cannot
+/// use (a newer build's) is copied before the next save replaces it
+/// (`tolerant::backup`); one that cannot be read at all is not saved to. A
 /// save of the file still under way (a logout followed at once by a login)
 /// is waited for, as for the other files read back (saves.rs).
-fn read(path: &Path) -> Result<Option<Account>, String> {
-    crate::saves::wait_for(path, crate::saves::BEFORE_READ);
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Account>(&bytes)
-            .map(|mut account| {
-                account.toolbar.sanitize();
-                Some(account)
+fn read(path: PathBuf) -> (Option<Account>, Option<PathBuf>) {
+    crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+    let file = crate::tolerant::read_list(path.clone());
+    let account = file.bytes.and_then(|bytes| {
+        serde_json::from_slice::<Account>(&bytes)
+            .inspect_err(|e| {
+                log::warn!("interface: {} is unreadable ({e}), the bars in place are kept", path.display());
+                crate::tolerant::backup(&path);
             })
-            .map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+            .ok()
+    });
+    let account = account.map(|mut account| {
+        account.toolbar.sanitize();
+        account
+    });
+    (account, file.save_to)
 }
 
 /// Writes the account's file, on the disk before it replaces the older one
@@ -148,20 +155,16 @@ impl Settings {
         self.release_interface_account();
         let mut replaced = false;
         let mut written = None;
-        match read(&file) {
-            Ok(Some(saved)) => {
-                replaced = !saved.held(self);
-                written = Some(saved.clone());
-                saved.apply(self);
-            }
-            // its first login with an interface of its own: the bars in
-            // place, which the next settings save writes to its file
-            Ok(None) => {}
-            // the bars in place stay; the file is replaced by the next save
-            Err(e) => log::warn!("interface: {} cannot be read ({e}), the bars in place are kept", file.display()),
+        let (saved, save_to) = read(file);
+        // none: the bars in place stay, and the next settings save writes
+        // them to its file (its first login with an interface of its own)
+        if let Some(saved) = saved {
+            replaced = !saved.held(self);
+            written = Some(saved.clone());
+            saved.apply(self);
         }
-        self.interface_account = Some(Binding {
-            path: file,
+        self.interface_account = save_to.map(|path| Binding {
+            path,
             written: Arc::new(Mutex::new(written)),
         });
         replaced
@@ -320,6 +323,11 @@ mod tests {
         choose(&mut s, Uuid::from_u128(1), "Studio", Preset::Photographer);
         assert!(!s.select_interface_account(file.clone()));
         assert_eq!(chosen(&s), Some(Uuid::from_u128(1)));
+        // the next save replaces the file, a copy keeps what it held
+        s.save_interface_account();
+        flush();
+        assert!(serde_json::from_slice::<Account>(&std::fs::read(&file).unwrap()).is_ok());
+        assert_eq!(std::fs::read(crate::tolerant::backup_path(&file)).unwrap(), b"{ not an interface");
         // and before the bars are resolved nothing is written
         let mut unresolved = Settings {
             toolbar: None,

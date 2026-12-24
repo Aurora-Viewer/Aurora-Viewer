@@ -121,6 +121,12 @@ pub fn read(bytes: &[u8]) -> Vec<Entry> {
     out
 }
 
+/// How many entries the file holds, readable or not; none when it is not a
+/// list at all.
+fn entry_count(bytes: &[u8]) -> Option<usize> {
+    serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(bytes).ok().map(|v| v.len())
+}
+
 /// The account's file, read and written by a thread of its own
 /// (`favorites.rs`).
 struct Storage {
@@ -154,22 +160,20 @@ impl Saves {
         let worker = std::thread::Builder::new()
             .name("aurora-parcel-environments".into())
             .spawn(move || {
-                let entries = match std::fs::read(&path) {
-                    Ok(bytes) => read(&bytes),
-                    Err(error) => {
-                        if error.kind() != std::io::ErrorKind::NotFound {
-                            log::warn!("Cannot read the parcels' saved environments: {error}");
-                        }
-                        Vec::new()
-                    }
-                };
+                let file = crate::tolerant::read_list(path.clone());
+                let entries = file.bytes.as_deref().map(read).unwrap_or_default();
+                if file.bytes.is_some_and(|bytes| entry_count(&bytes) != Some(entries.len())) {
+                    // the next save writes the list without what was left out
+                    crate::tolerant::backup(&path);
+                }
                 let _ = loaded_tx.send(entries);
                 crate::save_retry::write_latest("parcels' saved environments", &writes, |entries| {
+                    let Some(path) = &file.save_to else { return Ok(()) };
                     if let Some(parent) = path.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
                     let bytes = serde_json::to_vec(entries).map_err(std::io::Error::other)?;
-                    crate::atomic_file::write(&path, &bytes)
+                    crate::atomic_file::write(path, &bytes)
                 });
             });
         match worker {

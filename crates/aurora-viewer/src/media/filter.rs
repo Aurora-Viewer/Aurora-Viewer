@@ -326,19 +326,14 @@ impl MediaFilter {
         };
         // a save of it still under way (a logout's) lands first
         crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("media filter list not read: {e}");
-                }
-                return filter;
-            }
-        };
+        let file = crate::tolerant::read_list(path.clone());
+        filter.path = file.save_to;
+        let Some(bytes) = file.bytes else { return filter };
         match parse(&bytes) {
             Ok(rules) => filter.rules = rules,
             Err(e) => {
                 log::warn!("media filter list unreadable: {e}");
+                crate::tolerant::backup(&path);
                 return filter;
             }
         }

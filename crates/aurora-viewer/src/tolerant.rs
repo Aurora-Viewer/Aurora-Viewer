@@ -133,6 +133,41 @@ pub fn backup(path: &Path) {
     }
 }
 
+/// A file of the user's that is read whole at a login or a start, then
+/// written whole at each change (contact sets, pinned groups, blacklist…).
+pub struct ListFile {
+    /// The file's bytes; none when there is no file, or it was refused.
+    pub bytes: Option<Vec<u8>>,
+    /// Where this session saves. None when the file is there and could not
+    /// be read (held by another program, no rights): what the session holds
+    /// without it must not replace it. The changes last for the session.
+    pub save_to: Option<PathBuf>,
+}
+
+/// Reads such a file. A caller that cannot make sense of the bytes keeps a
+/// copy with [`backup`] before anything is saved over them.
+pub fn read_list(path: PathBuf) -> ListFile {
+    use crate::atomic_file::Published;
+    match crate::atomic_file::read_published(&path) {
+        Published::Bytes(bytes) => ListFile {
+            bytes: Some(bytes),
+            save_to: Some(path),
+        },
+        Published::Refused(e) if e.kind() != std::io::ErrorKind::NotADirectory => {
+            log::warn!("{}: cannot be read ({e}), left as it is for this session", file_name(&path));
+            ListFile {
+                bytes: None,
+                save_to: None,
+            }
+        }
+        // (a file in the place of its folder: there is no list to lose)
+        Published::Absent | Published::Refused(_) => ListFile {
+            bytes: None,
+            save_to: Some(path),
+        },
+    }
+}
+
 /// The copies whose write was refused, with their bytes.
 static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-newer-backup", "copy of a newer file");
 
@@ -212,6 +247,23 @@ mod tests {
         inner: Inner,
         list: Vec<Pair>,
         version: u32,
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_saved_over() {
+        let dir = std::env::temp_dir().join(format!("aurora-read-list-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("list.xml");
+        let absent = read_list(path.clone());
+        assert!(absent.bytes.is_none());
+        assert_eq!(absent.save_to.as_ref(), Some(&path), "a first save makes the file");
+        std::fs::write(&path, b"a list").unwrap();
+        let read = read_list(path.clone());
+        assert_eq!((read.bytes.as_deref(), read.save_to), (Some(&b"a list"[..]), Some(path)));
+        // a folder cannot be read as a file: refused, whatever the system
+        let refused = read_list(dir.clone());
+        assert!(refused.bytes.is_none() && refused.save_to.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

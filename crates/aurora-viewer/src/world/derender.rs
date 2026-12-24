@@ -281,15 +281,12 @@ impl Derender {
         };
         crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
         // a list whose last write was refused is read from memory
-        let bytes = match OWED.owed(&path).map_or_else(|| std::fs::read(&path), Ok) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("asset blacklist not read: {e}");
-                }
-                return list;
-            }
-        };
+        let bytes = OWED.owed(&path).or_else(|| {
+            let file = crate::tolerant::read_list(path.clone());
+            list.path = file.save_to;
+            file.bytes
+        });
+        let Some(bytes) = bytes else { return list };
         match FileEntries::from_xml(&bytes) {
             Ok(file) => {
                 list.entries = file.entries.into_iter().collect();
@@ -297,6 +294,7 @@ impl Derender {
             }
             Err(e) => {
                 log::warn!("asset blacklist unreadable: {e}");
+                crate::tolerant::backup(&path);
                 return list;
             }
         }
