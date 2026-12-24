@@ -267,8 +267,9 @@ pub fn seed(world: &mut crate::world::World) {
         sets.add_to_set(&members, name, is_friend);
     }
     // the contact sets tab: the wolf's display name is his nickname; each
-    // set its badge and look, so that their tiles show the four cases
-    if mode() == Some(Mode::Sets) {
+    // set its badge and look, so that their tiles show the four cases (the
+    // Legacy look's friends list too: its names take the sets' colours)
+    if mode() == Some(Mode::Sets) || legacy_tab() {
         use crate::world::contact_sets::{MarkerScope, Visuals};
         sets.set_pseudonym(&[DEMO_LOUP], aurora_i18n::tr!("demo-orion-the-great"), is_friend);
         if !visuals() {
