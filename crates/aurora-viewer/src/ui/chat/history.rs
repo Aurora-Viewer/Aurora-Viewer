@@ -610,7 +610,7 @@ impl HistoryUi {
             world,
             names: NAMES,
             want_names,
-            // the pictures of the senders drawn (LLChatHistoryHeader's icon,
+            // the pictures of the senders in sight (LLChatHistoryHeader's icon,
             // which LLFloaterConversationPreview uses too), wherever else
             // they are shown or not (#6539)
             wanted: wanted_pics,
@@ -881,6 +881,69 @@ mod tests {
         world.social.avatar_names.on_legacy(uuid::Uuid::from_u128(5), "Alice", "Liddell");
         frames(&mut ui, &world);
         assert_eq!(ui.clock.revision, found);
+    }
+
+    /// A page of a hundred residents asks for the pictures of those in
+    /// sight, not of the whole page, though every row is measured; the
+    /// others are asked for once the page scrolls to them (#6539).
+    #[test]
+    fn the_window_asks_for_the_pictures_of_the_senders_in_sight() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let id = |i: u128| uuid::Uuid::from_u128(0x6539_0000 + i);
+        let mut entries = Vec::new();
+        for i in 0..100 {
+            world.social.avatar_names.on_legacy(id(i), &format!("Member{i}"), "Tester");
+            entries.push(crate::world::chat_log::Entry {
+                stamp: String::new(),
+                time: None,
+                from: format!("Member{i} Tester"),
+                text: "hello".into(),
+            });
+        }
+        let mut ui = HistoryUi {
+            open: true,
+            index: Some(Some(Index {
+                pages: 1,
+                messages: 100,
+                bytes: 0,
+            })),
+            loaded: Some(0),
+            lines: world.history_lines(entries, false, false, None).into(),
+            ..Default::default()
+        };
+        assert!((0..100).all(|i| ui.lines[i as usize].source == id(i)));
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let icons = crate::ui::icons::Icons::default();
+        let mut emoji = crate::ui::emoji::Emoji::load();
+        let mut frames = |ui: &mut HistoryUi| {
+            let (mut names, mut wanted) = (HashSet::new(), HashSet::new());
+            for _ in 0..4 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |root| {
+                    let ctx = root.ctx().clone();
+                    ui.show(&ctx, &p, &icons, &mut emoji, &HashMap::new(), &world, &mut names, &mut wanted);
+                }));
+            }
+            wanted
+        };
+        // every row out of sight is measured at once, whatever the PC's speed
+        crate::ui::chat::view::measure_rows_per_frame(Some(usize::MAX));
+        // the page opens at its end
+        let end = frames(&mut ui);
+        // the oldest line, then the frames once the view is there
+        ui.view.scroll_to(0);
+        frames(&mut ui);
+        let top = frames(&mut ui);
+        crate::ui::chat::view::measure_rows_per_frame(None);
+        assert!(end.contains(&id(99)) && !end.contains(&id(0)));
+        assert!(end.len() < 30, "{} asked for at the end", end.len());
+        assert!(top.contains(&id(0)) && !top.contains(&id(99)));
+        assert!(top.len() < 30, "{} asked for at the top", top.len());
     }
 
     /// The window on a private conversation resolves its lines' names when

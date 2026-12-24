@@ -936,6 +936,46 @@ mod tests {
         assert_eq!(names.find_id_by_name(&build_legacy_name("Jane Doe (janedoe)", false)), Some(jane));
     }
 
+    /// `has_user_name` answers as a comparison with `user_name` would.
+    #[test]
+    fn a_user_name_is_compared_as_it_is_written() {
+        let residents = [
+            named("Bob", "bob.smith", "Bob", "Smith", false),
+            named("Jane", "janedoe", "janedoe", "Resident", false),
+            named("Zoé", "zoe", "Zoé", "Été", false),
+            named("Lone", "lone", "", "", false),
+            named("Odd", "odd", "", "Smith", false),
+        ];
+        let written = [
+            "Bob Smith",
+            "BOB SMITH",
+            "BobS mith",
+            "Bob  Smit",
+            "Bob",
+            "Smith",
+            "Bob Smith Resident",
+            "janedoe",
+            "JaneDoe Resident",
+            "Zoé Été",
+            "zoé Été",
+            "Zoe Ete",
+            "Lone",
+            "Resident",
+        ];
+        for r in &residents {
+            for name in written {
+                let bare = name.strip_suffix(" Resident").unwrap_or(name);
+                assert_eq!(
+                    r.has_user_name(name),
+                    r.user_name().eq_ignore_ascii_case(bare),
+                    "{name:?} for {r:?}"
+                );
+            }
+        }
+        assert!(residents[0].has_user_name("BOB SMITH") && !residents[0].has_user_name("BobS mith"));
+        assert!(residents[2].has_user_name("zoé Été") && !residents[2].has_user_name("Zoe Ete"));
+    }
+
     #[test]
     fn complete_names_like_firestorm() {
         let o = NameOptions::default();

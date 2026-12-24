@@ -4156,7 +4156,10 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         // (none for a speaker `@shownames` hid:
                         // FSChatHistoryHeader shows Unknown_Icon)
                         let pictured = if line.anonymous() { uuid::Uuid::nil() } else { line.source };
-                        if !pictured.is_nil() {
+                        // (asked for once in sight: the view also lays out
+                        // the rows out of sight, to learn their heights,
+                        // and each resident asked for is a request)
+                        if !pictured.is_nil() && ui.is_visible() {
                             env.wanted.insert(pictured);
                         }
                         avatar_pic(ui, p, env.pics.get(&pictured), &name, 20.0);
