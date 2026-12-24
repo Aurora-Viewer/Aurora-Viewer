@@ -1011,15 +1011,17 @@ impl App {
         if !self.script_editors.saved(request, target, &result) {
             return;
         }
-        if let Some(running) = self.script_editors.take_running_correction(target)
-            && let Some(info) = self.script_info(target).filter(|info| info.can_edit)
-        {
-            self.send(NetCommand::Build(BuildCmd::SetScriptRunning {
-                handle: info.handle,
-                object_id: target.object,
-                item_id: target.item,
-                running,
-            }));
+        if let Some(running) = self.script_editors.take_running_correction(target) {
+            if let Some(info) = self.script_info(target).filter(|info| info.can_edit) {
+                self.send(NetCommand::Build(BuildCmd::SetScriptRunning {
+                    handle: info.handle,
+                    object_id: target.object,
+                    item_id: target.item,
+                    running,
+                }));
+            } else {
+                self.script_editors.running_unavailable(target, running);
+            }
         }
         if let Ok(saved) = result {
             if target.object.is_nil() {
