@@ -793,7 +793,10 @@ fn a_reload_that_fails_after_the_upload_keeps_its_row() {
     }
     f.frame();
     // then the reload fails: its row and its new error stay
-    f.imports.tx.send(Worker::Reloaded(broken_id, Err("still unreadable".into()))).expect("reloaded");
+    f.imports
+        .tx
+        .send(Worker::Reloaded(broken_id, Err("still unreadable".into())))
+        .expect("reloaded");
     f.frame();
     f.frame();
     let row = f.imports.entries.iter().find(|entry| entry.id == broken_id).expect("kept");
