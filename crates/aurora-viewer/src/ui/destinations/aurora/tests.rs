@@ -150,7 +150,7 @@ fn a_teleport_goes_the_way_of_the_guides_links() {
     assert!(
         matches!(&asked[..], [
             CtxAction::TeleportToPlace(r1, p1),
-            CtxAction::ShowPlace(r2, _),
+            CtxAction::ShowPlaceOnLegacyMap(r2, _),
             CtxAction::ShowPlaceInfo(r3, _),
         ] if r1 == &place.region && r2 == &place.region && r3 == &place.region && p1.distance(place.pos.round()) < 0.01),
         "{asked:?}"
@@ -599,7 +599,7 @@ fn the_best_match_keeps_its_buttons_beside_its_name() {
                 );
                 assert!(r.right() <= card.right(), "{width}: {text:?} at {r:?} in {card:?}");
             }
-            labelled.push(texts.iter().any(|(t, _)| t == aurora_i18n::tr!("common-show-on-map")));
+            labelled.push(texts.iter().any(|(t, _)| t == aurora_i18n::tr!("common-legacy-map")));
         }
     }
     assert!(
@@ -642,7 +642,7 @@ fn details_on_the_planet_search_the_place_by_its_name() {
 
 #[test]
 fn show_on_map_marks_the_list_until_the_map_closes() {
-    let show = aurora_i18n::tr!("common-show-on-map");
+    let show = aurora_i18n::tr!("common-legacy-map");
     for size in SIZES {
         let mut b = Bench::new(size);
         let (editors, _) = b.category("editor");
@@ -658,7 +658,7 @@ fn show_on_map_marks_the_list_until_the_map_closes() {
         // one of its places
         let _ = crate::ui::context::take_requests(&b.ctx);
         b.click(show);
-        assert_eq!(b.action, Some(Action::WorldMap));
+        assert_eq!(b.action, Some(Action::LegacyMap));
         assert_eq!(b.marked(), Some(Vec::new()));
         assert!(b.coming() && crate::place_search::take_map_fit(&b.ctx));
         assert!(crate::ui::context::take_requests(&b.ctx).is_empty());
@@ -835,7 +835,7 @@ fn a_larger_text_keeps_the_texts_apart() {
                 // and the preview, drawn last, its buttons in pairs
                 let line = |name| texts.iter().rfind(|(t, ..)| t == name).map(|(_, r, _)| r.top());
                 let (map, earth) = (
-                    line(aurora_i18n::tr!("common-show-on-map")),
+                    line(aurora_i18n::tr!("common-legacy-map")),
                     line(aurora_i18n::tr!("destinations-show-on-earth")),
                 );
                 assert!(planet || (map.is_some() && map == earth), "{case}: {texts:?}");
@@ -946,7 +946,7 @@ fn a_list_on_the_map_is_looked_up_while_the_map_is_drawn() {
     let mut b = Bench::new(SIZES[0]);
     let (editors, places) = b.category("editor");
     b.click(&editors);
-    b.click(aurora_i18n::tr!("common-show-on-map"));
+    b.click(aurora_i18n::tr!("common-legacy-map"));
     assert!(b.looked_up(10).is_empty(), "the map is not open yet");
     b.map_drawn = true;
     let first = b.looked_up(3);
@@ -969,7 +969,7 @@ fn a_list_on_the_map_is_looked_up_while_the_map_is_drawn() {
     b.looked_up(20);
     assert!(!b.coming());
     // asked for again: nothing is still to come
-    b.click(aurora_i18n::tr!("common-show-on-map"));
+    b.click(aurora_i18n::tr!("common-legacy-map"));
     assert!(!b.coming() && b.marked().is_some_and(|m| m.len() == places.len() - 1));
     // the map closed
     crate::place_search::clear_map_marks(&b.ctx);
@@ -1019,7 +1019,7 @@ fn a_guide_read_again_waits_for_its_list() {
     let (editors, _) = b.category("editor");
     b.click(&editors);
     let region = b.regions(|p| p.rating < 42)[0].clone();
-    b.click(aurora_i18n::tr!("common-show-on-map"));
+    b.click(aurora_i18n::tr!("common-legacy-map"));
     b.map_drawn = true;
     let marked = b.marked();
     b.guide.categories.truncate(1);

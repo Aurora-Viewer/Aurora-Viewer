@@ -128,8 +128,8 @@ fn distance_to(near: &Near, place: &Place) -> f64 {
 pub enum Action {
     /// A landmark where the agent stands, in Favorites when `favorite`.
     Landmark { favorite: bool },
-    /// The world map, where the places listed are marked.
-    WorldMap,
+    /// The world map, flat, where the places listed are marked.
+    LegacyMap,
 }
 
 /// Where a demo shows a category's list.
@@ -249,7 +249,7 @@ pub struct AuroraState {
     /// of its own.
     embedded: bool,
     people: People,
-    /// "Show on map" was asked for the list: its places stay marked on the
+    /// "Legacy map" was asked for the list: its places stay marked on the
     /// world map, and follow it, until the map closes.
     on_map: bool,
     /// The list, or the regions known, changed since they were marked.
@@ -546,8 +546,9 @@ fn teleport(ctx: &egui::Context, place: &Place) {
     }
 }
 
+/// "Legacy map" on a place.
 fn show_on_map(ctx: &egui::Context, place: &Place) {
-    request(ctx, CtxAction::ShowPlace(place.region.clone(), place.pos));
+    request(ctx, CtxAction::ShowPlaceOnLegacyMap(place.region.clone(), place.pos));
 }
 
 fn about_land(ctx: &egui::Context, place: &Place) {
@@ -692,7 +693,7 @@ impl AuroraState {
             let text = text_width(&top.name, name_font.clone()).max(text_width(&detail, small_font));
             // the buttons with the names that leave the place's own in full,
             // else with their icons alone
-            let map = aurora_i18n::tr!("common-show-on-map");
+            let map = aurora_i18n::tr!("common-legacy-map");
             let teleport = aurora_i18n::tr!("common-teleport-3");
             let go = aurora_i18n::tr!("place-search-teleport-to", name = top.name.clone());
             let button_width = |icon: &str, label: &str| widgets::action_button_fit(ui, icon, label);
@@ -715,7 +716,8 @@ impl AuroraState {
                 on_map = on_map.on_hover_text(map);
             }
             if on_map.clicked() {
-                request_ctx(&ctx, CtxAction::ShowPlace(top.region.clone(), glam::Vec3::new(128.0, 128.0, 0.0)));
+                let middle = glam::Vec3::new(128.0, 128.0, 0.0);
+                request_ctx(&ctx, CtxAction::ShowPlaceOnLegacyMap(top.region.clone(), middle));
             }
             // greyed when RLVa refuses it (@tplm, @tploc), as Firestorm's
             // place windows grey their Teleport button
@@ -919,7 +921,7 @@ impl AuroraState {
         let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), HEIGHT), Sense::hover());
         let mut end = row.right();
         if !cache.items.is_empty() {
-            let map = ("map", aurora_i18n::tr!("common-show-on-map"));
+            let map = ("map", aurora_i18n::tr!("common-legacy-map"));
             let earth = ("world-filled", aurora_i18n::tr!("destinations-show-on-earth"));
             let width = |(icon, label): (&str, &str)| widgets::action_button_fit(ui, icon, label);
             let count = ui.painter().layout_no_wrap(cache.count_line.clone(), font.clone(), ink).size().x;
@@ -942,7 +944,7 @@ impl AuroraState {
             };
             // right to left: the planet's is the last one
             let on_earth = button(earth, aurora_i18n::tr!("destinations-show-on-earth-tip"));
-            let on_map = button(map, aurora_i18n::tr!("destinations-on-map-tip"));
+            let on_map = button(map, aurora_i18n::tr!("destinations-legacy-map-tip"));
             end = buttons.min_rect().left() - 2.0 * GAP;
             if on_earth {
                 self.show_on_earth();
@@ -978,15 +980,15 @@ impl AuroraState {
         }
     }
 
-    /// "Show on map" over the list: the world map, with every place listed
-    /// whose region is known (`look_up_places` marks them), the others as
-    /// their regions are looked up.
+    /// "Legacy map" over the list: the flat world map, with every place
+    /// listed whose region is known (`look_up_places` marks them), the
+    /// others as their regions are looked up.
     fn show_list_on_map(&mut self, ctx: &egui::Context, action: &mut Option<Action>) {
         crate::place_search::publish_map_marks(ctx, Default::default());
         crate::place_search::fit_map_marks(ctx);
         self.on_map = true;
         self.marks_stale = true;
-        *action = Some(Action::WorldMap);
+        *action = Some(Action::LegacyMap);
     }
 
     /// AURORA_DEMO_PLACE_SEARCH=earth or map: a category, then its list on
@@ -1699,7 +1701,7 @@ impl AuroraState {
         }
         ui.add_space(4.0);
         let faces = [
-            ("map", aurora_i18n::tr!("common-show-on-map")),
+            ("map", aurora_i18n::tr!("common-legacy-map")),
             ("world-filled", aurora_i18n::tr!("destinations-show-on-earth")),
         ];
         let [map, earth] = button_pair(ui, p, width, faces, None);
@@ -1968,7 +1970,7 @@ fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env
                     teleport(&ctx, place);
                 }
                 if widgets::action_button(ui, p, "map", "", ActionKind::Flat, Vec2::splat(side))
-                    .on_hover_text(aurora_i18n::tr!("common-show-on-map"))
+                    .on_hover_text(aurora_i18n::tr!("common-legacy-map"))
                     .clicked()
                 {
                     show_on_map(&ctx, place);

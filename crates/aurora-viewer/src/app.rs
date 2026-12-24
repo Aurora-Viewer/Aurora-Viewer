@@ -9190,7 +9190,7 @@ impl App {
                     .flatten();
                 self.open_create_landmark(folder);
             }
-            Action::WorldMap => self.show_world_map(),
+            Action::LegacyMap => self.show_legacy_map(),
         }
     }
 

@@ -13837,21 +13837,22 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `discover`: Search on its Destinations chip
   (Search and Destinations are one window in Aurora's style; the toolbar's
   and World › Destinations open it there, and close it), widened, on "neonvale": the
-  "Best match" card (Neonvale, Teleport to Neonvale, Show on
-  the map), then the guide's cards. `place`: "lantrn isle", the place
+  "Best match" card (Neonvale, Teleport to Neonvale, Legacy
+  map), then the guide's cards. `place`: "lantrn isle", the place
   previewed. `planet`: the planet page with every place of the guide
   ("Planet (All)", first in the rail and in the chips; drag to turn, wheel
   to zoom, a click on a glowing place picks it and turns to it;
   Destinations, Events and Live crowds pills, each lighting up its own: the
   guide's places, its events, the regions the world map knows people in;
-  Busiest right now; Show on map
-  opens the world map on the picked place). Its two cards and the places'
+  Busiest right now; Legacy map
+  opens the flat world map on the picked place). Its two cards and the places'
   names are clear on a glass skin, solid with "Disable glass" or in high contrast. The grid lies on the ball with
   the world map globe's projection (`AURORA_DEMO_MAP=globe` shows that one).
   `earth`: a category (Nature & Beaches), then "Show on Earth" over its
   list: the planet with that list only (all of it beside the globe, the
-  category still marked). `map`: the same with "Show on map": the world map
-  opens on the whole list (on its globe when the flat map cannot hold it), a
+  category still marked). `map`: the same with "Legacy map": the world map
+  opens on the whole list, in the side panel layout and flat however far it
+  is zoomed out (no globe until it is closed and opened again), a
   pin on each place (the names of the pins under the pointer beside it); the
   pins follow the list, and leave when the map closes. Both buttons are
   over every list, for the whole list, and on a previewed place and an

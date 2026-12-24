@@ -23,7 +23,8 @@
 //! Two layouts (Preferences › Aurora › World map): the map filling the
 //! window with its controls floating over it (`overlay.rs`, the default),
 //! or Firestorm's right panel with the legend, landmarks, region search,
-//! the coordinates and the teleport / SLurl buttons.
+//! the coordinates and the teleport / SLurl buttons. Discover's "Legacy
+//! map" shows the second one, flat at every zoom (`open_legacy`).
 //!
 //! Ported from Firestorm's llworldmapview.cpp / llfloaterworldmap.cpp
 //! (originally LGPL 2.1, Linden Research, Inc.).
@@ -77,12 +78,12 @@ const JUMP_M: f64 = 32.0;
 const TELEPORT_SETTLE: u32 = 30;
 /// Items clickable within this many points.
 const ITEM_PICK: f32 = 6.0;
-/// A list's places shown together ("Show on map" above the Destinations'
-/// list) take this much of the map: the rest is for their pins and the
-/// map's panels.
+/// A list's places shown together (Discover's "Legacy map" above its list)
+/// take this much of the map: the rest is for their pins.
 const MARKS_FILL: f64 = 0.75;
-/// The globe seen whole fills the map at this much above its smallest zoom.
-const GLOBE_WHOLE: f32 = 0.6;
+/// The regions across the legacy map at its widest (`open_legacy`): the
+/// square the mainland lies in (`globe::GRID_CENTER`).
+const GRID_ACROSS: f32 = 2048.0;
 /// The names of its pins under the pointer, at most.
 const MARK_NAMES: usize = 8;
 /// What makes the map fluid, Aurora's own (the reference viewers show
@@ -141,12 +142,13 @@ pub struct WorldMapUi {
     /// Pointer the zoom keeps fixed, relative to the view center.
     zoom_pivot: Option<Vec2>,
     was_open: bool,
-    /// The scale kept in the settings before the map zoomed to a list's
-    /// places (`show_marks`): back when it closes, unless the resident chose
+    /// The legacy map (`open_legacy`), until the window closes.
+    legacy: bool,
+    /// The scale kept in the settings before the legacy map zoomed to a
+    /// place or to a list's: back when it closes, unless the resident chose
     /// a zoom meanwhile (`zoom_chosen`).
     scale_before_marks: Option<f32>,
-    /// A list's places are kept in view ("Show on map" above a list) until
-    /// the map is moved.
+    /// A list's places are kept in view until the map is moved.
     follow_marks: bool,
     /// What the map was last moved to for them: their view (`marks_view`),
     /// or the whole grid (None) while some are still to come.
@@ -220,6 +222,7 @@ impl Default for WorldMapUi {
             target_zoom: -1.0,
             zoom_pivot: None,
             was_open: false,
+            legacy: false,
             scale_before_marks: None,
             follow_marks: false,
             marks_shown: None,
@@ -457,11 +460,6 @@ impl WorldMapUi {
     /// Center the map on a global position (centerOnTarget).
     fn center_on(&mut self, world: &World, cam: &MapCamera, x: f64, y: f64) {
         self.follow_marks = false;
-        self.move_to(world, cam, x, y);
-    }
-
-    /// `center_on`, a list's places staying in view (`follow_marks`).
-    fn move_to(&mut self, world: &World, cam: &MapCamera, x: f64, y: f64) {
         self.fling = Vec2::ZERO;
         if let Some(g) = self.globe.as_mut() {
             // the globe flies to it, landing at the zoom asked for (a
@@ -471,26 +469,52 @@ impl WorldMapUi {
         }
         let (cx, cy) = to_global(world, cam.pos);
         let s = 256.0 * self.zoom.exp2() / 256.0;
-        self.target_pan = vec2(-((x - cx) as f32 * s).floor(), ((y - cy) as f32 * s).floor());
+        let pan = vec2(-((x - cx) as f32 * s), (y - cy) as f32 * s);
+        // in whole points, unless a zoom to come would magnify what they cut
+        self.target_pan = if self.zoom == self.target_zoom { pan.floor() } else { pan };
         self.pan_tau = PAN_TAU_CENTER;
     }
 
     /// Show on map, llMapDestination's BEACON_FOCUS_MAP, a followed friend:
     /// centre on the place as soon as its region is known
-    /// (LLFloaterWorldMap autofocus, centerOnTarget).
-    fn focus(&mut self, world: &mut World, cam: &MapCamera) {
+    /// (LLFloaterWorldMap autofocus, centerOnTarget). On the legacy map, no
+    /// further away than a search's result (`select_region`); `scale` is the
+    /// one kept in the settings.
+    fn focus(&mut self, world: &mut World, cam: &MapCamera, scale: f32) {
         if let Some((x, y)) = world.map.focus_target() {
             world.map.focus_track = false;
+            if self.legacy && self.target_zoom < -1.0 {
+                self.scale_before_marks.get_or_insert(scale);
+                self.target_zoom = -1.0;
+                self.zoom_pivot = None;
+            }
             self.center_on(world, cam, x, y);
         }
     }
 
-    /// "Show on map" above a list of places: all of them in view, in a map
-    /// of `size` points; `scale` is the one kept in the settings. Too far
-    /// apart for the flat map, they show on the globe, which takes over from
-    /// its widest view as it does under the wheel. While some are still being
-    /// looked up, the grid seen whole: they come in on it, then the map moves
-    /// to them.
+    /// Discover's "Legacy map": the map to show is the flat one with the
+    /// side panel, at every zoom, whatever the settings say of the globe and
+    /// of the layout. It is until the window closes, and changes neither
+    /// setting.
+    pub fn open_legacy(&mut self) {
+        self.legacy = true;
+    }
+
+    /// The flat map takes over from the globe, on the globe's middle or
+    /// where it was going (a search from the globe zooms in on its place).
+    fn leave_globe(&mut self, world: &World, cam: &MapCamera) {
+        if let Some(g) = self.globe.take() {
+            let at = g.destination() * 256.0;
+            self.zoom = self.zoom.max(self.zoom_min);
+            self.center_on(world, cam, at.x, at.y);
+            self.pan = self.target_pan;
+        }
+    }
+
+    /// "Legacy map" above a list of places: all of them in view, in a map of
+    /// `size` points; `scale` is the one kept in the settings. While some are
+    /// still being looked up, the grid seen whole: they come in on it, then
+    /// the map moves to them.
     fn show_marks(&mut self, world: &World, cam: &MapCamera, size: Vec2, scale: f32, marks: &MapMarks) {
         let view = if marks.coming {
             None
@@ -501,35 +525,19 @@ impl WorldMapUi {
             }
             view
         };
-        // (a globe on its way lands first)
-        if self.marks_shown == Some(view) || self.globe.as_ref().is_some_and(globe::Globe::flying) {
+        if self.marks_shown == Some(view) {
             return;
         }
         self.marks_shown = Some(view);
-        let ((x, y), zoom) = view.unwrap_or_else(|| self.whole_grid(world, cam));
+        let ((x, y), zoom) = view.unwrap_or_else(|| {
+            let middle = globe::middle_for(self.second_life, self.view_center_grid(world, cam)) * 256.0;
+            ((middle.x, middle.y), self.zoom_min)
+        });
         self.scale_before_marks.get_or_insert(scale);
-        if self.globe.is_none() && zoom < self.zoom_min {
-            self.globe = Some(self.new_globe(world, cam, false));
-            self.zoom = self.zoom.min(self.zoom_min);
-        }
-        let widest = if self.globe.is_some() { self.globe_min } else { self.zoom_min };
-        self.target_zoom = zoom.max(widest);
+        self.target_zoom = zoom.max(self.zoom_min);
         self.zoom_pivot = None;
-        self.move_to(world, cam, x, y);
-        // it would lie over the pins of its corner
-        self.close_card(world);
-    }
-
-    /// The middle of the grid (metres) and the zoom that shows it whole: the
-    /// globe in one piece, or the flat map at its widest.
-    fn whole_grid(&self, world: &World, cam: &MapCamera) -> ((f64, f64), f32) {
-        let middle = globe::middle_for(self.second_life, self.view_center_grid(world, cam)) * 256.0;
-        let zoom = if self.globe.is_some() {
-            self.globe_min + GLOBE_WHOLE
-        } else {
-            self.zoom_min
-        };
-        ((middle.x, middle.y), zoom)
+        self.center_on(world, cam, x, y);
+        self.follow_marks = true;
     }
 
     /// Whether the map's body was drawn last (open, not minimized).
@@ -560,9 +568,10 @@ impl WorldMapUi {
         // a new World (a relog) counts from 0 again: no teleport there
         let teleport_done = world.teleports_finished > std::mem::replace(&mut self.teleports_seen, world.teleports_finished);
         if !*open {
+            self.legacy = false;
             if std::mem::take(&mut self.was_open) || world.rlva.has("showworldmap") {
-                // the places of a list ("Show on map") leave with the map,
-                // and so does the zoom that showed them
+                // the places of a list leave with the map, and so does the
+                // zoom that showed them
                 crate::place_search::clear_map_marks(ctx);
                 if let Some(scale) = self.scale_before_marks.take() {
                     opts.world_scale = scale;
@@ -600,10 +609,11 @@ impl WorldMapUi {
             // the globe, like the flat map, goes back to us after a teleport
             self.center_on_me(world);
         }
-        self.focus(world, cam);
+        self.focus(world, cam, opts.world_scale);
         // the globe, or one opening this frame (the switch, a zoom out past
         // the flat map's widest view, the demo)
-        let globe_soon = self.globe.is_some() || opts.world_globe || self.globe_pending || self.demo_pinned || self.demo_pin.is_some();
+        let globe_soon =
+            !self.legacy && (self.globe.is_some() || opts.world_globe || self.globe_pending || self.demo_pinned || self.demo_pin.is_some());
         if globe_soon {
             // the region sky's sun and moon textures, as interface images
             let b = world.sky_bodies;
@@ -621,7 +631,7 @@ impl WorldMapUi {
             };
         }
         let screen = ctx.content_rect();
-        if self.demo_style.unwrap_or(style) == WorldMapStyle::Aurora {
+        if self.demo_style.unwrap_or(style) == WorldMapStyle::Aurora && !self.legacy {
             // the mockup's window: a map twice the side panel layout's
             let size = vec2(1040.0, 640.0);
             let default_pos = pos2((screen.width() - size.x).max(0.0) * 0.5, 60.0);
@@ -636,7 +646,12 @@ impl WorldMapUi {
             return actions;
         }
         let default_pos = pos2((screen.width() - 700.0).max(0.0) * 0.5, 60.0);
-        let mut floater = Floater::new("worldmap", aurora_i18n::tr!("common-world-map"), default_pos, vec2(700.0, 600.0));
+        let title = if self.legacy {
+            aurora_i18n::tr!("common-legacy-map")
+        } else {
+            aurora_i18n::tr!("common-world-map")
+        };
+        let mut floater = Floater::new("worldmap", title, default_pos, vec2(700.0, 600.0));
         floater.min_size = side_panel_min_size(ctx);
         floater
             .help(aurora_i18n::tr!(
@@ -728,10 +743,17 @@ impl WorldMapUi {
         }
 
         // --- zoom (wheel around the pointer, animated) and pan ---
-        let zoom_min = {
+        let flat_min = {
             // adjustZoomSliderBounds: at most 512 regions across
             let ppr = ((rect.width().min(rect.height()) / 512.0 / 0.2).floor() * 0.2).clamp(1.0, 128.0);
             (ppr / 256.0).log2().max(ZOOM_MIN)
+        };
+        // the legacy map goes on to the whole grid, a list's places lying all
+        // over it: it has no globe for that
+        let zoom_min = if self.legacy {
+            flat_min.min((rect.width().min(rect.height()) / GRID_ACROSS / 256.0).log2())
+        } else {
+            flat_min
         };
         let mut input = MapInput {
             touched: resp.drag_started() || resp.clicked(),
@@ -749,7 +771,10 @@ impl WorldMapUi {
             self.target_zoom = self.zoom;
             self.demo_pinned = true;
         }
-        if opts.world_globe || self.demo_pinned {
+        if self.legacy {
+            self.globe_pending = false;
+            self.leave_globe(world, cam);
+        } else if opts.world_globe || self.demo_pinned {
             match &mut self.globe {
                 Some(g) => g.pinned = true,
                 None => self.globe = Some(self.new_globe(world, cam, true)),
@@ -761,16 +786,13 @@ impl WorldMapUi {
             self.globe = Some(self.new_globe(world, cam, opts.world_globe));
             if std::mem::take(&mut self.demo_whole) {
                 // opened on the globe (the demo): seen whole
-                self.zoom = globe_min + GLOBE_WHOLE;
+                self.zoom = globe_min + 0.6;
                 self.target_zoom = self.zoom;
             }
         }
         if crate::place_search::take_map_fit(ui.ctx()) {
             self.follow_marks = true;
             self.marks_shown = None;
-            if let Some(g) = &mut self.globe {
-                g.cancel_flight();
-            }
         } else if input.touched {
             self.follow_marks = false;
         }
@@ -785,7 +807,8 @@ impl WorldMapUi {
             if scroll != 0.0 {
                 input.touched = true;
                 self.zoom_chosen();
-                if scroll < 0.0 && self.globe.is_none() && self.target_zoom <= zoom_min + 1e-3 && self.zoom <= zoom_min + 0.01 {
+                let widest = self.target_zoom <= zoom_min + 1e-3 && self.zoom <= zoom_min + 0.01;
+                if scroll < 0.0 && self.globe.is_none() && widest && !self.legacy {
                     // zooming out past the widest flat view: the globe
                     self.globe = Some(self.new_globe(world, cam, false));
                 }
@@ -800,13 +823,8 @@ impl WorldMapUi {
             && self.target_zoom > zoom_min + 1e-3
         {
             // an unpinned globe zoomed back in past the flat map's widest
-            // view: the flat map, on the globe's middle or where it was
-            // going (a search from the globe zooms in on its place)
-            let f = g.destination();
-            self.globe = None;
-            self.zoom = self.zoom.max(zoom_min);
-            self.move_to(world, cam, f.x * 256.0, f.y * 256.0);
-            self.pan = self.target_pan;
+            // view: the flat map
+            self.leave_globe(world, cam);
         }
         // a flight to a place (search, landmark, Show on map, our
         // position): it sets the zoom while it lasts
@@ -863,7 +881,7 @@ impl WorldMapUi {
                 self.target_pan = self.target_pan * kk + rel * (1.0 - kk);
             }
             if self.demo_scale.is_none() {
-                opts.world_scale = scale;
+                opts.world_scale = scale.max(256.0 * flat_min.exp2());
             }
             if resp.dragged() {
                 self.pan += resp.drag_delta();
@@ -1090,12 +1108,11 @@ impl WorldMapUi {
             }
         }
 
-        // --- the places of a list ("Show on map" above the Destinations' list) ---
+        // --- the places of a list (Discover's "Legacy map" above its list) ---
         let hover_at = painter.ctx().pointer_hover_pos();
         let marks = crate::place_search::map_marks(painter.ctx()).unwrap_or_default();
         let mut names = Vec::new();
         for mark in &marks.places {
-            // (None on the far side of the globe)
             let Some(sp) = proj.to_screen(mark.x, mark.y).filter(|sp| rect.contains(*sp)) else {
                 continue;
             };
@@ -1554,14 +1571,16 @@ impl WorldMapUi {
             Some("border-inner"),
             p.ink,
         );
-        legend_check(
-            ui,
-            p,
-            &mut opts.world_globe,
-            aurora_i18n::tr!("ui-worldmap-globe"),
-            Some("globe-filled"),
-            p.teal,
-        );
+        if !self.legacy {
+            legend_check(
+                ui,
+                p,
+                &mut opts.world_globe,
+                aurora_i18n::tr!("ui-worldmap-globe"),
+                Some("globe-filled"),
+                p.teal,
+            );
+        }
         if level > DRAW_SIMINFO_THRESHOLD {
             ui.label(
                 RichText::new(aurora_i18n::tr!("ui-worldmap-zoom-in-to-see-details"))
@@ -1698,7 +1717,7 @@ impl WorldMapUi {
         let mut z = self.target_zoom;
         if ui
             .add(
-                egui::Slider::new(&mut z, ZOOM_MIN..=ZOOM_MAX)
+                egui::Slider::new(&mut z, self.zoom_min.min(ZOOM_MIN)..=ZOOM_MAX)
                     .custom_parser(aurora_i18n::parse_number)
                     .step_by(0.2)
                     .show_value(false),
@@ -2924,7 +2943,8 @@ mod focus_tests {
             bench
         }
 
-        fn frame(&mut self, open: bool, events: Vec<egui::Event>) {
+        /// One frame, and what it drew.
+        fn frame(&mut self, open: bool, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
             self.time += 0.1;
             let ctx = self.ctx.clone();
             let p = crate::theme::Theme::default().palette();
@@ -2955,6 +2975,7 @@ mod focus_tests {
                 },
             );
             output.textures_delta.clear();
+            output.shapes
         }
 
         /// The search of the map's layout.
@@ -3063,36 +3084,146 @@ mod focus_tests {
         assert_eq!(bench.map.target_pan, pan);
     }
 
-    /// "Show on map" above a list of places: the map, flat or as the globe,
-    /// moves to all of them at once. It drops them as it closes, and goes
-    /// back to the zoom it had unless the resident chose another one.
+    /// A zoom chosen while the globe flies to a place ends the flight, which
+    /// sets the zoom too.
+    #[test]
+    fn a_zoom_chosen_ends_the_globes_flight() {
+        type Move = fn(&mut Bench);
+        let moves: [(&str, Move); 2] = [
+            ("the zoom button", |b| b.map.zoom_step(1.0)),
+            ("the zoom slider", |b| b.map.zoom_to(b.map.target_zoom + 0.6)),
+        ];
+        for (what, moved) in moves {
+            let mut bench = Bench::new(WorldMapStyle::Legacy);
+            bench.settings.world_globe = true;
+            bench.frame(true, vec![]);
+            bench.world.map.show_location(1240.0 * 256.0, 1150.0 * 256.0, 20.0);
+            bench.world.map.track.as_mut().expect("tracked").pending = false;
+            for _ in 0..5 {
+                bench.frame(true, vec![]);
+            }
+            let flying = |b: &Bench| b.map.globe.as_ref().is_some_and(globe::Globe::flying);
+            assert!(flying(&bench), "{what}: on its way");
+            moved(&mut bench);
+            assert!(!flying(&bench), "{what}");
+            let chosen = bench.map.target_zoom;
+            for _ in 0..80 {
+                bench.frame(true, vec![]);
+            }
+            assert!((bench.map.zoom - chosen).abs() < 0.01, "{what}: {} {chosen}", bench.map.zoom);
+        }
+    }
+
+    /// Discover's "Legacy map" on a place: the flat map with the side panel,
+    /// near enough to make the place out, whatever the settings say and the
+    /// map showed. The wheel brings no globe. Closed, the map is the
+    /// settings' again, at the zoom it had.
+    #[test]
+    fn the_legacy_map_is_flat_until_it_closes() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        for open_before in [false, true] {
+            let mut bench = Bench::new(WorldMapStyle::Aurora);
+            bench.settings.world_globe = true;
+            bench.settings.world_scale = 2.0;
+            if open_before {
+                for _ in 0..3 {
+                    bench.frame(true, vec![]);
+                }
+                assert!(bench.map.globe.is_some());
+            }
+            let at = (1240.5 * 256.0, 1150.5 * 256.0);
+            bench.map.open_legacy();
+            bench.world.map.show_location(at.0, at.1, 20.0);
+            bench.world.map.track.as_mut().expect("tracked").pending = false;
+            for _ in 0..60 {
+                bench.frame(true, vec![]);
+            }
+            assert!(bench.map.globe.is_none());
+            assert!((bench.map.zoom + 1.0).abs() < 0.01, "{}", bench.map.zoom);
+            let near = |bench: &Bench| {
+                let to = place(bench);
+                (to.0 - at.0).abs() < 4.0 && (to.1 - at.1).abs() < 4.0
+            };
+            assert!(near(&bench), "{:?} for {at:?}", place(&bench));
+            // the side panel, without the globe's switch
+            let mut drawn = Vec::new();
+            bench.frame(true, vec![]).iter().for_each(|s| texts(&s.shape, &mut drawn));
+            let named = |text: &str| drawn.iter().any(|t| t == text);
+            assert!(named(aurora_i18n::tr!("common-legacy-map")), "{drawn:?}");
+            assert!(named(aurora_i18n::tr!("ui-worldmap-region-borders")), "{drawn:?}");
+            assert!(!named(aurora_i18n::tr!("ui-worldmap-globe")), "{drawn:?}");
+            // out to the whole grid, which the normal map does not keep
+            for _ in 0..60 {
+                bench.frame(
+                    true,
+                    vec![
+                        egui::Event::PointerMoved(pos2(500.0, 300.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: vec2(0.0, -3.0),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert!(bench.map.globe.is_none());
+            assert!((bench.map.zoom - bench.map.zoom_min).abs() < 0.01 && bench.map.zoom < ZOOM_MIN);
+            assert!(bench.settings.world_scale >= 1.0);
+            bench.frame(false, vec![]);
+            bench.frame(true, vec![]);
+            bench.frame(true, vec![]);
+            assert!(bench.map.globe.is_some());
+            // a zoom the legacy map chose by itself is not kept
+            bench.frame(false, vec![]);
+            bench.settings.world_scale = 2.0;
+            bench.map.open_legacy();
+            bench.world.map.focus_track = true;
+            for _ in 0..60 {
+                bench.frame(true, vec![]);
+            }
+            assert!(near(&bench) && bench.settings.world_scale > 100.0);
+            bench.frame(false, vec![]);
+            assert_eq!(bench.settings.world_scale, 2.0);
+        }
+    }
+
+    /// "Legacy map" above a list of places: the flat map, whatever the Globe
+    /// switch says, moves to all of them at once, all over the grid too. It
+    /// drops them as it closes, and goes back to the zoom it had unless the
+    /// resident chose another one.
     #[test]
     fn a_list_of_places_is_shown_whole_until_the_map_closes() {
-        let marks = marks_at(&[(1000.0, 1004.0), (1240.0, 1150.0), (700.0, 1300.0)]);
-        for (globe, zoomed) in [(false, false), (true, false), (false, true), (true, true)] {
+        let near = [(1000.0, 1004.0), (1240.0, 1150.0), (700.0, 1300.0)];
+        let far = [(300.0, 500.0), (1700.0, 1000.0), (1100.0, 1650.0)];
+        for (list, globe, zoomed) in [(near, false, false), (near, true, false), (near, true, true), (far, false, false)] {
+            let marks = marks_at(&list);
             let mut bench = Bench::new(WorldMapStyle::Aurora);
             bench.settings.world_globe = globe;
             bench.settings.world_scale = 128.0;
+            bench.map.open_legacy();
             crate::place_search::publish_map_marks(&bench.ctx, list_of(&marks));
             crate::place_search::fit_map_marks(&bench.ctx);
             for _ in 0..80 {
                 bench.frame(true, vec![]);
             }
-            let middle = match &bench.map.globe {
-                Some(g) => (g.focus().x * 256.0, g.focus().y * 256.0),
-                None => place(&bench),
-            };
-            assert_eq!(bench.map.globe.is_some(), globe);
-            assert!(
-                (middle.0 - 970.0 * 256.0).abs() < 256.0 && (middle.1 - 1152.0 * 256.0).abs() < 256.0,
-                "{middle:?}"
-            );
-            // 540 regions across the window's 1040 points
-            let across = 540.0 * 256.0 * bench.map.zoom.exp2();
-            assert!((500.0..1000.0).contains(&across), "{across}");
-            assert!(bench.settings.world_scale < 4.0);
+            assert!(bench.map.globe.is_none());
+            // every pin in the map of the side panel layout, about 440 points
+            // wide, and the list fills it
+            let (middle, scale) = (place(&bench), f64::from(bench.map.zoom.exp2()));
+            let across = |m: &MapMark| ((m.x - middle.0) * scale, (m.y - middle.1) * scale);
+            let reach = marks.iter().map(|m| across(m).0.abs().max(across(m).1.abs()));
+            let reach = reach.fold(0.0, f64::max);
+            assert!((140.0..220.0).contains(&reach), "{list:?}: {reach}");
+            assert!((1.0..4.0).contains(&bench.settings.world_scale), "{}", bench.settings.world_scale);
             if zoomed {
-                bench.map.zoom_step(1.0);
+                bench.map.zoom_to(bench.map.target_zoom + 1.0);
                 for _ in 0..20 {
                     bench.frame(true, vec![]);
                 }
@@ -3100,74 +3231,15 @@ mod focus_tests {
             let last = bench.settings.world_scale;
             bench.frame(false, vec![]);
             assert_eq!(crate::place_search::map_marks(&bench.ctx), None);
-            assert_eq!(bench.settings.world_scale, if zoomed { last } else { 128.0 }, "globe: {globe}");
-        }
-    }
-
-    /// The globe's flight to a list sets the zoom on its way: "Center on my
-    /// position" meanwhile chooses none, and the map is back at its own zoom
-    /// the next time. A zoom button does.
-    #[test]
-    fn a_flight_to_a_list_cut_short_chooses_no_zoom() {
-        type Move = fn(&mut Bench);
-        let moves: [(&str, Move); 3] = [
-            ("our position", |b| b.map.center_on_me(&b.world)),
-            ("the zoom button", |b| b.map.zoom_step(1.0)),
-            ("the zoom slider", |b| b.map.zoom_to(b.map.target_zoom + 0.6)),
-        ];
-        for (what, moved) in moves {
-            let mut bench = Bench::new(WorldMapStyle::Aurora);
-            bench.settings.world_globe = true;
-            bench.settings.world_scale = 128.0;
-            let marks = marks_at(&[(1000.0, 1004.0), (1240.0, 1150.0), (700.0, 1300.0)]);
-            crate::place_search::publish_map_marks(&bench.ctx, list_of(&marks));
-            crate::place_search::fit_map_marks(&bench.ctx);
-            let mut in_flight = 0;
-            for _ in 0..80 {
-                bench.frame(true, vec![]);
-                in_flight += u32::from(bench.map.globe.as_ref().is_some_and(globe::Globe::flying));
-                if in_flight == 5 {
-                    break;
-                }
-            }
-            assert_eq!(in_flight, 5, "{what}: on its way");
-            moved(&mut bench);
-            let chosen = bench.map.target_zoom;
-            for _ in 0..80 {
-                bench.frame(true, vec![]);
-            }
-            assert!((bench.map.zoom - chosen).abs() < 0.01, "{what}: {} {chosen}", bench.map.zoom);
-            let last = bench.settings.world_scale;
-            assert_ne!(last, 128.0, "{what}");
-            bench.frame(false, vec![]);
-            let back = if what == "our position" { 128.0 } else { last };
-            assert_eq!(bench.settings.world_scale, back, "{what}");
-        }
-    }
-
-    /// Places too far apart for the flat map: the globe takes over with every
-    /// pin on the side facing us, and the flat map is back the next time.
-    #[test]
-    fn a_list_wider_than_the_flat_map_shows_on_the_globe() {
-        let mut bench = Bench::new(WorldMapStyle::Aurora);
-        bench.settings.world_scale = 128.0;
-        let marks = marks_at(&[(300.0, 500.0), (1700.0, 1000.0), (1100.0, 1650.0)]);
-        crate::place_search::publish_map_marks(&bench.ctx, list_of(&marks));
-        crate::place_search::fit_map_marks(&bench.ctx);
-        for _ in 0..80 {
+            assert_eq!(
+                bench.settings.world_scale,
+                if zoomed { last } else { 128.0 },
+                "{list:?}, globe: {globe}"
+            );
             bench.frame(true, vec![]);
+            bench.frame(true, vec![]);
+            assert_eq!(bench.map.globe.is_some(), globe);
         }
-        let map = Rect::from_min_size(Pos2::ZERO, vec2(1040.0, 600.0));
-        let view = bench.map.globe.as_ref().expect("the globe").view(map, bench.map.zoom);
-        for m in &marks {
-            let at = view.to_screen(glam::DVec2::new(m.x, m.y) / 256.0);
-            assert!(at.is_some_and(|at| map.contains(at)), "{at:?}");
-        }
-        bench.frame(false, vec![]);
-        assert_eq!(bench.settings.world_scale, 128.0);
-        bench.frame(true, vec![]);
-        bench.frame(true, vec![]);
-        assert!(bench.map.globe.is_none());
     }
 
     /// The regions of a list are looked up while it is shown: its places
@@ -3188,14 +3260,11 @@ mod focus_tests {
                 bench.frame(true, vec![]);
             }
         };
-        let middle = |bench: &Bench| match &bench.map.globe {
-            Some(g) => (g.focus().x, g.focus().y),
-            None => (place(bench).0 / 256.0, place(bench).1 / 256.0),
-        };
-        let opened = |globe: bool| {
+        let middle = |bench: &Bench| (place(bench).0 / 256.0, place(bench).1 / 256.0);
+        let opened = || {
             let mut bench = Bench::new(WorldMapStyle::Aurora);
-            bench.settings.world_globe = globe;
             bench.settings.world_scale = 128.0;
+            bench.map.open_legacy();
             // asked for before the app says what is to come
             crate::place_search::publish_map_marks(&bench.ctx, MapMarks::default());
             crate::place_search::fit_map_marks(&bench.ctx);
@@ -3204,44 +3273,37 @@ mod focus_tests {
             show(&mut bench, &[], true);
             bench
         };
-        for globe in [false, true] {
-            let mut bench = opened(globe);
-            let whole = if globe {
-                bench.map.globe_min + GLOBE_WHOLE
-            } else {
-                bench.map.zoom_min
-            };
-            for known in 0..=all.len() {
-                show(&mut bench, &all[..known], true);
-                let at = middle(&bench);
-                assert!(
-                    (bench.map.zoom - whole).abs() < 0.01,
-                    "{known} places: {} for {whole}",
-                    bench.map.zoom
-                );
-                assert!((at.0 - 1024.0).abs() < 2.0 && (at.1 - 1024.0).abs() < 2.0, "{at:?}");
-            }
-            show(&mut bench, &all, false);
+        let mut bench = opened();
+        let whole = bench.map.zoom_min;
+        for known in 0..=all.len() {
+            show(&mut bench, &all[..known], true);
             let at = middle(&bench);
-            assert!((at.0 - 1015.0).abs() < 1.0 && (at.1 - 997.0).abs() < 1.0, "{at:?}");
-            // 30 regions across the window's 1040 points
-            let across = 30.0 * 256.0 * bench.map.zoom.exp2();
-            assert!((500.0..1000.0).contains(&across), "{across}");
-            assert_eq!(bench.map.globe.is_some(), globe);
-            bench.frame(false, vec![]);
-            assert_eq!(bench.settings.world_scale, 128.0);
-            assert!(!bench.map.drawn());
+            assert!(
+                (bench.map.zoom - whole).abs() < 0.01,
+                "{known} places: {} for {whole}",
+                bench.map.zoom
+            );
+            assert!((at.0 - 1024.0).abs() < 2.0 && (at.1 - 1024.0).abs() < 2.0, "{at:?}");
         }
+        show(&mut bench, &all, false);
+        let at = middle(&bench);
+        assert!((at.0 - 1015.0).abs() < 1.0 && (at.1 - 997.0).abs() < 1.0, "{at:?}");
+        // 30 regions across the map's 440 points or so
+        let across = 30.0 * 256.0 * bench.map.zoom.exp2();
+        assert!((250.0..440.0).contains(&across), "{across}");
+        bench.frame(false, vec![]);
+        assert_eq!(bench.settings.world_scale, 128.0);
+        assert!(!bench.map.drawn());
 
         type Move = fn(&mut Bench);
         let moves: [(&str, Move); 4] = [
-            ("the zoom button", |b| b.map.zoom_step(1.0)),
+            ("the zoom slider", |b| b.map.zoom_to(b.map.target_zoom + 1.0)),
             ("our position", |b| b.map.center_on_me(&b.world)),
             ("a place", |b| b.map.center_on(&b.world, &b.camera, 256_000.0, 256_000.0)),
             ("a teleport", |b| b.world.teleports_finished += 1),
         ];
         for (what, moved) in moves {
-            let mut bench = opened(false);
+            let mut bench = opened();
             assert!(bench.map.follow_marks);
             moved(&mut bench);
             for _ in 0..40 {
@@ -3253,7 +3315,7 @@ mod focus_tests {
             assert_eq!(bench.map.target_zoom, zoom, "{what}");
             bench.frame(false, vec![]);
             // (a zoom chosen by hand is kept)
-            assert_eq!(bench.settings.world_scale == 128.0, what != "the zoom button", "{what}");
+            assert_eq!(bench.settings.world_scale == 128.0, what != "the zoom slider", "{what}");
         }
     }
 

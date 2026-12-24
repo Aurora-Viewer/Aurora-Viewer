@@ -1096,20 +1096,19 @@ impl PlanetUi {
                     action = Some(PlanetAction::Details(place.slug.clone()));
                 }
             });
-            // on to the world map, whose globe shares this one's geometry
             ui.add_space(6.0);
             let map = ui.add_enabled_ui(!place.region.trim().is_empty(), |ui| {
                 widgets::action_button(
                     ui,
                     p,
                     "map",
-                    aurora_i18n::tr!("common-show-on-map"),
+                    aurora_i18n::tr!("common-legacy-map"),
                     widgets::ActionKind::Flat,
                     Vec2::new(width, 32.0),
                 )
             });
             if map.inner.clicked() {
-                crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::ShowPlace(place.region.clone(), place.pos));
+                super::show_on_map(ui.ctx(), place);
             }
         }
         ui.add_space(10.0);

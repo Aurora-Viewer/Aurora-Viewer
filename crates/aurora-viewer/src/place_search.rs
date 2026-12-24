@@ -793,8 +793,8 @@ impl Latest {
     }
 }
 
-/// A place of a list shown on the world map ("Show on map" above the
-/// Destinations' list): its name and global position, in metres.
+/// A place of a list shown on the world map ("Legacy map" above Discover's
+/// list): its name and global position, in metres.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapMark {
     pub name: String,

@@ -24,8 +24,8 @@
 //! - `place`: Destinations on "lantrn isle", the place previewed.
 //! - `planet`: Destinations on the planet, with every place ("Planet (All)").
 //! - `earth`, `map`: a category (Nature & Beaches), then "Show on Earth" or
-//!   "Show on map" over its list: its places on the planet, or marked on the
-//!   world map.
+//!   "Legacy map" over its list: its places on the planet, or marked on the
+//!   flat world map.
 //! - `planet-cold`, `earth-cold`, `map-cold`: the same with three of the
 //!   regions on the map as it starts: the others are looked up one after
 //!   another (the demo grid answers each by name) and the places come in.
@@ -53,7 +53,7 @@ pub enum Mode {
     Planet,
     /// A category's places on the planet ("Show on Earth").
     Earth,
-    /// A category's places on the world map ("Show on map").
+    /// A category's places on the flat world map ("Legacy map").
     Map,
     Quick,
     /// Search on Destinations with a sentence read by the themes.

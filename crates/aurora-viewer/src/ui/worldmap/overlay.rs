@@ -867,11 +867,6 @@ impl WorldMapUi {
         }
     }
 
-    /// The card of what is selected closes, as with its cross.
-    pub(super) fn close_card(&mut self, world: &World) {
-        self.ov.card_closed = self.selection(world);
-    }
-
     /// Carry out a suggestion or a line of the drawer.
     fn pick(&mut self, world: &mut World, cam: &MapCamera, pick: Pick) {
         match pick {
@@ -2581,43 +2576,6 @@ mod tests {
     fn distances_read_in_metres_then_kilometres() {
         assert!(distance_text(350.4).contains("350 m"));
         assert!(distance_text(1234.0).contains(&aurora_i18n::number_text("1.2 km")));
-    }
-
-    /// A list of places has the whole map for its pins (`show_marks`): the
-    /// card closes until something else is selected.
-    #[test]
-    fn a_closed_card_shows_again_for_another_place() {
-        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
-        let p = crate::theme::Theme::default().palette();
-        let mut w = world();
-        let mut tiles = MapTiles::new();
-        let cam = MapCamera {
-            pos: glam::Vec3::new(128.0, 128.0, 30.0),
-            dir: glam::Vec3::X,
-            hfov: 1.2,
-            far: 128.0,
-            detached: false,
-        };
-        let images = HashMap::new();
-        let pictures = MapPictures {
-            images: &images,
-            avatars: &images,
-        };
-        let mut map = WorldMapUi::default();
-        let mut shown = |map: &mut WorldMapUi, w: &mut World| {
-            let mut card = None;
-            frames.run(Vec::new(), |ui| {
-                let area = Rect::from_min_size(ui.min_rect().min, vec2(700.0, 600.0));
-                card = map.place_card(ui, &p, w, &mut tiles, &cam, &pictures, area, 1.0, &mut Vec::new());
-            });
-            card.is_some()
-        };
-        w.map.track_location(256_100.0, 256_100.0, 20.0, false);
-        assert!(shown(&mut map, &mut w));
-        map.close_card(&w);
-        assert!(!shown(&mut map, &mut w));
-        w.map.track_location(256_400.0, 256_100.0, 20.0, false);
-        assert!(shown(&mut map, &mut w));
     }
 
     /// A drawer squeezed between the search and the place card ends at the

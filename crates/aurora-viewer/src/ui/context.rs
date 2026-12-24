@@ -707,6 +707,9 @@ pub enum CtxAction {
     /// (TeleportViaSLAPP).
     ShowPlaceInfo(String, glam::Vec3),
     ShowPlace(String, glam::Vec3),
+    /// Discover's "Legacy map" on a place: `ShowPlace` on the flat map
+    /// without the globe (`WorldMapUi::open_legacy`).
+    ShowPlaceOnLegacyMap(String, glam::Vec3),
     /// Web link clicked in a text: opened at once when trusted, else after
     /// the external link warning.
     OpenUrl(String),

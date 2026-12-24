@@ -589,6 +589,12 @@ impl App {
         ui::widgets::show_floater(&self.egui_ctx, "worldmap", &mut self.panels.world_map);
     }
 
+    /// Discover's "Legacy map": the same window, flat, without the globe.
+    pub(super) fn show_legacy_map(&mut self) {
+        self.worldmap_ui.open_legacy();
+        self.show_world_map();
+    }
+
     /// About Land of the selected parcel (LLFloaterReg::showInstance
     /// "about_land"): opened, or expanded when it is minimized.
     pub(super) fn open_about_land(&mut self) {
@@ -1248,6 +1254,12 @@ impl App {
                 // centred on the place ("center")
                 self.world.map.show_region(&region, pos);
                 self.show_world_map();
+            }
+            CtxAction::ShowPlaceOnLegacyMap(region, pos) => {
+                if let Some(region) = self.grid_region(&region) {
+                    self.world.map.show_region(&region, pos);
+                    self.show_legacy_map();
+                }
             }
             CtxAction::TeleportToPlace(region, pos) if self.settings.confirm_teleports => self.place_confirm = Some((region, pos, false)),
             CtxAction::TeleportToPlace(region, pos) => {
