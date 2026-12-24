@@ -3185,6 +3185,7 @@ struct VrHudDrawLists {
     select_root: Vec<DrawCmd>,
     select_outline_child: Vec<DrawCmd>,
     select_outline_root: Vec<DrawCmd>,
+    select_outline_prims: crate::types::OutlinePrims,
     select_faces: Vec<DrawCmd>,
     select_pattern: Vec<DrawCmd>,
     selection_occlusion: bool,
@@ -3202,6 +3203,7 @@ impl VrHudDrawLists {
             select_root: std::mem::take(&mut lists.hud_select_root),
             select_outline_child: std::mem::take(&mut lists.hud_select_outline_child),
             select_outline_root: std::mem::take(&mut lists.hud_select_outline_root),
+            select_outline_prims: std::mem::take(&mut lists.hud_select_outline_prims),
             select_faces: std::mem::take(&mut lists.hud_select_faces),
             select_pattern: std::mem::take(&mut lists.hud_select_pattern),
             selection_occlusion: lists.selection_occlusion,
@@ -3217,6 +3219,7 @@ impl VrHudDrawLists {
             && self.select_root.is_empty()
             && self.select_outline_child.is_empty()
             && self.select_outline_root.is_empty()
+            && self.select_outline_prims.draws.is_empty()
             && self.select_faces.is_empty()
             && self.select_pattern.is_empty()
     }
@@ -15531,6 +15534,7 @@ impl Backend {
                 || !huds.select_root.is_empty()
                 || !huds.select_outline_child.is_empty()
                 || !huds.select_outline_root.is_empty()
+                || !huds.select_outline_prims.draws.is_empty()
                 || !huds.select_faces.is_empty();
             if has_wire {
                 if !huds.selection_occlusion {
@@ -15547,6 +15551,12 @@ impl Backend {
                 draw_list(&mut pass, root_pipe, &huds.select_root);
                 draw_list(&mut pass, child_pipe, &huds.select_outline_child);
                 draw_list(&mut pass, root_pipe, &huds.select_outline_root);
+                for prim in &huds.select_outline_prims.prims {
+                    if let Some(cmds) = huds.select_outline_prims.draws.get(prim.draws.clone()) {
+                        let pipe = if prim.root { root_pipe } else { child_pipe };
+                        draw_list(&mut pass, pipe, cmds);
+                    }
+                }
                 draw_list(&mut pass, root_pipe, &huds.select_faces);
                 if !huds.selection_occlusion {
                     if let Some([vx, vy, vw, vh]) = center_viewport {

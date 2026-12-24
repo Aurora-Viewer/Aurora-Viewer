@@ -175,6 +175,7 @@ struct TcpPeer {
     rx_len: usize,
     tx: TcpTx,
     authenticated: bool,
+    provisional_handover: bool,
     avatar_id: Option<Uuid>,
 }
 
@@ -500,6 +501,7 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                                 rx_len: 0,
                                 tx: TcpTx::default(),
                                 authenticated: false,
+                                provisional_handover: full,
                                 avatar_id: None,
                             },
                         );
@@ -643,7 +645,6 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
             if tcp_dead.contains(&src) {
                 continue;
             }
-            let over_capacity = udp_peers.len() + tcp_peers.len() > MAX_PEERS;
             let same_ip_udp_ids: Vec<Uuid> = udp_peers
                 .iter()
                 .filter(|&(&other_src, _)| other_src.ip() == src.ip())
@@ -691,7 +692,7 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                             match classify_packet(&frame, room_hash) {
                                 DecodeResult::Valid(pkt) => {
                                     if !peer.authenticated
-                                        && over_capacity
+                                        && peer.provisional_handover
                                         && (pkt.avatar_id.is_nil() || !same_ip_udp_ids.contains(&pkt.avatar_id))
                                     {
                                         alive = false;
@@ -711,6 +712,7 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                                     if !peer.authenticated {
                                         log::info!("VR Sync TCP peer joined: {src}");
                                         peer.authenticated = true;
+                                        peer.provisional_handover = false;
                                     }
                                     peer.region = pkt.region;
                                     peer.last_seen = rx_now;
