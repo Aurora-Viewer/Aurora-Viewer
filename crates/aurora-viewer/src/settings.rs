@@ -2220,6 +2220,10 @@ pub struct Settings {
     /// 2 E, 3 F (`aurora_render::DlssRrModel`). Like `dlss`, this
     /// computer's.
     pub dlss_rr_model: u8,
+    /// DLSS 5 Neural Rendering (NGX Feature 18, Windows Vulkan): live toggle,
+    /// model parameters and composition controls. Exposed under Preferences >
+    /// Graphics > Image > NVIDIA DLSS and in Debug Settings (`dlss_nr.*`).
+    pub dlss_nr: DlssNrSettings,
     /// Frame generation (aurora-render frame_gen.rs, AMD FidelityFX Frame
     /// Interpolation): a frame made from each pair of drawn frames, shown
     /// between them. An Aurora addition (the Legacy Viewer has none),
@@ -3541,6 +3545,7 @@ impl Default for Settings {
             dlss_fg: false,
             dlss_reflex: 0,
             dlss_rr_model: 0,
+            dlss_nr: DlssNrSettings::default(),
             fsr_fg: false,
             metalfx_fg: false,
             render_scale_percent: 100,
@@ -4760,6 +4765,7 @@ impl Settings {
         if self.dlss_reflex > 2 {
             self.dlss_reflex = 0;
         }
+        self.dlss_nr.sanitize();
         self.render_scale_percent = self.render_scale_percent.clamp(50, 100);
         self.reflection_probes = self.reflection_probes.min(3);
         self.probe_count = self.probe_count.clamp(8, 256);
@@ -5247,6 +5253,7 @@ impl Settings {
 
     pub fn render_settings(&self) -> aurora_render::RenderSettings {
         use aurora_render::{AntiAliasing, AoMethod, FsrQuality, Tonemapper};
+        aurora_render::dlss_nr_set_config(self.dlss_nr.render());
         let mut water_effects = self.water_effects.render();
         water_effects.particle_budget = self.max_particles;
         aurora_render::RenderSettings {
@@ -5537,6 +5544,95 @@ impl RayTracingSettings {
             lights: self.lights,
             indirect: self.indirect,
             reflections: self.reflections,
+        }
+    }
+}
+
+/// Persistent settings for DLSS 5 Neural Rendering (`dlss_nr.*` in Debug
+/// Settings, and under Preferences > Graphics > Image > NVIDIA DLSS).
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DlssNrSettings {
+    pub enabled: bool,
+    /// Model preset: 0 = Automatic, 1 = Model A, 2 = Model B.
+    pub preset: u8,
+    /// Neural Rendering intensity (0.0..=1.0).
+    pub intensity: f32,
+    /// Model style index (0 = Default, 1 = Natural, 2 = Cinematic).
+    pub style: u8,
+    /// Local structure strength (0.0..=2.0).
+    pub local_structure: f32,
+    /// Local tone strength (0.0..=2.0).
+    pub local_tone: f32,
+    /// Skin structure strength (-1.0 = follow local structure, else 0.0..=2.0).
+    pub skin_structure: f32,
+    /// Automatic skin mask.
+    pub auto_mask: bool,
+    /// Composition detail transfer strength (0.0..=2.0).
+    pub transfer_strength: f32,
+    /// Composition colour transfer strength (0.0..=2.0).
+    pub colour_strength: f32,
+    /// Highlight guard max ratio (1.0..=8.0).
+    pub max_ratio: f32,
+    /// Exposure white-point trim multiplier (0.05..=16.0).
+    pub trim: f32,
+    /// Invert motion vector sign (-1.0 multiplier).
+    pub flip_mv: bool,
+}
+
+impl Default for DlssNrSettings {
+    fn default() -> Self {
+        let d = aurora_render::DlssNrConfig::default();
+        Self {
+            enabled: d.enabled,
+            preset: d.preset,
+            intensity: d.intensity,
+            style: d.style,
+            local_structure: d.local_structure,
+            local_tone: d.local_tone,
+            skin_structure: d.skin_structure,
+            auto_mask: d.auto_mask,
+            transfer_strength: d.transfer_strength,
+            colour_strength: d.colour_strength,
+            max_ratio: d.max_ratio,
+            trim: d.trim,
+            flip_mv: d.flip_mv,
+        }
+    }
+}
+
+impl DlssNrSettings {
+    pub fn sanitize(&mut self) {
+        let d = Self::default();
+        let f = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
+        self.preset = self.preset.min(2);
+        self.intensity = f(self.intensity, 0.0, 1.0, d.intensity);
+        self.style = self.style.min(2);
+        self.local_structure = f(self.local_structure, 0.0, 2.0, d.local_structure);
+        self.local_tone = f(self.local_tone, 0.0, 2.0, d.local_tone);
+        self.skin_structure = f(self.skin_structure, -1.0, 2.0, d.skin_structure);
+        self.transfer_strength = f(self.transfer_strength, 0.0, 2.0, d.transfer_strength);
+        self.colour_strength = f(self.colour_strength, 0.0, 2.0, d.colour_strength);
+        self.max_ratio = f(self.max_ratio, 1.0, 8.0, d.max_ratio);
+        self.trim = f(self.trim, 0.05, 16.0, d.trim);
+    }
+
+    pub fn render(mut self) -> aurora_render::DlssNrConfig {
+        self.sanitize();
+        aurora_render::DlssNrConfig {
+            enabled: self.enabled,
+            preset: self.preset,
+            intensity: self.intensity,
+            style: self.style,
+            local_structure: self.local_structure,
+            local_tone: self.local_tone,
+            skin_structure: self.skin_structure,
+            auto_mask: self.auto_mask,
+            transfer_strength: self.transfer_strength,
+            colour_strength: self.colour_strength,
+            max_ratio: self.max_ratio,
+            trim: self.trim,
+            flip_mv: self.flip_mv,
         }
     }
 }

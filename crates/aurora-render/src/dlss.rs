@@ -191,6 +191,10 @@ fn lock_within<T>(lock: &std::sync::Mutex<T>, wait: std::time::Duration) -> Opti
 /// Copyright (c) NVIDIA Corporation: NOTICE.md), opened at run time from
 /// the user's folder: the functions the viewer calls and the structures
 /// they take.
+#[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+#[path = "dlss_nr.rs"]
+mod dlss_nr;
+
 #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
 mod sl {
     use ash::vk;
@@ -2184,6 +2188,41 @@ mod imp {
         forced().unwrap_or(setting)
     }
 
+    pub(crate) fn nr_set_config(cfg: crate::DlssNrConfig) {
+        #[cfg(windows)]
+        super::dlss_nr::set_config(cfg);
+        #[cfg(not(windows))]
+        let _ = cfg;
+    }
+
+    pub(crate) fn nr_status() -> crate::DlssNrStatus {
+        #[cfg(windows)]
+        {
+            super::dlss_nr::status()
+        }
+        #[cfg(not(windows))]
+        {
+            crate::DlssNrStatus::Unavailable
+        }
+    }
+
+    pub(crate) fn nr_retry() {
+        #[cfg(windows)]
+        super::dlss_nr::retry();
+    }
+
+    pub(crate) fn nr_wanted(setting: bool) -> bool {
+        #[cfg(windows)]
+        {
+            super::dlss_nr::wanted(setting)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = setting;
+            false
+        }
+    }
+
     /// DLSS frame generation is asked for: the setting
     /// (`RenderSettings::dlss_fg`), unless `AURORA_DLSS_FG` says otherwise.
     /// Linux's sl-ngx (a prototype) and Windows' Streamline.
@@ -3524,6 +3563,8 @@ mod imp {
         // rebuild
         RR_REFUSED.store(false, Ordering::Relaxed);
         snapshot_rr().forget();
+        #[cfg(windows)]
+        super::dlss_nr::retry();
         RETRIES.fetch_add(1, Ordering::Relaxed);
         log::info!("DLSS: trying again, as asked");
     }
@@ -3971,6 +4012,10 @@ mod imp {
                                 wanted.extend(extra);
                                 rr = true;
                             }
+                            #[cfg(windows)]
+                            if let Some(extra) = super::dlss_nr::device_extensions(&raw_adapter, &wanted) {
+                                wanted.extend(extra);
+                            }
                             #[cfg(target_os = "linux")]
                             if with_fg
                                 && let Some((extra, low_latency)) = presenter_device_extensions(lib, &raw_adapter, &wanted)
@@ -4285,6 +4330,8 @@ mod imp {
         }
         // (on the device the start was on, still alive: the clone in `old`;
         // Streamline wants its shutdown before the device goes)
+        #[cfg(windows)]
+        super::dlss_nr::shutdown_device(&old.device);
         shut_down(lib);
         match why {
             Ending::Closing => log::info!(
@@ -4328,6 +4375,8 @@ mod imp {
         ABANDONED.store(true, Ordering::Relaxed);
         #[cfg(windows)]
         GIVEN_UP.store(true, Ordering::Relaxed);
+        #[cfg(windows)]
+        super::dlss_nr::forget_device();
         std::mem::forget(old);
     }
 
@@ -6012,6 +6061,9 @@ mod imp {
         /// Windows' frame generation, made at the present ([`Dlss::fg_begin`])
         #[cfg(windows)]
         fg_win: FgWin,
+        /// Windows: optional DLSS 5 Neural Rendering pass (NGX Feature 18)
+        #[cfg(windows)]
+        nr: Option<super::dlss_nr::Pass>,
         /// Linux: this frame's token from sl-ngx's presenter
         /// ([`Presenter::begin`]), the one Reflex's markers name
         #[cfg(target_os = "linux")]
@@ -6704,6 +6756,10 @@ mod imp {
                 (view, inputs.exposure.clone())
             });
             active(&shape, &made);
+            #[cfg(windows)]
+            let nr = (!snapshot)
+                .then(|| super::dlss_nr::Pass::new(&lib.dir, device, queue, lost, display, &output, inputs.exposure))
+                .flatten();
             Some(Self {
                 lib,
                 viewport: made.viewport,
@@ -6738,6 +6794,8 @@ mod imp {
                 fg_ran: false,
                 #[cfg(windows)]
                 fg_win: FgWin::default(),
+                #[cfg(windows)]
+                nr,
                 #[cfg(target_os = "linux")]
                 frame_token: None,
             })
@@ -6774,6 +6832,10 @@ mod imp {
             self.group = inputs_group(&self.device, &self.pipeline, &self.buffer, inputs);
             if let Some((_, state)) = &mut self.exposure {
                 *state = inputs.exposure.clone();
+            }
+            #[cfg(windows)]
+            if let Some(nr) = &mut self.nr {
+                nr.rebind(inputs.exposure);
             }
             if let Some((pipeline, group)) = &mut self.alpha {
                 *group = alpha_group(&self.device, pipeline, inputs.color);
@@ -7005,6 +7067,10 @@ mod imp {
             // (counted in `evaluate`, under the lock; a failed evaluate,
             // which may have stopped before Streamline's, leaves the next
             // counted)
+            #[cfg(windows)]
+            if let Some(nr) = &self.nr {
+                nr.prepare(queue, encoder);
+            }
             let commands = self.evaluate(encoder, f);
             #[cfg(windows)]
             if commands.is_ok() {
@@ -7112,7 +7178,7 @@ mod imp {
             self.shape.render
         }
 
-        fn evaluate(&self, encoder: &mut wgpu::CommandEncoder, f: &Frame) -> Result<(wgpu::CommandBuffer, usize, sl::Constants), String> {
+        fn evaluate(&mut self, encoder: &mut wgpu::CommandEncoder, f: &Frame) -> Result<(wgpu::CommandBuffer, usize, sl::Constants), String> {
             if fails(EVALUATES.fetch_add(1, Ordering::Relaxed) + 1) {
                 return Err(String::from("AURORA_DLSS_FAIL"));
             }
@@ -7285,6 +7351,20 @@ mod imp {
             .flatten()
             .ok_or("DLSS is no longer started for this feature")?;
             r?;
+            #[cfg(windows)]
+            if let Some(nr) = &mut self.nr {
+                let reset = f.reset || self.reset;
+                let adapter = &self.adapter;
+                let depth = &self.depth;
+                let motion = &self.motion;
+                unsafe {
+                    own.as_hal_mut::<Vulkan, _, _>(|e| {
+                        if let Some(e) = e {
+                            nr.record(e.raw_handle(), adapter, depth, motion, render, reset);
+                        }
+                    });
+                }
+            }
             Ok((own.finish(), frame as usize, constants))
         }
 
@@ -8432,6 +8512,18 @@ mod imp {
         false
     }
 
+    pub(crate) fn nr_set_config(_: crate::DlssNrConfig) {}
+
+    pub(crate) fn nr_status() -> crate::DlssNrStatus {
+        crate::DlssNrStatus::Unavailable
+    }
+
+    pub(crate) fn nr_retry() {}
+
+    pub(crate) fn nr_wanted(_: bool) -> bool {
+        false
+    }
+
     pub(crate) fn support() -> crate::DlssSupport {
         crate::DlssSupport::NotBuilt
     }
@@ -9503,7 +9595,8 @@ fn scaled(room: i64, pixels: u64, of: u64) -> i64 {
 
 pub(crate) use imp::{
     Dlss, closing, default_folder, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory,
-    fg_wanted, folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted,
+    fg_wanted, folder_named, hooks_swapchains, instance, left_behind, nr_retry, nr_set_config, nr_status, nr_wanted, optimal_size,
+    reflex_ready, reflex_restart, reflex_wanted,
     refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on,
     rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins,
     snapshot_draws, snapshot_ends, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support,

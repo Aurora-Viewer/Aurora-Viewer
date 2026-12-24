@@ -1870,6 +1870,254 @@ fn image(cx: &mut Cx) {
                 None => {}
             }
         });
+        // DLSS 5 Neural Rendering (dlss_nr.rs), experimental, Windows Vulkan:
+        // right alongside Ray Reconstruction, Frame generation and Reflex.
+        cx.conditional(dlss && cfg!(windows), |cx| {
+            use aurora_render::DlssNrStatus;
+            let nr_before = cx.s.dlss_nr;
+            let p = cx.p;
+            let status = aurora_render::dlss_nr_status();
+            let on = aurora_render::dlss_nr_wanted(cx.s.dlss_nr.enabled);
+            let no_files = matches!(status, DlssNrStatus::NoFiles | DlssNrStatus::Unavailable);
+            let env_off = matches!(status, DlssNrStatus::EnvDisabled);
+            let blocked_reason = if no_files {
+                Some("Copy nvngx_dlssnr.dll and nvngx.dll_dlssnr.dll into the DLSS folder to enable Neural Rendering.")
+            } else if env_off {
+                Some("Disabled for this launch by AURORA_DLSS_NR=0.")
+            } else {
+                None
+            };
+            let greyed = (!on).then_some(blocked_reason).flatten();
+            cx.experimental().keywords("DLSS 5 NR neural rendering").row(
+                "Neural Rendering (DLSS 5)",
+                "3D-guided neural lighting, materials and detail pass (NVIDIA NGX Feature 18), run after DLSS upscaling and before the interface.",
+                &field!(dlss_nr.enabled),
+                |ui, s| {
+                    let mut shown = aurora_render::dlss_nr_wanted(s.dlss_nr.enabled);
+                    let r = ui.add_enabled_ui(greyed.is_none(), |ui| toggle(ui, &p, &mut shown));
+                    if let Some(why) = greyed {
+                        r.response.on_disabled_hover_text(why);
+                    }
+                    if r.inner {
+                        s.dlss_nr.enabled = shown;
+                    }
+                    r.inner
+                },
+            );
+            match &status {
+                DlssNrStatus::Running { width, height } if on => {
+                    cx.note(&format!("Active at {width}\u{00d7}{height}."));
+                }
+                DlssNrStatus::NoFiles | DlssNrStatus::Unavailable if on => {
+                    if let Some(why) = blocked_reason {
+                        cx.note(why);
+                    }
+                }
+                DlssNrStatus::EnvDisabled => {
+                    cx.note("Disabled for this launch by AURORA_DLSS_NR=0.");
+                }
+                DlssNrStatus::Failed(why) => {
+                    cx.note(&format!("Not running: {why}"));
+                    let p = cx.p;
+                    cx.row_with(
+                        "Try Neural Rendering again",
+                        "Asks NVIDIA NGX to create Feature 18 again.",
+                        &Nothing,
+                        |ui, _, _, _| {
+                            use crate::ui::widgets::{ActionKind, action_button};
+                            if action_button(
+                                ui,
+                                &p,
+                                "refresh",
+                                "Try again",
+                                ActionKind::Flat,
+                                egui::Vec2::new(0.0, 24.0),
+                            )
+                            .clicked()
+                            {
+                                aurora_render::dlss_nr_retry();
+                            }
+                            false
+                        },
+                    );
+                }
+                DlssNrStatus::Idle if on => {
+                    cx.note("Ready; starts on the next DLSS frame.");
+                    cx.ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                }
+                _ => {}
+            }
+            let subs_off = !on || no_files || env_off;
+            cx.subs(subs_off, |cx| {
+                cx.keywords("DLSS 5 NR preset model").combo(
+                    "Model preset",
+                    "Neural Rendering model variant. Rebuilds the feature briefly after changing.",
+                    &field!(dlss_nr.preset),
+                    &[(0, "Automatic"), (1, "Model A"), (2, "Model B")],
+                );
+                cx.keywords("DLSS 5 NR strength").row(
+                    "Intensity",
+                    "Overall strength of the Neural Rendering model (0.00 to 1.00). Rebuilds the feature briefly after you release the slider.",
+                    &field!(dlss_nr.intensity),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.intensity, 0.0..=1.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR style natural cinematic").combo(
+                    "Style",
+                    "Built-in Neural Rendering style (Default, Natural, or Cinematic). Rebuilds the feature briefly after changing.",
+                    &field!(dlss_nr.style),
+                    &[(0, "Default"), (1, "Natural"), (2, "Cinematic")],
+                );
+                cx.keywords("DLSS 5 NR structure").row(
+                    "Local structure",
+                    "Strength of fine geometric and surface detail synthesis. Rebuilds the feature briefly after you release the slider.",
+                    &field!(dlss_nr.local_structure),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.local_structure, 0.0..=2.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR tone").row(
+                    "Local tone",
+                    "Strength of local lighting and shading contrast. Rebuilds the feature briefly after you release the slider.",
+                    &field!(dlss_nr.local_tone),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.local_tone, 0.0..=2.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR skin mask").toggle(
+                    "Automatic skin mask",
+                    "Uses the model's built-in skin detection mask (required for Skin structure). Rebuilds the feature briefly after changing.",
+                    &field!(dlss_nr.auto_mask),
+                );
+                let auto_mask = cx.s.dlss_nr.auto_mask;
+                cx.keywords("DLSS 5 NR skin").row(
+                    "Skin structure",
+                    "Detail strength on skin surfaces (only applies with Automatic skin mask on). At the far left (Auto), follows Local structure. Rebuilds the feature briefly after you release the slider.",
+                    &field!(dlss_nr.skin_structure),
+                    |ui, s| {
+                        let r = ui.add_enabled_ui(auto_mask, |ui| {
+                            let mut shown = if s.dlss_nr.skin_structure < 0.0 {
+                                -0.05
+                            } else {
+                                s.dlss_nr.skin_structure
+                            };
+                            let s_resp = ui.add(
+                                egui::Slider::new(&mut shown, -0.05..=2.0)
+                                    .custom_parser(aurora_i18n::parse_number)
+                                    .step_by(0.05)
+                                    .custom_formatter(|v, _| {
+                                        if v < 0.0 {
+                                            "Auto".to_owned()
+                                        } else {
+                                            format!("{v:.2}")
+                                        }
+                                    })
+                                    .trailing_fill(true),
+                            );
+                            if s_resp.changed() {
+                                s.dlss_nr.skin_structure = if shown < 0.0 { -1.0 } else { shown };
+                            }
+                            s_resp.changed()
+                        });
+                        r.response
+                            .on_disabled_hover_text("Only applies when Automatic skin mask is enabled.");
+                        r.inner
+                    },
+                );
+                cx.keywords("DLSS 5 NR detail transfer").row(
+                    "Detail transfer",
+                    "How much of the neural luminance detail blends onto the HDR frame (updates immediately).",
+                    &field!(dlss_nr.transfer_strength),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.transfer_strength, 0.0..=2.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR color colour transfer").row(
+                    "Color transfer",
+                    "How much of the neural color/hue blends onto the HDR frame (updates immediately).",
+                    &field!(dlss_nr.colour_strength),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.colour_strength, 0.0..=2.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR highlight guard").row(
+                    "Highlight guard",
+                    "Maximum brightening ratio allowed per pixel (updates immediately).",
+                    &field!(dlss_nr.max_ratio),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.max_ratio, 1.0..=8.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.1)
+                                .fixed_decimals(1)
+                                .suffix("\u{00d7}")
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR exposure trim white point").row(
+                    "Exposure trim",
+                    "Adjusts the HDR white point handed to the model (updates immediately).",
+                    &field!(dlss_nr.trim),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.trim, 0.05..=16.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .logarithmic(true)
+                                .fixed_decimals(2)
+                                .suffix("\u{00d7}")
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR motion vectors flip").toggle(
+                    "Flip motion vectors",
+                    "Inverts the motion-vector sign sent to Feature 18 (updates immediately).",
+                    &field!(dlss_nr.flip_mv),
+                );
+            });
+            if cx.s.dlss_nr != nr_before {
+                aurora_render::dlss_nr_set_config(cx.s.dlss_nr.render());
+            }
+        });
         // FSR's sharpening, hidden under DLSS and MetalFX, which the CAS
         // below sharpens instead
         cx.conditional(!dlss && !metalfx_drawing, |cx| {

@@ -309,6 +309,23 @@ pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 pub use renderer::rr_untraced as dlss_rr_untraced;
 pub use renderer::{CASCADES, RenderError, eye_view_proj};
 
+/// Updates the live DLSS 5 Neural Rendering settings (dlss_nr.rs).
+pub fn dlss_nr_set_config(cfg: DlssNrConfig) {
+    dlss::nr_set_config(cfg);
+}
+/// Live status of DLSS 5 Neural Rendering, for Preferences (dlss_nr.rs).
+pub fn dlss_nr_status() -> DlssNrStatus {
+    dlss::nr_status()
+}
+/// Retries DLSS 5 Neural Rendering after a runtime failure.
+pub fn dlss_nr_retry() {
+    dlss::nr_retry();
+}
+/// Whether DLSS 5 Neural Rendering is wanted for `setting`, honoring `AURORA_DLSS_NR`.
+pub fn dlss_nr_wanted(setting: bool) -> bool {
+    dlss::nr_wanted(setting)
+}
+
 /// DLSS frame generation can be chosen: Streamline, started on the
 /// device, supports it (Linux's sl-ngx with frame generation, Windows'
 /// Streamline with it loaded; dlss.rs).
