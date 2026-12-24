@@ -4833,12 +4833,14 @@ mod tests {
             .map(|(i, _)| i)
             .expect("the demo has standing residents");
         // Keep the demo standing height so ground constraints do not lift the
-        // camera; only put them beyond the draw distance in XY.
+        // camera. Place the resident beyond the live avatar's draw distance:
+        // demo::events() moves w.agent.position down to the ground, so a
+        // check against the pre-demo `agent` height would not prove that.
         let standing_z = w.objects.get(idx).unwrap().position.z;
-        let distant = Vec3::new(130.0, 130.0, standing_z);
+        let distant = Vec3::new(w.agent.position.x + input.draw_distance + 16.0, w.agent.position.y, standing_z);
         w.objects.get_mut(idx).unwrap().position = distant;
         assert!(
-            agent.distance(distant) > input.draw_distance,
+            w.agent.position.distance(distant) > input.draw_distance,
             "the resident must sit beyond the draw distance"
         );
 
