@@ -648,7 +648,7 @@ rate.
 | `AURORA_CAPTURE_EXIT=1` | Quits after the screenshot |
 | `AURORA_DEMO_RENDER_TEXTURE=1` | Captures the demo world through a caller-owned render target |
 | `AURORA_DEMO_XR_DEVICE=1` | Uses OpenXR-compatible Vulkan initialization for the Linux demo |
-| `AURORA_OPENXR_LOADER=<path>` | Explicit macOS OpenXR loader dylib for runtime tests |
+| `AURORA_OPENXR_LOADER=<path>` | Explicit macOS or Windows OpenXR loader library for runtime tests |
 | `AURORA_DEMO_XR_WORLD=1` | Sends the native demo world to OpenXR for a short stereo test |
 | `AURORA_DEMO_VR_CLOSED=<frame>` | As if the VR software (SteamVR) closed at that frame: the renderer is made again without it |
 | `AURORA_CAPTURE_LAYOUT=1` | The screenshot reloads the saved layout (`ui_layout.ron`) |
@@ -21235,9 +21235,9 @@ without stretching, exposes no viewer UI, and returns to the normal interface on
 exit. Repeat after resizing the desktop window. The mirror is capped at 30 FPS
 and does not render a separate spectator camera.
 
-`AURORA_OPENXR_LOADER`: macOS only. Optional absolute path to the installed
-Khronos `libopenxr_loader.dylib`; otherwise standard dynamic-loader discovery is
-used. The loader and headset runtime are installed separately. Runtime selection
+`AURORA_OPENXR_LOADER`: macOS and Windows (non-static loader builds). Optional
+absolute path to the installed Khronos loader (`libopenxr_loader.dylib` or
+`openxr_loader.dll`); otherwise standard dynamic-loader discovery is used. The loader and headset runtime are installed separately. Runtime selection
 is still performed by OpenXR (`XR_RUNTIME_JSON` may select a development manifest).
 This is also accepted during normal viewer startup; no loader is downloaded or
 bundled. See [VR setup](VR.md) for platform requirements and validation status.

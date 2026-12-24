@@ -17201,6 +17201,26 @@ vr-keyboard-key-esc = Esc
 vr-keyboard-key-space = スペース
 vr-keyboard-key-clear = クリア
 vr-keyboard-key-close = 閉じる
+vr-hint-grab = メニュー移動中 · スティック上下：遠近調整 · 手の動き：位置変更 · トリガー：離す
+vr-hint-controls = VR · トリガー：左クリック · グリップ：右クリック · 左スティック：移動 · 右スティック：回転／スクロール · B/Y：UI切替 · X：再配置
+vr-sync-status-starting = ポート { $port } でホストを開始中…
+vr-sync-status-connecting = { $host } に接続中…
+vr-sync-status-bind-failed = UDPポート { $port } のバインドに失敗しました：{ $err }
+vr-sync-status-hosting = { $addr } で { $proto } ホスト中（{ $count } ピア）
+vr-sync-status-hosting-mismatch = { $addr } で { $proto } ホスト中（0 ピア — ルームコード不一致）
+vr-sync-status-waiting = { $addr } のホストを待機中…
+vr-sync-status-waiting-sent = { $addr } のホストを待機中（送信 { $count }）…
+vr-sync-status-waiting-err = { $addr } を待機中 — { $err }
+vr-sync-status-socket-failed = UDPソケットの作成に失敗しました：{ $err }
+vr-sync-status-wrong-room = { $addr } のルームコードが一致しません — ホストと同じコードを入力してください
+vr-sync-status-connected = { $addr } に接続済み（{ $proto }、VRピア { $count }）
+vr-sync-status-send-error = { $addr } への送信エラー：{ $err }
+vr-sync-err-tcp-refused = TCP接続が拒否されました（ホスト未起動またはポート転送先の誤り）
+vr-sync-err-tcp-timeout = UDPおよびTCPがタイムアウトしました（ファイアウォール・ポート転送・CGNATを確認してください）
+vr-sync-err-tcp-other = TCPエラー：{ $err }
+vr-sync-err-enter-host = ホストのIPまたはアドレスを入力してください
+vr-sync-err-resolve = 「{ $host }」を解決できませんでした：{ $err }
+vr-sync-err-no-addr = 「{ $host }」のアドレスが見つかりません
 
 joystick-linux-layout = Linuxのボタン配置
 

@@ -26032,28 +26032,19 @@ impl App {
             let hint_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("vr-ui-controls")));
             let hint_pos = egui::pos2(r.center().x, r.top() + 8.0);
             let hint_font = egui::FontId::proportional(12.0);
-            let (hint_text, bg_color) = if vr_ui.grab_active {
-                (
-                    "Menu Grabbed · Stick Up/Down: Further/Closer · Move Hand: Position · Trigger: Drop",
-                    egui::Color32::from_rgba_unmultiplied(48, 26, 86, 210),
-                )
+            let (hint_text, bg_color, fg_color) = if vr_ui.grab_active {
+                (aurora_i18n::tr!("vr-hint-grab"), p.violet.gamma_multiply(0.88), p.on_accent)
             } else {
-                (
-                    "VR · Trigger: Left Click · Grip: Right Click · Left Stick: Move · Right Stick: Turn/Scroll · B/Y: Toggle UI · X: Recenter",
-                    egui::Color32::from_rgba_unmultiplied(8, 12, 30, 175),
-                )
+                (aurora_i18n::tr!("vr-hint-controls"), p.panel.gamma_multiply(0.82), p.ink)
             };
-            let galley = hint_painter.layout_no_wrap(
-                hint_text.to_owned(),
-                hint_font,
-                egui::Color32::from_rgba_unmultiplied(230, 240, 255, 220),
-            );
+            let galley = hint_painter.layout_no_wrap(hint_text.to_owned(), hint_font, fg_color);
             let bg_rect = egui::Rect::from_center_size(
                 hint_pos + egui::vec2(0.0, galley.size().y * 0.5 + 4.0),
                 galley.size() + egui::vec2(16.0, 6.0),
             );
-            hint_painter.rect_filled(bg_rect, 6.0, bg_color);
-            hint_painter.galley(egui::pos2(bg_rect.left() + 8.0, bg_rect.top() + 3.0), galley, egui::Color32::WHITE);
+            let corner = ctx.global_style().visuals.window_corner_radius;
+            hint_painter.rect_filled(bg_rect, corner, bg_color);
+            hint_painter.galley(egui::pos2(bg_rect.left() + 8.0, bg_rect.top() + 3.0), galley, fg_color);
             let (cmin, cmax) = aurora_render::vr_cylinder_rect([r.left(), r.top()], [r.right(), r.bottom()]);
             let cr = egui::Rect::from_min_max(egui::pos2(cmin[0], cmin[1]), egui::pos2(cmax[0], cmax[1]));
             let kb_pos = egui::pos2(bg_rect.right() + 10.0, bg_rect.top());
@@ -26065,17 +26056,9 @@ impl App {
                 let ptr_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("vr-pointer")));
                 let pressed = self.vr_ui_prev_primary || self.vr_hud_primary_down;
                 let ring_r = if pressed { 6.5 } else { 9.0 };
-                ptr_painter.circle_stroke(
-                    pos,
-                    ring_r + 1.5,
-                    egui::Stroke::new(3.0, egui::Color32::from_rgba_unmultiplied(6, 10, 24, 190)),
-                );
-                ptr_painter.circle_stroke(pos, ring_r, egui::Stroke::new(2.0, egui::Color32::from_rgb(94, 234, 212)));
-                let dot_color = if pressed {
-                    egui::Color32::from_rgb(139, 92, 246)
-                } else {
-                    egui::Color32::WHITE
-                };
+                ptr_painter.circle_stroke(pos, ring_r + 1.5, egui::Stroke::new(3.0, p.navy.gamma_multiply(0.85)));
+                ptr_painter.circle_stroke(pos, ring_r, egui::Stroke::new(2.0, p.teal));
+                let dot_color = if pressed { p.violet } else { p.on_accent };
                 ptr_painter.circle_filled(pos, 2.8, dot_color);
             }
         }

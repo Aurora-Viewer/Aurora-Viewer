@@ -17451,6 +17451,32 @@ vr-keyboard-key-esc = Esc
 vr-keyboard-key-space = Space
 vr-keyboard-key-clear = Clear
 vr-keyboard-key-close = Close
+vr-hint-grab = Menu Grabbed · Stick Up/Down: Further/Closer · Move Hand: Position · Trigger: Drop
+vr-hint-controls = VR · Trigger: Left Click · Grip: Right Click · Left Stick: Move · Right Stick: Turn/Scroll · B/Y: Toggle UI · X: Recenter
+vr-sync-status-starting = Starting host on port { $port }…
+vr-sync-status-connecting = Connecting to { $host }…
+vr-sync-status-bind-failed = Failed to bind UDP port { $port }: { $err }
+vr-sync-status-hosting = Hosting { $proto } on { $addr } ({ $count ->
+    [one] { $count } peer
+   *[other] { $count } peers
+    })
+vr-sync-status-hosting-mismatch = Hosting { $proto } on { $addr } (0 peers — room code mismatch!)
+vr-sync-status-waiting = Waiting for host at { $addr }…
+vr-sync-status-waiting-sent = Waiting for host at { $addr } (sent { $count })…
+vr-sync-status-waiting-err = Waiting for { $addr } — { $err }
+vr-sync-status-socket-failed = Failed to open UDP socket: { $err }
+vr-sync-status-wrong-room = Wrong room code for { $addr } — match Host’s Room code
+vr-sync-status-connected = Connected ({ $proto }) to { $addr } ({ $count ->
+    [one] { $count } VR peer
+   *[other] { $count } VR peers
+    })
+vr-sync-status-send-error = Send error to { $addr }: { $err }
+vr-sync-err-tcp-refused = TCP refused (host not running or port forward points to wrong PC)
+vr-sync-err-tcp-timeout = UDP & TCP timed out (check host Windows Firewall, router forward, or CGNAT)
+vr-sync-err-tcp-other = TCP error: { $err }
+vr-sync-err-enter-host = Enter a host IP or address
+vr-sync-err-resolve = Could not resolve “{ $host }”: { $err }
+vr-sync-err-no-addr = No address found for “{ $host }”
 
 joystick-linux-layout = Linux button layout
 

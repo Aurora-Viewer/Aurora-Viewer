@@ -257,7 +257,7 @@ impl VrSync {
                 self.retiring.push(h);
             }
             self.smoothed.clear();
-            self.last_status = "Off".to_owned();
+            self.last_status = aurora_i18n::tr!("vr-sync-mode-off").to_owned();
             return HashMap::new();
         }
 
@@ -322,9 +322,9 @@ fn spawn_worker(config: SyncConfig, bind_override: Option<SocketAddr>, retire: V
     let stop = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Mutex::new(SharedState {
         status: match config.mode {
-            VrSyncMode::Off => "Off".to_owned(),
-            VrSyncMode::Host => format!("Starting host on port {}...", config.port),
-            VrSyncMode::Join => format!("Connecting to {}...", config.host),
+            VrSyncMode::Off => aurora_i18n::tr!("vr-sync-mode-off").to_owned(),
+            VrSyncMode::Host => aurora_i18n::tr!("vr-sync-status-starting", port = config.port),
+            VrSyncMode::Join => aurora_i18n::tr!("vr-sync-status-connecting", host = config.host.as_str()),
         },
         ..Default::default()
     }));
@@ -409,7 +409,7 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
     let udp_v4 = match UdpSocket::bind(bind_addr) {
         Ok(s) => s,
         Err(err) => {
-            shared.lock().status = format!("Failed to bind UDP port {}: {err}", config.port);
+            shared.lock().status = aurora_i18n::tr!("vr-sync-status-bind-failed", port = config.port, err = err.to_string());
             while !stop.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -788,15 +788,13 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
         st.inbound.retain(|_, p| now.duration_since(p.received) <= POSE_EXPIRE);
         let auth_tcp = tcp_peers.values().filter(|p| p.authenticated).count();
         let peer_count = udp_peers.len() + auth_tcp;
+        let addr_label = format!("{display_ip}:{local_port}");
         st.status = if peer_count > 0 {
-            format!(
-                "Hosting {proto} on {display_ip}:{local_port} ({peer_count} {})",
-                if peer_count == 1 { "peer" } else { "peers" }
-            )
+            aurora_i18n::tr!("vr-sync-status-hosting", proto = proto, addr = addr_label, count = peer_count)
         } else if rx_bad_room > 0 {
-            format!("Hosting {proto} on {display_ip}:{local_port} (0 peers — room code mismatch!)")
+            aurora_i18n::tr!("vr-sync-status-hosting-mismatch", proto = proto, addr = addr_label)
         } else {
-            format!("Hosting {proto} on {display_ip}:{local_port} (0 peers)")
+            aurora_i18n::tr!("vr-sync-status-hosting", proto = proto, addr = addr_label, count = 0usize)
         };
     }
 
@@ -875,10 +873,10 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
                             last_send_err = None;
                             last_tcp_err = None;
                             room_mismatch = false;
-                            shared.lock().status = format!("Waiting for host at {addr}...");
+                            shared.lock().status = aurora_i18n::tr!("vr-sync-status-waiting", addr = addr.to_string());
                         }
                         Err(err) => {
-                            shared.lock().status = format!("Failed to open UDP socket: {err}");
+                            shared.lock().status = aurora_i18n::tr!("vr-sync-status-socket-failed", err = err.to_string());
                         }
                     }
                 }
@@ -1055,9 +1053,9 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
                     }
                     Err(err) => {
                         let msg = match err.kind() {
-                            ErrorKind::ConnectionRefused => "TCP refused (host not running or port forward points to wrong PC)".to_owned(),
-                            ErrorKind::TimedOut => "UDP & TCP timed out (check host Windows Firewall, router forward, or CGNAT)".to_owned(),
-                            _ => format!("TCP error: {err}"),
+                            ErrorKind::ConnectionRefused => aurora_i18n::tr!("vr-sync-err-tcp-refused").to_owned(),
+                            ErrorKind::TimedOut => aurora_i18n::tr!("vr-sync-err-tcp-timeout").to_owned(),
+                            _ => aurora_i18n::tr!("vr-sync-err-tcp-other", err = err.to_string()),
                         };
                         log::info!("VR Sync TCP fallback to {target} failed: {msg}");
                         last_tcp_err = Some(msg);
@@ -1115,23 +1113,26 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
             let mut st = shared.lock();
             st.inbound.retain(|_, p| now.duration_since(p.received) <= POSE_EXPIRE);
             let vr_peers = st.inbound.values().filter(|p| p.pose.is_some()).count();
+            let target_str = target.to_string();
             if room_mismatch {
                 was_connected = false;
-                st.status = format!("Wrong room code for {target} — match Host's Room code");
+                st.status = aurora_i18n::tr!("vr-sync-status-wrong-room", addr = target_str);
             } else if last_host_rx.is_some_and(|t| now.duration_since(t) <= PEER_TIMEOUT) {
-                st.status = format!(
-                    "Connected ({active_proto}) to {target} ({vr_peers} VR {})",
-                    if vr_peers == 1 { "peer" } else { "peers" }
+                st.status = aurora_i18n::tr!(
+                    "vr-sync-status-connected",
+                    proto = active_proto,
+                    addr = target_str,
+                    count = vr_peers
                 );
             } else if let Some(ref err) = last_tcp_err {
                 was_connected = false;
-                st.status = format!("Waiting for {target} — {err}");
+                st.status = aurora_i18n::tr!("vr-sync-status-waiting-err", addr = target_str, err = err.as_str());
             } else if let Some(ref err) = last_send_err {
                 was_connected = false;
-                st.status = format!("Send error to {target}: {err}");
+                st.status = aurora_i18n::tr!("vr-sync-status-send-error", addr = target_str, err = err.as_str());
             } else {
                 was_connected = false;
-                st.status = format!("Waiting for host at {target} (sent {tx_count})...");
+                st.status = aurora_i18n::tr!("vr-sync-status-waiting-sent", addr = target_str, count = tx_count);
             }
         } else {
             std::thread::sleep(Duration::from_millis(25));
@@ -1241,7 +1242,7 @@ pub fn resolve_join_addr(host: &str, default_port: u16) -> Result<SocketAddr, St
         .unwrap_or(raw)
         .trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err("Enter a host IP or address".to_owned());
+        return Err(aurora_i18n::tr!("vr-sync-err-enter-host").to_owned());
     }
     if let Ok(addr) = trimmed.parse::<SocketAddr>() {
         return Ok(addr);
@@ -1257,12 +1258,12 @@ pub fn resolve_join_addr(host: &str, default_port: u16) -> Result<SocketAddr, St
     };
     let mut addrs: Vec<SocketAddr> = candidate
         .to_socket_addrs() // proxy-guard: opt-in peer-to-peer VR sync room host address lookup
-        .map_err(|e| format!("Could not resolve '{trimmed}': {e}"))?
+        .map_err(|e| aurora_i18n::tr!("vr-sync-err-resolve", host = trimmed, err = e.to_string()))?
         .collect();
     if let Some(v4) = addrs.iter().copied().find(SocketAddr::is_ipv4) {
         return Ok(v4);
     }
-    addrs.pop().ok_or_else(|| format!("No address found for '{trimmed}'"))
+    addrs.pop().ok_or_else(|| aurora_i18n::tr!("vr-sync-err-no-addr", host = trimmed))
 }
 
 fn detect_lan_ip() -> Option<IpAddr> {

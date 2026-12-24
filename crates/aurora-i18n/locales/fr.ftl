@@ -17466,6 +17466,34 @@ vr-keyboard-key-esc = Échap
 vr-keyboard-key-space = Espace
 vr-keyboard-key-clear = Effacer
 vr-keyboard-key-close = Fermer
+vr-hint-grab = Menu saisi · Stick haut/bas : éloigner/rapprocher · Main : positionner · Gâchette : lâcher
+vr-hint-controls = VR · Gâchette : clic gauche · Poignée : clic droit · Stick gauche : déplacer · Stick droit : tourner/défiler · B/Y : afficher/masquer l’interface · X : recentrer
+vr-sync-status-starting = Démarrage de l’hôte sur le port { $port }…
+vr-sync-status-connecting = Connexion à { $host }…
+vr-sync-status-bind-failed = Impossible d’ouvrir le port UDP { $port } : { $err }
+vr-sync-status-hosting = Hébergement { $proto } sur { $addr } ({ $count ->
+    [0] 0 pair
+    [one] { $count } pair
+   *[other] { $count } pairs
+    })
+vr-sync-status-hosting-mismatch = Hébergement { $proto } sur { $addr } (0 pair — code de salon différent !)
+vr-sync-status-waiting = En attente de l’hôte à { $addr }…
+vr-sync-status-waiting-sent = En attente de l’hôte à { $addr } ({ $count } envoyés)…
+vr-sync-status-waiting-err = En attente de { $addr } — { $err }
+vr-sync-status-socket-failed = Impossible d’ouvrir le socket UDP : { $err }
+vr-sync-status-wrong-room = Mauvais code de salon pour { $addr } — utilisez le même code que l’hôte
+vr-sync-status-connected = Connecté ({ $proto }) à { $addr } ({ $count ->
+    [0] 0 pair VR
+    [one] { $count } pair VR
+   *[other] { $count } pairs VR
+    })
+vr-sync-status-send-error = Erreur d’envoi vers { $addr } : { $err }
+vr-sync-err-tcp-refused = Connexion TCP refusée (hôte arrêté ou redirection de port vers un autre PC)
+vr-sync-err-tcp-timeout = Délai UDP et TCP dépassé (vérifiez le pare-feu, la redirection de port ou le CGNAT)
+vr-sync-err-tcp-other = Erreur TCP : { $err }
+vr-sync-err-enter-host = Saisissez une adresse IP ou un nom d’hôte
+vr-sync-err-resolve = Impossible de résoudre « { $host } » : { $err }
+vr-sync-err-no-addr = Aucune adresse trouvée pour « { $host } »
 
 joystick-linux-layout = Disposition des boutons sous Linux
 
