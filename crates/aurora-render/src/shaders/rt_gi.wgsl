@@ -1058,10 +1058,12 @@ fn gi_trace_pixel(id: vec3<u32>) {
         // fullbright face: its colour on the screen is its own, with no
         // fill in it, and lit here it sent a lit face's light, nearly none
         // in a room its signs alone light.
-        // (A photo's copy takes a hit met from behind too: whose face it is
-        // is known with its twin, below.)
+        // (The face lit is the hit's, or its twin where the ray met a
+        // one-sided face from behind, which the screen then shows: known
+        // below. So is a photo's, whose copy takes any hit.)
         let kept = bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0;
-        if (kept && params.scene.w < 0.5 && !is_fullbright(record)) {
+        let twinned = behind && !two_sided(record) && part(PART_TWIN);
+        if (kept && !twinned && params.scene.w < 0.5 && !is_fullbright(record)) {
             before.seen = false;
         }
         // a hit the lying snow covers is lit here, on the screen or not
@@ -1071,7 +1073,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
         if (before.seen && snow_on_hit(params.lit, hit, before.normal) > 0.0) {
             before.seen = false;
         }
-        if (before.seen && params.scene.w < 0.5) {
+        if (before.seen && params.scene.w < 0.5 && !(kept && twinned)) {
             one = before.light;
             facing = before.normal;
         } else {
@@ -1102,7 +1104,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 bary = other.barycentrics;
             }
             let s = surface_at(record, primitive, bary, dir);
-            // (a photo: the face the ray met, or its twin)
+            // (a photo, or a twin: the face that is lit)
             if (kept && !is_fullbright(record)) {
                 before.seen = false;
             }

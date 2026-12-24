@@ -10860,14 +10860,16 @@ fn rule(v: vec4<f32>) -> f32 {{
         // before either use of what the screen shows
         let copy = "        var before = seen_before(hit, dir);\n";
         // (but a fullbright face's, which holds none of it)
-        let gate = "        let kept = bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0;\n        if (kept && params.scene.w < 0.5 && !is_fullbright(record)) {\n            before.seen = false;\n        }\n";
+        let gate = "        let kept = bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0;\n        let twinned = behind && !two_sided(record) && part(PART_TWIN);\n        if (kept && !twinned && params.scene.w < 0.5 && !is_fullbright(record)) {\n            before.seen = false;\n        }\n";
         let (at, gated) = (gi.find(copy).expect("the screen's copy"), gi.find(gate).expect("its gate"));
         assert!(
             at < gated && !gi[at + copy.len()..gated].contains("before.seen"),
             "the gate comes first"
         );
         assert_eq!(gi.matches("seen_before(hit, dir)").count(), 1);
-        // a photo's copy: decided on the face lit, once its twin is known
+        // a photo's copy, and the view's of a twin: decided on the face
+        // lit, once the twin is known
+        assert!(gi.contains("        if (before.seen && params.scene.w < 0.5 && !(kept && twinned)) {\n"));
         let twin = gi.find("record = face.record;").expect("the twin");
         let photo = "            if (kept && !is_fullbright(record)) {\n                before.seen = false;\n            }\n            if (before.seen) {\n";
         assert!(gi.find(photo).is_some_and(|at| at > twin), "after the twin");
