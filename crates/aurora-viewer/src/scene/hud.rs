@@ -214,12 +214,27 @@ impl Scene {
     }
 
     /// Whether hiding every HUD but `kept` (ids of their roots) would take
-    /// something off the screen: a HUD that only has invisible faces (the
-    /// bridge, a script holder) does not count.
+    /// something off the screen: a HUD with neither a visible face nor a
+    /// floating text (the bridge, a script holder) does not count. Asked of
+    /// the HUDs worn, not of the last frame's list (`hud_own`), which holds
+    /// the kept ones alone right after the others are asked back.
     pub fn hud_seen_besides(&self, world: &World, kept: &[uuid::Uuid]) -> bool {
-        self.hud_own
-            .iter()
-            .any(|&idx| self.gpu.get(idx).is_some_and(|g| g.faces.iter().any(|f| f.pass != Pass::Hidden)) && !world.hud_among(idx, kept))
+        let Some(own) = world.objects.index_of_uuid(&world.agent_id) else {
+            return false;
+        };
+        let texted = |idx: usize| {
+            world
+                .objects
+                .get(idx)
+                .is_some_and(|o| !o.text.is_empty() && o.text_color[3] != 0 && world.rlva.hover_visible(o.full_id, true))
+        };
+        self.gpu.iter().enumerate().any(|(idx, g)| {
+            g.hud
+                && g.owner_avatar == Some(own)
+                && (g.faces.iter().any(|f| f.pass != Pass::Hidden) || texted(idx))
+                && !world.concealed(idx)
+                && !world.hud_among(idx, kept)
+        })
     }
 
     /// Left clicks and hover intercept HUD geometry regardless of opacity.
@@ -714,6 +729,21 @@ mod tests {
         let mut candidates = Vec::new();
         let drop = scene.resource_drop_face_at_ray(&world, ray, true, f32::INFINITY, &mut candidates);
         assert_eq!(drop.unwrap().0, back);
+
+        // whether something would go is asked of the HUDs worn: the front one,
+        // out of this frame's list, still counts, for a visible face or for
+        // its floating text alone
+        assert!(scene.hud_seen_besides(&world, &[back_id]));
+        let mut text = |scene: &mut Scene, text: &str, alpha: u8, pass: Pass| {
+            let o = world.objects.get_mut(front).unwrap();
+            (o.text, o.text_color[3]) = (text.to_owned(), alpha);
+            scene.gpu[front].faces[0].pass = pass;
+            scene.hud_seen_besides(&world, &[back_id])
+        };
+        assert!(!text(&mut scene, "", 255, Pass::Hidden), "nothing to see");
+        assert!(text(&mut scene, "Score", 255, Pass::Hidden));
+        assert!(!text(&mut scene, "Score", 0, Pass::Hidden), "an invisible text");
+        assert!(text(&mut scene, "", 0, Pass::Opaque));
 
         // a child prim stays or goes with its root
         let back_local = world.objects.get(back).unwrap().key.local_id;
