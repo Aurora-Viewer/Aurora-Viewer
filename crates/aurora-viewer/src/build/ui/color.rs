@@ -186,18 +186,6 @@ impl BuildTool {
         });
     }
 
-    /// The session is over: nothing typed, asked, copied or chosen in it
-    /// reaches the next one, which may be another account's, in the same
-    /// region with the same objects. A colour being tried is dropped as it
-    /// is: putting the old one back would send it to the next session.
-    pub fn session_ended(&mut self) {
-        self.discard_color_edit();
-        self.ui.session_ended();
-        self.land = Default::default();
-        self.out.clear();
-        self.worn_item_edits.clear();
-    }
-
     pub fn cancel_color_picker(&mut self, world: &mut World) {
         self.ui.color_picker.close();
         let Some(session) = self.ui.color_edit.take() else {
@@ -533,7 +521,7 @@ mod tests {
         tool.ui.tex_tab = 1;
         tool.session_ended();
         assert!(tool.ui.color_edit.is_none() && !tool.ui.color_picker.is_open());
-        assert!(tool.ui.edits.is_empty() && tool.ui.confirm.is_none());
+        assert!(tool.ui.edits.is_empty() && tool.ui.confirm.is_none() && tool.selection.is_empty());
         assert_eq!(tool.ui.tex_tab, 1, "what the window shows stays");
         tool.cancel_color_picker(&mut world);
         tool.commit_color_edit();

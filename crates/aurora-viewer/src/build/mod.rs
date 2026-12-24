@@ -1576,6 +1576,40 @@ impl Default for BuildTool {
     }
 }
 
+impl BuildTool {
+    /// The session is over: nothing selected, typed, asked, copied or
+    /// awaited in it reaches the next one, which may be another account's,
+    /// in the same region with the same objects. A colour being tried is
+    /// dropped as it is: putting the old one back would send it to the next
+    /// session. The tool in use and the windows stay; a field added to the
+    /// struct is not carried over unless it is named below.
+    pub fn session_ended(&mut self) {
+        let mut old = std::mem::take(self);
+        old.ui.session_ended();
+        *self = BuildTool {
+            wireframe_supported: old.wireframe_supported,
+            open: old.open,
+            tool: old.tool,
+            main_open: old.main_open,
+            tool_windows: old.tool_windows,
+            edit_mode: old.edit_mode,
+            focus_mode: old.focus_mode,
+            grab_mode: old.grab_mode,
+            // (the view's zoom on a HUD is put back once it is not selected)
+            hud_editing: old.hud_editing,
+            confirm_contents_delete: old.confirm_contents_delete,
+            // an answer to the old session's requests finds none here
+            next_tag: old.next_tag,
+            // this viewer's own local textures, nothing sent
+            local_appearance_changes: old.local_appearance_changes,
+            cam: old.cam,
+            ui: old.ui,
+            tab: old.tab,
+            ..BuildTool::default()
+        };
+    }
+}
+
 pub fn root_of(world: &World, mut idx: usize) -> usize {
     for _ in 0..64 {
         let Some(o) = world.objects.get(idx) else {

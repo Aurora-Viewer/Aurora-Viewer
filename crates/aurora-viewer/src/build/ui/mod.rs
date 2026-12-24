@@ -388,7 +388,7 @@ impl FloaterState {
     /// The state for the next session: the windows' places and what they
     /// show (tabs, channels, filters) stay, everything else goes, so that a
     /// field added here is not carried over unless it is named below.
-    fn session_ended(&mut self) {
+    pub(super) fn session_ended(&mut self) {
         let old = std::mem::take(self);
         *self = Self {
             legacy_window: old.legacy_window,
@@ -407,6 +407,10 @@ impl FloaterState {
             weights_open: old.weights_open,
             grid_options_open: old.grid_options_open,
             planar_align: old.planar_align,
+            bulk: contents_permissions::BulkState {
+                options: old.bulk.options,
+                ..Default::default()
+            },
             probe_warned: old.probe_warned,
             object_profile: old.object_profile,
             ..Self::default()
