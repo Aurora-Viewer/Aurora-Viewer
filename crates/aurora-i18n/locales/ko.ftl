@@ -1843,7 +1843,7 @@ notecard-markdown-demo =
     ```
 notecard-lsl-demo =
     # LSL in a notecard
-    **LSL** 버튼을 사용한 다음 스크립트 편집기에서처럼 입력하세요.
+    아래의 **LSL** 버튼을 사용한 다음 스크립트 편집기에서처럼 입력하세요.
 
     ```lsl
     default
