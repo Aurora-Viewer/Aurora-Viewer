@@ -339,6 +339,12 @@ ui-options-interface-colors-high-contrast = High contrast is on: it keeps its ow
 
 ui-options-accent-color = Accent colour
 
+ui-options-teal-color = Highlight colour
+
+ui-options-teal-color-help = The skin’s teal: the tags of what is worn or active, the group titles in name tags, the notification icons, the tags in menus and the end of the progress bars. Links in chat have their own colours, on the Colours tab.
+
+ui-options-interface-colors-teal-adjusted = The highlight colour was adjusted to stay readable on this background (a 4.5:1 contrast at least).
+
 ui-options-all-interface-colors = Every interface colour
 
 ui-options-color-blindness = Colour blindness

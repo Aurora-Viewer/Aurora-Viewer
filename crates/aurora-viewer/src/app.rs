@@ -6238,10 +6238,7 @@ impl App {
                     self.world.eep.request_local(asset, kind);
                 }
             }
-            Step::Shared => {
-                self.world.eep.clear_local();
-                self.panels.time_of_day = 0;
-            }
+            Step::Shared => self.env_actions([crate::ui::environment::EnvAction::Shared]),
             Step::EditLighting => {
                 self.world.eep.edit_personal(crate::demo::env::edit_lighting);
             }
@@ -13999,7 +13996,8 @@ impl App {
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
                 (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
             };
-            if self.build.hud_selected(&self.world) && !self.huds_shown() {
+            self.world.kept_huds = (!self.huds_wanted()).then(|| self.world.rlva_locked_huds());
+            if self.build.hud_selected(&self.world) && (!self.huds_shown() || self.build_selects_hidden_hud()) {
                 self.build.deselect_all(&self.world);
             }
             self.build.sync_hud_zoom(&mut self.world);
@@ -15822,7 +15820,7 @@ impl App {
                 .refresh_selection_face_counts(&self.world, |id| self.scene.meshes.face_count(id));
         }
         let mut actions = UiActions::default();
-        let vsync = gfx.renderer.vsync();
+        let presentation = gfx.renderer.presentation();
         self.frame_profile.lap(Lap::UiPrep);
         // Bug report form (disabled, see main.rs):
         // // Serialize the report capture with other users of renderer.captured.
@@ -16265,8 +16263,8 @@ impl App {
             crate::crash::update(&self.skin.theme, &self.settings);
             self.net
                 .set_agent_language(aurora_i18n::grid_language(), self.settings.language_is_public);
-            if self.settings.vsync != vsync {
-                gfx.renderer.set_vsync(self.settings.vsync);
+            if self.settings.presentation() != presentation {
+                gfx.renderer.set_presentation(self.settings.presentation());
             }
             // a new colour blindness, contrast, glass or interface colour:
             // the palette again, at once
@@ -18864,9 +18862,10 @@ impl App {
         let screen_hz = self.screen_rate.hz();
         self.frame_profile.settings(|| {
             format!(
-                "{width}x{height} vsync={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
+                "{width}x{height} vsync={} direct={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
                  max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} {:?}",
                 s.vsync,
+                s.direct_present,
                 if s.fps_cap { s.fps_limit } else { 0 },
                 s.draw_distance,
                 s.lod_factor,
@@ -18942,6 +18941,11 @@ impl App {
             // AURORA_WRITE_STAGING=alt: the journal's buffer writes through
             // the queue one second in three
             if let Some(old) = aurora_render::write_staging::alternate(self.sync_alt) {
+                self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+            }
+            // AURORA_REFL_GATE=alt: the water reflection drawn in every frame
+            // one second in three, water in view or not (water_gate.rs)
+            if let Some(old) = aurora_render::water_gate::alternate(self.sync_alt) {
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
             }
             // AURORA_PROBE_WALK=alt: the whole probe list walked one second in three
@@ -19599,7 +19603,7 @@ impl App {
                 let url = self.world.group_money.linden_home_url().to_owned();
                 self.open_web_link(url, None);
             }
-            BarAction::SharedEnvironment => self.world.eep.clear_local(),
+            BarAction::SharedEnvironment => self.env_actions([crate::ui::environment::EnvAction::Shared]),
             BarAction::ResumeClouds => self.snapshots.ui.light.clouds_paused = false,
             BarAction::AuroraWeather => {
                 if self.rlva_environment_windows_locked() {
@@ -19779,14 +19783,14 @@ impl App {
         );
     }
 
-    /// World › HUDs › Show HUDs and its Alt+Shift+H shortcut
-    /// (LLViewShowHUDAttachments, indra/newview/llviewermenu.cpp): a HUD
-    /// locked by RLVa keeps them shown; hiding them ends a HUD drag or hold
+    /// World › HUDs › Show HUDs and its shortcuts, Alt+Shift+H and
+    /// Alt+Shift+C (LLViewShowHUDAttachments, indra/newview/llviewermenu.cpp).
+    /// A HUD locked by RLVa stays on screen, and only it: Firestorm and
+    /// Alchemy refuse to hide any HUD then, although the others can be taken
+    /// off (human decision, 2026-12-24). Hiding them ends a HUD drag or hold
     /// and the focus of HUD media.
     fn set_show_huds(&mut self, visible: bool) {
-        if !visible && self.world.rlva_has_locked_hud() {
-            self.world
-                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        if !visible && self.refuse_to_hide_huds() {
             return;
         }
         if visible {
@@ -19801,6 +19805,25 @@ impl App {
         self.settings.save();
     }
 
+    /// RLVa locks every HUD on screen: hiding them would change nothing, and
+    /// the notice says why, as when Firestorm refuses.
+    fn refuse_to_hide_huds(&mut self) -> bool {
+        let locked = self.world.rlva_locked_huds();
+        let refused = !locked.is_empty() && self.huds_wanted() && !self.scene.hud_seen_besides(&self.world, &locked);
+        if refused {
+            self.world
+                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        }
+        refused
+    }
+
+    /// The build selection holds a prim of a HUD that is hidden while the
+    /// ones RLVa locks stay.
+    fn build_selects_hidden_hud(&self) -> bool {
+        let mut selected = self.build.selection.iter().filter_map(|key| self.world.objects.index_of(key));
+        selected.any(|idx| self.world.hud_put_away(idx))
+    }
+
     /// The HUDs about to go: a HUD drag or hold ends, and the focus of HUD
     /// media.
     fn leave_huds(&mut self) {
@@ -19813,11 +19836,9 @@ impl App {
     }
 
     /// The immersive mode's HUDs button (#1190): as Show HUDs, a HUD locked
-    /// by RLVa keeps them shown; the choice is saved.
+    /// by RLVa stays; the choice is saved.
     fn set_immersive_huds(&mut self, visible: bool) {
-        if !visible && self.world.rlva_has_locked_hud() {
-            self.world
-                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        if !visible && self.refuse_to_hide_huds() {
             return;
         }
         if !visible {
@@ -19838,7 +19859,7 @@ impl App {
         if self.interface.immersive {
             self.interface.set_hidden(&self.egui_ctx, false);
         } else {
-            if !self.settings.immersive_huds && !self.world.rlva_has_locked_hud() {
+            if !self.settings.immersive_huds {
                 self.leave_huds();
             }
             self.interface.set_immersive(&self.egui_ctx);
@@ -19855,7 +19876,7 @@ impl App {
             return;
         }
         if time == 0 {
-            self.world.eep.clear_local();
+            self.env_actions([crate::ui::environment::EnvAction::Shared]);
         }
         self.panels.time_of_day = time;
     }
@@ -22084,6 +22105,7 @@ impl App {
                         self.settings.show_bug_report
                     },
                     show_huds: self.settings.show_huds,
+                    hud_keys: self.settings.keybinds.menu_keys(Action::ShowHuds),
                     hud_zoom: self.world.hud_zoom,
                     ban_lines: self.settings.maps.ban_lines,
                     vehicle_hud: self.vehicle_prefs(),
