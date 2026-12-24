@@ -108,6 +108,10 @@ impl ImageJobs {
     pub(super) fn contains_request(&self, request: Uuid) -> bool {
         self.requests.contains_key(&request)
     }
+    /// Whether an image request currently targets this folder or item.
+    pub(super) fn has_request_for(&self, item: Uuid) -> bool {
+        self.requests.values().any(|target| *target == item)
+    }
     /// An outfit, auto image or folder upload already runs, or the request
     /// table is full; the folder job itself is not counted.
     pub(super) fn other_picture_busy(&self) -> bool {

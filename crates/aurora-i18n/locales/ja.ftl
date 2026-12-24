@@ -6786,6 +6786,7 @@ ui-inventory-auto-image-zoom = ズーム
 ui-inventory-auto-image-folder = 中身から画像を作成
 ui-inventory-auto-image-folder-empty = このフォルダーには画像を組み立てる画像やテクスチャがありません。
 ui-inventory-auto-image-folder-timeout = フォルダーの画像の読み込みが完了しませんでした。もう一度お試しください。
+ui-inventory-auto-image-folder-changed = この画像を保存する前にフォルダーの画像が変更されました。もう一度お試しください。
 ui-inventory-auto-image-view = ビュー
 ui-profile-take-notes-about-this-person-nobody-else-can-see = この人についてのメモを書きます。他の誰にも見えません。
 build-ui-features-prim = プリム

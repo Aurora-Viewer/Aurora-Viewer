@@ -334,6 +334,7 @@ impl App {
     /// way. The new renderer numbers its tickets from the start again, so an
     /// old ticket could be answered with another request's result.
     fn forget_gpu_requests(&mut self) {
+        self.inventory_auto_image_forget_gpu();
         self.clicks.forget_pending();
         self.snapshots.vf.pick = None;
         self.snapshots.isolate_picks.clear();

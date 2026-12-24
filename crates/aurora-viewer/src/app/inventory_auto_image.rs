@@ -1190,6 +1190,21 @@ impl App {
         }
     }
 
+    /// The GPU device is lost: bake textures uploaded for an automatic
+    /// picture belong to the old renderer. Drop their old-device records and
+    /// local registrations instead of freeing their slot numbers on the new
+    /// renderer, where another texture may hold them.
+    pub(super) fn inventory_auto_image_forget_gpu(&mut self) {
+        for (id, _) in std::mem::take(&mut self.inventory_images.retired_bakes) {
+            self.scene.textures.unregister_local(&id);
+        }
+        if let Some(w) = self.inventory_auto_image.as_mut().and_then(|s| s.wearable.as_mut()) {
+            for (_, (id, _)) in w.prepared.drain() {
+                self.scene.textures.unregister_local(&id);
+            }
+        }
+    }
+
     pub(super) fn inventory_auto_image_frame(&mut self, renderer: &mut Renderer) {
         // Give back the renderer slots and local registrations of every bake
         // texture a finished, failed or timed-out wearable photo uploaded.

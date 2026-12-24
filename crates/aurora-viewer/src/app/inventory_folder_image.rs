@@ -18,6 +18,9 @@ pub(super) struct FolderJob {
     folder: Uuid,
     /// The inventory pane that started the picture, for its feedback.
     editor: Uuid,
+    /// The folder's picture when the job started: a manual edit can replace
+    /// it while the collage waits.
+    thumbnail: Option<Uuid>,
     assets: Vec<Uuid>,
     images: HashMap<Uuid, (u32, u32, Vec<u8>)>,
     at: Instant,
@@ -44,9 +47,11 @@ impl App {
             return;
         }
         log::info!("inventory folder image: composing {} child picture(s) for {folder}", assets.len());
+        let thumbnail = self.world.inventory.folders.get(&folder).map(|entry| entry.info.thumbnail);
         self.inventory_images.folder = Some(FolderJob {
             folder,
             editor,
+            thumbnail,
             assets,
             images: HashMap::new(),
             at: Instant::now(),
@@ -93,14 +98,28 @@ impl App {
         if !ready {
             return;
         }
-        // Keep the collected pictures while a mutation or another picture
-        // job is under way, or the request table is full.
-        if self.inventory_ui.pending.is_some() || self.world.inventory.undo.busy() || self.inventory_images.other_picture_busy() {
+        // Keep the collected pictures while a mutation, another picture job
+        // or an edit of this folder is under way, or the request table is
+        // full.
+        let edit_in_flight = self
+            .inventory_images
+            .folder
+            .as_ref()
+            .is_some_and(|job| self.inventory_images.has_request_for(job.folder));
+        if self.inventory_ui.pending.is_some()
+            || self.world.inventory.undo.busy()
+            || self.inventory_images.other_picture_busy()
+            || edit_in_flight
+        {
             return;
         }
         let Some(job) = self.inventory_images.folder.take() else {
             return;
         };
+        if folder_picture_changed(&self.world.inventory, job.folder, job.thumbnail) {
+            self.inventory_pane(job.editor).message = aurora_i18n::tr!("ui-inventory-auto-image-folder-changed").to_owned();
+            return;
+        }
         let order = job.assets.iter().filter_map(|id| job.images.get(id)).cloned().collect::<Vec<_>>();
         if order.is_empty() {
             // No child picture arrived before the wait ended: a solid field
@@ -118,6 +137,10 @@ impl App {
                 aurora_i18n::tr!("app-inventory-thumbnail-an-edit-is-already-in-progress-or-the-item").to_owned();
         }
     }
+}
+
+fn folder_picture_changed(inv: &crate::world::inventory::Inventory, folder: Uuid, snapshot: Option<Uuid>) -> bool {
+    inv.folders.get(&folder).map(|entry| entry.info.thumbnail) != snapshot
 }
 
 /// A folder's own entries' thumbnails first, then texture fallbacks, in
@@ -312,6 +335,48 @@ mod tests {
             folder_pictures(&inv, folder),
             vec![Uuid::from_u128(21), textures[0], textures[1], textures[2]]
         );
+    }
+
+    #[test]
+    fn a_changed_folder_picture_drops_the_collage() {
+        use crate::world::inventory::{FetchState, Folder, Inventory};
+
+        let [agent, root, folder] = [1, 2, 3].map(Uuid::from_u128);
+        let mut inv = Inventory {
+            owner: agent,
+            root,
+            ..Default::default()
+        };
+        let mut info = aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            thumbnail: Uuid::from_u128(10),
+            ..Default::default()
+        };
+        inv.folders.insert(
+            folder,
+            Folder {
+                info: info.clone(),
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        let snapshot = Some(info.thumbnail);
+        assert!(!folder_picture_changed(&inv, folder, snapshot));
+        info.thumbnail = Uuid::from_u128(11);
+        inv.folders.insert(
+            folder,
+            Folder {
+                info,
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        assert!(folder_picture_changed(&inv, folder, snapshot));
     }
 
     #[test]

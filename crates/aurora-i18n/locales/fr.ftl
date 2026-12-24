@@ -6896,6 +6896,7 @@ ui-inventory-auto-image-zoom = Zoom
 ui-inventory-auto-image-folder = Image à partir du contenu
 ui-inventory-auto-image-folder-empty = Ce dossier n'a ni image ni texture pour composer une image.
 ui-inventory-auto-image-folder-timeout = Les images du dossier n'ont pas fini de charger. Réessayez.
+ui-inventory-auto-image-folder-changed = L'image du dossier a changé avant l'enregistrement de celle-ci. Réessayez.
 ui-inventory-auto-image-view = Vue
 ui-profile-take-notes-about-this-person-nobody-else-can-see = Prenez des notes sur cette personne. Personne ne peut les voir.
 build-ui-features-prim = Prim
