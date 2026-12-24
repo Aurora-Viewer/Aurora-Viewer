@@ -403,21 +403,8 @@ fn navigation_to_grow(buttons: &[crate::ui::skin::ToolButton], natural: &[f32], 
 /// the room it leaves (`spare_beside_chat`): the chat never moves with the
 /// count of conversations, as Firestorm's nearby chat bar keeps its place
 /// beside its chiclets (`chat_bar_layout_panel`, auto_resize false,
-/// indra/newview/skins/default/xui/en/panel_toolbar_view.xml).
-#[cfg(test)]
-pub(super) fn row_beside_chat(
-    layout: impl Fn(f32) -> (Vec<f32>, f32),
-    room: f32,
-    gap: f32,
-    pad: f32,
-    chat: usize,
-    sep: Option<usize>,
-    want: f32,
-) -> (Vec<f32>, f32) {
-    narrow_beside_chat(&layout, room, gap, pad, chat, sep, want).unwrap_or_else(|| layout(room))
-}
-
-/// `row_beside_chat`'s narrower row, None when it is refused.
+/// indra/newview/skins/default/xui/en/panel_toolbar_view.xml). None when
+/// the narrower row is refused.
 #[allow(clippy::too_many_arguments)]
 fn narrow_beside_chat(
     layout: impl Fn(f32) -> (Vec<f32>, f32),
@@ -724,9 +711,9 @@ mod tests {
             (widths, 0.0)
         };
         let gaps = [false, true, false, false, false, false, false, false];
-        let (none, none_lead) = row_beside_chat(layout, room, gap, pad, 0, Some(1), 0.0);
+        let (none, none_lead) = layout(room);
         for want in [26.0, 120.0, 400.0] {
-            let (widths, lead) = row_beside_chat(layout, room, gap, pad, 0, Some(1), want);
+            let (widths, lead) = row_for(layout, room, 0, Some(1), &gaps, want);
             assert_eq!(lead, none_lead);
             assert_eq!(widths[0], none[0]);
             let drawn = spans(&widths, lead, gap);
@@ -743,18 +730,37 @@ mod tests {
     /// thumbnails keep to the room it leaves.
     #[test]
     fn thumbnails_never_push_the_row_past_the_bar_end() {
-        let (gap, pad, room) = (4.0, 4.0, 600.0);
+        let (gap, room) = (4.0, 600.0);
         let layout = |room: f32| {
             let rest = ((room - 380.0 - 12.0 - gap * 7.0) / 6.0).max(22.0);
             let mut widths = vec![380.0, 12.0];
             widths.extend(std::iter::repeat_n(rest, 6));
             (widths, 0.0)
         };
-        let whole = layout(room);
-        assert_eq!(row_beside_chat(layout, room, gap, pad, 0, Some(1), 200.0), whole);
+        let gaps = [false, true, false, false, false, false, false, false];
+        let full = layout(room);
+        assert_eq!(row_for(layout, room, 0, Some(1), &gaps, 200.0), full);
         // with room enough the narrower row is taken
-        let (widths, _) = row_beside_chat(layout, room, gap, pad, 0, Some(1), 26.0);
-        assert!(widths[2] < whole.0[2]);
+        let (widths, _) = row_for(layout, room, 0, Some(1), &gaps, 26.0);
+        assert!(widths[2] < full.0[2]);
+    }
+
+    /// A strip `want` wide, shown whole or not at all, never a lone "+N".
+    fn whole(want: f32) -> (impl Fn(f32) -> f32 + Copy, impl Fn(f32) -> bool + Copy) {
+        (move |room: f32| if room + 0.5 >= want { want } else { 0.0 }, |_: f32| false)
+    }
+
+    /// The row `bottom_bar` lays out for a strip `want` wide (gap and pad 4).
+    fn row_for(
+        layout: impl Fn(f32) -> (Vec<f32>, f32),
+        room: f32,
+        chat: usize,
+        sep: Option<usize>,
+        gaps: &[bool],
+        want: f32,
+    ) -> (Vec<f32>, f32) {
+        let (strip, lone) = whole(want);
+        row_with_thumbnails(layout, room, 4.0, 4.0, chat, sep, gaps, strip, lone, want.max(1.0))
     }
 
     /// `count` conversations as 28 px squares within a room, a lone "+N"
@@ -779,7 +785,7 @@ mod tests {
         let gaps = [false, true, false, false, false, false, false, false];
         let (strip, lone) = squares(24.0);
         // all of them do not fit: taken whole, the row refuses
-        assert_eq!(row_beside_chat(layout, room, gap, pad, 0, Some(1), strip(1100.0)), layout(room));
+        assert_eq!(narrow_beside_chat(layout, room, gap, pad, 0, Some(1), strip(1100.0)), None);
         let (widths, lead) = row_with_thumbnails(layout, room, gap, pad, 0, Some(1), &gaps, strip, lone, 1100.0);
         assert_eq!((widths[0], lead), (380.0, 0.0));
         assert!(widths.iter().sum::<f32>() + gap * 7.0 <= room + 0.5, "{widths:?}");
@@ -835,7 +841,7 @@ mod tests {
             (vec![first, 380.0, 12.0, 34.0], 0.0)
         };
         let (none, lead) = fill_before(room);
-        let (widths, kept) = row_beside_chat(fill_before, room, gap, pad, 1, Some(2), 200.0);
+        let (widths, kept) = row_for(fill_before, room, 1, Some(2), &[false, false, true, false], 200.0);
         assert_eq!((widths.clone(), kept), (none, lead));
         let drawn = spans(&widths, kept, gap);
         let spare = spare_beside_chat(&drawn, &[false, false, true, false], 0.0, room, 1, Some(2), gap, pad);
@@ -847,7 +853,7 @@ mod tests {
             (widths, place(Align::Center, 0.0, room, used))
         };
         let (none, lead) = centred(room);
-        let (widths, kept) = row_beside_chat(centred, room, gap, pad, 2, None, 200.0);
+        let (widths, kept) = row_for(centred, room, 2, None, &[false, true, false], 200.0);
         assert_eq!((widths.clone(), kept), (none, lead));
         let drawn = spans(&widths, kept, gap);
         let spare = spare_beside_chat(&drawn, &[false, true, false], 0.0, room, 2, None, gap, pad);
@@ -860,7 +866,7 @@ mod tests {
             let _ = room;
             (vec![34.0, 12.0, 380.0], 0.0)
         };
-        let (widths, kept) = row_beside_chat(start, room, gap, pad, 2, None, 200.0);
+        let (widths, kept) = row_for(start, room, 2, None, &[false, true, false], 200.0);
         assert_eq!((widths.clone(), kept), (vec![34.0, 12.0, 380.0], 0.0));
         let drawn = spans(&widths, kept, gap);
         let spare = spare_beside_chat(&drawn, &[false, true, false], 0.0, room, 2, None, gap, pad);
