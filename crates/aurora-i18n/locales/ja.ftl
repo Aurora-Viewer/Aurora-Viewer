@@ -9549,6 +9549,7 @@ ui-worldmap-online-friends = オンラインのフレンド
 ui-worldmap-history = 履歴
 ui-worldmap-history-empty = まだテレポートしていません。
 ui-worldmap-no-friends-online = オンラインのフレンドはいません。
+ui-worldmap-no-friends-on-map = 位置を共有しているオンラインのフレンドはいません。
 ui-worldmap-not-sharing = 位置を共有していません
 ui-worldmap-for-sale = 販売対象
 ui-worldmap-landmarks-layer = インベントリのランドマーク

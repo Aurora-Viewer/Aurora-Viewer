@@ -9685,6 +9685,7 @@ ui-worldmap-online-friends = Amis en ligne
 ui-worldmap-history = Historique
 ui-worldmap-history-empty = Aucun téléport pour l'instant.
 ui-worldmap-no-friends-online = Aucun ami en ligne.
+ui-worldmap-no-friends-on-map = Aucun ami en ligne ne partage sa position avec vous.
 ui-worldmap-not-sharing = Ne partage pas sa position
 ui-worldmap-for-sale = À vendre
 ui-worldmap-landmarks-layer = Les repères de votre inventaire

@@ -9674,6 +9674,7 @@ ui-worldmap-online-friends = Online friends
 ui-worldmap-history = History
 ui-worldmap-history-empty = No teleport yet.
 ui-worldmap-no-friends-online = No friend online.
+ui-worldmap-no-friends-on-map = No online friend shares their position with you.
 ui-worldmap-not-sharing = Does not share their position
 ui-worldmap-for-sale = For sale
 ui-worldmap-landmarks-layer = The landmarks of your inventory

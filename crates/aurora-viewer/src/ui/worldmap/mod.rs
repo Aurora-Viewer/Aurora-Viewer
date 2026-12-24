@@ -9,6 +9,15 @@
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/llcallingcard.cpp, newview/llfloaterworldmap.cpp,
+//   newview/llworldmapview.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, friends sorted and named
+//     by the display name settings, double-click teleport option)
+//   [Second Life viewer] newview/skins/default/xui/en/floater_world_map.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -22,7 +31,7 @@
 //! around the pointer, drag pan, click to track, double-click to teleport.
 //! Two layouts (Preferences › Aurora › World map): the map filling the
 //! window with its controls floating over it (`overlay.rs`, the default),
-//! or Firestorm's right panel with the legend, landmarks, region search,
+//! or Firestorm's right panel with the legend, friends, landmarks, region search,
 //! the coordinates and the teleport / SLurl buttons.
 //!
 //! Ported from Firestorm's llworldmapview.cpp / llfloaterworldmap.cpp
@@ -40,6 +49,7 @@ use super::widgets::{self, Floater};
 use crate::settings::{MapSettings, WorldMapStyle};
 use crate::theme::Palette;
 use crate::world::World;
+use crate::world::names::NameScope;
 use crate::world::place_details::Source;
 use crate::world::worldmap::{SIM_ACCESS_NONE, SimInfo, Track, access_label, location_label, teleport_command};
 use aurora_net::{NetCommand, map_item};
@@ -150,6 +160,9 @@ pub struct WorldMapUi {
     /// AURORA_DEMO_MAP=keep-place: "Keep the place after a teleport" on
     /// without touching the setting.
     pub demo_keep_place: bool,
+    /// AURORA_DEMO_MAP=grid-coords: the grid coordinates drawn without
+    /// touching the setting.
+    pub demo_grid_coords: bool,
     /// AURORA_DEMO_MAP=scale:<pixels per region>: the map's zoom for this
     /// launch, never written to the setting (`maps.world_scale`).
     pub demo_scale: Option<f32>,
@@ -212,6 +225,7 @@ impl Default for WorldMapUi {
             want_folders: HashSet::new(),
             demo_style: None,
             demo_keep_place: false,
+            demo_grid_coords: false,
             demo_scale: None,
             history_zone: crate::settings::HistoryZone::default(),
             second_life: true,
@@ -823,6 +837,7 @@ impl WorldMapUi {
             let g = to_global(world, world.agent.position);
             world.map.sim_at_global(g.0, g.1).map(|(k, _)| k)
         };
+        let grid_coords = opts.world_grid_coords || self.demo_grid_coords;
         let mut visible = Vec::new();
         let mut shown = Vec::new();
         for (key, s) in &world.map.sims {
@@ -862,11 +877,11 @@ impl WorldMapUi {
             lp.multiply_opacity(text_fade);
             if aurora {
                 let n: i32 = world.map.agents.get(key).map(|v| v.iter().map(|a| a.2).sum()).unwrap_or(0) + i32::from(my_sim == Some(*key));
-                let coords = opts.world_grid_coords.then_some(*key);
+                let coords = grid_coords.then_some(*key);
                 region_label(&lp, p, r, s, n, coords);
             } else {
                 let mut y = r.bottom() - 2.0;
-                if opts.world_grid_coords {
+                if grid_coords {
                     text_shadow(
                         &lp,
                         pos2(r.left() + 3.0, y - 28.0),
@@ -1413,6 +1428,16 @@ impl WorldMapUi {
             Some("border-inner"),
             p.ink,
         );
+        // grid_coords_chk of the Second Life viewer's and Alchemy's map
+        // window; Firestorm has it in its Preferences
+        legend_check(
+            ui,
+            p,
+            &mut opts.world_grid_coords,
+            aurora_i18n::tr!("ui-worldmap-grid-coordinates"),
+            Some("grid-pattern-filled"),
+            p.ink,
+        );
         legend_check(
             ui,
             p,
@@ -1436,8 +1461,17 @@ impl WorldMapUi {
             aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport"),
         )
         .on_hover_text(aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport-help"));
+        // FSWorldMapDoubleclickTeleport, in Firestorm's Preferences
+        super::widgets::checkbox(
+            ui,
+            p,
+            &mut opts.world_double_click_tp,
+            aurora_i18n::tr!("ui-worldmap-double-click-teleport"),
+        );
 
         heading(ui, aurora_i18n::tr!("ui-worldmap-find-on-map"));
+        self.friend_picker(ui, p, world);
+        ui.add_space(4.0);
         // landmarks of the inventory, sorted
         let mut lms: Vec<(Uuid, Uuid, String)> = world
             .inventory
@@ -1566,6 +1600,40 @@ impl WorldMapUi {
         {
             self.target_zoom = z;
             self.zoom_pivot = None;
+        }
+    }
+
+    /// The "friend combo" (LLFloaterWorldMap::onAvatarComboCommit): picking
+    /// a friend follows them and centres the map on them, again when they
+    /// were followed already.
+    fn friend_picker(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World) {
+        let followed = world.map.avatar.as_ref().map(|a| a.id);
+        let current = followed.map_or_else(
+            || aurora_i18n::tr!("ui-worldmap-online-friends").to_owned(),
+            |id| world.social.name_in(NameScope::Roster, &id),
+        );
+        let mut picked = None;
+        egui::ComboBox::from_id_salt("worldmap-friends")
+            .selected_text(current)
+            .width(ui.available_width() - 4.0)
+            .truncate()
+            .show_ui(ui, |ui| {
+                // listed while the combo is open only
+                let friends = mappable_friends(world);
+                if friends.is_empty() {
+                    ui.label(RichText::new(aurora_i18n::tr!("ui-worldmap-no-friends-on-map")).color(p.muted));
+                }
+                for (id, name) in friends {
+                    if ui.selectable_label(followed == Some(id), name).clicked() {
+                        picked = Some(id);
+                    }
+                }
+            });
+        // asks the right again: it can go while the list is open
+        if let Some(id) = picked
+            && world.locate_avatar(id, false)
+        {
+            self.landmark = None;
         }
     }
 
@@ -2023,6 +2091,22 @@ fn item_tooltip_of(it: &aurora_net::MapItem, kind: ItemKind) -> String {
         ItemKind::Infohub => aurora_i18n::tr!("ui-worldmap-infohub", value0 = it.name.to_string()),
         ItemKind::Telehub => aurora_i18n::tr!("ui-worldmap-telehub", value0 = it.name.to_string()),
     }
+}
+
+/// The online friends who let us see them on the map, by name
+/// (LLFloaterWorldMap::buildAvatarIDList and LLCollectMappableBuddies). Their
+/// names come from the cache as the friends list's do, with no `@shownames`
+/// test, as there.
+fn mappable_friends(world: &World) -> Vec<(Uuid, String)> {
+    let social = &world.social;
+    let mut friends: Vec<(Uuid, String)> = social
+        .friends
+        .iter()
+        .filter(|f| social.can_map_friend(f.id))
+        .map(|f| (f.id, social.name_in(NameScope::Roster, &f.id)))
+        .collect();
+    friends.sort_by_cached_key(|f| crate::natural_order::key(&f.1));
+    friends
 }
 
 fn legend_check(ui: &mut egui::Ui, p: &Palette, on: &mut bool, label: &str, icon: Option<&str>, col: Color32) {
@@ -2566,6 +2650,43 @@ mod size_tests {
             (0..10).map(|_| self.frame(vec![]).0).last().expect("ten frames")
         }
 
+        /// A click at `pos`, then the frames an opening list needs.
+        fn click(&mut self, pos: Pos2) {
+            for pressed in [true, false] {
+                self.frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            self.settle();
+        }
+
+        /// Where the texts `source` are drawn, in painting order.
+        fn text_rects(&mut self, source: &str) -> Vec<Rect> {
+            let texts = self.frame(vec![]).1;
+            texts.iter().filter(|t| t.source == source).map(|t| t.rect).collect()
+        }
+
+        fn text_rect(&mut self, source: &str) -> Rect {
+            *self.text_rects(source).first().unwrap_or_else(|| panic!("{source:?} is drawn"))
+        }
+
+        fn click_text(&mut self, source: &str) {
+            let at = self.text_rect(source).center();
+            self.click(at);
+        }
+
+        /// The open list's row, over the closed combo's text.
+        fn click_last_text(&mut self, source: &str) {
+            let at = self.text_rects(source).last().expect("the row is drawn").center();
+            self.click(at);
+        }
+
         /// `grip` dragged to `target` in ten steps and let go, as a user
         /// resizing the window by an edge or a corner, then 30 frames
         /// without input: the window's rect at each, the texts of the last.
@@ -2592,6 +2713,91 @@ mod size_tests {
                 .collect();
             (rects, texts)
         }
+    }
+
+    /// Three friends: Zoe and Anna let us see them on the map, Mia is
+    /// online and does not, Otto does and is offline.
+    fn befriend(world: &mut World) -> [Uuid; 4] {
+        let friends = [
+            ("Zoe Shares", true, 3),
+            ("Anna Shares", true, 3),
+            ("Mia Hides", true, 1),
+            ("Otto Offline", false, 3),
+        ];
+        let ids = [1u128, 2, 3, 4].map(Uuid::from_u128);
+        for (id, (name, online, rights_has)) in ids.into_iter().zip(friends) {
+            world.social.friends.push(crate::world::social::Friend {
+                id,
+                online,
+                rights_given: 0,
+                rights_has,
+            });
+            world.social.names.insert(id, name.into());
+        }
+        ids
+    }
+
+    /// LLCollectMappableBuddies: online and sharing their place, sorted by
+    /// name, `@shownames` or not.
+    #[test]
+    fn the_friend_picker_lists_the_online_friends_who_share_their_place() {
+        let mut map = Map::new(&Arc::new(AvatarLibrary::load()));
+        assert!(mappable_friends(&map.world).is_empty());
+        let [zoe, anna, ..] = befriend(&mut map.world);
+        let shared = [(anna, "Anna Shares".to_owned()), (zoe, "Zoe Shares".to_owned())];
+        assert_eq!(mappable_friends(&map.world), shared);
+        map.world.rlva_configure(true);
+        map.world.rlva_console_input("@shownames=n");
+        assert!(!map.world.rlva_can_name(anna));
+        assert_eq!(mappable_friends(&map.world), shared);
+    }
+
+    /// The side panel's list follows the friend picked in place of the
+    /// landmark, centres the map again on one already followed, and leaves
+    /// the friend who took the right back while it was open.
+    #[test]
+    fn picking_a_friend_in_the_side_panel_follows_them() {
+        let library = Arc::new(AvatarLibrary::load());
+        let mut side = SidePanel::new(&library, 1.0, 1.0, vec2(1040.0, 1000.0));
+        let [zoe, anna, ..] = befriend(&mut side.map.world);
+        side.map.ui.landmark = Some((Uuid::from_u128(9), Uuid::from_u128(10), "A landmark".into()));
+        side.settle();
+        let hint = aurora_i18n::tr!("ui-worldmap-online-friends");
+        side.click_text(hint);
+        side.click_text("Zoe Shares");
+        assert_eq!(side.map.world.map.avatar.as_ref().map(|a| a.id), Some(zoe));
+        assert!(side.map.ui.landmark.is_none(), "the friend takes the landmark's place");
+
+        side.settle();
+        side.map.world.map.focus_track = false;
+        // the closed combo names the friend followed
+        side.click_text("Zoe Shares");
+        side.click_last_text("Zoe Shares");
+        assert!(side.map.world.map.focus_track, "picked again: centred again");
+
+        side.click_text("Zoe Shares");
+        side.map.world.social.friends[1].rights_has = 1;
+        let shown = side.frame(vec![]).1;
+        assert!(shown.iter().all(|t| t.source != "Anna Shares"), "{anna}: gone from the open list");
+        assert!(!side.map.world.locate_avatar(anna, false));
+        assert_eq!(side.map.world.map.avatar.as_ref().map(|a| a.id), Some(zoe));
+    }
+
+    /// The side panel's two switches change the settings of the full-frame
+    /// layout's layer options.
+    #[test]
+    fn the_side_panel_switches_grid_coordinates_and_double_click_teleport() {
+        let library = Arc::new(AvatarLibrary::load());
+        let mut side = SidePanel::new(&library, 1.0, 1.0, vec2(1040.0, 1000.0));
+        side.settle();
+        assert!(!side.map.opts.world_grid_coords && side.map.opts.world_double_click_tp);
+        // a legend row: its box is left of its icon and its label
+        let row = side.text_rect(aurora_i18n::tr!("ui-worldmap-grid-coordinates"));
+        let gap = side.frames.ctx.global_style().spacing.item_spacing.x;
+        side.click(pos2(row.left() - 16.0 - 2.0 * gap - 6.0, row.center().y));
+        assert!(side.map.opts.world_grid_coords);
+        side.click_text(aurora_i18n::tr!("ui-worldmap-double-click-teleport"));
+        assert!(!side.map.opts.world_double_click_tp);
     }
 
     /// The side panel layout made as small as it goes: the position footer's
@@ -2649,6 +2855,7 @@ mod size_tests {
             let rows = [
                 aurora_i18n::tr!("common-me"),
                 aurora_i18n::tr!("ui-worldmap-find-on-map"),
+                aurora_i18n::tr!("ui-worldmap-online-friends"),
                 aurora_i18n::tr!("ui-worldmap-my-landmarks"),
             ];
             assert!(
