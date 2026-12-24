@@ -140,6 +140,11 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-reduce-motion-help"),
             &field!(reduce_motion),
         );
+        cx.toggle(
+            tr!("ui-options-keyboard-camera"),
+            tr!("ui-options-keyboard-camera-help"),
+            &field!(keyboard_camera_mode),
+        );
         cx.borrow(Page::Chat, 0, &["flash_unread_conversations"]);
         cx.borrow(Page::Graphics, 4, &["dof.enabled"]);
     });

@@ -1500,6 +1500,7 @@ pub(crate) mod tests {
             friends_only: false,
             show_name_tags: true,
             fly_override: false,
+            keyboard_camera: false,
             quiet_snapshots: false,
             animation_speed: 1.0,
             slow_motion_animations: false,

@@ -6348,10 +6348,32 @@ impl App {
         }
         self.joystick.active = false;
         self.camera.clear_flycam();
+        // Accessibility: Escape / Reset camera must leave Keyboard camera
+        // mode so movement keys walk the avatar again (a user can never
+        // get stuck).
+        if self.settings.keyboard_camera_mode {
+            self.set_keyboard_camera_mode(false);
+        }
         let was = self.camera.mouselook();
         self.camera.handle_reset_view(&mut self.world.agent, &self.settings.camera);
         if was && !self.camera.mouselook() {
             self.set_mouselook_grab(false);
+        }
+    }
+
+    /// Preferences › Accessibility › Keyboard camera mode, and its shortcut.
+    fn set_keyboard_camera_mode(&mut self, on: bool) {
+        if on == self.settings.keyboard_camera_mode {
+            return;
+        }
+        self.settings.keyboard_camera_mode = on;
+        self.world.system_message(if on {
+            aurora_i18n::tr!("app-keyboard-camera-enabled")
+        } else {
+            aurora_i18n::tr!("app-keyboard-camera-disabled")
+        });
+        if !self.demo {
+            self.settings.save();
         }
     }
 
@@ -6673,6 +6695,7 @@ impl App {
             Action::PassWall => self.pass_wall(),
             Action::SitGround => self.sit_stand_shortcut(),
             Action::Mouselook => self.toggle_mouselook(),
+            Action::KeyboardCamera => self.set_keyboard_camera_mode(!self.settings.keyboard_camera_mode),
             Action::CameraControls => self.request_controls(false, true),
             Action::LensZoomIn | Action::LensZoomOut | Action::LensZoomDefault => {
                 // LLZoomer (indra/newview/llviewermenu.cpp): no RLVa check,
@@ -11170,8 +11193,13 @@ impl App {
         // Route only the keyboard. Controls, the joystick and mouse steering
         // still send their own movement, even when they share a held direction.
         let temp_run = (self.temp_run.is_some() || self.joystick.running || self.game_control.running) && !self.world.rlva.has("temprun");
+        let sitting = self.world.agent.is_sitting();
         let seated_camera = SeatedView {
-            sitting: self.world.agent.is_sitting(),
+            sitting,
+            // Accessibility: while standing with Keyboard camera mode on,
+            // the same movement keys go to the camera (Preferences ›
+            // Accessibility, Action::KeyboardCamera).
+            keyboard_camera: self.settings.keyboard_camera_mode,
             in_world: self.in_world(),
             avatar_studio: self.avatar_studio.active,
             vr: self.vr_camera.is_some(),
@@ -11181,7 +11209,21 @@ impl App {
             sit_camera: self.camera.sit_camera_active(),
         }
         .camera_keys();
-        let seated = SeatedCameraKeys::take(&mut i, &self.world.script_controls, seated_camera, self.always_run, temp_run);
+        // Standing keyboard-camera mode ignores Always Run / temp run so
+        // WASD and PageUp/PageDown never walk the avatar while the mode is
+        // on. Seated keep the Second Life viewer's run rules.
+        let (camera_always_run, camera_temp_run) = if seated_camera && !sitting {
+            (false, false)
+        } else {
+            (self.always_run, temp_run)
+        };
+        let seated = SeatedCameraKeys::take(
+            &mut i,
+            &self.world.script_controls,
+            seated_camera,
+            camera_always_run,
+            camera_temp_run,
+        );
         // the Controls window's buttons, held like their keys
         let held = |a: Action| self.controls_held.contains(&a);
         i.forward |= held(Action::Forward);
@@ -19530,6 +19572,9 @@ impl App {
                 self.set_double_click(choice);
             }
             BarAction::ToggleMouselook => self.toggle_mouselook(),
+            BarAction::ToggleKeyboardCamera => {
+                self.set_keyboard_camera_mode(!self.settings.keyboard_camera_mode);
+            }
             BarAction::SitGround => self.toggle_ground_sit(),
             BarAction::StandUp => self.send(NetCommand::OneShotControl(control::STAND_UP)),
             BarAction::ResetCamera => self.reset_camera_view(),
@@ -22109,6 +22154,7 @@ impl App {
                     friends_only: self.world.friends_only(),
                     show_name_tags: self.settings.show_name_tags,
                     fly_override: self.world.fly_override,
+                    keyboard_camera: self.settings.keyboard_camera_mode,
                     quiet_snapshots: !self.settings.snapshot.sound,
                     animation_speed: self.scene.animation_speed,
                     slow_motion_animations: self.scene.slow_motion_animations,
@@ -30185,11 +30231,15 @@ fn automatic_fly_held(since: &mut Option<Instant>, up: bool, enabled: bool, now:
     now.duration_since(*since.get_or_insert(now)).as_secs_f32() > FLY_TIME
 }
 
-/// What decides whether a seated avatar's movement keys go to its seated
-/// camera (`SeatedCameraKeys`).
+/// What decides whether movement keys go to the third-person camera
+/// (`SeatedCameraKeys`): a seated avatar, or Accessibility › Keyboard
+/// camera mode while standing.
 #[derive(Debug, Default, Clone, Copy)]
 struct SeatedView {
     sitting: bool,
+    /// Preferences › Accessibility › Keyboard camera mode (standing only
+    /// needs this; sitting already takes the keys).
+    keyboard_camera: bool,
     in_world: bool,
     avatar_studio: bool,
     vr: bool,
@@ -30201,13 +30251,14 @@ struct SeatedView {
 }
 
 impl SeatedView {
-    /// The seated third-person camera takes the keys. Not under the joystick
-    /// flycam: the Legacy Viewer's MODE_FLYCAM comes before MODE_SITTING
+    /// The third-person camera takes the keys while seated, or while
+    /// standing with Keyboard camera mode on. Not under the joystick
+    /// flycam: the Second Life viewer's MODE_FLYCAM comes before MODE_SITTING
     /// (LLViewerInput::getMode, indra/newview/llviewerinput.cpp), so the keys
     /// stay whole for the flycam, which flies them and leaves the avatar,
     /// a vehicle and a script that took the controls nothing (#4613).
     fn camera_keys(self) -> bool {
-        self.sitting
+        (self.sitting || self.keyboard_camera)
             && self.in_world
             && !self.avatar_studio
             && !self.vr
@@ -30841,6 +30892,29 @@ mod tests {
             ] {
                 assert!(!other.camera_keys(), "{other:?}");
             }
+            // Accessibility: standing with Keyboard camera mode on takes
+            // the keys; the same exclusions as seated still apply.
+            let standing_keys = SeatedView {
+                sitting: false,
+                keyboard_camera: true,
+                in_world: true,
+                ..Default::default()
+            };
+            assert!(standing_keys.camera_keys());
+            assert!(
+                !SeatedView {
+                    flycam: true,
+                    ..standing_keys
+                }
+                .camera_keys()
+            );
+            assert!(
+                !SeatedView {
+                    mouselook: true,
+                    ..standing_keys
+                }
+                .camera_keys()
+            );
         }
 
         #[test]
@@ -30958,6 +31032,62 @@ mod tests {
                 of(&ScriptControls::default(), false, true, true),
                 of(&ScriptControls::default(), false, true, false)
             );
+        }
+
+        /// Standing Keyboard camera mode: every movement key goes to the
+        /// camera and leaves the avatar still (Always Run is ignored).
+        #[test]
+        fn standing_keyboard_camera_mode_routes_every_key_to_the_camera() {
+            let standing = SeatedView {
+                sitting: false,
+                keyboard_camera: true,
+                in_world: true,
+                ..Default::default()
+            };
+            assert!(standing.camera_keys());
+            let mut keys = all_held();
+            // The app passes always_run / temp_run as false while standing
+            // with the mode on, so run never steals A / D or W / S.
+            let taken = SeatedCameraKeys::take(&mut keys, &ScriptControls::default(), true, false, false);
+            assert_eq!(taken, all_to_the_camera());
+            assert!(
+                !keys.forward && !keys.back && !keys.turn_left && !keys.turn_right && !keys.up && !keys.down,
+                "avatar stays still"
+            );
+        }
+
+        #[test]
+        fn standing_keyboard_camera_mode_off_leaves_keys_for_walking() {
+            let standing = SeatedView {
+                sitting: false,
+                keyboard_camera: false,
+                in_world: true,
+                ..Default::default()
+            };
+            assert!(!standing.camera_keys());
+            let mut keys = all_held();
+            let taken = SeatedCameraKeys::take(&mut keys, &ScriptControls::default(), false, false, false);
+            assert_eq!(taken, SeatedCameraKeys::default());
+            assert!(keys.forward && keys.back && keys.turn_left && keys.turn_right && keys.up && keys.down);
+        }
+
+        #[test]
+        fn keyboard_camera_mode_does_not_change_seated_run_rules() {
+            // Sitting with the preference on still follows Always Run for
+            // A / D (the standing path alone clears the run flags).
+            let seated = of(&ScriptControls::default(), false, true, false);
+            assert!(seated.zoom_in && seated.zoom_out);
+            assert!(!seated.orbit_cw && !seated.orbit_ccw);
+            assert!(seated.orbit_up && seated.orbit_down);
+        }
+
+        #[test]
+        fn chat_focus_is_outside_take_so_no_keys_reach_the_camera() {
+            // update_move_input never fills MoveInput while typing; take
+            // then sees nothing held, matching seated and standing alike.
+            let mut keys = MoveInput::default();
+            let taken = SeatedCameraKeys::take(&mut keys, &ScriptControls::default(), true, false, false);
+            assert_eq!(taken, SeatedCameraKeys::default());
         }
     }
 

@@ -443,6 +443,10 @@ pub enum Action {
     /// Down" / "Stand Up", both shortcut="alt|shift|S").
     SitGround,
     Mouselook,
+    /// Accessibility: while standing, movement keys drive the camera
+    /// instead of the avatar (Preferences › Accessibility › Keyboard
+    /// camera mode).
+    KeyboardCamera,
     ResetCamera,
     /// View › Reset Camera Angles (handle_reset_camera_angles, Shift+Esc):
     /// the view reset, and the offsets the Ctrl / Shift wheel moves back to
@@ -877,6 +881,7 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                 aurora_i18n::tr!("common-camera"),
                 vec![
                     (Action::Mouselook, aurora_i18n::tr!("common-mouselook")),
+                    (Action::KeyboardCamera, aurora_i18n::tr!("keybinds-keyboard-camera")),
                     (Action::ResetCamera, aurora_i18n::tr!("keybinds-return-to-avatar")),
                     (Action::ResetCameraAngles, aurora_i18n::tr!("keybinds-reset-camera-angles")),
                     (Action::FocusSelection, aurora_i18n::tr!("keybinds-focus-selection")),
@@ -1390,6 +1395,8 @@ impl KeyBindings {
             // menu_viewer.xml: Sit Down / Stand Up, shortcut="alt|shift|S"
             (Action::SitGround, [kalt(K::KeyS, false, true), None]),
             (Action::Mouselook, [k(K::KeyM), None]),
+            // Accessibility: Ctrl+Alt+K toggles keyboard camera mode.
+            (Action::KeyboardCamera, [kalt(K::KeyK, true, false), None]),
             (Action::ResetCamera, [k(K::Escape), None]),
             // menu_viewer.xml: Reset Camera Angles, shortcut="shift|Esc"
             (Action::ResetCameraAngles, [kmod(K::Escape, false, true), None]),

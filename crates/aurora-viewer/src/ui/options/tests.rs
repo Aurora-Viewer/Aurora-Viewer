@@ -509,6 +509,7 @@ const BEFORE: &[&str] = &[
     // Accessibility
     "color_blindness",
     "color_blindness_strength",
+    "keyboard_camera_mode",
 ];
 
 /// Every setting the pages edit, with its page (the rows and what the

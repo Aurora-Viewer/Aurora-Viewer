@@ -1863,6 +1863,10 @@ pub struct Settings {
     pub color_blindness: crate::colorblind::Deficiency,
     /// How strongly (0–1, 1 by default: the full correction).
     pub color_blindness_strength: f32,
+    /// Preferences › Accessibility › Keyboard camera mode: while standing,
+    /// movement keys drive the third-person camera instead of the avatar
+    /// (same routing as seated camera keys). Off by default.
+    pub keyboard_camera_mode: bool,
     /// Preferences › Accessibility › Vision: the high contrast palette
     /// (`crate::high_contrast`, #906) instead of the skin's colours, off by
     /// default.
@@ -3371,6 +3375,7 @@ impl Default for Settings {
             preview_camera_buttons: false,
             color_blindness: crate::colorblind::Deficiency::Off,
             color_blindness_strength: 1.0,
+            keyboard_camera_mode: false,
             high_contrast: false,
             disable_glass: false,
             scroll_bars: crate::scroll_bars::ScrollBars::DEFAULT,
