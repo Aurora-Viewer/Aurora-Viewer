@@ -364,7 +364,7 @@ pub struct Faces {
     /// The index ranges given to meshes since the last frame (sorted,
     /// merged), or all of them, more than were kept
     /// (`GeometryArena::take_refilled`): the placed faces' levels built
-    /// from what they held before are let go of ([`refill`]).
+    /// from what they held before are let go of ([`StillLevels::refill`]).
     pub refilled: Vec<std::ops::Range<u32>>,
     pub refilled_all: bool,
     /// The frames the one of them that waited longest has waited.
@@ -2586,33 +2586,6 @@ fn in_refilled(refilled: &[std::ops::Range<u32>], range: std::ops::Range<u32>) -
     refilled.get(i).is_some_and(|r| r.start < range.end)
 }
 
-/// Another mesh was given the places `refilled` in the arena (or `all` of
-/// them): the levels made of what they held are other meshes' now, even with
-/// the same counts (their key). Those the still set holds stand as they are
-/// until its next set ([`outdated`]), which a face's change of mesh brings
-/// ([`Track::stale`]): the set names the mesh that was there, and made again
-/// now they would show the other one's shape, or nothing. The others are
-/// taken out.
-fn refill<T>(levels: &mut HashMap<Key, Bottom<T>>, refilled: &[std::ops::Range<u32>], all: bool) -> Vec<T> {
-    if !all && refilled.is_empty() {
-        return Vec::new();
-    }
-    let met = |key: &Key| all || in_refilled(refilled, key.first_index..key.first_index + key.index_count);
-    levels
-        .extract_if(|key, level| {
-            let met = met(key);
-            level.outdated |= met && level.held;
-            met && !level.held
-        })
-        .map(|(_, level)| level.blas)
-        .collect()
-}
-
-/// Takes out the levels [`refill`] left to the still set before the new one.
-fn outdated<T>(levels: &mut HashMap<Key, Bottom<T>>) -> Vec<T> {
-    levels.extract_if(|_, level| level.outdated).map(|(_, level)| level.blas).collect()
-}
-
 /// Whether every face of a level built for `built` stands among `now`
 /// (sorted by record) as it was: the level's hits still read their own
 /// faces' records ([`SETTLE_FRAMES`]).
@@ -2920,10 +2893,10 @@ const MERGED: u32 = 1 << 23;
 const KEEP_FRAMES: u64 = 600;
 /// Frames between two sweeps of the bottom levels no face uses.
 const SWEEP_EVERY: u64 = 64;
-/// Frames a bottom level nothing uses any more is held before its release:
-/// the top levels and the frames still drawn let go of it first, so that
-/// it ends when the frame has the time ([`RELEASE_TIME`]) and not all at
-/// once inside a build or a submit.
+/// Frames a bottom level nothing uses any more is held after the first build
+/// of its top level without it ([`Retired`]): the frames still drawn let go
+/// of it first, and it ends when the frame has the time ([`RELEASE_TIME`])
+/// and not all at once inside a build or a submit.
 const RETIRE_FRAMES: u64 = 8;
 /// The time a frame gives to releasing retired bottom levels: one costs
 /// the render thread 1 to 4 microseconds, and a region left behind has
@@ -3068,15 +3041,9 @@ struct Poser {
     /// The skeletons' levels made (allocated) this frame, and their posed
     /// vertices, for the profile's log ([`Built`]).
     made: (usize, u64),
-    /// The skeletons' levels let go of, with the frame each was, held
-    /// [`RETIRE_FRAMES`] before their release as the placed faces' are.
-    /// wgpu keeps a bottom level alive through the top levels built from
-    /// it, not through the frames that trace them: a level dropped at once
-    /// when another took its place was freed at the next build of the top
-    /// level, while the frames still on the graphics card traced it, a
-    /// fault of the card and the device lost (`AURORA_DEMO_RT_DRESS` with
-    /// `AURORA_RT_SETTLE=0`, three runs in three).
-    retired: VecDeque<(u64, wgpu::Blas)>,
+    /// The skeletons' levels let go of, held until its own top level was
+    /// built without them and the frames traced before that ended.
+    retired: Retired<wgpu::Blas>,
     /// The ray tracer's frame ([`RtShadows::release`] counts their age
     /// with it, also on the frames this one builds nothing).
     now: u64,
@@ -3110,10 +3077,9 @@ struct Level {
 }
 
 impl Level {
-    /// Its bottom levels, retired on `frame`: held [`RETIRE_FRAMES`] before
-    /// their release, as the frame on the GPU may still trace them.
-    fn retire(self, frame: u64) -> impl Iterator<Item = (u64, wgpu::Blas)> {
-        self.parts.into_iter().map(move |p| (frame, p.blas))
+    /// Its bottom levels, for [`Retired::leave`].
+    fn blases(self) -> impl Iterator<Item = wgpu::Blas> {
+        self.parts.into_iter().map(|p| p.blas)
     }
 }
 
@@ -3149,14 +3115,205 @@ impl Key {
     }
 }
 
-struct Bottom<T = wgpu::Blas> {
+/// A placed face's bottom level.
+struct Bottom<T> {
     blas: T,
     /// The last frame a moving face used it.
     used: u64,
     /// A face of the still set uses it.
     held: bool,
-    /// Its place in the arena is another mesh's now ([`refill`]).
-    outdated: bool,
+    /// The scene's top level, as last built, names it.
+    placed: bool,
+}
+
+/// Bottom levels let go of, until no frame can trace them any more. wgpu
+/// keeps a bottom level alive through the top levels built from it, not
+/// through the frames that trace them: one we hold no more is freed at the
+/// next build of the top level that named it, while the frames still on the
+/// graphics card trace it, a fault of the card and the device lost
+/// (`AURORA_DEMO_RT_DRESS` with `AURORA_RT_SETTLE=0`, three runs in three).
+/// So the frames ([`RETIRE_FRAMES`]) are counted from the build without it,
+/// however late that comes, not from the frame it was let go of on.
+struct Retired<T> {
+    /// Those the top level still names.
+    leaving: Vec<T>,
+    /// Those it does not, with the frame since which, the oldest first.
+    gone: VecDeque<(u64, T)>,
+}
+
+impl<T> Retired<T> {
+    fn new() -> Self {
+        Self {
+            leaving: Vec::new(),
+            gone: VecDeque::new(),
+        }
+    }
+
+    /// Lets go of `levels`, which the top level may name until its next
+    /// build.
+    fn leave(&mut self, levels: impl IntoIterator<Item = T>) {
+        self.leaving.extend(levels);
+    }
+
+    /// Lets go of a level on `frame`, `placed` if the top level names it.
+    fn retire(&mut self, blas: T, placed: bool, frame: u64) {
+        if placed {
+            self.leaving.push(blas);
+        } else {
+            self.gone.push_back((frame, blas));
+        }
+    }
+
+    /// The top level was built on `frame` without those that left, or is no
+    /// more.
+    fn built(&mut self, frame: u64) {
+        self.gone.extend(self.leaving.drain(..).map(|blas| (frame, blas)));
+    }
+
+    /// One that may be released on `frame`.
+    fn due(&mut self, frame: u64) -> Option<T> {
+        self.gone
+            .pop_front_if(|&mut (at, _)| frame >= at + RETIRE_FRAMES)
+            .map(|(_, blas)| blas)
+    }
+}
+
+/// The bottom levels of the placed faces, and what the scene's top level
+/// has to do with them. Nothing here needs a card.
+struct StillLevels<T> {
+    made: HashMap<Key, Bottom<T>>,
+    /// The still set's faces whose place in the arena another mesh was
+    /// given since the set came ([`StillLevels::refill`]), with the level
+    /// they had: the set's alone, until the next one.
+    outgoing: HashMap<Key, Option<Bottom<T>>>,
+    /// The still set's faces that have no level yet, the next one last.
+    queue: Vec<Key>,
+    retired: Retired<T>,
+    /// The scene's top level lacks levels made since its last build, or to
+    /// be made.
+    stale: bool,
+    /// The frame of that build.
+    built_at: u64,
+}
+
+impl<T> StillLevels<T> {
+    fn new() -> Self {
+        Self {
+            made: HashMap::new(),
+            outgoing: HashMap::new(),
+            queue: Vec::new(),
+            retired: Retired::new(),
+            stale: true,
+            built_at: 0,
+        }
+    }
+
+    /// Another mesh was given the places `refilled` in the arena (or `all`
+    /// of them) before `frame`: the levels made of what they held are other
+    /// meshes' now, even with the same counts (their key). Those of the
+    /// still set stand as they are until its next set, which a face's change
+    /// of mesh brings ([`Track::stale`]): the set names the mesh that was
+    /// there, and made again now they would show the other one's shape, or
+    /// nothing. The others go at once.
+    fn refill(&mut self, refilled: &[std::ops::Range<u32>], all: bool, frame: u64) {
+        if !all && refilled.is_empty() {
+            return;
+        }
+        let met = |key: &Key| in_refilled(refilled, key.first_index..key.first_index + key.index_count);
+        for (key, level) in self.made.extract_if(|key, _| all || met(key)) {
+            if level.held {
+                self.outgoing.insert(key, Some(level));
+            } else {
+                self.retired.retire(level.blas, level.placed, frame);
+            }
+        }
+        // (a face that waited for its level never has it: its mesh is gone.
+        // Not with `all`, which would leave out every face that waits.)
+        for key in self.queue.extract_if(.., |key| met(key)) {
+            self.outgoing.insert(key, None);
+        }
+    }
+
+    /// A new still set: what the one before kept to itself goes.
+    fn new_set(&mut self, frame: u64) {
+        for (_, level) in self.outgoing.drain() {
+            if let Some(level) = level {
+                self.retired.retire(level.blas, level.placed, frame);
+            }
+        }
+    }
+
+    /// Looks the still set's faces up again, `keys` in their order: the
+    /// levels it holds, and those to be made, where they can be
+    /// (`in_arena`).
+    fn look_up(&mut self, keys: impl Iterator<Item = Key>, in_arena: impl Fn(&Key) -> bool) {
+        for level in self.made.values_mut() {
+            level.held = false;
+        }
+        self.queue.clear();
+        let mut queued = std::collections::HashSet::new();
+        for key in keys {
+            if self.outgoing.contains_key(&key) {
+                continue;
+            }
+            match self.made.get_mut(&key) {
+                Some(level) => level.held = true,
+                None if in_arena(&key) && queued.insert(key) => self.queue.push(key),
+                None => {}
+            }
+        }
+        self.queue.reverse();
+        self.stale = true;
+    }
+
+    /// Whether the scene's top level is to be built again on `frame` for
+    /// the levels made meanwhile.
+    fn build_due(&self, frame: u64) -> bool {
+        self.stale && (self.queue.is_empty() || frame - self.built_at >= CATCH_UP)
+    }
+
+    /// The scene's top level is built on `frame`: from here on it names what
+    /// [`StillLevels::place`] gives, and none of the levels let go of.
+    fn build(&mut self, frame: u64) {
+        for level in self.made.values_mut().chain(self.outgoing.values_mut().flatten()) {
+            level.placed = false;
+        }
+        self.retired.built(frame);
+        self.built_at = frame;
+        self.stale = !self.queue.is_empty();
+    }
+
+    /// The level of a still face for that build: its own, or else the one
+    /// `new` made this frame. Not one made for a moving face in its place
+    /// since.
+    fn place<'a>(&'a mut self, key: &Key, new: impl FnOnce() -> Option<&'a T>) -> Option<&'a T> {
+        let level = match self.outgoing.get_mut(key) {
+            Some(level) => level.as_mut(),
+            None => match self.made.get_mut(key) {
+                Some(level) => Some(level),
+                None => return new(),
+            },
+        }?;
+        level.placed = true;
+        Some(&level.blas)
+    }
+
+    /// The levels no face used for a while are let go of.
+    fn sweep(&mut self, frame: u64) {
+        for (_, level) in self.made.extract_if(|_, level| !level.held && frame - level.used > KEEP_FRAMES) {
+            self.retired.retire(level.blas, level.placed, frame);
+        }
+    }
+
+    /// Every level let go of on `frame`, with the scene's top level.
+    fn start_afresh(&mut self, frame: u64) {
+        self.retired.leave(self.made.drain().map(|(_, level)| level.blas));
+        self.retired
+            .leave(self.outgoing.drain().filter_map(|(_, level)| level).map(|level| level.blas));
+        self.retired.built(frame);
+        self.queue.clear();
+        self.stale = true;
+    }
 }
 
 /// The render thread's time in [`RtShadows::encode`] since the last log.
@@ -3217,6 +3374,8 @@ struct Merged {
     /// A cell of the still set uses it; else the frame the last one did.
     held: bool,
     used: u64,
+    /// The scene's top level, as last built, names it.
+    placed: bool,
 }
 
 /// A moving placed face in the top level built each frame.
@@ -4625,13 +4784,11 @@ pub(crate) struct RtShadows {
     warned: bool,
     pipeline: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
-    bottoms: HashMap<Key, Bottom>,
+    /// The placed faces' bottom levels, and those let go of.
+    levels: StillLevels<wgpu::Blas>,
     /// The making of the levels, which a full video memory refuses
     /// (rt_levels.rs).
     making: crate::rt_levels::Making,
-    /// The bottom levels nothing uses any more, with the frame each was
-    /// retired on, the oldest first ([`RETIRE_FRAMES`]).
-    retired: VecDeque<(u64, wgpu::Blas)>,
     /// The arena buffers the bottom levels are built from. A new one (the
     /// arena grew) keeps the levels built: it holds the old one's vertices
     /// and indices where they were (arena.rs `grow_vertices_to`), and a
@@ -4659,14 +4816,8 @@ pub(crate) struct RtShadows {
     tex_clock: wgpu::Buffer,
     /// [`ray_late`] of the last frame traced.
     late: [f32; 2],
-    /// The geometries of `still` with no bottom level yet, the next one
-    /// last.
-    queue: Vec<Key>,
-    /// The top level lacks faces of `still` whose bottom levels waited.
-    stale: bool,
-    /// The frame the top level was last built, the faces it then placed,
-    /// and its builds since the last log.
-    built_at: u64,
+    /// The faces the top level placed when it was last built, and its
+    /// builds since the last log.
     scene_instances: usize,
     scene_builds: u32,
     /// The most skeletons left waiting in a frame, and the farthest one's
@@ -5207,9 +5358,8 @@ impl RtShadows {
             layout,
             pipeline,
             buffer,
-            bottoms: HashMap::new(),
+            levels: StillLevels::new(),
             making: crate::rt_levels::Making::new(),
-            retired: VecDeque::new(),
             arena: None,
             tlas: None,
             still: Arc::default(),
@@ -5228,9 +5378,6 @@ impl RtShadows {
                 mapped_at_creation: false,
             }),
             late: [0.0; 2],
-            queue: Vec::new(),
-            stale: true,
-            built_at: 0,
             scene_instances: 0,
             scene_builds: 0,
             left_waiting: (0, 0.0),
@@ -5346,7 +5493,7 @@ impl Poser {
             ceiling: posed_ceiling(&device.limits()),
             heavy: 0,
             made: (0, 0),
-            retired: VecDeque::new(),
+            retired: Retired::new(),
             now: 0,
             memory: crate::renderer::profile().then(Memory::default),
         }
@@ -5526,7 +5673,7 @@ impl Poser {
                 // its level of other faces built from these, and it is
                 // posed again for a later try
                 self.retired
-                    .extend(self.levels.remove(&group.key).into_iter().flat_map(|l| l.retire(now)));
+                    .leave(self.levels.remove(&group.key).into_iter().flat_map(Level::blases));
                 crate::rt_levels::lose_skeleton(group.key);
                 continue;
             };
@@ -5543,7 +5690,7 @@ impl Poser {
                     used: frame,
                 },
             );
-            self.retired.extend(before.into_iter().flat_map(|l| l.retire(now)));
+            self.retired.leave(before.into_iter().flat_map(Level::blases));
         }
         for group in &faces.groups {
             if let Some(level) = self.levels.get_mut(&group.key) {
@@ -5551,7 +5698,7 @@ impl Poser {
             }
         }
         let gone = self.levels.extract_if(|_, l| l.used != frame);
-        self.retired.extend(gone.flat_map(|(_, l)| l.retire(now)));
+        self.retired.leave(gone.flat_map(|(_, l)| l.blases()));
         let held = || faces.groups.iter().filter(|g| self.levels.contains_key(&g.key));
         let placed: Vec<(u32, [f32; 12])> = held().map(|g| (g.key, g.place)).collect();
         // the faces' records, each skeleton's where its instance says, then
@@ -5578,7 +5725,13 @@ impl Poser {
         // nothing posed, the same skeletons where they were, no face that
         // moves (nor one to take out): the top level stands
         let bald = ab_hair_off();
-        if self.offsets.is_empty() && placed == self.placed && bald == self.bald && movers.is_empty() && self.movers == 0 {
+        if self.offsets.is_empty()
+            && placed == self.placed
+            && bald == self.bald
+            && movers.is_empty()
+            && self.movers == 0
+            && self.retired.leaving.is_empty()
+        {
             return (0, placed.len());
         }
         let wanted = (starts.len() + movers.len()).max(1).next_power_of_two().max(64);
@@ -5589,11 +5742,11 @@ impl Poser {
                 // not built, are made again with the skeletons posed again
                 for &(g, _) in &self.offsets {
                     let key = faces.groups[g].key;
-                    self.retired
-                        .extend(self.levels.remove(&key).into_iter().flat_map(|l| l.retire(now)));
+                    self.retired.leave(self.levels.remove(&key).into_iter().flat_map(Level::blases));
                     crate::rt_levels::lose_skeleton(key);
                 }
                 self.tlas = None;
+                self.retired.built(now);
                 self.placed.clear();
                 self.movers = 0;
                 self.filled = 0;
@@ -5667,6 +5820,7 @@ impl Poser {
             None => Vec::new(),
         };
         encoder.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
+        self.retired.built(now);
         let built = entries.len();
         drop(entries);
         let mut scratch = 0;
@@ -5696,8 +5850,9 @@ impl Poser {
     /// Every level let go of, to be made again ([`RtShadows::start_afresh`]).
     fn start_afresh(&mut self) {
         let now = self.now;
-        self.retired.extend(self.levels.drain().flat_map(|(_, l)| l.retire(now)));
+        self.retired.leave(self.levels.drain().flat_map(|(_, l)| l.blases()));
         self.tlas = None;
+        self.retired.built(now);
         self.placed.clear();
         self.movers = 0;
         self.filled = 0;
@@ -6548,26 +6703,11 @@ impl RtShadows {
         // a new still set (or a new arena): the bottom levels it holds, and
         // the geometries it has none for yet
         if new_set {
-            let old = outdated(&mut self.bottoms);
-            self.retired.extend(old.into_iter().map(|blas| (frame, blas)));
+            self.levels.new_set(frame);
         }
         let fresh = new_set || !same_arena || self.tlas.is_none();
         if fresh {
-            for b in self.bottoms.values_mut() {
-                b.held = false;
-            }
-            self.queue.clear();
-            let mut queued = std::collections::HashSet::new();
-            for i in self.still.iter() {
-                let key = Key::of(i);
-                match self.bottoms.get_mut(&key) {
-                    Some(b) => b.held = true,
-                    None if in_arena(&key) && queued.insert(key) => self.queue.push(key),
-                    None => {}
-                }
-            }
-            self.queue.reverse();
-            self.stale = true;
+            self.levels.look_up(self.still.iter().map(Key::of), in_arena);
         }
         // the bottom levels to build, until the frame's budget: the moving
         // faces' first (this frame's top level places them), then the
@@ -6578,9 +6718,7 @@ impl RtShadows {
         let mut waiting = 0usize;
         for i in &faces.moving {
             let key = Key::of(i);
-            // (an outdated one is the still set's alone: this frame's faces
-            // name what stands there now)
-            if let Some(b) = self.bottoms.get_mut(&key).filter(|b| !b.outdated) {
+            if let Some(b) = self.levels.made.get_mut(&key) {
                 b.used = frame;
                 continue;
             }
@@ -6596,8 +6734,8 @@ impl RtShadows {
             index.insert(key, new.len());
             new.push((key, size_of(&key), false));
         }
-        while let Some(key) = self.queue.last().copied() {
-            if let Some(b) = self.bottoms.get_mut(&key) {
+        while let Some(key) = self.levels.queue.last().copied() {
+            if let Some(b) = self.levels.made.get_mut(&key) {
                 b.held = true;
             } else if let Some(&n) = index.get(&key) {
                 new[n].2 = true;
@@ -6610,7 +6748,7 @@ impl RtShadows {
                 index.insert(key, new.len());
                 new.push((key, size_of(&key), true));
             }
-            self.queue.pop();
+            self.levels.queue.pop();
         }
         // made within the frame's time for it, the first always
         let making_since = std::time::Instant::now();
@@ -6635,9 +6773,9 @@ impl RtShadows {
             };
             created.push(blas);
         }
-        let (late, moving) = unmade(&mut new, created.len(), &mut self.queue, &mut index);
+        let (late, moving) = unmade(&mut new, created.len(), &mut self.levels.queue, &mut index);
         triangles -= late;
-        waiting += moving + self.queue.len();
+        waiting += moving + self.levels.queue.len();
         // the levels of the cells posed this frame; a cell whose level the
         // memory refuses waits for a later frame, keeping the level an
         // earlier set left it if any
@@ -6664,7 +6802,7 @@ impl RtShadows {
         // the scene's top level: built when its set changed, when a cell's
         // level is made, when the last bottom level it waited for is, and
         // now and then on the way
-        let mut rebuild = fresh || !baked.is_empty() || (self.stale && (self.queue.is_empty() || frame - self.built_at >= CATCH_UP));
+        let mut rebuild = fresh || !baked.is_empty() || self.levels.build_due(frame);
         if rebuild {
             // grown in powers of two
             let wanted = (self.still.len() + cells.len()).max(1).next_power_of_two().max(1024);
@@ -6677,7 +6815,7 @@ impl RtShadows {
                     // built all the same
                     None => {
                         rebuild = false;
-                        self.stale = true;
+                        self.levels.stale = true;
                     }
                 }
             }
@@ -6691,7 +6829,13 @@ impl RtShadows {
             return;
         };
         self.cell_queue.extend(refused_cells.iter().rev());
+        // the levels made this frame that the top level names
+        let mut named = std::collections::HashSet::new();
         if rebuild {
+            self.levels.build(frame);
+            for m in self.merged.values_mut() {
+                m.placed = false;
+            }
             let mut placed = 0usize;
             // every slot: one past this set's would keep an earlier set's
             // face
@@ -6699,12 +6843,13 @@ impl RtShadows {
             let slots = tlas.get_mut_slice(0..slots).expect("the top level's own slots");
             for i in self.still.iter() {
                 let key = Key::of(i);
-                let blas = match self.bottoms.get(&key) {
-                    Some(b) => &b.blas,
-                    None => match index.get(&key) {
-                        Some(&n) => &created[n],
-                        None => continue,
-                    },
+                let new = || {
+                    let &n = index.get(&key)?;
+                    named.insert(n);
+                    Some(&created[n])
+                };
+                let Some(blas) = self.levels.place(&key, new) else {
+                    continue;
                 };
                 slots[placed] = Some(wgpu::TlasInstance::new(blas, row_major(&i.model), i.record, mask_of(i)).with_flags(i.flags));
                 placed += 1;
@@ -6718,8 +6863,11 @@ impl RtShadows {
             for (n, cell) in cells.iter().enumerate() {
                 let (blas, table) = match made.get(&n) {
                     Some(&blas) => (blas, None),
-                    None => match self.merged.get(&cell.key) {
-                        Some(m) => (&m.blas, Some(&m.table)),
+                    None => match self.merged.get_mut(&cell.key) {
+                        Some(m) => {
+                            m.placed = true;
+                            (&m.blas, Some(&m.table))
+                        }
                         None => continue,
                     },
                 };
@@ -6745,8 +6893,6 @@ impl RtShadows {
                 self.merged_records = records_buffer(device, "rt shadows merged records", bytes.next_power_of_two());
             }
             queue.write_buffer(&self.merged_records, 0, bytemuck::cast_slice(&self.merged_list));
-            self.built_at = frame;
-            self.stale = !self.queue.is_empty();
             self.scene_instances = placed_faces;
             self.scene_builds += 1;
         }
@@ -6809,28 +6955,30 @@ impl RtShadows {
                     table: cell_table(&cell.faces),
                     held: true,
                     used: frame,
+                    placed: scene_built,
                 },
             );
-            self.retired.extend(before.map(|m| (frame, m.blas)));
+            if let Some(m) = before {
+                self.levels.retired.retire(m.blas, m.placed, frame);
+            }
         }
         let built = created.len();
-        for ((key, _, held), blas) in new.into_iter().zip(created) {
+        for (n, ((key, _, held), blas)) in new.into_iter().zip(created).enumerate() {
             let made = Bottom {
                 blas,
                 used: frame,
                 held,
-                outdated: false,
+                placed: named.contains(&n),
             };
-            let before = self.bottoms.insert(key, made);
-            self.retired.extend(before.map(|b| (frame, b.blas)));
+            self.levels.made.insert(key, made);
         }
         // the levels no face used for a while are retired, and those
         // retired a while ago released, within the frame's time for it
         if frame.is_multiple_of(SWEEP_EVERY) {
-            let old = self.bottoms.extract_if(|_, b| !b.held && frame - b.used > KEEP_FRAMES);
-            self.retired.extend(old.map(|(_, b)| (frame, b.blas)));
-            let old = self.merged.extract_if(|_, m| !m.held && frame - m.used > KEEP_FRAMES);
-            self.retired.extend(old.map(|(_, m)| (frame, m.blas)));
+            self.levels.sweep(frame);
+            for (_, m) in self.merged.extract_if(|_, m| !m.held && frame - m.used > KEEP_FRAMES) {
+                self.levels.retired.retire(m.blas, m.placed, frame);
+            }
         }
         part(2);
         // the moving faces, placed with the skeletons: after the bottom
@@ -6840,7 +6988,7 @@ impl RtShadows {
             .iter()
             .enumerate()
             .filter_map(|(n, i)| {
-                self.bottoms.get(&Key::of(i)).map(|b| Mover {
+                self.levels.made.get(&Key::of(i)).map(|b| Mover {
                     blas: &b.blas,
                     transform: row_major(&i.model),
                     motion: faces.steps.get(n).copied().unwrap_or(Motion::UNKNOWN),
@@ -6889,7 +7037,7 @@ impl RtShadows {
             cells: cells.len(),
             cells_built,
             cells_waiting: self.cell_queue.len(),
-            bottoms: self.bottoms.len(),
+            bottoms: self.levels.made.len() + self.levels.outgoing.values().flatten().count(),
             built,
             built_triangles: triangles,
             waiting,
@@ -6922,18 +7070,13 @@ impl RtShadows {
 
     /// Lets go of the placed faces' levels whose place in the arena another
     /// mesh was given since the last frame ([`Faces::refilled`]), those of
-    /// the still set at its next set ([`refill`]). For every frame handed
+    /// the still set at its next set ([`StillLevels::refill`]). For every frame handed
     /// over, also one that is skipped or not traced (a window without an
     /// image, pipelines that compile): the main thread names each range once.
     pub(crate) fn let_go(&mut self, faces: &Faces) {
         // (retired on the frame to come: the last one traced may use them)
         let frame = self.frame + 1;
-        let old = refill(&mut self.bottoms, &faces.refilled, faces.refilled_all);
-        self.retired.extend(old.into_iter().map(|blas| (frame, blas)));
-        // (a face of the set that has no level yet waits for the next set
-        // too: its mesh is gone)
-        self.queue
-            .retain(|key| !in_refilled(&faces.refilled, key.first_index..key.first_index + key.index_count));
+        self.levels.refill(&faces.refilled, faces.refilled_all, frame);
     }
 
     /// The bottom levels retired a while ago ([`RETIRE_FRAMES`]), the
@@ -6943,10 +7086,8 @@ impl RtShadows {
     /// need what they hold.
     fn release(&mut self, frame: u64) {
         let releasing = std::time::Instant::now();
-        for retired in [&mut self.retired, &mut self.poser.retired] {
-            while retired.front().is_some_and(|&(at, _)| frame >= at + RETIRE_FRAMES) && releasing.elapsed() < RELEASE_TIME {
-                retired.pop_front();
-            }
+        for retired in [&mut self.levels.retired, &mut self.poser.retired] {
+            while releasing.elapsed() < RELEASE_TIME && retired.due(frame).is_some() {}
         }
     }
 
@@ -6955,14 +7096,12 @@ impl RtShadows {
     /// for one never built, which the top levels would go on placing.
     fn start_afresh(&mut self) {
         let frame = self.frame;
-        self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
-        self.retired.extend(self.merged.drain().map(|(_, m)| (frame, m.blas)));
+        self.levels.retired.leave(self.merged.drain().map(|(_, m)| m.blas));
+        self.levels.start_afresh(frame);
         self.tlas = None;
         // (a new set for the frame: the cells and the faces queued again)
         self.set = None;
-        self.queue.clear();
         self.cell_queue.clear();
-        self.stale = true;
         self.poser.start_afresh();
     }
 
@@ -11800,6 +11939,189 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(!in_refilled(&[], 0..3));
     }
 
+    /// The order of everything that touches the placed faces' levels: a place
+    /// refilled, a new still set, an arena that grows, a moving face in that
+    /// place, a frame with no time to make a level, a top level refused, a
+    /// frame skipped. Each frame of three takes every mix of them, next to each other or nine
+    /// frames apart, then quiet ones follow. The levels are numbers and the
+    /// calls those of [`RtShadows::encode`], in its order.
+    #[test]
+    fn rt_shadows_no_order_of_events_releases_a_level_still_traced() {
+        /// The place that is refilled, and one beside it that never is.
+        const PLACES: [Key; 2] = [place(0), place(6)];
+        const fn place(first_index: u32) -> Key {
+            Key {
+                base_vertex: 0,
+                first_index,
+                index_count: 6,
+                opaque: true,
+            }
+        }
+
+        #[derive(Default)]
+        struct Scene {
+            frame: u64,
+            /// The mesh in the refilled place.
+            mesh: u32,
+            /// The still set: its number, and the mesh it means there, if any.
+            set: (u32, Option<u32>),
+            taken: Option<u32>,
+            /// The mesh each level was built of, by its number.
+            built_of: Vec<(Key, u32)>,
+            /// What the top level names, and what it named before, with the
+            /// frame it was built without it.
+            names: Vec<usize>,
+            named: Vec<(usize, u64)>,
+        }
+
+        impl Scene {
+            fn step(&mut self, levels: &mut StillLevels<usize>, events: u32) {
+                let on = |bit: u32| events >> bit & 1 == 1;
+                let (refill, moving, no_time, refused) = (on(0), on(1), on(2), on(3));
+                let set = events >> 4;
+                // the main thread: the mesh that goes had its face change
+                if refill {
+                    self.mesh += 1;
+                    levels.refill(std::slice::from_ref(&(0..6)), false, self.frame + 1);
+                }
+                match set {
+                    1 => self.set = (self.set.0 + 1, Some(self.mesh)),
+                    2 => self.set = (self.set.0 + 1, None),
+                    // (skipped)
+                    4 => return,
+                    _ => {}
+                }
+                // the render thread
+                self.frame += 1;
+                let frame = self.frame;
+                while levels.retired.due(frame).is_some() {}
+                let new_set = self.taken != Some(self.set.0);
+                if new_set {
+                    self.taken = Some(self.set.0);
+                    levels.new_set(frame);
+                    assert!(levels.outgoing.is_empty());
+                }
+                // (the arena grew: looked up again with no new set)
+                let fresh = new_set || set == 3;
+                let still: &[Key] = if self.set.1.is_some() { &PLACES } else { &PLACES[1..] };
+                if fresh {
+                    levels.look_up(still.iter().copied(), |_| true);
+                }
+                let mut new: Vec<(Key, bool)> = Vec::new();
+                if !no_time {
+                    if moving && !levels.made.contains_key(&PLACES[0]) {
+                        new.push((PLACES[0], false));
+                    }
+                    while let Some(key) = levels.queue.pop() {
+                        if let Some(level) = levels.made.get_mut(&key) {
+                            level.held = true;
+                        } else if let Some(made) = new.iter_mut().find(|made| made.0 == key) {
+                            made.1 = true;
+                        } else {
+                            new.push((key, true));
+                        }
+                    }
+                }
+                let first = self.built_of.len();
+                for (key, _) in &new {
+                    let made = (*key, if *key == PLACES[0] { self.mesh } else { 0 });
+                    assert!(!self.built_of.contains(&made), "built twice: {made:?}");
+                    self.built_of.push(made);
+                }
+                let created: Vec<usize> = (first..self.built_of.len()).collect();
+                let mut named = Vec::new();
+                if fresh || levels.build_due(frame) {
+                    if refused {
+                        levels.stale = true;
+                    } else {
+                        levels.build(frame);
+                        let before = std::mem::take(&mut self.names);
+                        for key in still {
+                            let blas = levels.place(key, || {
+                                let n = new.iter().position(|made| made.0 == *key)?;
+                                named.push(n);
+                                Some(&created[n])
+                            });
+                            if let Some(&blas) = blas {
+                                // the set's own mesh, never another one
+                                let mesh = if *key == PLACES[0] { self.set.1.unwrap() } else { 0 };
+                                assert_eq!(self.built_of[blas], (*key, mesh));
+                                self.names.push(blas);
+                            }
+                        }
+                        self.named
+                            .extend(before.into_iter().filter(|n| !self.names.contains(n)).map(|n| (n, frame)));
+                    }
+                }
+                for (n, ((key, held), blas)) in new.into_iter().zip(created).enumerate() {
+                    let level = Bottom {
+                        blas,
+                        used: frame,
+                        held,
+                        placed: named.contains(&n),
+                    };
+                    assert!(levels.made.insert(key, level).is_none(), "a level replaced under its key");
+                }
+                // the moving face's level is that of the mesh there now
+                if moving && let Some(level) = levels.made.get(&PLACES[0]) {
+                    assert_eq!(self.built_of[level.blas].1, self.mesh);
+                }
+                self.check(levels);
+            }
+
+            /// What the top level names is held, and what it named, as long
+            /// as the frames that traced it may run.
+            fn check(&self, levels: &StillLevels<usize>) {
+                let held = |n: usize| {
+                    let outgoing = levels.outgoing.values().flatten();
+                    levels.made.values().chain(outgoing).any(|level| level.blas == n)
+                        || levels.retired.leaving.contains(&n)
+                        || levels.retired.gone.iter().any(|&(_, blas)| blas == n)
+                };
+                for &n in &self.names {
+                    assert!(held(n), "level {n} let go of while the scene names it");
+                }
+                for &(n, since) in &self.named {
+                    assert!(held(n) || self.frame >= since + RETIRE_FRAMES, "level {n} released too early");
+                }
+            }
+        }
+
+        // (a skipped frame is one event whatever else would be drawn)
+        let events: Vec<u32> = (0..64).chain([64, 65]).collect();
+        let mut orders = 0u32;
+        for &a in &events {
+            for &b in &events {
+                for &c in &events {
+                    for gaps in 0..4 {
+                        let (mut scene, mut levels) = (Scene::default(), StillLevels::new());
+                        scene.step(&mut levels, 1 << 4);
+                        scene.step(&mut levels, 0);
+                        scene.step(&mut levels, a);
+                        for (gap, event) in [(gaps & 1, b), (gaps >> 1, c)] {
+                            for _ in 0..gap * (RETIRE_FRAMES + 1) {
+                                scene.step(&mut levels, 0);
+                            }
+                            scene.step(&mut levels, event);
+                        }
+                        for _ in 0..2 * RETIRE_FRAMES {
+                            scene.step(&mut levels, 0);
+                        }
+                        // a last set: all that was let go of ends
+                        scene.step(&mut levels, 1 << 4);
+                        for _ in 0..2 * RETIRE_FRAMES {
+                            scene.step(&mut levels, 0);
+                        }
+                        assert!(levels.retired.leaving.is_empty() && levels.retired.gone.is_empty());
+                        assert!(levels.outgoing.is_empty() && levels.queue.is_empty());
+                        orders += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(orders, 66 * 66 * 66 * 4);
+    }
+
     /// The levels whose place another mesh was given go, those of the still
     /// set with its next set; those beside them stay.
     #[test]
@@ -11810,36 +12132,47 @@ fn rule(v: vec4<f32>) -> f32 {{
             index_count: 6,
             opaque: true,
         };
-        let level = |blas: char, held: bool| Bottom {
-            blas,
-            used: 0,
-            held,
-            outdated: false,
-        };
         let all = || {
-            HashMap::from([
-                (key(0), level('a', true)),
-                (key(6), level('b', false)),
-                (key(12), level('c', false)),
-                (key(40), level('d', true)),
-            ])
+            let mut levels = StillLevels::new();
+            for (n, blas, held) in [(0, 'a', true), (6, 'b', false), (12, 'c', false), (40, 'd', true)] {
+                levels.made.insert(
+                    key(n),
+                    Bottom {
+                        blas,
+                        used: 0,
+                        held,
+                        placed: held,
+                    },
+                );
+            }
+            levels.queue = vec![key(46), key(8)];
+            levels
         };
         let refilled = [6..12, 40..46];
         let mut levels = all();
-        assert_eq!(refill(&mut levels, &[], false), vec![]);
-        assert_eq!(outdated(&mut levels), vec![]);
-        assert_eq!(levels.len(), 4);
-        // the still set's stands meanwhile, on any number of frames
-        assert_eq!(refill(&mut levels, &refilled, false), vec!['b']);
-        assert_eq!(refill(&mut levels, &refilled, false), vec![]);
-        assert!(levels[&key(40)].outdated && !levels[&key(0)].outdated && !levels[&key(12)].outdated);
-        // the next set
-        assert_eq!(outdated(&mut levels), vec!['d']);
-        assert!(levels.len() == 2 && levels.contains_key(&key(0)) && levels.contains_key(&key(12)));
-        // more ranges than were kept: all of them
+        levels.refill(&[], false, 1);
+        assert_eq!((levels.made.len(), levels.queue.len()), (4, 2));
+        for _ in 0..2 {
+            levels.refill(&refilled, false, 1);
+            // the still set's stands meanwhile, one that waited never comes
+            assert_eq!(levels.place(&key(40), || Some(&'x')), Some(&'d'));
+            assert_eq!(levels.place(&key(8), || Some(&'x')), None);
+            assert_eq!(levels.place(&key(46), || Some(&'x')), Some(&'x'));
+            assert_eq!(levels.queue, [key(46)]);
+            assert_eq!(levels.retired.gone, [(1, 'b')]);
+        }
+        assert!(levels.made.len() == 2 && levels.made.contains_key(&key(0)) && levels.made.contains_key(&key(12)));
+        // the next set, whose top level the memory refuses for long
+        levels.new_set(20);
+        assert_eq!(levels.retired.due(20), Some('b'));
+        assert_eq!((levels.retired.due(900), &levels.retired.leaving[..]), (None, &['d'][..]));
+        levels.build(1000);
+        assert_eq!(levels.retired.due(999 + RETIRE_FRAMES), None);
+        assert_eq!(levels.retired.due(1000 + RETIRE_FRAMES), Some('d'));
+        // more ranges than were kept: all the levels, not the faces that wait
         let mut levels = all();
-        assert_eq!(refill(&mut levels, &refilled, true).len(), 2);
-        assert_eq!(outdated(&mut levels).len(), 2);
+        levels.refill(&refilled, true, 1);
+        assert_eq!((levels.made.len(), levels.outgoing.len(), levels.retired.gone.len()), (0, 3, 2));
     }
 
     /// An avatar that moves while its new faces settle is traced in the
@@ -12973,7 +13306,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(t.tracks[1].relapses, 0);
         // another one, then the counts and the place of the one before: a
         // set comes all the same, the level of that place is outdated
-        // (`refill`)
+        // (`StillLevels::refill`)
         assert_eq!(frame(&mut t, &mut n, &[near(0, 1), F(1, 2, 8, true, true)]), (false, vec![]));
         assert_eq!(until_set(&mut t, &mut n, &[near(0, 1), F(1, 2, 7, true, true)], &[]), SOON);
     }
