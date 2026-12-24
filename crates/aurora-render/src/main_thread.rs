@@ -2158,7 +2158,7 @@ impl Renderer {
 
     fn render_output(
         &mut self,
-        params: FrameParams,
+        mut params: FrameParams,
         lists: &DrawLists,
         ui: Option<crate::EguiFrame>,
         output: Option<wgpu::Texture>,
@@ -2317,6 +2317,21 @@ impl Renderer {
                 None => capture_for(self.capture_scene, self.capture_request, self.can_capture),
             },
         };
+        if let Some(flakes) = &mut params.flakes {
+            use crate::gpu_cull::{object_flags, pass};
+            let (faces, objects) = (&self.records.faces, &self.cull.objects);
+            let theirs = |face: &crate::gpu_cull::CullFace| {
+                !matches!(face.bits & pass::BITS, pass::HIDDEN | pass::WATER_EXCLUSION)
+                    && objects
+                        .get(face.object as usize)
+                        .is_some_and(|o| o.avatar == flakes.avatar && o.flags & (object_flags::HUD | object_flags::HIDDEN) == 0)
+            };
+            let found: Vec<_> = (0..faces.len())
+                .filter_map(|id| Some((id as u32, *faces.get(id)?)))
+                .filter(|(_, face)| theirs(face))
+                .collect();
+            flakes.gather(found.into_iter());
+        }
         self.last_inv_vp = (params.proj * params.view).inverse();
         self.last_view = params.view;
         let rt_camera = params.camera_pos;

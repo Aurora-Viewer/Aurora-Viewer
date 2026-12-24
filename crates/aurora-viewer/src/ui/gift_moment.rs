@@ -146,6 +146,9 @@ pub struct GiftMomentUi {
     deep: f32,
     /// The giver the spark leaves or comes back to, and when.
     glow: Option<(Uuid, f64)>,
+    /// Who a gift of ours reaches, and when: what they wear lifts off in
+    /// flakes of light (`aurora_render::flakes`).
+    lift: Option<(Uuid, f64)>,
     /// The pulse of each gift over the world: when it leaves, and the
     /// gift's picture, whose colours it takes.
     pulses: Vec<(f64, Option<Uuid>)>,
@@ -241,6 +244,7 @@ impl GiftMomentUi {
         // it lights who receives it, us or them
         let lit = if kept { Some(me) } else { theirs.map(|_| with) };
         self.glow = lit.map(|id| (id, flight.end() - 0.2));
+        self.lift = theirs.filter(|_| !kept).map(|_| (with, flight.end() - 0.05));
         self.flight = Some(flight);
     }
 
@@ -261,6 +265,7 @@ impl GiftMomentUi {
             || !self.pulses.is_empty()
             || !self.given.is_empty()
             || glows(self.glow, self.now)
+            || self.lifted().is_some()
     }
 
     /// Where the givers stand on the screen this frame; `find` answers for
@@ -274,6 +279,14 @@ impl GiftMomentUi {
     }
 
     /// What the moment lights in the world now, if anything.
+    /// Who a gift of ours is reaching, and the seconds since (negative: it is
+    /// on its way).
+    pub fn lifted(&self) -> Option<(Uuid, f32)> {
+        let (who, at) = self.lift?;
+        let time = (self.now - at) as f32;
+        (time < aurora_render::flakes::LASTS).then_some((who, time))
+    }
+
     pub fn world_lights(&self) -> Vec<WorldLight> {
         let own = linear([0.70, 0.78, 1.0]);
         let tone = linear(std::array::from_fn(|k| 0.5 * self.colours[0][k] + 0.5));

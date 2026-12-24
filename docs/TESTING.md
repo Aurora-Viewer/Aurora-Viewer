@@ -8599,7 +8599,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
 | `AURORA_DEMO_PRESENCE=<place>` | Friends' online / offline toasts at one of their six places, waiting under the bell's cards and list |
 | `AURORA_DEMO_FRIEND_PROMPT=1\|plain\|look\|queue\|accept\|next\|later\|decline\|sent\|card` | Friendship offers in the middle of the view (#465), with others joining the line, without pictures, and each answer |
-| `AURORA_DEMO_GIFT=1\|several\|far\|plain\|plain-light\|accept\|later\|decline\|all\|look\|sent` | A resident's gift in the middle of the view, with others joining it, without a picture, and each answer |
+| `AURORA_DEMO_GIFT=1\|several\|far\|plain\|plain-light\|accept\|later\|decline\|all\|look\|sent\|sent-again` | A resident's gift in the middle of the view, with others joining it, without a picture, and each answer |
 | `AURORA_DEMO_TELEPORT_OFFER=1\|plain\|wide\|near\|two\|look\|accept\|local\|fail\|cancel\|later\|decline\|request\|request-plain\|request-look\|request-invite\|request-decline` | A resident's teleport offer in the middle of the view, with a picture of the place, or their request to join us, and what follows each answer |
 | `AURORA_DEMO_REGION_MESSAGE=1` | Messages to the whole region in the middle of the screen (#1404), one waiting behind the other |
 | `AURORA_DEMO_SIM_VERSION=1\|on` | The region's simulator version changes during the run: no notice by default, one with `on` |
@@ -10128,6 +10128,12 @@ Viewer's upload window.
   each gift lands: capture at `800,820,840,850,880,925`.
   `sent`: we give to that resident at 700 (a spark goes to them), who
   accepts at 900 (it comes back to us): capture at `715,745,770,790,925,960`.
+  As it lands (about 780) what the resident wears lifts off in flakes of
+  light, their avatar's movements included, and a soft wave in the air bends
+  the view around them. `sent-again` gives every 330 frames instead, to
+  watch it: from near with `AURORA_DEMO_CAMERA=zoom-resident`, capture at
+  `785,800,815,830,850,875`. The names, the texts and the windows do not
+  bend, and Reduce animations shows neither.
   Capture with `AURORA_FPS_LIMIT=60` at
   `715,745,790,860,1000,1290,1320,1420`. Check that a hidden giver
   (RLVa) and Reduce animations show no spark from an avatar.

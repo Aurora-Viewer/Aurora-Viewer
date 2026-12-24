@@ -7,8 +7,10 @@
 //! `all` (with two more gifts) answer at `ANSWER_AT`, `decline` once
 //! more 120 frames later, to the question. `look`: the details of
 //! the gift show as if the pointer were on it. `sent`: we give to that
-//! resident at `FIRST_AT`, who keeps it at `KEPT_AT`. `plain-light` leaves
-//! the light Aurora's colours and off the world.
+//! resident at `FIRST_AT`, who keeps it at `KEPT_AT`; `sent-again`: one
+//! after another, every `AGAIN` frames, to watch the flakes it lifts off
+//! them (`AURORA_DEMO_CAMERA=zoom-resident`: from near). `plain-light`
+//! leaves the light Aurora's colours and off the world.
 
 use aurora_net::NetEvent;
 use aurora_net::inventory::InvItem;
@@ -22,6 +24,8 @@ pub const FIRST_AT: u64 = 700;
 const MORE_AT: [u64; 2] = [960, 1000];
 pub const ANSWER_AT: u64 = 1300;
 pub const KEPT_AT: u64 = 900;
+/// `sent-again`: the frames from one to the next.
+pub const AGAIN: u64 = 330;
 
 /// Someone who is not in the plaza ("Nova ♪", `demo_friend_prompt.rs`).
 const FAR: Uuid = Uuid::from_u128(0xF41E_0000_0000_0000_0000_0000_0000_0004);

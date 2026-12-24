@@ -428,6 +428,9 @@ struct PostU {
     /// The key color of a cut-out live view (`FrameParams::cutout_key`),
     /// linear RGB.
     cutout_key: [f32; 4],
+    /// The wave in the air around who a gift reaches
+    /// (`crate::flakes::Flakes::ripple`).
+    ripple: [[f32; 4]; 2],
 }
 
 /// One step of a color channel of `format`, for the noise the post pass
@@ -1802,6 +1805,8 @@ struct Pipelines {
     /// Aurora Weather's debris (debris.rs, `vs_debris`): cards and points
     /// tested against the depth, their edges a hashed alpha test.
     debris: wgpu::RenderPipeline,
+    /// The flakes of a gift (flakes.rs, `vs_flake`).
+    flakes: wgpu::RenderPipeline,
     /// Rain prototype's splashes (`vs_rain_splash`).
     rain_splash: wgpu::RenderPipeline,
     /// Deep snow's surface (`vs_snow_mesh`) drawn whole in one pass: writes
@@ -3346,6 +3351,8 @@ pub(crate) struct Backend {
     fog: Option<crate::fog::Fog>,
     /// Aurora Weather's debris (debris.rs): made while it is on.
     debris: Option<crate::debris::Debris>,
+    /// The flakes of a gift (flakes.rs): made with the first.
+    flakes: Option<crate::flakes::FlakesPass>,
     /// When the debris last moved, and its step this frame (s).
     debris_last: Option<Instant>,
     debris_dt: f32,
@@ -4635,7 +4642,7 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) 
         common_shader_for(paths),
         crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
-        include_str!("shaders/debris.wgsl")
+        concat!(include_str!("shaders/debris.wgsl"), "\n", include_str!("shaders/flakes.wgsl"))
     );
     let mut src = crate::blend_exact::scene_source(src, features);
     if features.contains(wgpu::Features::SHADER_BARYCENTRICS) {
@@ -8059,6 +8066,7 @@ impl Backend {
             rt_now: false,
             fog: None,
             debris: None,
+            flakes: None,
             debris_last: None,
             debris_dt: 0.0,
             fog_terms: None,
@@ -9238,6 +9246,15 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Greater,
             ..base("debris", "vs_debris", "fs_debris")
         });
+        let flakes = pipe(PipeDesc {
+            vb: Vb::Debris,
+            cull: None,
+            blend: Some(suppress),
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Greater,
+            ..base("flakes", "vs_flake", "fs_flake")
+        });
         let rain_splash = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -10312,6 +10329,7 @@ impl Backend {
             water_crest_mist: water_crest_mist.resolve(&mut done),
             rain: rain.resolve(&mut done),
             debris: debris.resolve(&mut done),
+            flakes: flakes.resolve(&mut done),
             rain_wet: rain_wet.resolve(&mut done),
             rain_wet_g: rain_wet_g.resolve(&mut done),
             rain_splash: rain_splash.resolve(&mut done),
@@ -17252,6 +17270,14 @@ impl Backend {
             },
             photo_part: photo_part(f.photo_tile),
             cutout_key: f.cutout_key.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
+            // (not on a photo drawn in parts, whose edges it would bend apart)
+            ripple: f
+                .flakes
+                .as_ref()
+                .filter(|_| !f.cutout && f.photo_tile == Mat4::IDENTITY)
+                .map_or([[0.0; 4]; 2], |look| {
+                    look.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
+                }),
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
         if let (true, Some(t)) = (self.contact_now, &self.targets.contact) {
@@ -19946,6 +19972,30 @@ impl Backend {
                 draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
             }
         }
+        // ---- the flakes of a gift (flakes.rs), on this frame's poses
+        let mut flakes_draw = false;
+        if let Some(look) = f.flakes.as_ref().filter(|_| !f.cutout) {
+            if self.flakes.is_none() {
+                self.flakes = extra(
+                    &mut self.oom,
+                    &self.device,
+                    self.lost.get(),
+                    "flakes",
+                    crate::flakes::FlakesPass::new,
+                );
+            }
+            if let Some(flakes) = &self.flakes {
+                let inputs = crate::flakes::Inputs {
+                    records: &scene.records,
+                    palettes: &scene.palettes,
+                    skin_binds: &scene.skin_binds,
+                    vertices: &scene.vertices,
+                    skin: &scene.skin,
+                    indices: &scene.indices,
+                };
+                flakes_draw = flakes.encode(&self.device, &self.queue, &mut encoder, look, &inputs);
+            }
+        }
         // ---- Aurora Weather's debris (debris.rs): after the shadows (the
         // shelter map it lands on), before the scene that draws it
         // (not between a photo's tiles: the particles would move across
@@ -20828,6 +20878,10 @@ impl Backend {
                 pass.draw(0..crate::debris::VERTICES, 0..debris.pool());
             }
             pass_mark(pass, MARK_RAIN_END);
+            if let Some(flakes) = self.flakes.as_ref().filter(|_| flakes_draw) {
+                pass.set_pipeline(&self.pipelines.flakes);
+                flakes.draw(pass);
+            }
             // particles last: they rebind vertex buffer 0
             if n_particles > 0 {
                 pass.set_pipeline(&self.pipelines.particles);

@@ -2813,6 +2813,9 @@ pub struct FrameParams {
     pub fog: Option<FogLook>,
     /// Aurora Weather's debris (debris.rs); None: none, at no cost.
     pub debris: Option<DebrisLook>,
+    /// The flakes a gift lifts off who receives it (flakes.rs); None: none,
+    /// at no cost.
+    pub flakes: Option<crate::flakes::Flakes>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,

@@ -177,6 +177,24 @@ impl App {
         (lights, shadows)
     }
 
+    /// The flakes that lift off who a gift of ours reaches.
+    pub(super) fn gift_flakes(&self) -> Option<aurora_render::flakes::Flakes> {
+        let (who, time) = self.gift_moment.lifted().filter(|_| !self.settings.reduce_motion)?;
+        let avatar = self.world.objects.index_of_uuid(&who)? as u32;
+        let at = crate::ui::context::avatar_position(&self.world, &who)?;
+        let toward = (self.camera.position - at).with_z(0.0).normalize_or_zero();
+        (time >= 0.0).then(|| aurora_render::flakes::Flakes {
+            avatar,
+            // (the spark lands on their chest, on our side of them)
+            from: at + toward * 0.15 + Vec3::Z * 0.35,
+            time,
+            apart: self.camera.position.distance(at),
+            // Aurora's teal and violet (linear)
+            colours: [[0.09, 0.78, 0.72], [0.42, 0.22, 1.0]],
+            ..Default::default()
+        })
+    }
+
     /// AURORA_DEMO_GIFT, frame by frame.
     pub(super) fn demo_gift(&mut self) {
         let Some(mode) = crate::demo::gift::mode().filter(|_| self.demo) else {
@@ -192,16 +210,18 @@ impl App {
             .filter(|(_, at)| (*at - eye).normalize_or_zero().dot(forward) > 0.8)
             .min_by(|a, b| a.1.distance(eye).total_cmp(&b.1.distance(eye)))
             .map(|(id, _)| id);
-        if mode == "sent" {
+        if mode == "sent" || mode == "sent-again" {
             // ours: it leaves, then they keep it
             let Some(to) = near else { return };
-            if self.frame_count == crate::demo::gift::FIRST_AT {
+            let since = self.frame_count.checked_sub(crate::demo::gift::FIRST_AT);
+            if since.is_some_and(|n| n == 0 || mode == "sent-again" && n.is_multiple_of(crate::demo::gift::AGAIN)) {
                 if let Some(blocked) = self.world.mutes.get(&to).cloned() {
                     self.world.mutes.remove(&blocked.id, &blocked.name, 0);
                 }
                 self.world
                     .inventory_offer_sent(to, aurora_i18n::tr!("demo-gift-cardigan"), false, false, None);
-            } else if self.frame_count == crate::demo::gift::KEPT_AT
+            } else if mode == "sent"
+                && self.frame_count == crate::demo::gift::KEPT_AT
                 && let Some(e) = self.world.apply(crate::demo::gift::kept(to, agent))
             {
                 self.on_app_event(e);
