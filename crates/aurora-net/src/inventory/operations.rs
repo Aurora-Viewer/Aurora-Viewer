@@ -2629,33 +2629,46 @@ mod tests {
     #[tokio::test]
     async fn an_urgent_load_does_not_wait_behind_the_background_ones() {
         use std::sync::atomic::Ordering;
-        let (addr, counts) = crate::test_http::keep_alive_server(std::time::Duration::from_millis(100)).await;
+        let answers = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let (addr, counts) = crate::test_http::gated_server(answers.clone()).await;
+        let busy = async |wanted: usize| {
+            let reached = async {
+                while counts.busy.load(Ordering::SeqCst) < wanted {
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(20), reached).await.is_ok()
+        };
         let http = crate::test_http_client();
         let cap = format!("http://{addr}/asset");
-        let policy = crate::fetch::RetryPolicy::FIRESTORM;
         let gates = std::sync::Arc::new((gate(), tokio::sync::Semaphore::new(BACKGROUND_SLOTS)));
-        let mut list = tokio::task::JoinSet::new();
-        for n in 0..32 {
+        let mut loads = tokio::task::JoinSet::new();
+        let mut load = |asset: u128, urgent: bool| {
             let (http, cap, gates) = (http.clone(), cap.clone(), gates.clone());
-            list.spawn(async move { preview_with_retries(&http, &cap, "gesture_id", id(100 + n), policy, &gates.0, Some(&gates.1)).await });
+            let policy = crate::fetch::RetryPolicy::FIRESTORM;
+            loads.spawn(async move {
+                let background = (!urgent).then_some(&gates.1);
+                preview_with_retries(&http, &cap, "gesture_id", id(asset), policy, &gates.0, background).await
+            });
+        };
+        for n in 0..32 {
+            load(100 + n, false);
         }
-        // until the list holds every slot it may
-        while gates.1.available_permits() > 0 {
-            tokio::task::yield_now().await;
-        }
-        let opened = preview_with_retries(&http, &cap, "gesture_id", id(1), policy, &gates.0, None).await;
-        assert_eq!(opened.as_deref(), Ok(&b"ok"[..]));
-        let mut before = 0;
-        while let Some(load) = list.try_join_next() {
+        assert!(busy(BACKGROUND_SLOTS).await, "the list takes the slots it may");
+        load(1, true);
+        assert!(
+            busy(BACKGROUND_SLOTS + 1).await,
+            "the opened one goes out with none of the list answered"
+        );
+        assert_eq!(
+            counts.busy_peak.load(Ordering::SeqCst),
+            BACKGROUND_SLOTS + 1,
+            "the list kept to its slots"
+        );
+        answers.add_permits(33);
+        while let Some(load) = loads.join_next().await {
             assert_eq!(load.expect("load").as_deref(), Ok(&b"ok"[..]));
-            before += 1;
         }
-        assert!(before <= 2 * BACKGROUND_SLOTS, "{before} of the list's 32 loads came first");
-        while let Some(load) = list.join_next().await {
-            assert_eq!(load.expect("load").as_deref(), Ok(&b"ok"[..]));
-        }
-        let peak = counts.busy_peak.load(Ordering::SeqCst);
-        assert!((1..=BACKGROUND_SLOTS + 1).contains(&peak), "{peak} asked at once");
     }
 }
 

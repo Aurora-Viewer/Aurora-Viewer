@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 enum Job {
-    Read { item: Uuid, asset: Uuid },
-    Write { asset: Uuid, raw: Vec<u8> },
+    Read { path: PathBuf, item: Uuid, asset: Uuid },
+    Write { path: PathBuf, asset: Uuid, raw: Vec<u8> },
 }
 
 /// A finished read: the item, its asset, and the gesture unless it is a miss.
@@ -46,25 +46,25 @@ fn path(dir: &Path, asset: &Uuid) -> PathBuf {
 }
 
 /// A file that is missing, damaged or not a gesture is a miss: downloaded.
-fn read(dir: &Path, asset: &Uuid) -> Option<Gesture> {
-    let raw = crate::cache::read_touch(path(dir, asset)).ok()?;
+fn read(path: &Path) -> Option<Gesture> {
+    let raw = crate::cache::read_touch(path).ok()?;
     Gesture::decode(&raw).ok()
 }
 
 impl Disk {
-    fn send(&mut self, dir: &Path, job: Job) -> Result<(), Job> {
+    fn send(&mut self, job: Job) -> Result<(), Job> {
         if self.jobs.is_none() {
             let (tx, rx) = unbounded();
-            let (dir, done) = (dir.to_owned(), self.done.0.clone());
+            let done = self.done.0.clone();
             let spawned = std::thread::Builder::new().name("aurora-gestures".into()).spawn(move || {
                 for job in rx {
                     match job {
-                        Job::Read { item, asset } => {
-                            let gesture = crate::scene::jobs::caught(|| read(&dir, &asset)).flatten();
+                        Job::Read { path, item, asset } => {
+                            let gesture = crate::scene::jobs::caught(|| read(&path)).flatten();
                             let _ = done.send((item, asset, gesture));
                         }
-                        Job::Write { asset, raw } => {
-                            if let Err(e) = crate::cache::write(path(&dir, &asset), &raw) {
+                        Job::Write { path, asset, raw } => {
+                            if let Err(e) = crate::cache::write(&path, &raw) {
                                 log::debug!("gesture asset {asset} not kept: {e}");
                             }
                         }
@@ -87,14 +87,25 @@ impl Disk {
 
     /// Its answer comes through [`Self::finished`], a miss without a thread.
     pub fn read(&mut self, dir: &Path, item: Uuid, asset: Uuid) {
-        if self.send(dir, Job::Read { item, asset }).is_err() {
+        if self
+            .send(Job::Read {
+                path: path(dir, &asset),
+                item,
+                asset,
+            })
+            .is_err()
+        {
             let _ = self.done.0.send((item, asset, None));
         }
     }
 
     pub fn write(&mut self, dir: &Path, asset: Uuid, raw: Vec<u8>) {
         if !asset.is_nil() && !raw.is_empty() {
-            let _ = self.send(dir, Job::Write { asset, raw });
+            let _ = self.send(Job::Write {
+                path: path(dir, &asset),
+                asset,
+                raw,
+            });
         }
     }
 
@@ -133,7 +144,7 @@ mod tests {
         assert_eq!(next(), (item, kept, Some(gesture.clone())));
         assert_eq!(next(), (item, damaged, None));
         assert_eq!(next(), (item, missing, None));
-        assert_eq!(read(&dir, &kept), Some(gesture));
+        assert_eq!(read(&path(&dir, &kept)), Some(gesture));
         drop(disk);
         let _ = std::fs::remove_dir_all(&dir);
     }

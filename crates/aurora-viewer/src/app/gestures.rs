@@ -85,6 +85,8 @@ struct Load {
     stage: Stage,
     /// Requested ahead of the background loads.
     hurried: bool,
+    /// Network answers still to come: a failure waits for the last one.
+    in_flight: u8,
     /// When the resident opened or played it, for the log.
     asked: Option<Instant>,
     inform: bool,
@@ -101,9 +103,14 @@ struct Save {
 }
 
 impl Load {
-    /// The resident waits for it.
+    /// The resident waits for it, like the loads the Second Life viewer asks
+    /// for with `high_priority = true`: LLPreviewGesture::loadAsset
+    /// (indra/newview/llpreviewgesture.cpp) and
+    /// LLGestureMgr::activateGestureWithAsset (indra/newview/llgesturemgr.cpp).
+    /// Those of login, which it asks for the same way, only go before the
+    /// window's list, which it does not load at all.
     fn urgent(&self) -> bool {
-        self.open || self.play
+        self.user
     }
 }
 
@@ -133,7 +140,7 @@ impl State {
     /// The loads to ask the network for, and whether each goes ahead of the
     /// others. One already requested for the list that the resident now
     /// opens or plays is asked again, ahead: its first request may still be
-    /// waiting behind the list's, and the first answer is the one used.
+    /// waiting behind the list's, and the first gesture received is used.
     fn next_requests(&mut self) -> Vec<(Uuid, Uuid, bool)> {
         let mut requests: Vec<_> = self
             .pending
@@ -142,12 +149,23 @@ impl State {
             .map(|(item, load)| (*item, load.asset, true))
             .collect();
         requests.extend(self.advance(Stage::Missed, Stage::Requested));
-        for (item, _, _) in requests.iter().filter(|(_, _, urgent)| *urgent) {
+        for (item, _, urgent) in &requests {
             if let Some(load) = self.pending.get_mut(item) {
-                load.hurried = true;
+                load.hurried |= urgent;
+                load.in_flight += 1;
             }
         }
         requests
+    }
+
+    /// Whether a download that failed leaves another of the same gesture on
+    /// its way, which may still bring it.
+    fn failed_early(&mut self, item: Uuid, asset: Uuid) -> bool {
+        let Some(load) = self.pending.get_mut(&item).filter(|load| load.asset == asset) else {
+            return false;
+        };
+        load.in_flight = load.in_flight.saturating_sub(1);
+        load.in_flight > 0
     }
 
     /// The disk cache does not have it: the network is next.
@@ -174,7 +192,7 @@ impl State {
         load.open |= open;
         load.play |= play;
         load.user |= open || play;
-        if load.urgent() && load.asked.is_none() {
+        if (open || play) && load.asked.is_none() {
             load.asked = Some(Instant::now());
         }
         if active.is_some() {
@@ -342,6 +360,8 @@ impl App {
     pub(super) fn gesture_downloaded(&mut self, item: Uuid, asset: Uuid, raw: Vec<u8>, result: Result<Gesture, String>) {
         if result.is_ok() {
             self.gesture_state.disk.write(self.scene.textures.cache_dir(), asset, raw);
+        } else if self.gesture_state.failed_early(item, asset) {
+            return;
         }
         self.gesture_loaded(item, asset, result);
     }
@@ -1588,6 +1608,12 @@ mod tests {
         state.queue_load(listed, requests[5].1, false, true, None, false);
         assert_eq!(state.next_requests(), [(listed, requests[5].1, true)]);
         assert!(state.next_requests().is_empty(), "ahead only once");
+        assert!(
+            state.failed_early(listed, requests[5].1),
+            "the list's failure leaves the load to the second request"
+        );
+        assert!(!state.failed_early(listed, requests[5].1), "the last failure is the load's");
+        assert!(!state.failed_early(opened, asset(99)), "a load asked once fails at once");
     }
 
     /// A read of the asset an item had before does not move its new load on.
