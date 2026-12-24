@@ -522,6 +522,15 @@ impl BuildTool {
     }
 
     /// Script running / not running ("Running" of the menu).
+    pub fn script_running_for_menu(&self, object_id: Uuid, item_id: Uuid) -> bool {
+        self.contents
+            .pending_running_confirmation
+            .get(&(object_id, item_id))
+            .map(|(running, _)| *running)
+            .or_else(|| self.contents.running.get(&(object_id, item_id)).map(|(running, _)| *running))
+            .unwrap_or(true)
+    }
+
     pub fn set_script_running(&mut self, world: &World, idx: usize, item_id: Uuid, running: bool) {
         let Some(o) = world.objects.get(idx) else { return };
         let (handle, object_id) = (o.key.region, o.full_id);
