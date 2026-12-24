@@ -896,10 +896,11 @@ pub struct PendingTake {
 }
 
 /// A Delete that is waiting for the user's answer: the roots the question
-/// was asked about, and what it warned of (LLSelectMgr::selectDelete).
+/// was asked about, by the id they keep when they cross into another region,
+/// and what it warned of (LLSelectMgr::selectDelete).
 #[derive(Debug, Clone)]
 pub struct PendingDelete {
-    roots: Vec<(ObjKey, Uuid)>,
+    roots: Vec<Uuid>,
     pub warning: crate::ui::context::DeleteWarning,
 }
 
@@ -2692,7 +2693,7 @@ impl BuildTool {
         let objects = || roots.iter().filter_map(|&r| world.objects.get(r));
         let warning = crate::ui::context::DeleteWarning::from_flags(objects().map(|o| o.update_flags))?;
         Some(PendingDelete {
-            roots: objects().map(|o| (o.key, o.full_id)).collect(),
+            roots: objects().map(|o| o.full_id).collect(),
             warning,
         })
     }
@@ -2706,9 +2707,9 @@ impl BuildTool {
         if !self.can_delete(world) {
             return None;
         }
-        let asked: HashSet<(ObjKey, Uuid)> = pending.roots.iter().copied().collect();
+        let asked: HashSet<Uuid> = pending.roots.iter().copied().collect();
         let mut roots = self.roots(world);
-        roots.retain(|&r| world.objects.get(r).is_some_and(|o| asked.contains(&(o.key, o.full_id))));
+        roots.retain(|&r| world.objects.get(r).is_some_and(|o| asked.contains(&o.full_id)));
         if roots.is_empty() {
             return None;
         }

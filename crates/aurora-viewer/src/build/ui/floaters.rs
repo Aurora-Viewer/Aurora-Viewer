@@ -1122,8 +1122,9 @@ mod object_delete_tests {
         }
 
         /// A frame as the app runs it: the shortcuts, then the windows.
-        fn frame(&mut self, key: Option<egui::Key>, field: bool, other_modal: bool) {
-            let events = key
+        fn frame(&mut self, keys: impl IntoIterator<Item = egui::Key>, field: bool, other_modal: bool) {
+            let events = keys
+                .into_iter()
                 .map(|key| egui::Event::Key {
                     key,
                     physical_key: None,
@@ -1131,7 +1132,6 @@ mod object_delete_tests {
                     repeat: false,
                     modifiers: egui::Modifiers::NONE,
                 })
-                .into_iter()
                 .collect();
             let input = egui::RawInput {
                 events,
@@ -1179,6 +1179,19 @@ mod object_delete_tests {
         assert_eq!(test.deletes(), 0);
         assert_eq!(test.tool.selection.len(), 1);
         assert!(test.tool.open, "Escape answered the question, not the build tools");
+    }
+
+    /// After a slow frame both keys come in one: the Escape is still the
+    /// question's, not the build tools' Close.
+    #[test]
+    fn an_escape_in_the_frame_of_the_delete_answers_the_question() {
+        let mut test = Test::new(true);
+        test.frame(None, false, false);
+        test.frame([egui::Key::Delete, egui::Key::Escape], false, false);
+        assert!(test.tool.open, "the build tools stay open");
+        assert!(test.tool.ui.object_delete.is_none(), "answered by the Escape");
+        assert_eq!(test.deletes(), 0);
+        assert_eq!(test.tool.selection.len(), 1);
     }
 
     #[test]

@@ -298,3 +298,22 @@ fn nothing_selected_or_something_worn_neither_asks_nor_deletes() {
     assert!(tool.out.is_empty());
     assert_eq!(tool.selection, [hud]);
 }
+
+/// The reference viewers' selection keeps the LLViewerObject, whatever region
+/// it is in when the yes comes.
+#[test]
+fn an_object_that_crossed_into_another_region_is_still_the_one_asked_about() {
+    let (mut world, mut tool) = fixture(&[C]);
+    let locked = OURS & !OBJECT_MOVE;
+    set_flags(&mut world, C, locked);
+    let pending = tool.request_delete(&mut world).expect("asks first");
+    let mut update = selection_tests::cycle_update(C);
+    update.update_flags = locked;
+    let new = selection_tests::cross_east(&mut world, update, 7614);
+    let rekeys = world.take_rekeyed();
+    tool.follow_rekeyed(&world, &rekeys);
+    assert_eq!(tool.selection, [new]);
+    assert!(tool.confirm_delete(&mut world, &pending).is_none());
+    assert_eq!(deleted(&tool), [new.local_id]);
+    assert!(tool.selection.is_empty());
+}
