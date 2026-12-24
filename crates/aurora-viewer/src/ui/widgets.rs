@@ -3560,6 +3560,14 @@ pub fn floater_held(ctx: &egui::Context, id: &str) {
     super::layout::hold_reset(ctx, window_id);
 }
 
+/// The code of the interface's windows does not run this frame ("UI off",
+/// the Director's playback, the full-frame photo view), so that none can say
+/// it is held (`floater_held`): the cascade groups keep the place of those
+/// open, as `crate::outside::keep` keeps the windows outside the viewer's.
+pub fn floaters_held(ctx: &egui::Context) {
+    cascade::hold_all(ctx);
+}
+
 /// Is the floater `id` reduced to its title bar?
 pub fn floater_minimized(ctx: &egui::Context, id: &str) -> bool {
     ctx.data_mut(|d| d.get_persisted::<bool>(egui::Id::unique((id, "minimized"))))

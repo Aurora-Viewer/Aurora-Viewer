@@ -21640,8 +21640,10 @@ impl App {
                     // the exit's question still shows: closing the window
                     // must not wait behind an interface nobody sees
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
-                    // (the windows outside the viewer's stay as they are)
+                    // (the windows outside the viewer's stay as they are, and
+                    // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
+                    ui::widgets::floaters_held(&ctx);
                     return a;
                 }
                 // the Director's track plays: the world alone, and the
@@ -21654,8 +21656,10 @@ impl App {
                     self.director_playing_ui(&ctx, &p);
                     // the exit's question still shows over it
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
-                    // (the windows outside the viewer's stay as they are)
+                    // (the windows outside the viewer's stay as they are, and
+                    // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
+                    ui::widgets::floaters_held(&ctx);
                     return a;
                 }
                 // the full-frame photo view: the world and its own strip only
@@ -21699,8 +21703,10 @@ impl App {
                     }
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
-                    // (the windows outside the viewer's stay as they are)
+                    // (the windows outside the viewer's stay as they are, and
+                    // those inside come back where they were)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
+                    ui::widgets::floaters_held(&ctx);
                     return a;
                 }
                 // a held photo (freeze frame) instead of the world, under the windows

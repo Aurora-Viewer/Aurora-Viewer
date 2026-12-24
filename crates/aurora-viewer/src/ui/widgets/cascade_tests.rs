@@ -45,6 +45,8 @@ struct Fixture {
     /// "Reset window positions and sizes" pressed in the next frame, in a
     /// window drawn after the others.
     press_reset: bool,
+    /// No window's code runs ("UI off", the Director, the photo view).
+    interface_off: bool,
 }
 
 impl Fixture {
@@ -62,6 +64,10 @@ impl Fixture {
                     ..Default::default()
                 },
                 |ui| {
+                    if self.interface_off {
+                        floaters_held(ui.ctx());
+                        return;
+                    }
                     for w in self.windows.iter_mut().filter(|w| !w.gone) {
                         if w.held {
                             floater_held(ui.ctx(), &w.id);
@@ -260,6 +266,52 @@ fn cascade_temporarily_hidden_documents_keep_their_positions() {
     hide_windows(&f.ctx, false, HideKeep::None);
     f.settle();
     assert_eq!([f.rect(first), f.rect(second)], before);
+}
+
+/// "UI off", the Director's playback and the full-frame photo view run no
+/// window's code: the windows moved before come back where they were, not
+/// stacked again, and the next one opened still steps from the last of them.
+#[test]
+fn cascade_windows_keep_their_positions_while_no_window_code_runs() {
+    let size = egui::vec2(300.0, 250.0);
+    for group in [CascadeGroup::Person { classic: false }, CascadeGroup::Texture] {
+        let mut f = Fixture::default();
+        let first = f.open(group, size);
+        let second = f.open(group, size);
+        f.move_to(first, egui::pos2(240.0, 180.0));
+        f.move_to(second, egui::pos2(500.0, 300.0));
+        let before = [f.rect(first), f.rect(second)];
+        f.interface_off = true;
+        f.settle();
+        f.interface_off = false;
+        f.settle();
+        assert_eq!([f.rect(first), f.rect(second)], before, "{group:?}");
+        let next = f.open(group, size);
+        same(f.rect(next).min - f.rect(second).min, Vec2::splat(32.0));
+    }
+}
+
+/// A window closed before no window's code runs, or meanwhile, is not kept
+/// with the open ones: it opens again as a new one, at its group's place.
+#[test]
+fn cascade_forgets_a_window_closed_around_frames_without_window_code() {
+    let size = egui::vec2(300.0, 250.0);
+    for closed_meanwhile in [false, true] {
+        let mut f = Fixture::default();
+        // (a texture preview: its group remembers no rect)
+        let n = f.open(CascadeGroup::Texture, size);
+        f.move_to(n, egui::pos2(420.0, 260.0));
+        f.interface_off = closed_meanwhile;
+        f.settle();
+        f.windows[n].gone = true;
+        f.settle();
+        f.interface_off = !closed_meanwhile;
+        f.settle();
+        f.interface_off = false;
+        f.windows[n].gone = false;
+        f.settle();
+        same(f.rect(n).min.to_vec2(), egui::vec2(100.0, 80.0));
+    }
 }
 
 #[test]

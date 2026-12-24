@@ -398,6 +398,22 @@ pub(super) fn hidden(ctx: &Context, id: Id) {
     });
 }
 
+/// No window is drawn at this frame, nor any `hidden` said of it: every one
+/// open at the last frame keeps its place, as `known` tells it, or they would
+/// all be placed again once the interface is back. What each is to its group
+/// (`visible`, `minimized`) stays as well: they come back together. A window
+/// closed earlier is not kept.
+pub(super) fn hold_all(ctx: &Context) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|data| {
+        let windows = data.get_temp_mut_or_default::<Windows>(registry_id());
+        windows.0.retain(|w| w.frame.saturating_add(1) >= frame);
+        for w in &mut windows.0 {
+            w.frame = frame;
+        }
+    });
+}
+
 /// The window is closed. One that never took its place as the group's first
 /// (`shown`) leaves the registry: it is placed anew, however soon it opens.
 pub(super) fn closed(ctx: &Context, id: Id) {
