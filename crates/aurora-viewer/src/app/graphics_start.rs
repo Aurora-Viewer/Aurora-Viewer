@@ -236,9 +236,10 @@ pub(super) fn report(failure: &Failure, automated: bool) {
 }
 
 /// `AURORA_GPU_START_FAIL`'s cases of a card, those of #4190 (`unlisted`:
-/// Vulkan lists none, Windows shows one), #3740 and #6148: `lacks` a card with its own driver, `dozen`
-/// one shown only through Dozen, `dozen-beside` one shown through Dozen
-/// while Vulkan also lists another GPU driver (`AURORA_VULKAN_DRIVERS=keep`).
+/// Vulkan lists none, Windows shows one), #3740 and #6148: `lacks` a card
+/// with its own driver, `dozen` one shown only through Dozen, `dozen-beside`
+/// one shown through Dozen while Vulkan also lists another GPU driver
+/// (`AURORA_VULKAN_DRIVERS=keep`).
 pub(super) fn demo_lacks(mode: &str) -> Option<aurora_render::RenderError> {
     if mode == "unlisted" {
         return Some(aurora_render::RenderError::no_card_listed());
