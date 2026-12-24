@@ -59,18 +59,14 @@ pub fn load(path: PathBuf) {
         store.writer = Some(writer.clone());
     });
     let spawned = std::thread::Builder::new().name("aurora-smart-searches".into()).spawn(move || {
-        let read = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Vec<Saved>>(&bytes).unwrap_or_else(|error| {
+        let file = crate::tolerant::read_list(path.clone());
+        let read = file.bytes.map_or_else(Vec::new, |bytes| {
+            serde_json::from_slice::<Vec<Saved>>(&bytes).unwrap_or_else(|error| {
                 log::warn!("Cannot read the saved smart searches: {error}");
+                crate::tolerant::backup(&path);
                 Vec::new()
-            }),
-            Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("Cannot read the saved smart searches: {error}");
-                }
-                Vec::new()
-            }
-        };
+            })
+        });
         with(|store| {
             // this account still, and what was saved before the read stays after
             if store.writer.as_ref().is_some_and(|w| w.same_channel(&writer)) {
@@ -98,11 +94,12 @@ pub fn load(path: PathBuf) {
         // a refused write is tried again, and once more when the account's
         // writer is dropped (save_retry)
         crate::save_retry::write_latest("smart searches", &writes, |saved| {
+            let Some(path) = &file.save_to else { return Ok(()) };
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
-            crate::atomic_file::write(&path, &bytes)
+            crate::atomic_file::write(path, &bytes)
         });
     });
     if let Err(error) = spawned {

@@ -146,7 +146,11 @@ pub(crate) struct Binding {
 fn read(path: &Path) -> Result<Option<Account>, String> {
     crate::saves::wait_for(path, crate::saves::BEFORE_READ);
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| e.to_string()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+            // the next save replaces it: what it held stays in a copy
+            crate::tolerant::backup(path);
+            e.to_string()
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }

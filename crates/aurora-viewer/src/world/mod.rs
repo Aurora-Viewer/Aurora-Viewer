@@ -3830,8 +3830,7 @@ impl World {
                 self.agent.set_look_at(l.look_at);
                 self.social = social::Social::from_login(&l.raw);
                 let account = crate::settings::account_dir(&l.agent_id);
-                self.region_tracker_path = Some(account.join(region_tracker::FILE));
-                self.region_tracker = region_tracker::RegionTracker::load(&account.join(region_tracker::FILE));
+                (self.region_tracker, self.region_tracker_path) = region_tracker::RegionTracker::open(account.join(region_tracker::FILE));
                 self.contact_sets = contact_sets::ContactSets::load(account.join(contact_sets::CONTACT_SETS_FILE));
                 self.groups.load_favorites(account.join(groups::FAVORITE_GROUPS_FILE));
                 self.group_data.load_read(account.join(group_data::NOTICES_READ_FILE));

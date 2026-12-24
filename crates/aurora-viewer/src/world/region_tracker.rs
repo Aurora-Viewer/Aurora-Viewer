@@ -19,7 +19,7 @@
 //! map.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "tracked_regions.json";
 
@@ -45,18 +45,25 @@ pub struct RegionTracker {
 }
 
 impl RegionTracker {
-    /// The saved list; empty when there is none yet or it cannot be read.
-    pub fn load(path: &Path) -> Self {
-        crate::saves::wait_for(path, crate::saves::BEFORE_READ);
+    /// The saved list, empty when there is none yet or it cannot be read,
+    /// and the file to save it to (`tolerant::read_list`).
+    pub fn open(path: PathBuf) -> (Self, Option<PathBuf>) {
+        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
         // a list whose last write was refused is read from memory
-        let Ok(bytes) = OWED.owed(path).map_or_else(|| std::fs::read(path), Ok) else {
-            return Self::default();
-        };
-        let parsed: Result<std::collections::BTreeMap<String, LegacyEntry>, _> = serde_json::from_slice(&bytes);
+        if let Some(bytes) = OWED.owed(&path) {
+            return (Self::parse(&path, &bytes), Some(path));
+        }
+        let file = crate::tolerant::read_list(path.clone());
+        (file.bytes.map(|bytes| Self::parse(&path, &bytes)).unwrap_or_default(), file.save_to)
+    }
+
+    fn parse(path: &Path, bytes: &[u8]) -> Self {
+        let parsed: Result<std::collections::BTreeMap<String, LegacyEntry>, _> = serde_json::from_slice(bytes);
         let entries = match parsed {
             Ok(entries) => entries,
             Err(error) => {
                 log::warn!("region tracker: {} unreadable ({error})", path.display());
+                crate::tolerant::backup(path);
                 return Self::default();
             }
         };
@@ -183,7 +190,7 @@ mod tests {
         let mut list = RegionTracker::default();
         list.add("Ahern", "home");
         list.save(&path).expect("save tracker");
-        assert_eq!(RegionTracker::load(&path), list);
+        assert_eq!(RegionTracker::open(path.clone()).0, list);
         let _ = std::fs::remove_file(path);
     }
 
@@ -191,12 +198,12 @@ mod tests {
     fn missing_or_unreadable_file_is_an_empty_list_and_a_label_is_optional() {
         let dir = std::env::temp_dir().join(format!("aurora-region-tracker-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        assert!(RegionTracker::load(&dir.join(FILE)).regions().is_empty());
+        assert!(RegionTracker::open(dir.join(FILE)).0.regions().is_empty());
         let path = dir.join(FILE);
         std::fs::write(&path, b"not json").expect("write");
-        assert!(RegionTracker::load(&path).regions().is_empty());
+        assert!(RegionTracker::open(path.clone()).0.regions().is_empty());
         std::fs::write(&path, br#"{"Bravo": {"label": "shop"}, "Alpha": {}}"#).expect("write");
-        let list = RegionTracker::load(&path);
+        let list = RegionTracker::open(path.clone()).0;
         assert_eq!(
             list.regions(),
             [
