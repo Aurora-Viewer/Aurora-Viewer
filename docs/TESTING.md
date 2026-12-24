@@ -18945,11 +18945,12 @@ What the inventory must show with these scenarios:
   where the shadow map has some shade): a ray that
   goes under a thick caster is stopped only where it grazes its edges. A face showing a bake takes
   none of it (a system avatar part, or a worn rigged face whose base
-  texture is a bake placeholder with a bake wearer, `flags::SKIN`): at the
-  millimetres of a face the lips cast a lip-shaped band on the philtrum and
-  the chin, which no guard covers. It still casts (the ground under the feet
-  keeps its contact shadow), and under ray tracing the traced sun alone
-  still shades it. Rigged clothing on its own texture and worn rigid
+  texture is a bake placeholder with a bake wearer, `flags::SKIN`): at
+  the millimetres of a face the lips cast a lip-shaped band on the
+  philtrum and the chin, which
+  no guard covers. It still casts (the ground under the feet keeps its
+  contact shadow), and under ray tracing the traced sun alone still
+  shades it. Rigged clothing on its own texture and worn rigid
   attachments (hair, glasses) still receive it; a mesh head on its own
   skin texture, with no bake placeholder, still takes it too.
   **`AURORA_CONTACT_SOFT=0`**:

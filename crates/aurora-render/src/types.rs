@@ -146,7 +146,9 @@ pub mod flags {
     /// Bit of `flags[2]` on a skinned record (whose `flags[2]` is the skin
     /// binds base, below this bit): the face shows a bake — a system avatar
     /// part, or a worn rigged face whose base texture is a bake placeholder
-    /// (`avatar::bake_slot_for`). Rigged clothing with its own textures
+    /// with a bake wearer to fill it (`avatar::bake_slot_for`; an animesh
+    /// or HUD face showing the placeholder as an ordinary texture has
+    /// none). Rigged clothing with its own textures
     /// does not carry it. It lives in `flags[2]`, not `flags[0]`, whose
     /// upper 16 bits are the HUD zoom (`set_hud_zoom` overwrites them); the
     /// binds readers mask it off (`~FLAG_SKIN` in the shaders,
