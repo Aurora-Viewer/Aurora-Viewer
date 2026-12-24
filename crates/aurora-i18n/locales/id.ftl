@@ -1645,7 +1645,7 @@ notecard-markdown-demo =
 
     ## Catatan Anda
     - Pertahankan teks asli saat bertukar tampilan.
-    - Simpan dari tampilan apapun dengan **Ctrl+S**.
+    - Simpan dari tampilan apa pun dengan **Ctrl+S**.
 
     > Item tertanam tetap menjadi bagian dari notecard.
 
