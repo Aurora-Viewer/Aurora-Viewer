@@ -641,15 +641,17 @@ mod tests {
         cache.put(3, 30, 0, &[1, 2, 3]);
         session.object_cache.caches.insert(addr, cache);
         let announce = |session: &mut Session, from: SocketAddr, objects: &[(u32, u32)]| {
-            let mut m = ObjectUpdateCached::default();
-            m.object_data = objects
-                .iter()
-                .map(|&(id, crc)| object_update_cached::ObjectData {
-                    id,
-                    crc,
-                    ..Default::default()
-                })
-                .collect();
+            let m = ObjectUpdateCached {
+                object_data: objects
+                    .iter()
+                    .map(|&(id, crc)| object_update_cached::ObjectData {
+                        id,
+                        crc,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
             let mut bytes = Vec::new();
             aurora_msg::build_packet(&m, 1, true, false, &[], &mut bytes);
             session

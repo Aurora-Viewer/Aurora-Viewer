@@ -65,7 +65,7 @@
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
 //   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
 //   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
-//   newview/llviewermessage.cpp
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llappviewer.cpp
@@ -2619,7 +2619,8 @@ impl Session<'_> {
                 if let Some(addr) = self.sim_for_handle(handle) {
                     // asked for by id: always a total miss, like
                     // LLViewerObject::requestObjectUpdate and
-                    // LLViewerRegion::addCacheMissFull
+                    // LLViewerRegion::addCacheMissFull (Second Life viewer,
+                    // indra/newview/llviewerobject.cpp, llviewerregion.cpp)
                     let objects: Vec<_> = local_ids.into_iter().map(|id| (id, CacheMiss::Total)).collect();
                     self.request_objects(addr, &objects);
                 }
@@ -5155,7 +5156,8 @@ impl Session<'_> {
     }
 
     /// Asks a simulator for objects, each with why it is asked for
-    /// (LLViewerRegion::requestCacheMisses: a type per block, 255 blocks per
+    /// (LLViewerRegion::requestCacheMisses, Second Life viewer,
+    /// indra/newview/llviewerregion.cpp: a type per block, 255 blocks per
     /// message).
     fn request_objects(&mut self, addr: SocketAddr, objects: &[(u32, CacheMiss)]) {
         crate::probe::objects(crate::probe::ObjectKind::Requested, objects.len());
