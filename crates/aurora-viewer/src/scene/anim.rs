@@ -2554,14 +2554,10 @@ impl Controller {
         let bent = self.preview_bend.apply(rig, rotations);
         let rotations = bent.as_deref().unwrap_or(rotations);
         if !hold_pose {
-            self.vr_ik_held = self.vr_ik.clone();
+            self.vr_ik_held = self.vr_ik;
         }
         let vr_targets = (!self.ik.edit.active && self.poser.is_none())
-            .then_some(if hold_pose {
-                self.vr_ik_held.as_ref()
-            } else {
-                self.vr_ik.as_ref()
-            })
+            .then_some(if hold_pose { self.vr_ik_held.as_ref() } else { self.vr_ik.as_ref() })
             .flatten();
         if self.sitting && vr_targets.is_some() {
             let base_world = rig.world_with(rotations, pelvis, positions, scale);

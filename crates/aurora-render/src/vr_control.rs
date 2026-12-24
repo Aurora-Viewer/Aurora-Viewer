@@ -191,17 +191,14 @@ impl Control {
         }
     }
     pub fn ui_input(&self) -> VrUiInput {
-        self.ui_input
-            .try_lock()
-            .map(|guard| *guard)
-            .unwrap_or_else(|_| VrUiInput {
-                ui_visible: self.ui_visible(),
-                hand_press_seq: [
-                    self.hand_press_seq[0].load(Ordering::Acquire),
-                    self.hand_press_seq[1].load(Ordering::Acquire),
-                ],
-                ..Default::default()
-            })
+        self.ui_input.try_lock().map(|guard| *guard).unwrap_or_else(|_| VrUiInput {
+            ui_visible: self.ui_visible(),
+            hand_press_seq: [
+                self.hand_press_seq[0].load(Ordering::Acquire),
+                self.hand_press_seq[1].load(Ordering::Acquire),
+            ],
+            ..Default::default()
+        })
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
     pub fn set_ui_input(&self, input: VrUiInput) {

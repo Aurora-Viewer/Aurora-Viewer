@@ -187,11 +187,7 @@ impl App {
 /// Converts tracked VR controller gestures into a Second Life `PointAt` target
 /// so nearby viewers animate the avatar's arm via `LLEditingMotion` without
 /// overriding head `LookAt` gaze or emitting edit beams.
-fn vr_point_at_target(
-    pose: &aurora_render::HeadPose,
-    pointing_at_vr_ui: bool,
-    main_origin: (u32, u32),
-) -> Option<lookat::Target> {
+fn vr_point_at_target(pose: &aurora_render::HeadPose, pointing_at_vr_ui: bool, main_origin: (u32, u32)) -> Option<lookat::Target> {
     let (mx, my) = (main_origin.0 as f64, main_origin.1 as f64);
     let to_global = |p: glam::Vec3| DVec3::new(mx + p.x as f64, my + p.y as f64, p.z as f64);
 

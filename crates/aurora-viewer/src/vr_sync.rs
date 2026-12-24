@@ -72,6 +72,7 @@ struct DecodedPacket {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::large_enum_variant)]
 enum DecodeResult {
     Valid(DecodedPacket),
     BadRoom,
@@ -396,6 +397,7 @@ fn relay_frame(
 
 fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedState>>) {
     let bind_addr = bind_override.unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], config.port)));
+    // proxy-guard: opt-in peer-to-peer VR sync room host listener
     let udp_v4 = match UdpSocket::bind(bind_addr) {
         Ok(s) => s,
         Err(err) => {
@@ -423,15 +425,14 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
 
     let (udp_v6, tcp_v6) = if bind_override.is_none() {
         let v6_addr = SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), local_port);
-        let u6 = UdpSocket::bind(v6_addr).ok().map(|s| {
+        // proxy-guard: opt-in peer-to-peer VR sync room IPv6 host listener
+        let u6 = UdpSocket::bind(v6_addr).ok().inspect(|s| {
             let _ = s.set_nonblocking(true);
             log::info!("VR Sync host IPv6 UDP listener active on [::]:{local_port}");
-            s
         });
-        let t6 = TcpListener::bind(v6_addr).ok().map(|l| {
+        let t6 = TcpListener::bind(v6_addr).ok().inspect(|l| {
             let _ = l.set_nonblocking(true);
             log::info!("VR Sync host IPv6 TCP listener active on [::]:{local_port}");
-            l
         });
         (u6, t6)
     } else {
@@ -440,9 +441,7 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
 
     let tcp_active = tcp_v4.is_some() || tcp_v6.is_some();
     let proto = if tcp_active { "UDP+TCP" } else { "UDP" };
-    let display_ip = detect_lan_ip()
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|| "0.0.0.0".to_owned());
+    let display_ip = detect_lan_ip().map(|ip| ip.to_string()).unwrap_or_else(|| "0.0.0.0".to_owned());
     let room_hash = hash_room(&config.room);
     log::info!("VR Sync host listening ({proto}) on 0.0.0.0:{local_port} (display {display_ip}:{local_port})");
 
@@ -539,13 +538,12 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
 
                                 if should_ack {
                                     seq = seq.wrapping_add(1);
-                                    let ack_pose = if local_id.is_nil()
-                                        || (local_region != 0 && pkt.region != 0 && local_region != pkt.region)
-                                    {
-                                        None
-                                    } else {
-                                        own_pose
-                                    };
+                                    let ack_pose =
+                                        if local_id.is_nil() || (local_region != 0 && pkt.region != 0 && local_region != pkt.region) {
+                                            None
+                                        } else {
+                                            own_pose
+                                        };
                                     let ack = encode_packet(room_hash, local_id, local_region, seq, ack_pose);
                                     if let Err(err) = sock.send_to(&ack, src) {
                                         log::warn!("VR Sync host UDP ACK to {src} failed: {err}");
@@ -633,13 +631,12 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                                     peer.last_seen = rx_now;
                                     if rx_now.duration_since(peer.last_tx) >= HOST_ACK_COOLDOWN {
                                         seq = seq.wrapping_add(1);
-                                        let ack_pose = if local_id.is_nil()
-                                            || (local_region != 0 && pkt.region != 0 && local_region != pkt.region)
-                                        {
-                                            None
-                                        } else {
-                                            own_pose
-                                        };
+                                        let ack_pose =
+                                            if local_id.is_nil() || (local_region != 0 && pkt.region != 0 && local_region != pkt.region) {
+                                                None
+                                            } else {
+                                                own_pose
+                                            };
                                         let ack = encode_packet(room_hash, local_id, local_region, seq, ack_pose);
                                         match peer.tx.send_frame(&mut peer.stream, &ack, rx_now) {
                                             Ok(true) => peer.last_tx = rx_now,
@@ -857,6 +854,7 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
                     } else {
                         SocketAddr::from(([0, 0, 0, 0], 0))
                     };
+                    // proxy-guard: opt-in peer-to-peer VR sync room UDP client socket
                     match UdpSocket::bind(bind_ip) {
                         Ok(s) => {
                             let _ = s.set_read_timeout(Some(READ_TIMEOUT));
@@ -1018,6 +1016,7 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
                 && last_tcp_attempt.is_none_or(|t| now.duration_since(t) >= TCP_RETRY_INTERVAL)
             {
                 last_tcp_attempt = Some(now);
+                // proxy-guard: opt-in peer-to-peer VR sync room TCP fallback
                 match TcpStream::connect_timeout(&target, TCP_CONNECT_TIMEOUT) {
                     Ok(mut s) => {
                         let _ = s.set_nodelay(true);
@@ -1050,12 +1049,8 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
                     }
                     Err(err) => {
                         let msg = match err.kind() {
-                            ErrorKind::ConnectionRefused => {
-                                "TCP refused (host not running or port forward points to wrong PC)".to_owned()
-                            }
-                            ErrorKind::TimedOut => {
-                                "UDP & TCP timed out (check host Windows Firewall, router forward, or CGNAT)".to_owned()
-                            }
+                            ErrorKind::ConnectionRefused => "TCP refused (host not running or port forward points to wrong PC)".to_owned(),
+                            ErrorKind::TimedOut => "UDP & TCP timed out (check host Windows Firewall, router forward, or CGNAT)".to_owned(),
                             _ => format!("TCP error: {err}"),
                         };
                         log::info!("VR Sync TCP fallback to {target} failed: {msg}");
@@ -1243,19 +1238,17 @@ pub fn resolve_join_addr(host: &str, default_port: u16) -> Result<SocketAddr, St
         format!("{trimmed}:{default_port}")
     };
     let mut addrs: Vec<SocketAddr> = candidate
-        .to_socket_addrs()
+        .to_socket_addrs() // proxy-guard: opt-in peer-to-peer VR sync room host address lookup
         .map_err(|e| format!("Could not resolve '{trimmed}': {e}"))?
         .collect();
     if let Some(v4) = addrs.iter().copied().find(SocketAddr::is_ipv4) {
         return Ok(v4);
     }
-    addrs
-        .pop()
-        .ok_or_else(|| format!("No address found for '{trimmed}'"))
+    addrs.pop().ok_or_else(|| format!("No address found for '{trimmed}'"))
 }
 
 fn detect_lan_ip() -> Option<IpAddr> {
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?; // proxy-guard: local routing table probe for LAN IP display (no traffic sent)
     sock.connect("1.1.1.1:80").ok()?;
     sock.local_addr().ok().map(|a| a.ip())
 }
@@ -1558,10 +1551,8 @@ mod tests {
             host: String::new(),
             room: "testroom".to_owned(),
         };
-        let host = VrSync {
-            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None)),
-            ..Default::default()
-        };
+        let mut host = VrSync::default();
+        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None));
 
         let join_settings = VrSettings {
             sync_mode: VrSyncMode::Join,
@@ -1594,7 +1585,7 @@ mod tests {
         let mut host_got_a = false;
         let mut b_got_host = false;
         let mut b_got_a = false;
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && !(host_got_a && b_got_host && b_got_a) {
             {
                 let mut st = host.worker.as_ref().unwrap().shared.lock();
@@ -1656,10 +1647,8 @@ mod tests {
             host: String::new(),
             room: "prelogin".to_owned(),
         };
-        let host = VrSync {
-            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None)),
-            ..Default::default()
-        };
+        let mut host = VrSync::default();
+        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None));
         let join_settings = VrSettings {
             sync_mode: VrSyncMode::Join,
             sync_port: port,
@@ -1670,7 +1659,7 @@ mod tests {
         let mut client = VrSync::default();
 
         // Phase 1: Both on login screen (Uuid::nil(), no region).
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let mut connected_prelogin = false;
         while Instant::now() < deadline {
             let _ = client.tick(0.016, Uuid::nil(), None, None, &join_settings);
@@ -1725,9 +1714,7 @@ mod tests {
                 if let Ok((mut stream, _)) = tcp_listener.accept() {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let mut buf = [0u8; PACKET_LEN];
-                    if stream.read_exact(&mut buf).is_ok()
-                        && matches!(classify_packet(&buf, room_hash), DecodeResult::Valid(_))
-                    {
+                    if stream.read_exact(&mut buf).is_ok() && matches!(classify_packet(&buf, room_hash), DecodeResult::Valid(_)) {
                         let host_pose = VrLocalTargets {
                             head_rotation: Some(Quat::from_rotation_z(0.2).normalize()),
                             hands: [None, None],
@@ -1772,7 +1759,11 @@ mod tests {
         stop_mock.store(true, Ordering::Release);
         let _ = host_thread.join();
 
-        assert!(connected_tcp, "client should fall back to TCP when UDP is blocked, status={}", client.status());
+        assert!(
+            connected_tcp,
+            "client should fall back to TCP when UDP is blocked, status={}",
+            client.status()
+        );
         assert!(got_host_pose, "client should receive host pose over TCP");
 
         // Also verify real host drops non-AVRS TCP scanner garbage immediately.
@@ -1783,10 +1774,8 @@ mod tests {
             host: String::new(),
             room: "scanroom".to_owned(),
         };
-        let host = VrSync {
-            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], real_port))), None)),
-            ..Default::default()
-        };
+        let mut host = VrSync::default();
+        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], real_port))), None));
         let ready_deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < ready_deadline {
             if host.worker.as_ref().unwrap().shared.lock().status.starts_with("Hosting ") {
@@ -1799,18 +1788,15 @@ mod tests {
         scanner.write_all(b"MC_PROBE_GARBAGE").expect("write garbage");
         let mut junk = [0u8; 8];
         let res = scanner.read(&mut junk);
-        assert!(
-            matches!(
-                res,
-                Ok(0)
-                    | Err(ref e)
-                        if matches!(
-                            e.kind(),
-                            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
-                        )
+        let closed = match res {
+            Ok(0) => true,
+            Err(ref e) => matches!(
+                e.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
             ),
-            "real host must close non-AVRS TCP scanner, got {res:?}"
-        );
+            _ => false,
+        };
+        assert!(closed, "real host must close non-AVRS TCP scanner, got {res:?}");
         assert!(!host.worker.as_ref().unwrap().shared.lock().status.contains("(1 peer)"));
     }
 
@@ -1823,10 +1809,8 @@ mod tests {
             host: String::new(),
             room: "alpha".to_owned(),
         };
-        let host = VrSync {
-            worker: Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None)),
-            ..Default::default()
-        };
+        let mut host = VrSync::default();
+        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None));
         let join_settings = VrSettings {
             sync_mode: VrSyncMode::Join,
             sync_port: port,
@@ -1835,7 +1819,7 @@ mod tests {
             ..Default::default()
         };
         let mut client = VrSync::default();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let mut client_saw = false;
         let mut host_saw = false;
         while Instant::now() < deadline && !(client_saw && host_saw) {

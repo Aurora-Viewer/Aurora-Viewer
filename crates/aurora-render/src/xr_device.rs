@@ -72,7 +72,7 @@ fn entry() -> Result<xr::Entry> {
                 }
             }
             // SAFETY: openxr's checked loading of the system loader library.
-            return Ok(unsafe { xr::Entry::load(&())? });
+            Ok(unsafe { xr::Entry::load(&())? })
         }
 
         #[cfg(not(any(target_os = "linux", windows)))]
@@ -220,10 +220,8 @@ fn negotiate_linux_openxr_runtime() -> Result<xr::Entry> {
         get_instance_proc_addr: Option<xr::sys::pfn::GetInstanceProcAddr>,
     }
 
-    type NegotiateFn = unsafe extern "C" fn(
-        loader_info: *const XrNegotiateLoaderInfo,
-        runtime_request: *mut XrNegotiateRuntimeRequest,
-    ) -> xr::sys::Result;
+    type NegotiateFn =
+        unsafe extern "C" fn(loader_info: *const XrNegotiateLoaderInfo, runtime_request: *mut XrNegotiateRuntimeRequest) -> xr::sys::Result;
 
     let mut manifest_candidates: Vec<PathBuf> = Vec::new();
     if let Ok(env_json) = std::env::var("XR_RUNTIME_JSON")
@@ -360,10 +358,7 @@ fn negotiate_linux_openxr_runtime() -> Result<xr::Entry> {
             continue;
         }
         let Some(gipa) = request.get_instance_proc_addr else {
-            tried.push(format!(
-                "{}: runtime returned null xrGetInstanceProcAddr",
-                lib_path.display()
-            ));
+            tried.push(format!("{}: runtime returned null xrGetInstanceProcAddr", lib_path.display()));
             continue;
         };
 
@@ -822,7 +817,9 @@ mod tests {
         let candidates = super::windows_loader_candidates();
         assert!(!candidates.is_empty());
         assert!(
-            candidates.iter().any(|p| p.file_name().and_then(|n| n.to_str()) == Some("openxr_loader.dll")),
+            candidates
+                .iter()
+                .any(|p| p.file_name().and_then(|n| n.to_str()) == Some("openxr_loader.dll")),
             "expected openxr_loader.dll in candidates: {candidates:?}"
         );
         if let Ok(exe) = std::env::current_exe()

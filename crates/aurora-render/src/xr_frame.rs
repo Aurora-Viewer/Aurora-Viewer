@@ -1,4 +1,5 @@
 //! Shared OpenXR frame ownership; native Vulkan or Metal image import.
+use crate::pipeline_cache::CachedPipelines;
 use crate::stereo_view::{Anchor, EyeView, Fov, Pose};
 #[cfg(not(target_os = "macos"))]
 use ash::vk::{self, Handle};
@@ -124,25 +125,15 @@ fn update_hand_buttons(
             trigger_latched[idx] = false;
         }
 
-        if !squeeze_latched[idx]
-            && sqz[idx] > SQUEEZE_PRESS_THRESHOLD
-            && !trigger_latched[idx]
-            && trig[idx] < TRIGGER_SQUEEZE_LOCKOUT
-        {
+        if !squeeze_latched[idx] && sqz[idx] > SQUEEZE_PRESS_THRESHOLD && !trigger_latched[idx] && trig[idx] < TRIGGER_SQUEEZE_LOCKOUT {
             squeeze_latched[idx] = true;
         } else if squeeze_latched[idx] && sqz[idx] < SQUEEZE_RELEASE_THRESHOLD {
             squeeze_latched[idx] = false;
         }
     }
 
-    let trig_edge = [
-        trigger_latched[0] && !prev_trig[0],
-        trigger_latched[1] && !prev_trig[1],
-    ];
-    let sqz_edge = [
-        squeeze_latched[0] && !prev_sqz[0],
-        squeeze_latched[1] && !prev_sqz[1],
-    ];
+    let trig_edge = [trigger_latched[0] && !prev_trig[0], trigger_latched[1] && !prev_trig[1]];
+    let sqz_edge = [squeeze_latched[0] && !prev_sqz[0], squeeze_latched[1] && !prev_sqz[1]];
 
     if trig_edge[1] && has_ray[1] {
         *active_hand = 1;
@@ -469,7 +460,7 @@ impl VrUiOverlay {
             bind_group_layouts: &[Some(&cam_layout), Some(&tex_layout)],
             immediate_size: 0,
         });
-        let quad_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let quad_pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("XR VR UI quad pipeline"),
             layout: Some(&quad_pipeline_layout),
             vertex: wgpu::VertexState {
@@ -513,7 +504,7 @@ impl VrUiOverlay {
             bind_group_layouts: &[Some(&cam_layout)],
             immediate_size: 0,
         });
-        let beam_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let beam_pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("XR VR UI beam pipeline"),
             layout: Some(&beam_pipeline_layout),
             vertex: wgpu::VertexState {
@@ -556,7 +547,7 @@ impl VrUiOverlay {
             bind_group_layouts: &[Some(&tex_layout)],
             immediate_size: 0,
         });
-        let mip_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mip_pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("XR VR UI mip pipeline"),
             layout: Some(&mip_pipeline_layout),
             vertex: wgpu::VertexState {
@@ -617,11 +608,7 @@ impl VrUiOverlay {
         let cam_ubs = [make_cam_ub(0), make_cam_ub(1)];
         let cam_bgs = std::array::from_fn(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(if i == 0 {
-                    "XR VR UI cam bg L"
-                } else {
-                    "XR VR UI cam bg R"
-                }),
+                label: Some(if i == 0 { "XR VR UI cam bg L" } else { "XR VR UI cam bg R" }),
                 layout: &cam_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
@@ -645,11 +632,7 @@ impl VrUiOverlay {
         ];
         let world_cam_bgs = std::array::from_fn(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(if i == 0 {
-                    "XR VR world cam bg L"
-                } else {
-                    "XR VR world cam bg R"
-                }),
+                label: Some(if i == 0 { "XR VR world cam bg L" } else { "XR VR world cam bg R" }),
                 layout: &cam_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
@@ -665,11 +648,7 @@ impl VrUiOverlay {
         });
         let make_beam_vb = |idx: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(if idx == 0 {
-                    "XR VR UI beam vb L"
-                } else {
-                    "XR VR UI beam vb R"
-                }),
+                label: Some(if idx == 0 { "XR VR UI beam vb L" } else { "XR VR UI beam vb R" }),
                 size: (MAX_BEAM_VERTICES * std::mem::size_of::<OverlayColorVert>()) as wgpu::BufferAddress,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -678,11 +657,7 @@ impl VrUiOverlay {
         let beam_vbs = [make_beam_vb(0), make_beam_vb(1)];
         let make_tag_vb = |idx: usize| {
             device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(if idx == 0 {
-                    "XR VR name tag vb L"
-                } else {
-                    "XR VR name tag vb R"
-                }),
+                label: Some(if idx == 0 { "XR VR name tag vb L" } else { "XR VR name tag vb R" }),
                 size: (crate::vr_control::MAX_VR_NAME_TAGS * 6 * std::mem::size_of::<OverlayQuadVert>()) as wgpu::BufferAddress,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -1069,13 +1044,21 @@ fn setup_ui_actions(instance: &xr::Instance, session: &xr::Session<GraphicsApi>)
     meta_touch_bindings.push(("/user/hand/right/input/thumbrest/touch", BindKind::ThumbTouch));
 
     // Meta Quest 3 / Quest 3S (Touch Plus), Touch Pro, and Quest compatibility profile.
-    suggest_with_fallback("/interaction_profiles/meta/touch_controller_plus", &meta_touch_bindings, &touch_and_frame);
+    suggest_with_fallback(
+        "/interaction_profiles/meta/touch_controller_plus",
+        &meta_touch_bindings,
+        &touch_and_frame,
+    );
     suggest_with_fallback(
         "/interaction_profiles/facebook/touch_controller_pro",
         &meta_touch_bindings,
         &touch_and_frame,
     );
-    suggest_with_fallback("/interaction_profiles/oculus/touch_controller", &meta_touch_bindings, &touch_and_frame);
+    suggest_with_fallback(
+        "/interaction_profiles/oculus/touch_controller",
+        &meta_touch_bindings,
+        &touch_and_frame,
+    );
     // Valve Steam Frame
     suggest("/interaction_profiles/valve/frame_controller_valve", &touch_and_frame);
     suggest(
@@ -1205,13 +1188,7 @@ fn compute_panel_pose(head: xr::Posef, distance_m: f32) -> xr::Posef {
     }
 }
 
-fn ray_quad_uv_dist(
-    ray_origin: glam::Vec3,
-    ray_dir: glam::Vec3,
-    panel_pose: Pose,
-    width_m: f32,
-    height_m: f32,
-) -> Option<([f32; 2], f32)> {
+fn ray_quad_uv_dist(ray_origin: glam::Vec3, ray_dir: glam::Vec3, panel_pose: Pose, width_m: f32, height_m: f32) -> Option<([f32; 2], f32)> {
     if width_m <= 0.0 || height_m <= 0.0 || ray_dir.length_squared() < 1e-8 {
         return None;
     }
@@ -1366,7 +1343,15 @@ fn build_grab_bar_verts(panel: Pose, panel_height_m: f32, hovered: bool, active:
         [0.78, 0.88, 0.98, 0.82]
     };
 
-    push_panel_rect(&mut verts, bar.position, right, up, GRAB_BAR_WIDTH_M, GRAB_BAR_HEIGHT_M, bezel_color);
+    push_panel_rect(
+        &mut verts,
+        bar.position,
+        right,
+        up,
+        GRAB_BAR_WIDTH_M,
+        GRAB_BAR_HEIGHT_M,
+        bezel_color,
+    );
     push_panel_rect(
         &mut verts,
         bar.position + normal * 0.0005,
@@ -1573,38 +1558,7 @@ fn build_spatial_cylinder_verts(panel: Pose, radius: f32, arc_rad: f32, height_m
     verts
 }
 
-#[cfg(test)]
-fn build_spatial_quad_verts(panel: Pose, width_m: f32, height_m: f32) -> [OverlayQuadVert; 6] {
-    let hw = width_m * 0.5;
-    let hh = height_m * 0.5;
-    let xform = |lx: f32, ly: f32| -> [f32; 3] { (panel.position + panel.orientation * glam::Vec3::new(lx, ly, 0.0)).to_array() };
-    let tl = OverlayQuadVert {
-        pos: xform(-hw, hh),
-        uv: [0.0, 0.0],
-    };
-    let tr = OverlayQuadVert {
-        pos: xform(hw, hh),
-        uv: [1.0, 0.0],
-    };
-    let br = OverlayQuadVert {
-        pos: xform(hw, -hh),
-        uv: [1.0, 1.0],
-    };
-    let bl = OverlayQuadVert {
-        pos: xform(-hw, -hh),
-        uv: [0.0, 1.0],
-    };
-    [tl, tr, br, tl, br, bl]
-}
-
-fn push_disc(
-    verts: &mut Vec<OverlayColorVert>,
-    center: glam::Vec3,
-    right: glam::Vec3,
-    up: glam::Vec3,
-    radius: f32,
-    color: [f32; 4],
-) {
+fn push_disc(verts: &mut Vec<OverlayColorVert>, center: glam::Vec3, right: glam::Vec3, up: glam::Vec3, radius: f32, color: [f32; 4]) {
     const SEGMENTS: usize = 12;
     let c = OverlayColorVert {
         pos: center.to_array(),
@@ -1619,14 +1573,8 @@ fn push_disc(
         let p0 = center + (right * a0.cos() + up * a0.sin()) * radius;
         let p1 = center + (right * a1.cos() + up * a1.sin()) * radius;
         verts.push(c);
-        verts.push(OverlayColorVert {
-            pos: p0.to_array(),
-            color,
-        });
-        verts.push(OverlayColorVert {
-            pos: p1.to_array(),
-            color,
-        });
+        verts.push(OverlayColorVert { pos: p0.to_array(), color });
+        verts.push(OverlayColorVert { pos: p1.to_array(), color });
     }
 }
 
@@ -1666,11 +1614,7 @@ fn push_ribbon(
     verts.push(e0);
 }
 
-fn build_beam_verts(
-    eye_pos: glam::Vec3,
-    panel: Option<(Pose, f32)>,
-    hand_lasers: &[Option<VrHandLaser>; 2],
-) -> Vec<OverlayColorVert> {
+fn build_beam_verts(eye_pos: glam::Vec3, panel: Option<(Pose, f32)>, hand_lasers: &[Option<VrHandLaser>; 2]) -> Vec<OverlayColorVert> {
     let mut verts = Vec::with_capacity(256);
 
     for laser in hand_lasers.iter().flatten() {
@@ -1710,7 +1654,14 @@ fn build_beam_verts(
                         } else {
                             [0.37, 0.92, 0.83, 0.96]
                         };
-                        push_disc(&mut verts, hit_front + panel_normal * 0.0005, panel_right, panel_up, 0.0085, ring_color);
+                        push_disc(
+                            &mut verts,
+                            hit_front + panel_normal * 0.0005,
+                            panel_right,
+                            panel_up,
+                            0.0085,
+                            ring_color,
+                        );
                         push_disc(
                             &mut verts,
                             hit_front + panel_normal * 0.001,
@@ -1785,9 +1736,8 @@ impl Session {
         // UNORM-only runtimes (or RGBA-only runtimes such as Quest Link / VDXR)
         // convert via HeadsetGrade on submission.
         let offered = session.enumerate_swapchain_formats()?;
-        let eye_format = choose_eye_format(format, &offered).map_err(|e| {
+        let eye_format = choose_eye_format(format, &offered).inspect_err(|_| {
             log::warn!("XR world: the runtime offers only these image formats: {offered:?}");
-            e
         })?;
         let format_raw = raw_format(eye_format)?;
         let needs_channel_convert = eye_format.remove_srgb_suffix() != format.remove_srgb_suffix();
@@ -1979,7 +1929,7 @@ impl Session {
         let height = (want_h * tex_scale).round().max(64.0) as u32;
 
         if self.ui_tex.is_none() || self.ui_size != [width, height] {
-            let mip_levels = (width.max(height).ilog2() + 1).min(5).max(1);
+            let mip_levels = (width.max(height).ilog2() + 1).clamp(1, 5);
             let tex = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("XR VR UI offscreen"),
                 size: wgpu::Extent3d {
@@ -2010,14 +1960,11 @@ impl Session {
             self.ui_size = [width, height];
         }
 
-        (
-            self.ui_tex.as_ref().expect("UI offscreen texture initialized").clone(),
-            safe_size,
-        )
+        (self.ui_tex.as_ref().expect("UI offscreen texture initialized").clone(), safe_size)
     }
 
     pub fn acquire_tag_target(&mut self, requested_size: [u32; 2]) -> wgpu::Texture {
-        let limit = self.device.limits().max_texture_dimension_2d.max(64).min(2048);
+        let limit = self.device.limits().max_texture_dimension_2d.clamp(64, 2048);
         let width = requested_size[0].clamp(64, limit);
         let height = requested_size[1].clamp(64, limit);
         if self.tag_tex.is_none() || self.tag_size != [width, height] {
@@ -2047,8 +1994,7 @@ impl Session {
         let draw_tags = self.ui_visible && !name_tags.is_empty() && self.tag_bg.is_some();
         let draw_beams = self.hand_lasers.iter().any(Option::is_some);
         let world_count = world_overlay.len().min(crate::vr_control::MAX_WORLD_OVERLAY_VERTS);
-        (draw_quad || draw_tags || draw_beams || world_count >= 3)
-            && self.frame.as_ref().is_some_and(|(_, views, _, _)| views.len() >= 2)
+        (draw_quad || draw_tags || draw_beams || world_count >= 3) && self.frame.as_ref().is_some_and(|(_, views, _, _)| views.len() >= 2)
     }
 
     pub fn encode_ui_overlay(
@@ -2096,11 +2042,8 @@ impl Session {
                 let tag_verts = build_name_tag_verts(eye_cam, name_tags);
                 if !tag_verts.is_empty() {
                     let count = tag_verts.len().min(crate::vr_control::MAX_VR_NAME_TAGS * 6);
-                    self.queue.write_buffer(
-                        &self.ui_overlay.tag_vbs[eye_idx],
-                        0,
-                        bytemuck::cast_slice(&tag_verts[..count]),
-                    );
+                    self.queue
+                        .write_buffer(&self.ui_overlay.tag_vbs[eye_idx], 0, bytemuck::cast_slice(&tag_verts[..count]));
                     tag_counts[eye_idx] = count as u32;
                 }
             }
@@ -2111,7 +2054,8 @@ impl Session {
             cylinder_dimensions(cyl_radius, self.ui_cyl_arc_rad, self.ui_cyl_height_m, self.ui_panel_height_m);
         if draw_quad && let Some(pp) = panel_pose {
             let cyl_verts = build_spatial_cylinder_verts(pp, cyl_radius, cyl_arc_rad, cyl_height_m);
-            self.queue.write_buffer(&self.ui_overlay.quad_vb, 0, bytemuck::cast_slice(&cyl_verts));
+            self.queue
+                .write_buffer(&self.ui_overlay.quad_vb, 0, bytemuck::cast_slice(&cyl_verts));
         }
 
         let mut beam_counts = [0u32; 2];
@@ -2136,7 +2080,8 @@ impl Session {
             let uniform = OverlayUniform {
                 view_proj: (eye_proj * eye_view).to_cols_array_2d(),
             };
-            self.queue.write_buffer(&self.ui_overlay.cam_ubs[eye_idx], 0, bytemuck::bytes_of(&uniform));
+            self.queue
+                .write_buffer(&self.ui_overlay.cam_ubs[eye_idx], 0, bytemuck::bytes_of(&uniform));
             let mut beams = if draw_quad && let Some(pp) = panel_pose {
                 build_grab_bar_verts(
                     pp,
@@ -2206,7 +2151,9 @@ impl Session {
                 pass.draw(0..world_count, 0..1);
             }
 
-            if tag_counts[eye_idx] > 0 && let Some(tag_bg) = &self.tag_bg {
+            if tag_counts[eye_idx] > 0
+                && let Some(tag_bg) = &self.tag_bg
+            {
                 pass.set_pipeline(&self.ui_overlay.quad_pipeline);
                 pass.set_bind_group(0, &self.ui_overlay.world_cam_bgs[eye_idx], &[]);
                 pass.set_bind_group(1, tag_bg, &[]);
@@ -2543,23 +2490,18 @@ impl Session {
                     palm.location_flags.contains(valid).then(|| pose(palm.pose))
                 });
 
-                let aim_active = actions
-                    .aim_pose
-                    .is_active(&self.session, *hand_path)
-                    .unwrap_or(false);
+                let aim_active = actions.aim_pose.is_active(&self.session, *hand_path).unwrap_or(false);
                 let mut aim_local_pose = None;
-                if aim_active && let Ok(loc) = actions.aim_spaces[idx].locate(&self.local, frame.predicted_display_time) {
-                    if loc.location_flags.contains(valid) {
-                        let p = pose(loc.pose);
-                        let raw_dir = p.orientation * glam::Vec3::NEG_Z;
-                        hand_rays[idx] = Some(self.hand_smoothers[idx].update_ray(p.position, raw_dir, dt));
-                        aim_local_pose = Some(p);
-                    }
+                if aim_active
+                    && let Ok(loc) = actions.aim_spaces[idx].locate(&self.local, frame.predicted_display_time)
+                    && loc.location_flags.contains(valid)
+                {
+                    let p = pose(loc.pose);
+                    let raw_dir = p.orientation * glam::Vec3::NEG_Z;
+                    hand_rays[idx] = Some(self.hand_smoothers[idx].update_ray(p.position, raw_dir, dt));
+                    aim_local_pose = Some(p);
                 }
-                let grip_active = actions
-                    .grip_pose
-                    .is_active(&self.session, *hand_path)
-                    .unwrap_or(false);
+                let grip_active = actions.grip_pose.is_active(&self.session, *hand_path).unwrap_or(false);
                 let grip_local_pose = if grip_active
                     && let Ok(loc) = actions.grip_spaces[idx].locate(&self.local, frame.predicted_display_time)
                     && loc.location_flags.contains(valid)
@@ -2715,7 +2657,11 @@ impl Session {
                         left_stick_used_for_grab = true;
                     }
                     let stick_y = if hand == 0 {
-                        if left_stick[1].abs() > 0.01 { left_stick[1] } else { right_stick[1] }
+                        if left_stick[1].abs() > 0.01 {
+                            left_stick[1]
+                        } else {
+                            right_stick[1]
+                        }
                     } else if right_stick[1].abs() > 0.01 {
                         right_stick[1]
                     } else {
@@ -2809,14 +2755,8 @@ impl Session {
                     );
                     let bar_pose = grab_bar_pose(panel_pose, eff_panel_h);
                     if let Some((origin, dir)) = hand_rays[self.active_hand] {
-                        let (len, hit_point) = ray_quad_uv_dist(
-                            origin,
-                            dir,
-                            bar_pose,
-                            GRAB_BAR_WIDTH_M + 0.08,
-                            GRAB_BAR_HEIGHT_M + 0.04,
-                        )
-                        .map_or((1.8, None), |(_, d)| (d.clamp(0.05, 12.0), Some(origin + dir * d)));
+                        let (len, hit_point) = ray_quad_uv_dist(origin, dir, bar_pose, GRAB_BAR_WIDTH_M + 0.08, GRAB_BAR_HEIGHT_M + 0.04)
+                            .map_or((1.8, None), |(_, d)| (d.clamp(0.05, 12.0), Some(origin + dir * d)));
                         self.hand_lasers[self.active_hand] = Some(VrHandLaser {
                             origin,
                             dir,
@@ -2851,13 +2791,7 @@ impl Session {
                             let hand_trig_edge = hand_pressed && !prev_trig_latched[idx];
                             let is_active = idx == self.active_hand;
                             let bar_hit = if is_active {
-                                ray_quad_uv_dist(
-                                    origin,
-                                    dir,
-                                    bar_pose,
-                                    GRAB_BAR_WIDTH_M + 0.08,
-                                    GRAB_BAR_HEIGHT_M + 0.04,
-                                )
+                                ray_quad_uv_dist(origin, dir, bar_pose, GRAB_BAR_WIDTH_M + 0.08, GRAB_BAR_HEIGHT_M + 0.04)
                             } else {
                                 None
                             };
@@ -2891,9 +2825,7 @@ impl Session {
                                         bar_to_panel_local,
                                     };
                                 }
-                            } else if let Some((raw_uv, _dist)) =
-                                ray_cylinder_uv_dist(origin, dir, panel_pose, cyl_r, cyl_arc, cyl_h)
-                            {
+                            } else if let Some((raw_uv, _dist)) = ray_cylinder_uv_dist(origin, dir, panel_pose, cyl_r, cyl_arc, cyl_h) {
                                 let stabilize = is_active && world_target.ui_owns_pointer;
                                 let uv = if stabilize {
                                     let pt = self.hand_smoothers[idx].stabilize_ui_point(
@@ -2961,8 +2893,9 @@ impl Session {
                         }
                     } else {
                         let hp = pose(head.pose);
-                        active_uv = ray_cylinder_uv_dist(hp.position, hp.orientation * glam::Vec3::NEG_Z, panel_pose, cyl_r, cyl_arc, cyl_h)
-                            .map(|(uv, _)| uv);
+                        active_uv =
+                            ray_cylinder_uv_dist(hp.position, hp.orientation * glam::Vec3::NEG_Z, panel_pose, cyl_r, cyl_arc, cyl_h)
+                                .map(|(uv, _)| uv);
                     }
                 }
             }
@@ -3242,14 +3175,8 @@ mod tests {
         assert!((v - 0.46).abs() < 1e-4);
 
         let top_left_target = panel.position + glam::Vec3::new(-1.0, 0.5, 0.0);
-        let tl_uv = ray_quad_uv(
-            glam::Vec3::ZERO,
-            (top_left_target - glam::Vec3::ZERO).normalize(),
-            panel,
-            2.0,
-            1.0,
-        )
-        .expect("top-left hits");
+        let tl_uv =
+            ray_quad_uv(glam::Vec3::ZERO, (top_left_target - glam::Vec3::ZERO).normalize(), panel, 2.0, 1.0).expect("top-left hits");
         assert!(tl_uv[0].abs() < 1e-4);
         assert!(tl_uv[1].abs() < 1e-4);
 
@@ -3416,7 +3343,16 @@ mod tests {
 
         // Pulling trigger while grip is also pressed fires ONLY left click.
         assert_eq!(
-            update_hand_buttons(&mut active, &mut trig, &mut sqz, [0.0, 0.70], [0.0, 0.90], [true, true], false, true),
+            update_hand_buttons(
+                &mut active,
+                &mut trig,
+                &mut sqz,
+                [0.0, 0.70],
+                [0.0, 0.90],
+                [true, true],
+                false,
+                true
+            ),
             (true, false)
         );
         assert!(trig[1]);
@@ -3436,7 +3372,16 @@ mod tests {
         );
         assert_eq!(active, 0);
         assert_eq!(
-            update_hand_buttons(&mut active, &mut trig, &mut sqz, [0.0, 0.75], [0.90, 0.0], [true, true], false, true),
+            update_hand_buttons(
+                &mut active,
+                &mut trig,
+                &mut sqz,
+                [0.0, 0.75],
+                [0.90, 0.0],
+                [true, true],
+                false,
+                true
+            ),
             (true, false)
         );
         assert_eq!(active, 1);
@@ -3500,11 +3445,7 @@ mod tests {
         let set_chain = |joints: &mut [xr::HandJointLocation; xr::HAND_JOINT_COUNT], idx: [usize; 4], pts: [[f32; 3]; 4]| {
             for (j, p) in idx.into_iter().zip(pts) {
                 joints[j].location_flags = valid;
-                joints[j].pose.position = xr::Vector3f {
-                    x: p[0],
-                    y: p[1],
-                    z: p[2],
-                };
+                joints[j].pose.position = xr::Vector3f { x: p[0], y: p[1], z: p[2] };
             }
         };
         // Straight index & middle, curled ring.

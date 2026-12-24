@@ -12222,8 +12222,7 @@ impl Backend {
         let res = asked.clamp(512, 8192).min(self.device.limits().max_texture_dimension_2d / 2);
         let max_dimension = self.device.limits().max_texture_dimension_2d;
         let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
-        let shadows_dirty = self.shared_shadow_gen.is_none()
-            && ((asked > 0 && res != self.shadow_size) || count != self.shadow_count);
+        let shadows_dirty = self.shared_shadow_gen.is_none() && ((asked > 0 && res != self.shadow_size) || count != self.shadow_count);
         // (the soft shadows' mask reads the atlas)
         targets_dirty |= shadows_dirty && self.targets.soft.is_some();
         // (`AURORA_SOFT_SHADOWS=1|alt` asks for the mask whatever the setting;
@@ -14325,8 +14324,7 @@ impl Backend {
                             .update_buffers(&self.device, &self.queue, &mut tag_encoder, &batch.primitives, &tag_sd)
                     });
                     if let Some(mut tag_cmds) = tag_uploaded {
-                        let tag_jobs =
-                            crate::ui_frame::paint_jobs(&batch.primitives, crate::ui_frame::meshes_uploaded(&batch.primitives));
+                        let tag_jobs = crate::ui_frame::paint_jobs(&batch.primitives, crate::ui_frame::meshes_uploaded(&batch.primitives));
                         let tag_view = tag_tex.create_view(&wgpu::TextureViewDescriptor::default());
                         {
                             let mut pass = tag_encoder
@@ -14386,8 +14384,13 @@ impl Backend {
                 vr_ui.pixels_per_point,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut vr_ui.primitives);
-            self.ui_kept
-                .resolve(&self.device, &self.queue, &mut vr_ui.primitives, sd.size_in_pixels, vr_ui.pixels_per_point);
+            self.ui_kept.resolve(
+                &self.device,
+                &self.queue,
+                &mut vr_ui.primitives,
+                sd.size_in_pixels,
+                vr_ui.pixels_per_point,
+            );
             let pad_offset = egui::vec2(
                 (panel_size[0] as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_WIDTH_MULT - 1.0) * 0.5,
                 (panel_size[1] as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_HEIGHT_MULT - 1.0) * 0.5,
@@ -14401,7 +14404,8 @@ impl Backend {
                 }
             }
             let uploaded = crate::device_lost::ui_upload_guarded(&self.lost, || {
-                self.egui.update_buffers(&self.device, &self.queue, &mut encoder, &vr_ui.primitives, &sd)
+                self.egui
+                    .update_buffers(&self.device, &self.queue, &mut encoder, &vr_ui.primitives, &sd)
             });
             if let Some(mut commands) = uploaded {
                 let jobs = crate::ui_frame::paint_jobs(&vr_ui.primitives, crate::ui_frame::meshes_uploaded(&vr_ui.primitives));

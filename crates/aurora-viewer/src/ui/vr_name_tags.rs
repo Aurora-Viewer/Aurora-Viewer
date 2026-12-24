@@ -185,10 +185,7 @@ pub fn build_batch(
                 let sub_color = p.muted.gamma_multiply(entry.alpha);
                 fonts.layout_no_wrap(sub.clone(), sub_font.clone(), sub_color)
             });
-            let content_w = name_galley
-                .size()
-                .x
-                .max(sub_galley.as_ref().map_or(0.0, |g| g.size().x));
+            let content_w = name_galley.size().x.max(sub_galley.as_ref().map_or(0.0, |g| g.size().x));
             let cell_w = (content_w + CELL_PAD_X * 2.0).clamp(MIN_CELL_W, MAX_CELL_W).ceil();
             let content_h = name_galley.size().y + sub_galley.as_ref().map_or(0.0, |g| g.size().y + 2.0);
             let cell_h = (content_h + CELL_PAD_Y * 2.0).ceil();

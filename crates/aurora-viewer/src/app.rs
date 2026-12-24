@@ -11078,7 +11078,10 @@ impl App {
             }
             return;
         }
-        if !key.repeat && code == KeyCode::F2 && let Some(gfx) = &self.gfx {
+        if !key.repeat
+            && code == KeyCode::F2
+            && let Some(gfx) = &self.gfx
+        {
             gfx.renderer.toggle_vr_ui();
             return;
         }
@@ -14010,11 +14013,7 @@ impl App {
                 && let Some((base_pos, base_rot, _)) = crate::scene::Scene::object_transform_without_vr(&self.world, own_idx, world_frame)
             {
                 let delta = self.camera.vr_first_person_rig_position() - pose.rig_position;
-                if !self.world.agent.is_sitting()
-                    && late_camera_frame.is_none()
-                    && delta.is_finite()
-                    && delta.length_squared() < 0.16
-                {
+                if !self.world.agent.is_sitting() && late_camera_frame.is_none() && delta.is_finite() && delta.length_squared() < 0.16 {
                     vr_walk_delta = delta;
                 }
                 let head_world = pose.position + vr_walk_delta;
@@ -14524,9 +14523,8 @@ impl App {
                 } else {
                     self.settings.camera.show_avatar_in_mouselook
                 };
-                self.scene.set_first_person(
-                    (self.camera.first_person_view() && studio_view.is_none()).then_some(show_avatar_first_person),
-                );
+                self.scene
+                    .set_first_person((self.camera.first_person_view() && studio_view.is_none()).then_some(show_avatar_first_person));
                 self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
                 // (the frame's water clock, as FrameParams::time below)
                 self.scene.water_clock = if self.demo {
@@ -15628,10 +15626,8 @@ impl App {
                     egui::vec2((sz.width as f32 / scale).max(1.0), (sz.height as f32 / scale).max(1.0)),
                 )
             });
-            let (cmin, cmax) = aurora_render::vr_cylinder_rect(
-                [native_rect.left(), native_rect.top()],
-                [native_rect.right(), native_rect.bottom()],
-            );
+            let (cmin, cmax) =
+                aurora_render::vr_cylinder_rect([native_rect.left(), native_rect.top()], [native_rect.right(), native_rect.bottom()]);
             let canvas_rect = egui::Rect::from_min_max(egui::pos2(cmin[0], cmin[1]), egui::pos2(cmax[0], cmax[1]));
             let uv_to_pos = |uv: [f32; 2]| {
                 egui::pos2(
@@ -15661,11 +15657,9 @@ impl App {
                 }
             };
             let vr_pos = vr_ui.pointer_uv.map(uv_to_pos);
-            let over_ui = vr_pos.is_some_and(|pos| {
-                self.ik_editor.manipulator_owns_pointer() || ui::widgets::pointer_over_ui(&self.egui_ctx, pos)
-            });
-            let ui_owns = vr_ui.grab_active
-                || (vr_ui.ui_visible && vr_pos.is_some() && (over_ui || self.context_menu.is_some()));
+            let over_ui =
+                vr_pos.is_some_and(|pos| self.ik_editor.manipulator_owns_pointer() || ui::widgets::pointer_over_ui(&self.egui_ctx, pos));
+            let ui_owns = vr_ui.grab_active || (vr_ui.ui_visible && vr_pos.is_some() && (over_ui || self.context_menu.is_some()));
             let vr_hud_px = vr_pos.and_then(|pos| {
                 if !native_rect.contains(pos) {
                     return None;
@@ -15692,8 +15686,15 @@ impl App {
             let vr_mods = self.build_mouse_mods();
             let vr_gizmo_dist = if self.build.open && self.in_world() {
                 let d = vr_ray_opt.and_then(|ray| {
-                    self.build
-                        .vr_update_ray(&mut self.world, &self.scene, &self.settings.build, ray, vr_eye, screen_owns, vr_mods)
+                    self.build.vr_update_ray(
+                        &mut self.world,
+                        &self.scene,
+                        &self.settings.build,
+                        ray,
+                        vr_eye,
+                        screen_owns,
+                        vr_mods,
+                    )
                 });
                 self.flush_build();
                 gfx.renderer.set_vr_world_overlay(self.build.vr_overlay_verts(
@@ -15795,9 +15796,7 @@ impl App {
                         });
                         self.vr_ui_prev_secondary = ui_secondary;
                     }
-                    if vr_ui.seq != self.vr_ui_last_seq
-                        && (vr_ui.scroll_delta[0].abs() > 0.01 || vr_ui.scroll_delta[1].abs() > 0.01)
-                    {
+                    if vr_ui.seq != self.vr_ui_last_seq && (vr_ui.scroll_delta[0].abs() > 0.01 || vr_ui.scroll_delta[1].abs() > 0.01) {
                         raw.events.push(egui::Event::MouseWheel {
                             unit: egui::MouseWheelUnit::Line,
                             delta: egui::vec2(vr_ui.scroll_delta[0] * 1.5, vr_ui.scroll_delta[1] * 1.5),
@@ -15960,9 +15959,7 @@ impl App {
                             if action_target.action != crate::interaction::Action::Disabled {
                                 if matches!(
                                     action_target.action,
-                                    crate::interaction::Action::Buy
-                                        | crate::interaction::Action::Pay
-                                        | crate::interaction::Action::Open
+                                    crate::interaction::Action::Buy | crate::interaction::Action::Pay | crate::interaction::Action::Open
                                 ) {
                                     gfx.renderer.show_vr_ui();
                                 }
@@ -16008,7 +16005,9 @@ impl App {
                         self.settings.draw_distance,
                     );
                     if let Some(point) = hit {
-                        let menu_pos = if vr_ui.ui_visible && let Some(uv) = vr_ui.pointer_uv {
+                        let menu_pos = if vr_ui.ui_visible
+                            && let Some(uv) = vr_ui.pointer_uv
+                        {
                             uv_to_pos(uv)
                         } else {
                             gfx.renderer.show_vr_ui();
@@ -16019,11 +16018,11 @@ impl App {
                 }
             } else if !vr_ui.world_secondary_down && self.vr_world_secondary_down {
                 if self.vr_hud_primary_down {
-                self.vr_hud_primary_down = false;
-                self.release_object_hold();
-            }
-            self.vr_hud_secondary_down = false;
-            self.vr_world_secondary_down = false;
+                    self.vr_hud_primary_down = false;
+                    self.release_object_hold();
+                }
+                self.vr_hud_secondary_down = false;
+                self.vr_world_secondary_down = false;
             }
         } else {
             if self.vr_world_primary_down {
@@ -25961,11 +25960,7 @@ impl App {
                 galley.size() + egui::vec2(16.0, 6.0),
             );
             hint_painter.rect_filled(bg_rect, 6.0, bg_color);
-            hint_painter.galley(
-                egui::pos2(bg_rect.left() + 8.0, bg_rect.top() + 3.0),
-                galley,
-                egui::Color32::WHITE,
-            );
+            hint_painter.galley(egui::pos2(bg_rect.left() + 8.0, bg_rect.top() + 3.0), galley, egui::Color32::WHITE);
             let (cmin, cmax) = aurora_render::vr_cylinder_rect([r.left(), r.top()], [r.right(), r.bottom()]);
             let cr = egui::Rect::from_min_max(egui::pos2(cmin[0], cmin[1]), egui::pos2(cmax[0], cmax[1]));
             let kb_pos = egui::pos2(bg_rect.right() + 10.0, bg_rect.top());

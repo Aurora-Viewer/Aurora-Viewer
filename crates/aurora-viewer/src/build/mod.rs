@@ -3870,7 +3870,7 @@ impl BuildTool {
         }
         for idx in self.manip.take_te_dirty() {
             self.send_te(world, idx);
-            self.send_stretch_materials(world, scene, idx, s.scale_stretch_textures);
+            self.send_stretch_materials(world, Some(scene), idx, s.scale_stretch_textures);
         }
         hit
     }
@@ -3883,8 +3883,17 @@ impl BuildTool {
         if !mode.is_manip() {
             return false;
         }
-        self.manip
-            .vr_try_grab_ray(world, s, &self.cam, &self.selection, self.selection_linked, mode, eye, ray, Instant::now())
+        self.manip.vr_try_grab_ray(
+            world,
+            s,
+            &self.cam,
+            &self.selection,
+            self.selection_linked,
+            mode,
+            eye,
+            ray,
+            Instant::now(),
+        )
     }
 
     pub fn vr_release(&mut self, world: &mut World, scene: &Scene, s: &BuildSettings) {
@@ -3898,7 +3907,7 @@ impl BuildTool {
         }
         for idx in self.manip.take_te_dirty() {
             self.send_te(world, idx);
-            self.send_stretch_materials(world, scene, idx, s.scale_stretch_textures);
+            self.send_stretch_materials(world, Some(scene), idx, s.scale_stretch_textures);
         }
     }
 
@@ -3913,8 +3922,16 @@ impl BuildTool {
         if !self.open || self.tool != Tool::Edit || self.replacement_active() || self.ui.color_picker.pipette {
             return Vec::new();
         }
-        self.manip
-            .vr_build_overlay_verts(world, s, pal, &self.selection, self.selection_linked, self.effective_mode(mods), eye, Instant::now())
+        self.manip.vr_build_overlay_verts(
+            world,
+            s,
+            pal,
+            &self.selection,
+            self.selection_linked,
+            self.effective_mode(mods),
+            eye,
+            Instant::now(),
+        )
     }
 
     pub fn draw_world_guides(&self, ctx: &egui::Context, pal: &crate::theme::Palette, world: &World, s: &BuildSettings, mods: Mods) {

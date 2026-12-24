@@ -869,7 +869,17 @@ impl Scene {
         let (mut hit_point, mut hit_idx) = if left && !build {
             self.selection_pick_mode(world, Some(ray), None, false, false, far, FacePick::Left, false, skip_own)
         } else {
-            self.selection_pick_mode(world, Some(ray), None, build, select_probes, far, FacePick::Surface, false, skip_own)
+            self.selection_pick_mode(
+                world,
+                Some(ray),
+                None,
+                build,
+                select_probes,
+                far,
+                FacePick::Surface,
+                false,
+                skip_own,
+            )
         };
         let mut nearest = hit_point
             .map(|p| (p - ray.0).dot(dir))
@@ -884,12 +894,8 @@ impl Scene {
                 continue;
             }
             let center = avatar_center(world, idx, g);
-            if let Some(t) = ray_box(
-                ray.0,
-                dir,
-                center - Vec3::new(0.35, 0.35, 1.0),
-                center + Vec3::new(0.35, 0.35, 1.0),
-            ) && t > 0.12
+            if let Some(t) = ray_box(ray.0, dir, center - Vec3::new(0.35, 0.35, 1.0), center + Vec3::new(0.35, 0.35, 1.0))
+                && t > 0.12
                 && t < nearest
             {
                 nearest = t;
@@ -4617,8 +4623,14 @@ pub(crate) mod tests {
         let p = hit.expect("downward ray should hit terrain");
         assert!((p.z - world.ground_height(p).unwrap()).abs() < 0.05);
 
-        assert_eq!(scene.vr_world_pick(&world, (Vec3::ZERO, Vec3::ZERO), true, false, false, 64.0), (None, None));
-        assert_eq!(scene.vr_world_pick(&world, (Vec3::NAN, Vec3::X), false, false, false, 64.0), (None, None));
+        assert_eq!(
+            scene.vr_world_pick(&world, (Vec3::ZERO, Vec3::ZERO), true, false, false, 64.0),
+            (None, None)
+        );
+        assert_eq!(
+            scene.vr_world_pick(&world, (Vec3::NAN, Vec3::X), false, false, false, 64.0),
+            (None, None)
+        );
     }
 
     #[test]

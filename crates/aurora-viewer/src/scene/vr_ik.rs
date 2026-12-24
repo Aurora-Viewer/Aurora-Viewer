@@ -138,18 +138,9 @@ fn extract_twist(q: Quat, axis: Vec3) -> Quat {
 
 /// Apply live VR head/neck rotation and dual-arm analytic IK directly onto
 /// the evaluated local joint rotations.
-pub(super) fn apply(
-    rig: &Rig,
-    rotations: &mut [Quat],
-    positions: &[Vec3],
-    pelvis: Vec3,
-    scale: &[Vec3],
-    targets: &VrLocalTargets,
-) {
+pub(super) fn apply(rig: &Rig, rotations: &mut [Quat], positions: &[Vec3], pelvis: Vec3, scale: &[Vec3], targets: &VrLocalTargets) {
     // 1. Head, neck, and subtle upper-chest orientation relative to the animated chest.
-    if let Some(target_head) = targets
-        .head_rotation
-        .filter(|q| q.is_finite() && q.length_squared() > 0.5)
+    if let Some(target_head) = targets.head_rotation.filter(|q| q.is_finite() && q.length_squared() > 0.5)
         && let (Some(chest), Some(neck), Some(head)) = (
             rig.names.get("mChest").copied(),
             rig.names.get("mNeck").copied(),
@@ -181,18 +172,16 @@ pub(super) fn apply(
             let chest_roll = ((roll - roll_c) + (roll_c * CHEST_ROLL_SHARE).clamp(-MAX_CHEST_ROLL, MAX_CHEST_ROLL))
                 .clamp(-MAX_CHEST_OVERRIDE_ROLL, MAX_CHEST_OVERRIDE_ROLL);
             let target_yaw = (yaw_c + chest_yaw).clamp(-MAX_HEAD_YAW - MAX_CHEST_OVERRIDE_YAW, MAX_HEAD_YAW + MAX_CHEST_OVERRIDE_YAW);
-            let target_pitch = (pitch_c + chest_pitch - (pitch_c * CHEST_PITCH_SHARE).clamp(-MAX_CHEST_PITCH, MAX_CHEST_PITCH))
-                .clamp(-MAX_HEAD_PITCH - MAX_CHEST_OVERRIDE_PITCH, MAX_HEAD_PITCH + MAX_CHEST_OVERRIDE_PITCH);
+            let target_pitch = (pitch_c + chest_pitch - (pitch_c * CHEST_PITCH_SHARE).clamp(-MAX_CHEST_PITCH, MAX_CHEST_PITCH)).clamp(
+                -MAX_HEAD_PITCH - MAX_CHEST_OVERRIDE_PITCH,
+                MAX_HEAD_PITCH + MAX_CHEST_OVERRIDE_PITCH,
+            );
             let target_roll = (roll_c + chest_roll - (roll_c * CHEST_ROLL_SHARE).clamp(-MAX_CHEST_ROLL, MAX_CHEST_ROLL))
                 .clamp(-MAX_HEAD_ROLL - MAX_CHEST_OVERRIDE_ROLL, MAX_HEAD_ROLL + MAX_CHEST_OVERRIDE_ROLL);
-            let chest_tilt = (Quat::from_rotation_z(chest_yaw)
-                * Quat::from_rotation_y(chest_pitch)
-                * Quat::from_rotation_x(chest_roll))
-            .normalize();
-            let desired = (Quat::from_rotation_z(target_yaw)
-                * Quat::from_rotation_y(target_pitch)
-                * Quat::from_rotation_x(target_roll))
-            .normalize();
+            let chest_tilt =
+                (Quat::from_rotation_z(chest_yaw) * Quat::from_rotation_y(chest_pitch) * Quat::from_rotation_x(chest_roll)).normalize();
+            let desired =
+                (Quat::from_rotation_z(target_yaw) * Quat::from_rotation_y(target_pitch) * Quat::from_rotation_x(target_roll)).normalize();
             if desired.is_finite() {
                 if chest_tilt.is_finite() {
                     rotations[chest] = (rotations[chest] * chest_tilt).normalize();
@@ -237,10 +226,7 @@ pub(super) fn apply(
         let (_, shoulder_rot, shoulder_pos) = world[shoulder].to_scale_rotation_translation();
         let (_, elbow_rot, elbow_pos) = world[elbow].to_scale_rotation_translation();
         let (_, wrist_rot, wrist_pos) = world[wrist].to_scale_rotation_translation();
-        if !parent_rot.is_finite()
-            || !shoulder_pos.is_finite()
-            || hand.position.distance(shoulder_pos) > MAX_HAND_REACH_M
-        {
+        if !parent_rot.is_finite() || !shoulder_pos.is_finite() || hand.position.distance(shoulder_pos) > MAX_HAND_REACH_M {
             continue;
         }
 
@@ -333,11 +319,8 @@ pub(super) fn apply(
             let n1 = format!("mHand{finger_name}1{side_suffix}");
             let n2 = format!("mHand{finger_name}2{side_suffix}");
             let n3 = format!("mHand{finger_name}3{side_suffix}");
-            let (Some(&b1), Some(&b2), Some(&b3)) = (
-                rig.names.get(n1.as_str()),
-                rig.names.get(n2.as_str()),
-                rig.names.get(n3.as_str()),
-            ) else {
+            let (Some(&b1), Some(&b2), Some(&b3)) = (rig.names.get(n1.as_str()), rig.names.get(n2.as_str()), rig.names.get(n3.as_str()))
+            else {
                 continue;
             };
             let d1_xy = d_xy(b2).unwrap_or(forward);
@@ -361,11 +344,8 @@ pub(super) fn apply(
             let n1 = format!("mHandThumb1{side_suffix}");
             let n2 = format!("mHandThumb2{side_suffix}");
             let n3 = format!("mHandThumb3{side_suffix}");
-            if let (Some(&b1), Some(&b2), Some(&b3)) = (
-                rig.names.get(n1.as_str()),
-                rig.names.get(n2.as_str()),
-                rig.names.get(n3.as_str()),
-            ) {
+            if let (Some(&b1), Some(&b2), Some(&b3)) = (rig.names.get(n1.as_str()), rig.names.get(n2.as_str()), rig.names.get(n3.as_str()))
+            {
                 let d1_raw = positions.get(b2).copied().unwrap_or(rig.local_pos[b2]);
                 let d1_unit = d1_raw
                     .try_normalize()
@@ -381,10 +361,9 @@ pub(super) fn apply(
                 let roll = if is_right { -pronation } else { pronation };
                 let t2 = 0.08 + 0.57 * curl;
                 let t3 = 0.08 + 0.82 * curl;
-                rotations[b1] = (Quat::from_rotation_z(align_z * swing)
-                    * Quat::from_axis_angle(ax1, drop)
-                    * Quat::from_axis_angle(d1_unit, roll))
-                .normalize();
+                rotations[b1] =
+                    (Quat::from_rotation_z(align_z * swing) * Quat::from_axis_angle(ax1, drop) * Quat::from_axis_angle(d1_unit, roll))
+                        .normalize();
                 rotations[b2] = Quat::from_axis_angle(ax2, t2).normalize();
                 rotations[b3] = Quat::from_axis_angle(ax2, t3).normalize();
             }
@@ -517,10 +496,9 @@ mod tests {
 
         // Tilted head while looking steeply down (70 deg pitch + 35 deg left roll) must not gimbal-snap.
         let mut rot = rig.local_rot.clone();
-        let steep = (Quat::from_rotation_z(0.2)
-            * Quat::from_rotation_y(70.0_f32.to_radians())
-            * Quat::from_rotation_x(-35.0_f32.to_radians()))
-        .normalize();
+        let steep =
+            (Quat::from_rotation_z(0.2) * Quat::from_rotation_y(70.0_f32.to_radians()) * Quat::from_rotation_x(-35.0_f32.to_radians()))
+                .normalize();
         apply(
             &rig,
             &mut rot,
@@ -596,7 +574,10 @@ mod tests {
                 "{wrist_name} wrist orientation mismatch"
             );
             let sh_p = if is_right { r_sh } else { l_sh };
-            assert!(elbow_p.z < sh_p.z, "{wrist_name} elbow should bend downward: {elbow_p:?} vs {sh_p:?}");
+            assert!(
+                elbow_p.z < sh_p.z,
+                "{wrist_name} elbow should bend downward: {elbow_p:?} vs {sh_p:?}"
+            );
         }
     }
 
@@ -818,10 +799,7 @@ mod tests {
                 );
                 let wt = extract_twist(rot[wrist_idx], arm_axis);
                 let wt_ang = wt.angle_between(Quat::IDENTITY);
-                assert!(
-                    wt_ang < 0.75,
-                    "{wrist_name} {label} carried too much twist: {wt_ang:.3} rad"
-                );
+                assert!(wt_ang < 0.75, "{wrist_name} {label} carried too much twist: {wt_ang:.3} rad");
             }
 
             let elbow_diff = rot_d[elbow_idx].angle_between(rot_u[elbow_idx]);

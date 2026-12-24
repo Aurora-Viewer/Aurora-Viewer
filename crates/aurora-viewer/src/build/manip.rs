@@ -1358,7 +1358,13 @@ impl Manip {
                     push_vr_cone(&mut verts, tip_base, a, head_r * sc, head_h * sc, color);
                 }
                 if active.is_none() {
-                    push_vr_cube(&mut verts, piv, g, Vec3::splat((len * 0.045).max(0.012)), to_rgba(pal.violet_light, 0.95));
+                    push_vr_cube(
+                        &mut verts,
+                        piv,
+                        g,
+                        Vec3::splat((len * 0.045).max(0.012)),
+                        to_rgba(pal.violet_light, 0.95),
+                    );
                 }
             }
             EditMode::Rotate => {
@@ -1395,7 +1401,14 @@ impl Manip {
                 for c in 0..8u8 {
                     for bit in [1u8, 2, 4] {
                         if c & bit == 0 {
-                            push_vr_line(&mut verts, eye, corner(corner_signs(c)), corner(corner_signs(c | bit)), edge_r, edge_c);
+                            push_vr_line(
+                                &mut verts,
+                                eye,
+                                corner(corner_signs(c)),
+                                corner(corner_signs(c | bit)),
+                                edge_r,
+                                edge_c,
+                            );
                         }
                     }
                 }
@@ -1411,7 +1424,13 @@ impl Manip {
                     } else {
                         to_rgba(GRIDLINE, 0.92)
                     };
-                    push_vr_cube(&mut verts, handle_pos(b, part), b.rotation, Vec3::splat(cube_half * if hl { 1.3 } else { 1.0 }), color);
+                    push_vr_cube(
+                        &mut verts,
+                        handle_pos(b, part),
+                        b.rotation,
+                        Vec3::splat(cube_half * if hl { 1.3 } else { 1.0 }),
+                        color,
+                    );
                 }
                 if f.prims == 1 {
                     for i in 0..3 {
@@ -1426,7 +1445,13 @@ impl Manip {
                             } else {
                                 to_rgba(axis_color(pal, i), 0.94)
                             };
-                            push_vr_cube(&mut verts, handle_pos(b, part), b.rotation, Vec3::splat(cube_half * if hl { 1.3 } else { 1.0 }), color);
+                            push_vr_cube(
+                                &mut verts,
+                                handle_pos(b, part),
+                                b.rotation,
+                                Vec3::splat(cube_half * if hl { 1.3 } else { 1.0 }),
+                                color,
+                            );
                         }
                     }
                 }
@@ -4609,7 +4634,10 @@ mod tests {
         );
         assert!(lock.is_some());
         let moved = bounds_of(&world, &[key], false, now).unwrap().center;
-        assert!(moved.x > pivot.x + 0.5, "dragging +X arrow should move object along +X: {pivot:?} -> {moved:?}");
+        assert!(
+            moved.x > pivot.x + 0.5,
+            "dragging +X arrow should move object along +X: {pivot:?} -> {moved:?}"
+        );
 
         let verts = manip.vr_build_overlay_verts(
             &world,

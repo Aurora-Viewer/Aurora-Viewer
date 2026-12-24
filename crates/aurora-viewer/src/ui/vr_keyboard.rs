@@ -451,7 +451,7 @@ impl VrKeyboard {
         let dual_hovers = self.hover_pos;
         let mut new_targets: Vec<(Rect, KbAction)> = Vec::with_capacity(64);
 
-        let frame = widgets::overlay_frame(p)
+        let frame = widgets::overlay_frame(ctx, p)
             .stroke(Stroke::new(1.5, p.teal.gamma_multiply(0.75)))
             .inner_margin(egui::Margin::same(margin));
 
@@ -466,123 +466,112 @@ impl VrKeyboard {
         };
         let dual_handled = self.suppress_egui_hand[0] || self.suppress_egui_hand[1];
 
-        let win_resp = widgets::bare_window(ctx, tr!("vr-keyboard-title"), p)
-            .id(egui::Id::unique("vr-floating-keyboard"))
-            .frame(frame)
-            .collapsible(false)
-            .resizable(false)
-            .title_bar(false)
+        let area_resp = egui::Area::new(egui::Id::unique("vr-floating-keyboard"))
+            .order(egui::Order::Foreground)
             .movable(true)
+            .fade_in(false)
             .default_pos(default_pos)
             .pivot(Align2::CENTER_BOTTOM)
             .constrain_to(canvas_rect)
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(gap);
-                let prev_hover = ui.visuals().widgets.hovered.weak_bg_fill;
-                let key_radius = ui.visuals().widgets.inactive.corner_radius;
-                ui.visuals_mut().widgets.hovered.weak_bg_fill = key_hover;
-                ui.visuals_mut().widgets.hovered.bg_fill = key_hover;
+                frame.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                    let prev_hover = ui.visuals().widgets.hovered.weak_bg_fill;
+                    let key_radius = ui.visuals().widgets.inactive.corner_radius;
+                    ui.visuals_mut().widgets.hovered.weak_bg_fill = key_hover;
+                    ui.visuals_mut().widgets.hovered.bg_fill = key_hover;
 
-                // Header bar: drag anywhere on it to move, `-`/`+` to scale.
-                ui.horizontal(|ui| {
-                    let row_w = BASE_W * s;
-                    let step_w = (32.0 * s).clamp(26.0, 74.0);
-                    let pct_w = (54.0 * s).clamp(44.0, 120.0);
-                    let title_w = (row_w - step_w * 2.0 - pct_w - gap * 3.0).max(80.0);
+                    // Header bar: drag anywhere on it to move, `-`/`+` to scale.
+                    ui.horizontal(|ui| {
+                        let row_w = BASE_W * s;
+                        let step_w = (32.0 * s).clamp(26.0, 74.0);
+                        let pct_w = (54.0 * s).clamp(44.0, 120.0);
+                        let title_w = (row_w - step_w * 2.0 - pct_w - gap * 3.0).max(80.0);
 
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(title_w, hdr_h),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new(tr!("vr-keyboard-drag-hint"))
-                                    .size(hdr_font)
-                                    .color(p.muted),
+                        ui.allocate_ui_with_layout(Vec2::new(title_w, hdr_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(tr!("vr-keyboard-drag-hint")).size(hdr_font).color(p.muted));
+                        });
+                        let mut hdr_btn = |ui: &mut egui::Ui, label: &str, w: f32, fill: Color32, action: KbAction| -> bool {
+                            let r = ui.add(
+                                egui::Button::new(egui::RichText::new(label).size(hdr_font).color(p.ink))
+                                    .fill(fill)
+                                    .stroke(key_stroke)
+                                    .corner_radius(key_radius)
+                                    .min_size(Vec2::new(w, hdr_h)),
                             );
-                        },
-                    );
-                    let mut hdr_btn = |ui: &mut egui::Ui, label: &str, w: f32, fill: Color32, action: KbAction| -> bool {
-                        let r = ui.add(
-                            egui::Button::new(egui::RichText::new(label).size(hdr_font).color(p.ink))
-                                .fill(fill)
-                                .stroke(key_stroke)
-                                .corner_radius(key_radius)
-                                .min_size(Vec2::new(w, hdr_h)),
-                        );
-                        paint_dual_hover(ui, r.rect);
-                        new_targets.push((r.rect, action));
-                        !dual_handled && r.clicked()
-                    };
-                    if hdr_btn(ui, "-", step_w, special_fill, KbAction::ScaleDown) {
-                        next_scale = clamp_keyboard_scale(self.scale - SCALE_STEP, canvas_rect.size());
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(pct_w, hdr_h),
-                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("{}%", (self.scale * 100.0).round() as u32))
-                                    .size(hdr_font)
-                                    .color(p.teal),
-                            );
-                        },
-                    );
-                    if hdr_btn(ui, "+", step_w, special_fill, KbAction::ScaleUp) {
-                        next_scale = clamp_keyboard_scale(self.scale + SCALE_STEP, canvas_rect.size());
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                });
-
-                // Lightweight word-prediction bar (fixed height so keys never shift).
-                let suggestions = self.suggestions();
-                let suggestion_prefix = self.current_word.clone();
-                let pred_h = (28.0 * s).clamp(24.0, 58.0);
-                let pred_font = (14.0 * s).clamp(11.0, 36.0);
-                ui.horizontal(|ui| {
-                    let row_w = BASE_W * s;
-                    if suggestions.is_empty() {
+                            paint_dual_hover(ui, r.rect);
+                            new_targets.push((r.rect, action));
+                            !dual_handled && r.clicked()
+                        };
+                        if hdr_btn(ui, "-", step_w, special_fill, KbAction::ScaleDown) {
+                            next_scale = clamp_keyboard_scale(self.scale - SCALE_STEP, canvas_rect.size());
+                            restore_focus = true;
+                            interacted = true;
+                        }
                         ui.allocate_ui_with_layout(
-                            Vec2::new(row_w, pred_h),
+                            Vec2::new(pct_w, hdr_h),
                             egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
                             |ui| {
                                 ui.label(
-                                    egui::RichText::new(tr!("vr-keyboard-suggestions-hint"))
-                                        .size((12.0 * s).clamp(10.0, 26.0))
-                                        .color(p.muted_dim),
+                                    egui::RichText::new(format!("{}%", (self.scale * 100.0).round() as u32))
+                                        .size(hdr_font)
+                                        .color(p.teal),
                                 );
                             },
                         );
-                    } else {
-                        let slot_w = (row_w - gap * (MAX_SUGGESTIONS as f32 - 1.0)) / MAX_SUGGESTIONS as f32;
-                        for word in &suggestions {
-                            let btn = egui::Button::new(egui::RichText::new(word).size(pred_font).color(p.ink))
-                                .fill(p.bar)
-                                .stroke(Stroke::new(1.0, p.teal.gamma_multiply(0.6)))
-                                .corner_radius(key_radius)
-                                .min_size(Vec2::new(slot_w, pred_h));
-                            let r = ui.add(btn);
-                            paint_dual_hover(ui, r.rect);
-                            new_targets.push((
-                                r.rect,
-                                KbAction::Suggestion {
-                                    prefix: suggestion_prefix.clone(),
-                                    word: word.clone(),
+                        if hdr_btn(ui, "+", step_w, special_fill, KbAction::ScaleUp) {
+                            next_scale = clamp_keyboard_scale(self.scale + SCALE_STEP, canvas_rect.size());
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                    });
+
+                    // Lightweight word-prediction bar (fixed height so keys never shift).
+                    let suggestions = self.suggestions();
+                    let suggestion_prefix = self.current_word.clone();
+                    let pred_h = (28.0 * s).clamp(24.0, 58.0);
+                    let pred_font = (14.0 * s).clamp(11.0, 36.0);
+                    ui.horizontal(|ui| {
+                        let row_w = BASE_W * s;
+                        if suggestions.is_empty() {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(row_w, pred_h),
+                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(tr!("vr-keyboard-suggestions-hint"))
+                                            .size((12.0 * s).clamp(10.0, 26.0))
+                                            .color(p.muted_dim),
+                                    );
                                 },
-                            ));
-                            if !dual_handled && r.clicked() {
-                                self.accept_suggestion(word);
-                                restore_focus = true;
-                                interacted = true;
+                            );
+                        } else {
+                            let slot_w = (row_w - gap * (MAX_SUGGESTIONS as f32 - 1.0)) / MAX_SUGGESTIONS as f32;
+                            for word in &suggestions {
+                                let btn = egui::Button::new(egui::RichText::new(word).size(pred_font).color(p.ink))
+                                    .fill(p.bar)
+                                    .stroke(Stroke::new(1.0, p.teal.gamma_multiply(0.6)))
+                                    .corner_radius(key_radius)
+                                    .min_size(Vec2::new(slot_w, pred_h));
+                                let r = ui.add(btn);
+                                paint_dual_hover(ui, r.rect);
+                                new_targets.push((
+                                    r.rect,
+                                    KbAction::Suggestion {
+                                        prefix: suggestion_prefix.clone(),
+                                        word: word.clone(),
+                                    },
+                                ));
+                                if !dual_handled && r.clicked() {
+                                    self.accept_suggestion(word);
+                                    restore_focus = true;
+                                    interacted = true;
+                                }
                             }
                         }
-                    }
-                });
+                    });
 
-                let mut key_btn =
-                    |ui: &mut egui::Ui, label: &str, w: f32, fill: Color32, text: Color32, action: KbAction| -> bool {
+                    let mut key_btn = |ui: &mut egui::Ui, label: &str, w: f32, fill: Color32, text: Color32, action: KbAction| -> bool {
                         let btn = egui::Button::new(egui::RichText::new(label).size(font_sz).color(text))
                             .fill(fill)
                             .stroke(key_stroke)
@@ -594,233 +583,232 @@ impl VrKeyboard {
                         !dual_handled && r.clicked()
                     };
 
-                // Row 1: numbers & symbols (aligned total width = 688 * s)
-                ui.horizontal(|ui| {
-                    const ROW1: [(char, char); 13] = [
-                        ('`', '~'),
-                        ('1', '!'),
-                        ('2', '@'),
-                        ('3', '#'),
-                        ('4', '$'),
-                        ('5', '%'),
-                        ('6', '^'),
-                        ('7', '&'),
-                        ('8', '*'),
-                        ('9', '('),
-                        ('0', ')'),
-                        ('-', '_'),
-                        ('=', '+'),
-                    ];
-                    for (lo, hi) in ROW1 {
-                        let lbl = self.key_label(lo, hi);
-                        if key_btn(ui, &lbl, kw, key_fill, p.ink, KbAction::Char(lo, hi)) {
-                            self.press_char(lo, hi);
+                    // Row 1: numbers & symbols (aligned total width = 688 * s)
+                    ui.horizontal(|ui| {
+                        const ROW1: [(char, char); 13] = [
+                            ('`', '~'),
+                            ('1', '!'),
+                            ('2', '@'),
+                            ('3', '#'),
+                            ('4', '$'),
+                            ('5', '%'),
+                            ('6', '^'),
+                            ('7', '&'),
+                            ('8', '*'),
+                            ('9', '('),
+                            ('0', ')'),
+                            ('-', '_'),
+                            ('=', '+'),
+                        ];
+                        for (lo, hi) in ROW1 {
+                            let lbl = self.key_label(lo, hi);
+                            if key_btn(ui, &lbl, kw, key_fill, p.ink, KbAction::Char(lo, hi)) {
+                                self.press_char(lo, hi);
+                                restore_focus = true;
+                                interacted = true;
+                            }
+                        }
+                        if key_btn(
+                            ui,
+                            tr!("vr-keyboard-key-bksp"),
+                            116.0 * s,
+                            special_fill,
+                            p.ink,
+                            KbAction::Key(Key::Backspace, Modifiers::NONE),
+                        ) {
+                            self.press_key(Key::Backspace, Modifiers::NONE);
                             restore_focus = true;
                             interacted = true;
                         }
-                    }
-                    if key_btn(
-                        ui,
-                        tr!("vr-keyboard-key-bksp"),
-                        116.0 * s,
-                        special_fill,
-                        p.ink,
-                        KbAction::Key(Key::Backspace, Modifiers::NONE),
-                    ) {
-                        self.press_key(Key::Backspace, Modifiers::NONE);
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                });
+                    });
 
-                // Row 2: Tab + QWERTY
-                ui.horizontal(|ui| {
-                    if key_btn(
-                        ui,
-                        tr!("vr-keyboard-key-tab"),
-                        74.0 * s,
-                        special_fill,
-                        p.ink,
-                        KbAction::Key(Key::Tab, Modifiers::NONE),
-                    ) {
-                        self.press_key(Key::Tab, Modifiers::NONE);
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    const ROW2: [(char, char); 13] = [
-                        ('q', 'Q'),
-                        ('w', 'W'),
-                        ('e', 'E'),
-                        ('r', 'R'),
-                        ('t', 'T'),
-                        ('y', 'Y'),
-                        ('u', 'U'),
-                        ('i', 'I'),
-                        ('o', 'O'),
-                        ('p', 'P'),
-                        ('[', '{'),
-                        (']', '}'),
-                        ('\\', '|'),
-                    ];
-                    for (lo, hi) in ROW2 {
-                        let lbl = self.key_label(lo, hi);
-                        let w = if lo == '\\' { 82.0 * s } else { kw };
-                        if key_btn(ui, &lbl, w, key_fill, p.ink, KbAction::Char(lo, hi)) {
-                            self.press_char(lo, hi);
+                    // Row 2: Tab + QWERTY
+                    ui.horizontal(|ui| {
+                        if key_btn(
+                            ui,
+                            tr!("vr-keyboard-key-tab"),
+                            74.0 * s,
+                            special_fill,
+                            p.ink,
+                            KbAction::Key(Key::Tab, Modifiers::NONE),
+                        ) {
+                            self.press_key(Key::Tab, Modifiers::NONE);
                             restore_focus = true;
                             interacted = true;
                         }
-                    }
-                });
+                        const ROW2: [(char, char); 13] = [
+                            ('q', 'Q'),
+                            ('w', 'W'),
+                            ('e', 'E'),
+                            ('r', 'R'),
+                            ('t', 'T'),
+                            ('y', 'Y'),
+                            ('u', 'U'),
+                            ('i', 'I'),
+                            ('o', 'O'),
+                            ('p', 'P'),
+                            ('[', '{'),
+                            (']', '}'),
+                            ('\\', '|'),
+                        ];
+                        for (lo, hi) in ROW2 {
+                            let lbl = self.key_label(lo, hi);
+                            let w = if lo == '\\' { 82.0 * s } else { kw };
+                            if key_btn(ui, &lbl, w, key_fill, p.ink, KbAction::Char(lo, hi)) {
+                                self.press_char(lo, hi);
+                                restore_focus = true;
+                                interacted = true;
+                            }
+                        }
+                    });
 
-                // Row 3: Caps + ASDF + Enter
-                ui.horizontal(|ui| {
-                    let (caps_bg, caps_fg) = if self.caps {
-                        (active_fill, p.on_accent)
-                    } else {
-                        (special_fill, p.ink)
-                    };
-                    if key_btn(ui, tr!("vr-keyboard-key-caps"), 86.0 * s, caps_bg, caps_fg, KbAction::Caps) {
-                        self.caps = !self.caps;
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    const ROW3: [(char, char); 11] = [
-                        ('a', 'A'),
-                        ('s', 'S'),
-                        ('d', 'D'),
-                        ('f', 'F'),
-                        ('g', 'G'),
-                        ('h', 'H'),
-                        ('j', 'J'),
-                        ('k', 'K'),
-                        ('l', 'L'),
-                        (';', ':'),
-                        ('\'', '"'),
-                    ];
-                    for (lo, hi) in ROW3 {
-                        let lbl = self.key_label(lo, hi);
-                        if key_btn(ui, &lbl, kw, key_fill, p.ink, KbAction::Char(lo, hi)) {
-                            self.press_char(lo, hi);
+                    // Row 3: Caps + ASDF + Enter
+                    ui.horizontal(|ui| {
+                        let (caps_bg, caps_fg) = if self.caps {
+                            (active_fill, p.on_accent)
+                        } else {
+                            (special_fill, p.ink)
+                        };
+                        if key_btn(ui, tr!("vr-keyboard-key-caps"), 86.0 * s, caps_bg, caps_fg, KbAction::Caps) {
+                            self.caps = !self.caps;
                             restore_focus = true;
                             interacted = true;
                         }
-                    }
-                    if key_btn(
-                        ui,
-                        tr!("vr-keyboard-key-enter"),
-                        114.0 * s,
-                        active_fill,
-                        p.on_accent,
-                        KbAction::Key(Key::Enter, Modifiers::NONE),
-                    ) {
-                        self.press_key(Key::Enter, Modifiers::NONE);
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                });
-
-                // Row 4: Shift + ZXCV + Up + Shift
-                ui.horizontal(|ui| {
-                    let (shift_bg, shift_fg) = if self.shift {
-                        (active_fill, p.on_accent)
-                    } else {
-                        (special_fill, p.ink)
-                    };
-                    if key_btn(ui, tr!("vr-keyboard-key-shift"), 100.0 * s, shift_bg, shift_fg, KbAction::Shift) {
-                        self.shift = !self.shift;
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    const ROW4: [(char, char); 10] = [
-                        ('z', 'Z'),
-                        ('x', 'X'),
-                        ('c', 'C'),
-                        ('v', 'V'),
-                        ('b', 'B'),
-                        ('n', 'N'),
-                        ('m', 'M'),
-                        (',', '<'),
-                        ('.', '>'),
-                        ('/', '?'),
-                    ];
-                    for (lo, hi) in ROW4 {
-                        let lbl = self.key_label(lo, hi);
-                        if key_btn(ui, &lbl, kw, key_fill, p.ink, KbAction::Char(lo, hi)) {
-                            self.press_char(lo, hi);
+                        const ROW3: [(char, char); 11] = [
+                            ('a', 'A'),
+                            ('s', 'S'),
+                            ('d', 'D'),
+                            ('f', 'F'),
+                            ('g', 'G'),
+                            ('h', 'H'),
+                            ('j', 'J'),
+                            ('k', 'K'),
+                            ('l', 'L'),
+                            (';', ':'),
+                            ('\'', '"'),
+                        ];
+                        for (lo, hi) in ROW3 {
+                            let lbl = self.key_label(lo, hi);
+                            if key_btn(ui, &lbl, kw, key_fill, p.ink, KbAction::Char(lo, hi)) {
+                                self.press_char(lo, hi);
+                                restore_focus = true;
+                                interacted = true;
+                            }
+                        }
+                        if key_btn(
+                            ui,
+                            tr!("vr-keyboard-key-enter"),
+                            114.0 * s,
+                            active_fill,
+                            p.on_accent,
+                            KbAction::Key(Key::Enter, Modifiers::NONE),
+                        ) {
+                            self.press_key(Key::Enter, Modifiers::NONE);
                             restore_focus = true;
                             interacted = true;
                         }
-                    }
-                    if key_btn(ui, "↑", kw, special_fill, p.ink, KbAction::Key(Key::ArrowUp, Modifiers::NONE)) {
-                        self.press_key(Key::ArrowUp, Modifiers::NONE);
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    if key_btn(ui, tr!("vr-keyboard-key-shift"), 100.0 * s, shift_bg, shift_fg, KbAction::Shift) {
-                        self.shift = !self.shift;
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                });
+                    });
 
-                // Row 5: Esc + Space + Arrows + Clear + Close
-                ui.horizontal(|ui| {
-                    if key_btn(
-                        ui,
-                        tr!("vr-keyboard-key-esc"),
-                        56.0 * s,
-                        special_fill,
-                        p.ink,
-                        KbAction::Key(Key::Escape, Modifiers::NONE),
-                    ) {
-                        self.press_key(Key::Escape, Modifiers::NONE);
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    if key_btn(
-                        ui,
-                        tr!("vr-keyboard-key-space"),
-                        358.0 * s,
-                        key_fill,
-                        p.ink,
-                        KbAction::Char(' ', ' '),
-                    ) {
-                        self.press_char(' ', ' ');
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    if key_btn(ui, "←", kw, special_fill, p.ink, KbAction::Key(Key::ArrowLeft, Modifiers::NONE)) {
-                        self.press_key(Key::ArrowLeft, Modifiers::NONE);
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    if key_btn(ui, "↓", kw, special_fill, p.ink, KbAction::Key(Key::ArrowDown, Modifiers::NONE)) {
-                        self.press_key(Key::ArrowDown, Modifiers::NONE);
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    if key_btn(ui, "→", kw, special_fill, p.ink, KbAction::Key(Key::ArrowRight, Modifiers::NONE)) {
-                        self.press_key(Key::ArrowRight, Modifiers::NONE);
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    if key_btn(ui, tr!("vr-keyboard-key-clear"), 64.0 * s, special_fill, p.ink, KbAction::Clear) {
-                        self.press_clear();
-                        restore_focus = true;
-                        interacted = true;
-                    }
-                    if key_btn(ui, tr!("vr-keyboard-key-close"), 66.0 * s, close_fill, p.on_accent, KbAction::Close) {
-                        close_clicked = true;
-                    }
-                });
+                    // Row 4: Shift + ZXCV + Up + Shift
+                    ui.horizontal(|ui| {
+                        let (shift_bg, shift_fg) = if self.shift {
+                            (active_fill, p.on_accent)
+                        } else {
+                            (special_fill, p.ink)
+                        };
+                        if key_btn(ui, tr!("vr-keyboard-key-shift"), 100.0 * s, shift_bg, shift_fg, KbAction::Shift) {
+                            self.shift = !self.shift;
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                        const ROW4: [(char, char); 10] = [
+                            ('z', 'Z'),
+                            ('x', 'X'),
+                            ('c', 'C'),
+                            ('v', 'V'),
+                            ('b', 'B'),
+                            ('n', 'N'),
+                            ('m', 'M'),
+                            (',', '<'),
+                            ('.', '>'),
+                            ('/', '?'),
+                        ];
+                        for (lo, hi) in ROW4 {
+                            let lbl = self.key_label(lo, hi);
+                            if key_btn(ui, &lbl, kw, key_fill, p.ink, KbAction::Char(lo, hi)) {
+                                self.press_char(lo, hi);
+                                restore_focus = true;
+                                interacted = true;
+                            }
+                        }
+                        if key_btn(ui, "↑", kw, special_fill, p.ink, KbAction::Key(Key::ArrowUp, Modifiers::NONE)) {
+                            self.press_key(Key::ArrowUp, Modifiers::NONE);
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                        if key_btn(ui, tr!("vr-keyboard-key-shift"), 100.0 * s, shift_bg, shift_fg, KbAction::Shift) {
+                            self.shift = !self.shift;
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                    });
 
-                ui.visuals_mut().widgets.hovered.weak_bg_fill = prev_hover;
+                    // Row 5: Esc + Space + Arrows + Clear + Close
+                    ui.horizontal(|ui| {
+                        if key_btn(
+                            ui,
+                            tr!("vr-keyboard-key-esc"),
+                            56.0 * s,
+                            special_fill,
+                            p.ink,
+                            KbAction::Key(Key::Escape, Modifiers::NONE),
+                        ) {
+                            self.press_key(Key::Escape, Modifiers::NONE);
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                        if key_btn(
+                            ui,
+                            tr!("vr-keyboard-key-space"),
+                            358.0 * s,
+                            key_fill,
+                            p.ink,
+                            KbAction::Char(' ', ' '),
+                        ) {
+                            self.press_char(' ', ' ');
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                        if key_btn(ui, "←", kw, special_fill, p.ink, KbAction::Key(Key::ArrowLeft, Modifiers::NONE)) {
+                            self.press_key(Key::ArrowLeft, Modifiers::NONE);
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                        if key_btn(ui, "↓", kw, special_fill, p.ink, KbAction::Key(Key::ArrowDown, Modifiers::NONE)) {
+                            self.press_key(Key::ArrowDown, Modifiers::NONE);
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                        if key_btn(ui, "→", kw, special_fill, p.ink, KbAction::Key(Key::ArrowRight, Modifiers::NONE)) {
+                            self.press_key(Key::ArrowRight, Modifiers::NONE);
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                        if key_btn(ui, tr!("vr-keyboard-key-clear"), 64.0 * s, special_fill, p.ink, KbAction::Clear) {
+                            self.press_clear();
+                            restore_focus = true;
+                            interacted = true;
+                        }
+                        if key_btn(ui, tr!("vr-keyboard-key-close"), 66.0 * s, close_fill, p.on_accent, KbAction::Close) {
+                            close_clicked = true;
+                        }
+                    });
+
+                    ui.visuals_mut().widgets.hovered.weak_bg_fill = prev_hover;
+                });
             });
 
-        if let Some(inner) = win_resp
-            && (inner.response.dragged() || (inner.response.hovered() && ctx.input(|i| i.pointer.any_down())))
-        {
+        if area_resp.response.dragged() || (area_resp.response.hovered() && ctx.input(|i| i.pointer.any_down())) {
             interacted = true;
         }
         self.hit_targets = new_targets;
@@ -1030,8 +1018,10 @@ mod tests {
     fn vr_keyboard_dual_hand_taps_fire_both_overlapping_keys_without_double_firing() {
         let ctx = egui::Context::default();
         let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 1000.0));
-        let mut kb = VrKeyboard::default();
-        kb.open = true;
+        let mut kb = VrKeyboard {
+            open: true,
+            ..Default::default()
+        };
         kb.hit_targets.push((
             Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(100.0, 100.0)),
             KbAction::Char('h', 'H'),

@@ -164,7 +164,7 @@ pub fn page(cx: &mut Cx) {
                 .changed()
             },
         );
-        cx.row_with(
+        cx.link_as("vr.sync_status").row_with(
             tr!("vr-sync-status"),
             tr!("vr-sync-status-help"),
             &super::super::cx::Nothing,
