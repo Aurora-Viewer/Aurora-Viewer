@@ -958,6 +958,18 @@ impl SoundManager {
         }
     }
 
+    /// The audio output just opened: what was believed playing until now,
+    /// without an engine, never sounded and starts as after a drop.
+    pub fn engine_arrived(&mut self, now: Instant) {
+        let unheard: Vec<u64> = (self.sources.values().map(|s| s.playing))
+            .chain(self.triggered.iter().map(|t| t.playing))
+            .chain(self.previews.values().map(|(_, playing)| *playing))
+            .flatten()
+            .map(|p| p.voice)
+            .collect();
+        self.reconcile_dropped(&unheard, now);
+    }
+
     /// Start, place and end the sounds (every frame).
     pub fn update(&mut self, engine: Option<&AudioEngine>, world: &World, l: &Listener, now: Instant) {
         if let Some(e) = engine {
@@ -2414,6 +2426,42 @@ mod tests {
         assert_ne!(restarted.voice, loop_voice);
         let restarted_preview = sounds.previews[&preview_asset].1.expect("preview restarted");
         assert_ne!(restarted_preview.voice, preview_voice);
+    }
+
+    /// The audio output opens in the background, and the audio system can
+    /// take minutes: what was believed playing without it starts when it
+    /// comes, as it was never heard.
+    #[test]
+    fn sounds_believed_playing_start_when_the_output_comes() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let [looped, preview, triggered] = [47, 48, 49].map(Uuid::from_u128);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-late-output-tests"));
+        for asset in [looped, preview, triggered] {
+            sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        }
+        sounds.set_attached(None, child, looped, 0.6, FLAG_LOOP);
+        sounds.preview(std::iter::once(preview));
+        sounds.trigger(triggered, Vec3::Y, None, 1.0);
+        let listener = Listener::looking(Vec3::ZERO, Vec3::Y, false, false);
+        let voices = |sounds: &SoundManager| {
+            [
+                sounds.sources[&child].playing,
+                sounds.previews[&preview].1,
+                sounds.triggered[0].playing,
+            ]
+            .map(|p| p.map(|p| p.voice))
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let unheard = voices(&sounds);
+        assert!(unheard.iter().all(Option::is_some), "{unheard:?}");
+        sounds.engine_arrived(now + Duration::from_millis(10));
+        assert_eq!(voices(&sounds), [None; 3]);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        let heard = voices(&sounds);
+        assert!(heard.iter().all(Option::is_some), "{heard:?}");
+        assert!(heard.iter().all(|voice| !unheard.contains(voice)), "{unheard:?} then {heard:?}");
     }
 
     /// A one-shot the mixer keeps rejecting keeps its original deadline:
