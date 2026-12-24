@@ -74,9 +74,14 @@ impl App {
         }
         if mode != "plain" && self.frame_count >= demo::FIRST_AT {
             // the same view in other colours for each (their profiles name no
-            // picture: ours are put back when they are dropped)
+            // picture: ours, made once, are put back when they are dropped)
             for (who, turn) in [(demo::ORION, 0), (demo::NOVA, 1), (demo::TESS, 2), (self.world.agent_id, 1)] {
                 if self.avatar_pics.contains_key(&who) {
+                    continue;
+                }
+                let kept = egui::Id::unique(("demo-friend", who));
+                if let Some(face) = self.egui_ctx.data(|d| d.get_temp::<egui::TextureHandle>(kept)) {
+                    self.avatar_pics.insert(who, face);
                     continue;
                 }
                 let (size, rgba) = crate::demo::teleport_offer::pixels(false);
@@ -89,6 +94,7 @@ impl App {
                 let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
                 let name = format!("demo-friend-{who}");
                 let face = self.egui_ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+                self.egui_ctx.data_mut(|d| d.insert_temp(kept, face.clone()));
                 self.avatar_pics.insert(who, face);
             }
         }
