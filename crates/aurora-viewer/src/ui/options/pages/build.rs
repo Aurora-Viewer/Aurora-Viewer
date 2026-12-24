@@ -422,7 +422,7 @@ fn scripts(cx: &mut Cx) {
             0,
             &["script_errors_in_chat", "script_errors_to_channel", "script_errors_channel"],
         );
-        cx.borrow(Page::Chat, 1, &["script_dialog_limit"]);
+        cx.borrow(Page::Chat, 1, &["script_dialog_limit", "script_dialog_color_emoji"]);
         cx.borrow(Page::Confirmations, 0, &["script_count_alert", "script_count_threshold"]);
     });
 }

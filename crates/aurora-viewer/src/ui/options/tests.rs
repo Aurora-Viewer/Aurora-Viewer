@@ -2367,6 +2367,7 @@ fn the_build_scripts_tab_shows_the_script_rows_of_other_pages() {
         tr!("script-preferences-websocket"),
         tr!("ui-options-script-errors-in-chat"),
         tr!("ui-options-script-dialog-limit"),
+        tr!("ui-options-script-dialog-color-emoji"),
         tr!("ui-options-script-count-alert"),
     ] {
         assert!(shows(key), "{key} on Build › Scripts");
