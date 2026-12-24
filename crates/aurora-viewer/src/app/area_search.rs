@@ -536,7 +536,10 @@ impl App {
                 // the rows chosen, never the rest of a selection of the build
                 // tools one of them is in
                 for id in ids {
-                    self.derender_one(id, true, false);
+                    // (gone with a row of the same linkset before it)
+                    if self.world.objects.index_of_uuid(&id).is_some() {
+                        self.derender_one(id, true, false);
+                    }
                 }
             }
             Action::Buy(id) => self.on_ctx_action(CtxAction::Buy(id)),
