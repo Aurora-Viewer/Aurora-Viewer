@@ -768,7 +768,7 @@ impl Renderer {
                 crate::vulkan_layers::physical_device_count_probe()
             );
             // The raw count above says whether the call failed or found none
-            return Err(RenderError::NoAdapter(no_adapter_listed().into()));
+            return Err(RenderError::no_card_listed());
         }
         // SAFETY: `window` goes to the host with the backend that owns the
         // surface and drops after it (`Host`'s field order and join), or
@@ -3174,7 +3174,7 @@ fn open_device(
 /// The start error when the graphics API lists no adapter at all: Metal on
 /// macOS, Vulkan elsewhere. It does not say the call failed: an empty list
 /// may also be a success with no driver installed.
-fn no_adapter_listed() -> &'static str {
+pub(crate) fn no_adapter_listed() -> &'static str {
     if cfg!(target_os = "macos") {
         "Metal lists no graphics card"
     } else {
