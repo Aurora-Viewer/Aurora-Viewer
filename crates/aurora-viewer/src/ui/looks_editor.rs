@@ -116,10 +116,37 @@ type Key = (String, usize);
 #[derive(Clone, Debug)]
 struct Carried(String);
 
+/// What the note under the import tells, for its colour (`LooksUi::note`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoteKind {
+    Imported,
+    Failed,
+    Refused,
+}
+
+impl NoteKind {
+    fn color(self, p: &Palette) -> egui::Color32 {
+        match self {
+            NoteKind::Imported => p.success,
+            NoteKind::Failed => p.danger,
+            NoteKind::Refused => p.warn,
+        }
+    }
+}
+
+type Note = (String, NoteKind);
+
 /// The editor's state for the session.
 #[derive(Debug, Default)]
 pub struct LooksUi {
     pub tab: Tab,
+    /// The last import's outcome, or why one did not open (another file
+    /// dialog is open), said under the import until that dialog closes
+    /// (`say`, `say_refusal`, `unrefuse`).
+    note: Option<Note>,
+    /// The note from before the refusal it says now: it comes back when the
+    /// refusal ends. None once anything else is said.
+    covered: Option<Option<Note>>,
     pub query: String,
     /// Aurora's section shown alone (None: all of them).
     pub section: Option<AuroraSection>,
@@ -317,6 +344,38 @@ fn family(id: &str) -> String {
 }
 
 impl LooksUi {
+    /// An import's outcome, said under the import. It stays. A refusal still
+    /// said there is not put away: the outcome comes once it ends (as
+    /// `Snapshots::say_outcome`).
+    pub fn say(&mut self, text: String, error: bool) {
+        let kind = if error { NoteKind::Failed } else { NoteKind::Imported };
+        let note = Some((text, kind));
+        match &mut self.covered {
+            Some(covered) => *covered = note,
+            None => self.note = note,
+        }
+    }
+
+    /// A refusal said there for a time. The outcome it covers is set aside,
+    /// not lost; a refusal over another keeps what the first one covered (as
+    /// `Snapshots::say_refusal`).
+    pub fn say_refusal(&mut self, text: String) {
+        let before = self.note.replace((text, NoteKind::Refused));
+        self.covered.get_or_insert(before);
+    }
+
+    /// The refusal is over: the note says the one that still holds (`next`),
+    /// if any, or again what they covered, unless it says another refusal
+    /// since.
+    pub fn unrefuse(&mut self, refusal: &str, next: Option<&str>) {
+        if self.note.as_ref().is_some_and(|(text, _)| text == refusal) {
+            match next {
+                Some(next) => self.say_refusal(next.to_owned()),
+                None => self.note = self.covered.take().flatten(),
+            }
+        }
+    }
+
     /// Opens a look's cards to their settings (AURORA_DEMO_PHOTO_LOOK).
     pub fn open_card(&mut self, id: &str) {
         self.open.insert(id.to_owned());
@@ -1260,6 +1319,9 @@ impl LooksUi {
                 out.push(Action::OpenLutFolder);
             }
         });
+        if let Some((note, kind)) = &self.note {
+            ui.add(egui::Label::new(RichText::new(note).size(11.5).color(kind.color(p))).wrap());
+        }
         ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-lut-hint")).size(11.0).color(p.muted)).wrap());
     }
 
@@ -1766,6 +1828,48 @@ fn knob_row(ui: &mut egui::Ui, p: &Palette, knob: &Knob, values: &mut [f32], id:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal said over an import's outcome gives it back once it ends;
+    /// an outcome said meanwhile waits for its end, in place of the first.
+    /// Each comes back as what it was, a success or an error.
+    #[test]
+    fn a_refusal_gives_back_the_outcome_it_covered() {
+        let (busy, reading) = ("A file window is already open", "Still reading");
+        let failed = Some(("LUT not imported".to_owned(), NoteKind::Failed));
+        let imported = Some(("LUT imported".to_owned(), NoteKind::Imported));
+        let refused = |text: &str| Some((text.to_owned(), NoteKind::Refused));
+        let mut ui = LooksUi::default();
+        // nothing said before: no note again
+        ui.say_refusal(busy.to_owned());
+        ui.unrefuse(busy, None);
+        assert_eq!(ui.note, None);
+        // covered by two refusals, one said twice, the first ending first
+        ui.say("LUT not imported".to_owned(), true);
+        ui.say_refusal(busy.to_owned());
+        ui.say_refusal(busy.to_owned());
+        ui.say_refusal(reading.to_owned());
+        ui.unrefuse(busy, None);
+        assert_eq!(ui.note, refused(reading), "the note says the other refusal");
+        ui.unrefuse(reading, None);
+        assert_eq!(ui.note, failed, "the outcome is back");
+        // the one shown ending first: the other still holds, and is said
+        ui.say_refusal(reading.to_owned());
+        ui.say_refusal(busy.to_owned());
+        ui.unrefuse(busy, Some(reading));
+        assert_eq!(ui.note, refused(reading));
+        ui.unrefuse(reading, None);
+        assert_eq!(ui.note, failed);
+        // an outcome said meanwhile leaves the refusal, comes after it, and
+        // is what the next refusal covers
+        ui.say_refusal(busy.to_owned());
+        ui.say("LUT imported".to_owned(), false);
+        assert_eq!(ui.note, refused(busy), "the refusal is still said");
+        ui.unrefuse(busy, None);
+        assert_eq!(ui.note, imported);
+        ui.say_refusal(busy.to_owned());
+        ui.unrefuse(busy, None);
+        assert_eq!(ui.note, imported);
+    }
 
     #[test]
     fn copies_of_a_look_have_their_own_keys() {
