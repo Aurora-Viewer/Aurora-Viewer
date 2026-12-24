@@ -4250,7 +4250,8 @@ property replies while Area Search is active and through cache trimming.
 For a reachable clicked surface, verify that the delayed Take respects the
 original menu selection policy and revalidates it at confirmation.
 `delete-key` opens the build tools on the bell, locks it and asks at frame 740
-what the Delete key asks: the question names the locked object, and the bell
+what the Delete key asks: the question warns that at least one object is
+locked, and the bell
 stays, selected, until it is answered yes. Capture at frame 780. Then answer
 Cancel and try the key itself: Delete asks again about the bell, the unlocked
 crate selected alone goes at once, and a selection of both asks once.
