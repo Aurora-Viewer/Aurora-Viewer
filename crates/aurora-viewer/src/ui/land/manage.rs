@@ -1273,17 +1273,24 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
             widgets::glyph(ui, "circle-check-filled", p.teal, 14.0);
             words(ui, aurora_i18n::tr!("ui-land-m-foot-saved"), p.ink);
         }
-        if widgets::action_button(
-            ui,
-            p,
-            "arrow-back-up",
-            aurora_i18n::tr!("ui-land-m-undo"),
-            widgets::ActionKind::Flat,
-            vec2(0.0, 28.0),
-        )
-        .clicked()
-            && s.undo.as_ref().is_some_and(|(undo, _)| can_save(e.v, &changed_settings(undo)))
-        {
+        // greyed once its rights are lost, or when someone sold the land
+        // otherwise since
+        let undoable = s.undo.as_ref().is_some_and(|(undo, _)| {
+            let undo = undo.still_current(e.was);
+            !undo.is_empty() && can_save(e.v, &changed_settings(&undo))
+        });
+        let clicked = crate::ui::sheet::editable(ui, undoable, |ui| {
+            widgets::action_button(
+                ui,
+                p,
+                "arrow-back-up",
+                aurora_i18n::tr!("ui-land-m-undo"),
+                widgets::ActionKind::Flat,
+                vec2(0.0, 28.0),
+            )
+            .clicked()
+        });
+        if clicked && undoable {
             s.undo_now = true;
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));

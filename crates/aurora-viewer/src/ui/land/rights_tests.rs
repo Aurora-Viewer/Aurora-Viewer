@@ -157,6 +157,45 @@ fn an_estate_manager_does_not_save_the_owners_settings() {
     assert!(!h.land.review && !h.land.stage.is_empty());
 }
 
+/// The land put up for sale at 100 by the save, with its Undo.
+fn just_sold() -> Harness {
+    let mut h = sale(false, GROUP, GROUP, true, 0);
+    // a power of their own, so that the page stays open without the sale
+    h.parcel().group_id = GROUP;
+    member(&mut h, powers::LAND_OPTIONS);
+    let real = h.parcel().clone();
+    h.land.stage.update(&real, |u| {
+        u.flags |= pf::FOR_SALE;
+        u.sale_price = 100;
+    });
+    h.land.save_now = true;
+    h.frame(vec![]);
+    assert!(h.land.undo.is_some() && h.parcel().sale_price == 100);
+    h
+}
+
+/// Undo takes the sale back, but neither over another manager's terms nor
+/// once the right to sell is lost.
+#[test]
+fn an_undo_needs_its_right_and_its_own_sale() {
+    let undo = aurora_i18n::tr!("ui-land-m-undo");
+    let for_sale = |h: &mut Harness| h.parcel().flags & pf::FOR_SALE != 0;
+    let mut h = just_sold();
+    h.click(undo);
+    assert!(!for_sale(&mut h) && h.land.undo.is_none());
+
+    let mut h = just_sold();
+    h.parcel().sale_price = 250;
+    h.click(undo);
+    assert!(for_sale(&mut h) && h.parcel().sale_price == 250);
+    assert!(h.land.undo.is_some(), "the click did nothing");
+
+    let mut h = just_sold();
+    no_longer_manager(&mut h);
+    h.click(undo);
+    assert!(for_sale(&mut h) && h.land.undo.is_some());
+}
+
 fn no_longer_manager(h: &mut Harness) {
     let info = h.world.regions.get_mut(&10).and_then(|r| r.info.as_mut()).expect("region");
     Arc::make_mut(info).is_estate_manager = false;

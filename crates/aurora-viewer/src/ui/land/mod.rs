@@ -1195,7 +1195,9 @@ impl LandUi {
         {
             // refused (a day change for a parcel outside the agent's
             // region): kept, with the reason, until it expires
-            if world.land.save_stage(&undo, world.main_region, None).is_none() {
+            let parcel = world.land.sel.as_ref().and_then(|s| s.parcel.clone());
+            let now = parcel.map_or_else(|| undo.clone(), |p| undo.still_current(&p));
+            if world.land.save_stage(&now, world.main_region, None).is_none() {
                 self.undo = Some((undo, at));
                 self.save_refused = true;
             }
