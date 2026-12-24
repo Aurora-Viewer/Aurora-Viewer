@@ -227,16 +227,18 @@ pub(super) fn caption(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(egui::RichText::new(text.ui_upper()).size(10.5).color(p.muted));
 }
 
-/// The switch has its own hit target: toggling does not select another joint.
-fn joint_switch(ui: &mut egui::Ui, p: &Palette, id: egui::Id, rect: egui::Rect, enabled: bool, name: &str) -> bool {
+/// The checkbox (a list of flags, docs/BRANDING.md) has its own hit target, as
+/// tall as its row: toggling does not select another joint.
+fn joint_check(ui: &mut egui::Ui, p: &Palette, id: egui::Id, rect: egui::Rect, enabled: bool, name: &str) -> bool {
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .id_salt(id.with("poser-joint-switch"))
+            .id_salt(id.with("poser-joint-check"))
             .max_rect(rect)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
+    child.spacing_mut().interact_size.y = rect.height();
     let mut on = enabled;
-    let response = widgets::switch(&mut child, p, &mut on);
+    let response = widgets::checkbox(&mut child, p, &mut on, "");
     let label = format!("{} · {name}", aurora_i18n::tr!("poser-joint-pose"));
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), on, &label));
     let mut tip = format!("{label}\n{}", aurora_i18n::tr!("poser-joint-pose-tip"));
@@ -245,10 +247,12 @@ fn joint_switch(ui: &mut egui::Ui, p: &Palette, id: egui::Id, rect: egui::Rect, 
     }
     response.on_hover_text(tip).changed()
 }
-fn switch_rect(rect: egui::Rect) -> egui::Rect {
-    egui::Rect::from_center_size(
-        egui::pos2(rect.right() - widgets::SWITCH_SIZE.x / 2.0 - 4.0, rect.center().y),
-        widgets::SWITCH_SIZE,
+/// Where a row or a cell has its checkbox: its right end, over its height.
+fn check_rect(ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
+    let right = rect.right() - 6.0;
+    egui::Rect::from_min_max(
+        egui::pos2(right - ui.spacing().icon_width, rect.top()),
+        egui::pos2(right, rect.bottom()),
     )
 }
 
@@ -435,8 +439,8 @@ impl Editor {
         tip: &str,
     ) -> (bool, bool) {
         let (rect, allocation) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::hover());
-        let switch = switch_rect(rect);
-        let selection = egui::Rect::from_min_max(rect.min, egui::pos2(switch.left() - 4.0, rect.bottom()));
+        let check = check_rect(ui, rect);
+        let selection = egui::Rect::from_min_max(rect.min, egui::pos2(check.left() - 4.0, rect.bottom()));
         let response = ui.interact(selection, allocation.id.with("select"), Sense::click());
         widgets::reveal_search_selection(ui, &response, selected);
         let hovered = response.hovered();
@@ -449,7 +453,7 @@ impl Editor {
             ui,
             label,
             egui::pos2(rect.left() + 10.0, rect.center().y),
-            switch.left() - rect.left() - 28.0,
+            check.left() - rect.left() - 28.0,
             egui::FontId::proportional(13.0),
             ink,
         );
@@ -457,10 +461,10 @@ impl Editor {
             let dot = if selected { p.on_accent } else { p.violet_light };
             if enabled {
                 ui.painter()
-                    .circle_filled(egui::pos2(switch.left() - 12.0, rect.center().y), DOT, dot);
+                    .circle_filled(egui::pos2(check.left() - 12.0, rect.center().y), DOT, dot);
             } else {
                 ui.painter().circle_stroke(
-                    egui::pos2(switch.left() - 12.0, rect.center().y),
+                    egui::pos2(check.left() - 12.0, rect.center().y),
                     DOT,
                     egui::Stroke::new(1.0, p.muted_dim),
                 );
@@ -470,7 +474,7 @@ impl Editor {
         let selected = response
             .on_hover_text(format!("{tip}\n{}", aurora_i18n::tr!("poser-together-tip")))
             .clicked();
-        let toggled = joint_switch(ui, p, allocation.id, switch, enabled, tip);
+        let toggled = joint_check(ui, p, allocation.id, check, enabled, tip);
         (selected, toggled)
     }
     /// The Hands tab: the five presets, applied to the chosen side (both in
@@ -554,8 +558,8 @@ impl Editor {
                         self.subject_edited(bone) || self.poser.side == Side::Mirror && other.is_some_and(|o| self.subject_edited(o));
                     let enabled = self.poser.sessions.get(&self.poser.subject).is_none_or(|s| s.pose.enabled[bone]);
                     let (rect, allocation) = ui.allocate_exact_size(egui::vec2(cell_w, CELL_H), Sense::hover());
-                    let switch = switch_rect(rect);
-                    let selection = egui::Rect::from_min_max(rect.min, egui::pos2(switch.left() - 4.0, rect.bottom()));
+                    let check = check_rect(ui, rect);
+                    let selection = egui::Rect::from_min_max(rect.min, egui::pos2(check.left() - 4.0, rect.bottom()));
                     let response = ui.interact(selection, allocation.id.with("select"), Sense::click());
                     let face = if selected {
                         p.violet
@@ -582,7 +586,7 @@ impl Editor {
                         let add = ui.input(|i| together::adds_to_selection(i.modifiers));
                         self.click_pose_bone(bone, rig, frame, add);
                     }
-                    if joint_switch(ui, p, allocation.id, switch, enabled, &rig.canonical_names[bone]) {
+                    if joint_check(ui, p, allocation.id, check, enabled, &rig.canonical_names[bone]) {
                         self.toggle_pose_joint(rig, bone);
                     }
                 }

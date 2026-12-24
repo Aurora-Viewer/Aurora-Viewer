@@ -550,7 +550,7 @@ fn poser_joint_rework_disabled_pelvis_exports_no_bvh_translation_when_unlocked()
 }
 
 #[test]
-fn poser_joint_rework_row_and_finger_switches_toggle_without_selecting_and_mirror_in_one_undo() {
+fn poser_joint_rework_row_and_finger_checkboxes_toggle_without_selecting_and_mirror_in_one_undo() {
     use crate::ui::widgets::elide_tests::Frames;
     for hands in [false, true] {
         for side in [Side::Left, Side::Right, Side::Mirror] {
@@ -572,9 +572,11 @@ fn poser_joint_rework_row_and_finger_switches_toggle_without_selecting_and_mirro
             let mut frames = Frames::new();
             let p = crate::theme::Theme::default().palette();
             let right_edge = std::cell::Cell::new(0.0);
+            let side_px = std::cell::Cell::new(0.0);
             let mut draw = |ui: &mut egui::Ui| {
                 ui.set_width(240.0);
                 right_edge.set(ui.max_rect().right());
+                side_px.set(ui.spacing().icon_width);
                 if hands {
                     editor.hands_panel(ui, &p, rig, &frame);
                 } else {
@@ -585,20 +587,20 @@ fn poser_joint_rework_row_and_finger_switches_toggle_without_selecting_and_mirro
                 frames.run(Vec::new(), &mut draw);
             }
             let shapes = frames.shapes(Vec::new(), &mut draw);
-            let switches: Vec<_> = shapes
+            let checks: Vec<_> = shapes
                 .iter()
                 .filter_map(|shape| match shape {
-                    egui::Shape::Rect(r) if r.rect.size() == widgets::SWITCH_SIZE => Some(r.rect),
+                    egui::Shape::Rect(r) if r.rect.size() == egui::Vec2::splat(side_px.get()) => Some(r.rect),
                     _ => None,
                 })
                 .collect();
-            assert_eq!(switches.len(), if hands { 3 } else { 1 });
+            assert_eq!(checks.len(), if hands { 3 } else { 1 });
             assert!(
-                switches.iter().all(|r| r.right() <= right_edge.get() + 0.01),
-                "finger switches fit the narrow joint column"
+                checks.iter().all(|r| r.right() <= right_edge.get() + 0.01),
+                "finger checkboxes fit the narrow joint column"
             );
-            frames.run(click(switches[0].center()), &mut draw);
-            assert_eq!(editor.selected, selected, "the switch must not select its row");
+            frames.run(click(checks[0].center()), &mut draw);
+            assert_eq!(editor.selected, selected, "the checkbox must not select its row");
             let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
             assert!(!session.pose.enabled[bone]);
             assert_eq!(session.pose.enabled[other], side != Side::Mirror);
@@ -617,7 +619,7 @@ fn poser_joint_rework_row_and_finger_switches_toggle_without_selecting_and_mirro
                     editor.bone_list(ui, &p, rig, &frame);
                 }
             };
-            frames.run(click(egui::pos2(switches[0].left() - 12.0, switches[0].center().y)), &mut draw);
+            frames.run(click(egui::pos2(checks[0].left() - 12.0, checks[0].center().y)), &mut draw);
             assert_eq!(editor.selected, Some(bone), "the rest of the cell still selects");
             assert!(!editor.poser.sessions[&world.agent_id].pose.enabled[bone]);
         }
@@ -625,15 +627,17 @@ fn poser_joint_rework_row_and_finger_switches_toggle_without_selecting_and_mirro
 }
 
 #[test]
-fn poser_joint_rework_duplicate_pelvis_rows_have_independent_switch_hit_targets() {
+fn poser_joint_rework_duplicate_pelvis_rows_have_independent_checkbox_hit_targets() {
     use crate::ui::widgets::elide_tests::Frames;
     let (world, mut editor) = selected_fixture();
     let rig = &world.avatar_lib.rig;
     let frame = editor.editor_frame(&world).unwrap();
     let p = crate::theme::Theme::default().palette();
     let mut frames = Frames::new();
+    let side_px = std::cell::Cell::new(0.0);
     let mut draw = |ui: &mut egui::Ui| {
         ui.set_width(300.0);
+        side_px.set(ui.spacing().icon_width);
         editor.bone_list(ui, &p, rig, &frame);
     };
     for _ in 0..3 {
@@ -643,7 +647,7 @@ fn poser_joint_rework_duplicate_pelvis_rows_have_independent_switch_hit_targets(
     let first = shapes
         .iter()
         .find_map(|shape| match shape {
-            egui::Shape::Rect(r) if r.rect.size() == widgets::SWITCH_SIZE => Some(r.rect),
+            egui::Shape::Rect(r) if r.rect.size() == egui::Vec2::splat(side_px.get()) => Some(r.rect),
             _ => None,
         })
         .unwrap();

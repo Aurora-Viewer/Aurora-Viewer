@@ -146,8 +146,8 @@ picked in the world shows its side in the selector. The Hands tab has the
 five presets, applied to the chosen side (both in Mirror, in one undo step),
 and a finger grid: finger × base, middle and tip. Edited joints have violet dots, including their
 in-world markers.
-The **Pose this joint** switch in each row or finger cell and in the selected
-joint pane lets the current animation move that joint again. Off joints have
+The **Pose this joint** checkbox of each row or finger cell, and the switch in
+the selected joint pane, lets the current animation move that joint again. Off joints have
 hollow markers and greyed transform controls; their saved pose values stay
 available when switched back on. Mirror changes both sides in one undo step.
 The pane's switch changes every selected joint (and, in Mirror, their
