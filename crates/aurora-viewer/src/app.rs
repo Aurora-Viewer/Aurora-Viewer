@@ -26643,6 +26643,9 @@ impl ApplicationHandler for App {
                 }
                 if let Some(member) = crate::demo::group::members_tab() {
                     self.group_profile_ui.show_member(member);
+                    if let Some(filter) = crate::demo::group::members_filter() {
+                        self.group_profile_ui.filter_members(filter);
+                    }
                 }
                 if let Some((group, read, compose)) = crate::demo::group::notices_tab() {
                     self.world.group_data.set_read(group, read);

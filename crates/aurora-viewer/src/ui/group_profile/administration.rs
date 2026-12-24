@@ -139,9 +139,9 @@ pub enum BanSort {
 /// llpanelgrouproles.cpp), sorted by name, or by the date banned with the
 /// latest first; `reversed` turns the order round, as a second click on a
 /// heading does in both viewers. `names` gives the name shown, `search`
-/// the names the filter also reads (`ban_search_text`): the column of both
-/// viewers shows the complete name (`short_names` false on `ban_list`), so
-/// an account name is found there.
+/// the names the filter also reads (`members::resident_search_text`): the
+/// column of both viewers shows the complete name (`short_names` false on
+/// `ban_list`), so an account name is found there.
 pub(super) fn ban_rows(
     list: &[(Uuid, f64)],
     names: &dyn Fn(&Uuid) -> String,
@@ -165,15 +165,6 @@ pub(super) fn ban_rows(
         if reversed { order.reverse() } else { order }
     });
     rows
-}
-
-/// The names a filter of the ban list finds a resident by: the display
-/// name, the account name ("jane.doe") and the legacy name ("Jane Doe"),
-/// as the server gave them, whatever the name options show (the complete
-/// name drops the account name, or writes it as the legacy name, under some
-/// of them). One per line, so that a filter never matches across two.
-pub(super) fn ban_search_text(name: &crate::world::names::AvatarName) -> String {
-    format!("{}\n{}\n{}", name.display_name, name.username, name.legacy_name())
 }
 
 /// The height of a row of the ban list.
@@ -1355,10 +1346,7 @@ fn bans(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Grou
         st.admin.bans_rows = ban_rows(
             list,
             &|id| world.social.display_name_in(NameScope::Roster, id),
-            &|id| match world.social.avatar_names.get_in(NameScope::Roster, id) {
-                Some(n) => ban_search_text(n),
-                None => world.social.name_in(NameScope::Roster, id),
-            },
+            &|id| members::resident_search_text(world, id),
             &st.admin.bans_filter,
             st.admin.bans_sort,
             st.admin.bans_reversed,

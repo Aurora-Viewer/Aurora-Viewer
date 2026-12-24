@@ -164,6 +164,13 @@ pub fn members_tab() -> Option<Uuid> {
     (v.split(':').nth(1) == Some("members")).then_some(DEMO_NOVA)
 }
 
+/// `<scenario>:members:find`: an account name typed in the Members tab's
+/// filter, the one of the officer the list shows as "Tess ✨" (#7145).
+pub fn members_filter() -> Option<&'static str> {
+    let v = std::env::var("AURORA_DEMO_GROUP_PROFILE").ok()?;
+    v.split(':').skip(1).any(|p| p == "find").then_some("tesstouch")
+}
+
 /// `<scenario>:invite`: the invitation window, with two residents who are
 /// not in the group and one who is ("already in the group" once sent).
 pub fn invitees() -> Option<Vec<Uuid>> {

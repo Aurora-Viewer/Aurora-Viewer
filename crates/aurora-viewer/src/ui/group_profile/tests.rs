@@ -18,6 +18,7 @@
 
 use super::*;
 use crate::demo::{DEMO_AGENT, DEMO_GROUP1};
+use crate::world::names::NameScope;
 use aurora_net::NetEvent;
 use aurora_net::groups::powers;
 use aurora_net::search::GroupProfile;
@@ -607,9 +608,10 @@ fn members_are_filtered_and_sorted_online_first() {
     let world = world(true, MEMBER);
     let v = view::View::of(&world, DEMO_GROUP1);
     let names = |id: &Uuid| world.social.display_name_of(id);
-    let all = members::rows(&v, &names, "", members::Show::All, members::Sort::Status, false);
+    let search = |id: &Uuid| members::resident_search_text(&world, id);
+    let all = members::rows(&v, &names, &search, "", members::Show::All, members::Sort::Status, false);
     assert_eq!(all.len(), 1248);
-    let online = members::rows(&v, &names, "", members::Show::Online, members::Sort::Status, false);
+    let online = members::rows(&v, &names, &search, "", members::Show::Online, members::Sort::Status, false);
     assert_eq!(online.len(), 5);
     let data = v.data.expect("data");
     assert!(
@@ -621,6 +623,7 @@ fn members_are_filtered_and_sorted_online_first() {
     let founders = members::rows(
         &v,
         &names,
+        &search,
         aurora_i18n::tr!("demo-group-founder"),
         members::Show::All,
         members::Sort::Name,
@@ -629,8 +632,86 @@ fn members_are_filtered_and_sorted_online_first() {
     assert!(founders.iter().any(|(id, _)| *id == crate::demo::DEMO_LOUP));
     // by role
     let owners_role = data.roles.values().find(|r| r.name == "Owners").map(|r| r.id).expect("owners");
-    let owners = members::rows(&v, &names, "", members::Show::Role(owners_role), members::Sort::Name, false);
+    let owners = members::rows(
+        &v,
+        &names,
+        &search,
+        "",
+        members::Show::Role(owners_role),
+        members::Sort::Name,
+        false,
+    );
     assert_eq!(owners.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [crate::demo::DEMO_LOUP]);
+}
+
+/// The name cache's record of a member whose display name says nothing of
+/// their account name.
+fn rename_member(world: &mut World, id: Uuid) {
+    let name = aurora_net::AvatarNameData {
+        id,
+        username: "different.account".into(),
+        display_name: "Wren ✨".into(),
+        legacy_first: "Different".into(),
+        legacy_last: "Account".into(),
+        is_default: false,
+        next_update: 0.0,
+    };
+    world.social.avatar_names.on_display_names(&[name], &[], None);
+}
+
+#[test]
+fn a_member_is_found_by_any_of_their_names() {
+    let mut world = world(true, MEMBER);
+    let wren = crate::demo::DEMO_TESS;
+    rename_member(&mut world, wren);
+    let found = |world: &World, filter: &str| -> Vec<Uuid> {
+        let v = view::View::of(world, DEMO_GROUP1);
+        members::rows(
+            &v,
+            &|id| world.social.display_name_in(NameScope::Roster, id),
+            &|id| members::resident_search_text(world, id),
+            filter,
+            members::Show::All,
+            members::Sort::Name,
+            false,
+        )
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+    };
+    // whatever the name options show in the list
+    for use_display_names in [true, false] {
+        world.social.avatar_names.options.use_display_names = use_display_names;
+        for filter in ["wren", "different.account", "Different Account", " DIFFERENT.ACC "] {
+            assert_eq!(found(&world, filter), [wren], "{filter:?}, display names {use_display_names}");
+        }
+        assert!(found(&world, "nobody.here").is_empty());
+    }
+    // the complete name, as copied from a profile
+    world.social.avatar_names.options.use_display_names = true;
+    let complete = world
+        .social
+        .avatar_names
+        .complete_in(NameScope::Roster, &wren)
+        .expect("a cached name");
+    assert_ne!(complete, "Wren ✨");
+    assert_eq!(found(&world, &complete), [wren]);
+}
+
+#[test]
+fn both_looks_find_a_member_by_the_account_name() {
+    let mut world = world(true, MEMBER);
+    rename_member(&mut world, crate::demo::DEMO_TESS);
+    for classic in [false, true] {
+        let mut st = opened(&mut world);
+        win(&mut st).tab = super::Tab::Members;
+        win(&mut st).members.filter = "different.account".into();
+        let (shown, _) = texts(&mut st, &world, classic);
+        assert!(shown.iter().any(|t| t == "Wren ✨"), "classic {classic}: {shown:?}");
+        win(&mut st).members.filter = "nobody.here".into();
+        let (shown, _) = texts(&mut st, &world, classic);
+        assert!(!shown.iter().any(|t| t == "Wren ✨"), "classic {classic}: {shown:?}");
+    }
 }
 
 #[test]
@@ -985,7 +1066,7 @@ fn the_ban_list_sorts_by_name_or_date_and_filters_on_the_name() {
     };
     // the names the filter reads, as the name cache gives them
     let complete = |i: &Uuid| {
-        administration::ban_search_text(&crate::world::names::AvatarName {
+        members::name_search_text(&crate::world::names::AvatarName {
             username: if i.as_u128() == 1 { "wren.vale".into() } else { "x".into() },
             display_name: names(i),
             ..Default::default()
@@ -1022,7 +1103,7 @@ fn the_ban_filter_reads_the_names_whatever_the_name_options() {
         legacy_last: "Account".into(),
         ..Default::default()
     };
-    let text = administration::ban_search_text(&name).to_lowercase();
+    let text = members::name_search_text(&name).to_lowercase();
     // the default options write the account as its legacy name in the
     // complete name, and no display name at all once display names are off
     let legacy = NameOptions::default();

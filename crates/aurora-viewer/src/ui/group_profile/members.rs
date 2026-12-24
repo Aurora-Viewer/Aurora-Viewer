@@ -6,7 +6,8 @@
 //   newview/llpanelgrouproles.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Cinder Roxley (FS:CR, member list export)
+//     with changes by Cinder Roxley (FS:CR, member list export, member filter
+//     on the complete name)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -29,7 +30,8 @@ use crate::theme::Palette;
 use crate::ui::context::{self, CtxAction};
 use crate::ui::place_details::Ctx;
 use crate::ui::widgets::{self, ActionKind};
-use crate::world::names::NameScope;
+use crate::world::World;
+use crate::world::names::{AvatarName, NameScope};
 use aurora_i18n::UiUpper;
 use aurora_net::groups::{BuiltinRole, GroupMember, LastSeen, RoleChange, powers};
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
@@ -181,9 +183,43 @@ fn today() -> (i64, u32, u32) {
     (y, m, d)
 }
 
+/// The names a filter finds a resident by, in the member list and the ban
+/// list: the display name, the account name ("jane.doe") and the legacy name
+/// ("Jane Doe"), as the server gave them, whatever the name options show
+/// (the complete name drops the account name, or writes it as the legacy
+/// name, under some of them). One per line, so that a filter never matches
+/// across two.
+pub(super) fn name_search_text(name: &AvatarName) -> String {
+    format!("{}\n{}\n{}", name.display_name, name.username, name.legacy_name())
+}
+
+/// `name_search_text` of a resident of a roster with their complete name
+/// ("Jane Doe (jane.doe)", as copied from a profile or a chat line), or the
+/// name known without the name cache.
+pub(super) fn resident_search_text(world: &World, id: &Uuid) -> String {
+    let names = &world.social.avatar_names;
+    match names.get_in(NameScope::Roster, id) {
+        Some(n) => format!("{}\n{}", name_search_text(n), n.complete(&names.options)),
+        None => world.social.name_in(NameScope::Roster, id),
+    }
+}
+
 /// The rows of the list: filtered on the name or the title, on the online
-/// members or a role, sorted on a column (then by name).
-pub fn rows(v: &View, names: &dyn Fn(&Uuid) -> String, filter: &str, show: Show, sort: Sort, reversed: bool) -> Vec<(Uuid, String)> {
+/// members or a role, sorted on a column (then by name). `names` gives the
+/// name shown, `search` the names the filter also reads
+/// (`resident_search_text`): Firestorm's filter matches the complete name
+/// (`getCompleteName` in LLPanelGroupMembersSubTab::updateMembers,
+/// FIRE-11350), the Second Life viewer's and Alchemy's the account name, so
+/// a member is found by either, whatever the list shows.
+pub fn rows(
+    v: &View,
+    names: &dyn Fn(&Uuid) -> String,
+    search: &dyn Fn(&Uuid) -> String,
+    filter: &str,
+    show: Show,
+    sort: Sort,
+    reversed: bool,
+) -> Vec<(Uuid, String)> {
     let Some(d) = v.data else {
         return Vec::new();
     };
@@ -197,7 +233,12 @@ pub fn rows(v: &View, names: &dyn Fn(&Uuid) -> String, filter: &str, show: Show,
             Show::Role(r) => d.member_roles.get(&m.id).is_some_and(|roles| roles.contains(&r)),
         })
         .map(|m| (m, names(&m.id)))
-        .filter(|(m, name)| filter.is_empty() || name.to_lowercase().contains(&filter) || m.title.to_lowercase().contains(&filter))
+        .filter(|(m, name)| {
+            filter.is_empty()
+                || name.to_lowercase().contains(&filter)
+                || m.title.to_lowercase().contains(&filter)
+                || search(&m.id).to_lowercase().contains(&filter)
+        })
         .collect();
     rows.sort_by(|(a, an), (b, bn)| {
         let by_name = crate::natural_order::cmp(an, bn);
@@ -211,6 +252,44 @@ pub fn rows(v: &View, names: &dyn Fn(&Uuid) -> String, filter: &str, show: Show,
         if reversed { order.reverse() } else { order }
     });
     rows.into_iter().map(|(m, n)| (m.id, n)).collect()
+}
+
+/// The rows of either look's list, made again when what they come from
+/// changed, and once a second for the names that arrived.
+fn refresh_rows(st: &mut MembersState, c: &mut Ctx, v: &View, now: f64, show: Show, sort: Sort, reversed: bool) {
+    let d = v.data;
+    let key = (
+        st.filter.clone(),
+        show,
+        sort,
+        reversed,
+        d.map_or(0, |d| d.members.len() + d.member_roles.len()),
+        d.is_some_and(|d| d.members_complete),
+    );
+    if st.made.as_ref() == Some(&key) && (0.0..=1.0).contains(&(now - st.made_at)) {
+        return;
+    }
+    let world = c.world;
+    st.rows = rows(
+        v,
+        &|id| world.social.display_name_in(NameScope::Roster, id),
+        &|id| resident_search_text(world, id),
+        &st.filter,
+        show,
+        sort,
+        reversed,
+    );
+    // the names still unknown are asked (all of them: the filter and the
+    // order need them)
+    if let Some(d) = d {
+        c.want_names.extend(
+            d.members
+                .keys()
+                .filter(|id| world.social.display_name_in(NameScope::Roster, id) == "…"),
+        );
+    }
+    st.made = Some(key);
+    st.made_at = now;
 }
 
 /// A filter pill of the bar.
@@ -485,39 +564,9 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &Vie
     }
     ui.add_space(8.0);
 
-    // the rows again when what they come from changed, and once a second
-    // for the names that arrived
     let d = v.data;
-    let key = (
-        st.members.filter.clone(),
-        st.members.show,
-        st.members.sort,
-        st.members.reversed,
-        d.map_or(0, |d| d.members.len() + d.member_roles.len()),
-        d.is_some_and(|d| d.members_complete),
-    );
-    if st.members.made.as_ref() != Some(&key) || env.now - st.members.made_at > 1.0 || env.now < st.members.made_at {
-        let world = c.world;
-        st.members.rows = rows(
-            v,
-            &|id| world.social.display_name_in(NameScope::Roster, id),
-            &st.members.filter,
-            st.members.show,
-            st.members.sort,
-            st.members.reversed,
-        );
-        // the names still unknown are asked (all of them: the filter and
-        // the order need them)
-        if let Some(d) = d {
-            c.want_names.extend(
-                d.members
-                    .keys()
-                    .filter(|id| world.social.display_name_in(NameScope::Roster, id) == "…"),
-            );
-        }
-        st.members.made = Some(key);
-        st.members.made_at = env.now;
-    }
+    let (show, sort, reversed) = (st.members.show, st.members.sort, st.members.reversed);
+    refresh_rows(&mut st.members, c, v, env.now, show, sort, reversed);
 
     // the columns: name, title, (roles), status, (donation), left of the
     // list's scroll bar; compact: the Legacy panel's name, status, donation
@@ -1097,22 +1146,9 @@ pub fn classic_list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &Vi
         ui.label(egui::RichText::new(aurora_i18n::tr!("common-loading-2")).size(12.0).color(p.muted));
         return;
     };
-    let world = c.world;
-    let rows = rows(
-        v,
-        &|id| world.social.display_name_in(NameScope::Roster, id),
-        &st.members.filter,
-        Show::All,
-        Sort::Status,
-        false,
-    );
-    for id in rows
-        .iter()
-        .map(|(id, _)| id)
-        .filter(|id| world.social.display_name_in(NameScope::Roster, id) == "…")
-    {
-        c.want_names.insert(*id);
-    }
+    let now = ui.input(|i| i.time);
+    refresh_rows(&mut st.members, c, v, now, Show::All, Sort::Status, false);
+    let rows = &st.members.rows;
     let today = today();
     let width = widgets::scrolled_width(ui);
     // what the filter and the headings above it took
