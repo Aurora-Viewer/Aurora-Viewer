@@ -1270,6 +1270,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = ファイル名、フォルダ、設定を確認してください。
 import-service-unavailable = このリージョンは必要なアップロードサービスを提供していません。
 import-rejected = サーバーがインポートを拒否しました。下書きは保持されています。
+import-price-failed = 「{ $name }」の価格を取得できませんでした。何もアップロードされておらず、下書きは保持されています。
 import-error-http = ＨＴＴＰレスポンス{ $status }
 import-error-code = コード：{ $code }
 import-error-no-details = サーバーはそれ以上の理由を返しませんでした。
@@ -2790,6 +2791,15 @@ app-graphics-start-failed-advice =
     ・グラフィックカードが複数あるＰＣでは、デバイスマネージャーで両方が有効になっていること、モニターが描画を担当するカードに接続されていることを確認する。
     ・AMDとNVIDIAのグラフィックを搭載したノートＰＣでは、NVIDIAだけでなくAMDのウェブサイトからもAMDドライバを更新する。
     ・ＰＣを再起動する。
+
+    詳細：{ $e }
+app-graphics-start-unlisted =
+    Windowsはグラフィックカード{ $count }機種（{ $gpu }）を認識していますが、Auroraビューアが描画に使うVulkanはカードを１つも検出していません。カードのVulkanドライバがないか、壊れている可能性があります。
+
+    試すべきこと：
+    ・それぞれのカードのメーカーのウェブサイト（{ $site }）から、最新のドライバをインストールしてください。「クリーンインストール」を選べる場合は選んでください。ＰＣメーカーやWindows UpdateのドライバにはVulkanが含まれていないことがあります。
+    ・ＰＣを再起動してください。
+    ・それでも起動しない場合は、仮想画面を追加するプログラムやゲームの上に描画するプログラムを停止してから、Auroraビューアをもう一度起動してください。
 
     詳細：{ $e }
 app-graphics-start-log = 今回の起動のログ：{ $log }
@@ -5222,6 +5232,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = 表示名を�
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = スクリプトを無効にできません。このリージョンではダメージが有効なため、武器を使うにはスクリプトを許可する必要があります。
 ui-land-files-could-not-read-the-file = ファイルを読み込めませんでした。
 build-mod-cannot-take-objects-from-multiple-regions-at-once = 複数のリージョンから同時にオブジェクトを取得できません。
+build-take-no-permitted-objects = この選択範囲のオブジェクトは取得できません
+build-take-properties-unavailable = オブジェクトの権限情報を受信できなかったため、取得できませんでした。もう一度お試しください。
+build-take-region-changed = リージョンが変更されたため、オブジェクトを取得できません
+build-take-objects-changed = オブジェクトが存在しないか、権限や制限が変更されたため、取得できません
+build-take-folder-changed = 取得先のフォルダーが利用できなくなったため、オブジェクトを取得できません
 build-copy-no-permission = あなたには、オブジェクト「{ $name }」の複製権限がないため、複製に失敗しました。
 build-copy-no-permission-unnamed = あなたには、オブジェクトの複製権限がないため、複製に失敗しました。
 world-groups-could-not-join-the-session-it-no-longer-exists = セッションに参加できませんでした（すでに存在しません）。
@@ -6724,6 +6739,9 @@ world-profiles-lifetime-premium = 永久プレミアム
 world-profiles-premium = プレミアム
 world-profiles-premium-plus = プレミアム・プラス
 ui-context-take = 取る
+ui-context-take-not-owned = 取ろうとしているオブジェクトの中に、あなたが所有していないものがあります。
+ui-context-take-permissions-warning = 続行すると、次の所有者の権限が適用され、これらのオブジェクトの修正やコピーが制限される場合があります。
+ui-context-take-question = これらのアイテムを取ってもよろしいですか？
 world-notifications-take-l-from-your-account = あなたのアカウントからL$を取得する
 world-notifications-take-control-of-your-keys = あなたのキー操作を制御する
 ui-context-take-copy = コピーを取る
@@ -7412,7 +7430,6 @@ appearance-xml-export-failed = 容姿のファイルを保存できませんで�
 appearance-xml-export-refused = エクスポートにはこのアイテムの修正権限が必要です。
 appearance-xml-export-mine = 自分の容姿をＸＭＬでエクスポート…
 appearance-xml-saved = 容姿を{ $file }に保存しました。
-appearance-xml-left-out = 着用中のアイテム{ $count }件を除外しました。エクスポートには修正権限が必要です。
 common-unmute = ミュート解除
 ui-options-restore-default-shortcuts = デフォルトのショートカットを復元
 ui-options-restore-the-local-environment-selected-sky-water-and-day = 次回ログイン時にローカルの環境（選択した空、水面、デイサイクル）を復元
@@ -17925,6 +17942,8 @@ import-checks = 自動チェック
 import-checks-all-good = 問題なし
 import-checks-open = 確認が { $count } 件あります
 import-checks-nothing = 直すところはありません。このままアップロードできます。
+import-checks-nothing-unsure = ファイルに直すところはありませんが、すでにインベントリにある可能性があります。
+import-checks-unsure = インベントリを確認
 import-check-leave = 無視する
 import-check-undo = 元に戻す
 import-check-left = 無視しました：{ $head }
