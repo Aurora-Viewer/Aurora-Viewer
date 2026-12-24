@@ -48,7 +48,7 @@ impl App {
     pub(super) fn open_renderer(&mut self, window: &Arc<Window>) -> Result<Renderer, aurora_render::RenderError> {
         let size = window.inner_size();
         if std::env::var_os("AURORA_NOVSYNC").is_some() {
-            self.settings.vsync = false;
+            self.settings.for_this_launch(|s| s.vsync = false);
         }
         // the GPU of Preferences › Graphics; AURORA_GPU=<number|name|auto>
         // overrides it for this launch (adapter_choice.rs)
@@ -57,7 +57,8 @@ impl App {
         // the cache folder (aurora-render's pipeline_cache.rs)
         aurora_render::pipeline_cache::configure(crate::settings::cache_dir().join("pipelines"), aurora_version::version());
         // AURORA_GPU_START_FAIL=1: as if no card could draw, to see the
-        // message the user gets then (graphics_start.rs); `lacks`, `dozen`
+        // message the user gets then (graphics_start.rs); `unlisted`: as if
+        // Vulkan listed none while Windows shows one; `lacks`, `dozen`
         // and `dozen-beside`: as if the card lacked a feature Aurora needs,
         // with its own driver, only through Dozen, or through Dozen beside
         // another driver; `lost` is read by the renderer, which gets as far
@@ -130,7 +131,7 @@ impl App {
             crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
             log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
         }
-        super::apply_test_overrides(&mut self.settings);
+        self.settings.for_this_launch(super::apply_test_overrides);
         self.settings.save();
     }
 
@@ -578,13 +579,16 @@ impl App {
         self.retired_staging.retain(|pool| pool.strong_count() > 0);
         self.retired_staging.push(Arc::downgrade(&renderer.staging_pool()));
         // the lost renderer first: its surface is made from this window's
-        // handles (Renderer::new's contract)
+        // handles (Renderer::new's contract); its present gate, on the
+        // window's surface, before it
+        self.present_gate.close();
         drop(renderer);
         self.retired_window = Some(window);
         if safe {
             self.safe_graphics_after_losses();
         }
         let (window, mut renderer) = self.open_renderer_after_loss(event_loop, &plan)?;
+        self.present_gate.open(event_loop, &window, &mut renderer);
         renderer.apply_settings(self.photo_render_settings());
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);

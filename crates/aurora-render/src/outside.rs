@@ -39,8 +39,8 @@ use crate::ui_frame::EguiFrame;
 const HELD: Duration = Duration::from_millis(50);
 /// How long a surface that held the render thread is left alone.
 const REST: Duration = Duration::from_secs(1);
-/// How often, at most, a window outside whose surface gives no image says
-/// so again in the log ([`NoImages`]).
+/// How often, at most, a window whose surface gives no image says so again
+/// in the log ([`NoImages`]).
 const NO_IMAGE_EVERY: Duration = Duration::from_secs(10);
 
 /// The interface of one window outside, as its pass left it.
@@ -278,10 +278,22 @@ fn rest_after(took: Duration, now: Instant) -> Option<Instant> {
     (took >= HELD).then(|| now + REST)
 }
 
-/// Why a window outside's surface gave no image (wgpu's
-/// `CurrentSurfaceTexture`).
+/// The image a window's surface was asked for, or why it gave none.
+pub(crate) fn image(got: wgpu::CurrentSurfaceTexture) -> Result<wgpu::SurfaceTexture, NoImage> {
+    match got {
+        wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Ok(t),
+        wgpu::CurrentSurfaceTexture::Timeout => Err(NoImage::Timeout),
+        wgpu::CurrentSurfaceTexture::Occluded => Err(NoImage::Occluded),
+        wgpu::CurrentSurfaceTexture::Outdated => Err(NoImage::Outdated),
+        wgpu::CurrentSurfaceTexture::Lost => Err(NoImage::Lost),
+        wgpu::CurrentSurfaceTexture::Validation => Err(NoImage::Validation),
+    }
+}
+
+/// Why a window's surface gave no image (wgpu's `CurrentSurfaceTexture`):
+/// a window outside, or the viewer's own (present.rs `main_no_image`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NoImage {
+pub(crate) enum NoImage {
     Timeout,
     Occluded,
     Outdated,
@@ -311,17 +323,17 @@ impl NoImage {
     }
 
     /// A window hidden or resized: no fault of the surface.
-    fn routine(self) -> bool {
+    pub(crate) fn routine(self) -> bool {
         matches!(self, NoImage::Occluded | NoImage::Outdated)
     }
 }
 
-/// The images a window outside asked its surface for and did not get
+/// The images a window asked its surface for and did not get
 /// (#6907, #6894): a line the first time, then at most one each
 /// [`NO_IMAGE_EVERY`] while they go on, with the count and the reasons,
 /// never a line per frame. An image got changes nothing here.
 #[derive(Debug, Default)]
-struct NoImages {
+pub(crate) struct NoImages {
     /// Since the window opened.
     total: u64,
     /// Since the last line, by reason ([`NoImage::ALL`]'s order).
@@ -331,9 +343,15 @@ struct NoImages {
 }
 
 impl NoImages {
+    /// How many so far.
+    #[cfg(test)]
+    pub(crate) fn missed(&self) -> u64 {
+        self.total
+    }
+
     /// Counts one; the line to log when one is due, at warning level unless
     /// every image it counts was missed for a routine reason.
-    fn count(&mut self, why: NoImage, now: Instant) -> Option<(log::Level, String)> {
+    pub(crate) fn count(&mut self, why: NoImage, now: Instant) -> Option<(log::Level, String)> {
         self.total += 1;
         let slot = &mut self.since[why as usize];
         *slot = slot.saturating_add(1);
@@ -579,15 +597,7 @@ impl Entry {
             self.config.height = height;
             crate::present::configure(&self.surface, device, lost, &self.config);
         }
-        let why = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Ok(t),
-            wgpu::CurrentSurfaceTexture::Timeout => Err(NoImage::Timeout),
-            wgpu::CurrentSurfaceTexture::Occluded => Err(NoImage::Occluded),
-            wgpu::CurrentSurfaceTexture::Outdated => Err(NoImage::Outdated),
-            wgpu::CurrentSurfaceTexture::Lost => Err(NoImage::Lost),
-            wgpu::CurrentSurfaceTexture::Validation => Err(NoImage::Validation),
-        };
-        let target = match why {
+        let target = match image(self.surface.get_current_texture()) {
             Ok(t) => t,
             Err(why) => {
                 if let Some((level, line)) = self.no_image.count(why, Instant::now()) {
@@ -812,6 +822,18 @@ mod tests {
         let encoded = clear_value(grey, wgpu::TextureFormat::Bgra8UnormSrgb);
         assert!((encoded.r - 0.2158).abs() < 1e-3, "{}", encoded.r);
         assert_eq!(plain.a, 1.0);
+    }
+
+    /// What wgpu says when a surface gives no image, each under its own name.
+    #[test]
+    fn each_reason_wgpu_gives_for_no_image_is_told_apart() {
+        use wgpu::CurrentSurfaceTexture as Got;
+        let why = |got| image(got).err();
+        assert_eq!(why(Got::Timeout), Some(NoImage::Timeout));
+        assert_eq!(why(Got::Occluded), Some(NoImage::Occluded));
+        assert_eq!(why(Got::Outdated), Some(NoImage::Outdated));
+        assert_eq!(why(Got::Lost), Some(NoImage::Lost));
+        assert_eq!(why(Got::Validation), Some(NoImage::Validation));
     }
 
     /// A window outside missing its images at 60 frames a second (a fast

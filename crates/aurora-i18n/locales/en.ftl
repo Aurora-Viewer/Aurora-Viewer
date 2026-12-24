@@ -1303,6 +1303,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = Check the file name, folder and settings.
 import-service-unavailable = The required upload service is unavailable on this region’s server.
 import-rejected = Could not upload: the server denied the request. Your draft is preserved.
+import-price-failed = No price for “{ $name }”. Nothing was uploaded, and your draft is preserved.
 import-error-http = HTTP response: { $status }
 import-error-code = Code: { $code }
 import-error-no-details = The server provided no further reason.
@@ -1566,7 +1567,6 @@ inventory-tile-small = Small
 inventory-tile-medium = Medium
 inventory-tile-large = Large
 inventory-folder-empty = This folder is empty.
-inventory-column-modified = Modified
 inventory-pill-link = Link
 inventory-pill-protected = Locked
 inventory-search-no-copy = no copy
@@ -1675,6 +1675,7 @@ inventory-details-in = { $kind } · in { $folder }
 inventory-details-creator = Creator
 inventory-details-owner = Owner
 inventory-details-acquired = Acquired
+inventory-details-newest-item = Newest item
 inventory-details-your-rights = Your rights
 inventory-details-next-owner = Next owner
 inventory-move-folder-count = { $count ->
@@ -2859,6 +2860,21 @@ app-graphics-start-failed-advice =
     • on a PC with two graphics cards, check that both are enabled in Device Manager, and that the monitor is plugged into the card that should draw;
     • on a laptop with AMD and NVIDIA graphics, update the AMD driver from AMD's website as well as the NVIDIA driver;
     • restart the PC.
+
+    Details: { $e }
+app-graphics-start-unlisted =
+    { $count ->
+        [one] Windows shows a graphics card ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. The card's Vulkan driver is probably missing or damaged.
+       *[other] Windows shows graphics cards ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. Their Vulkan drivers are probably missing or damaged.
+    }
+
+    What to try:
+    { $count ->
+        [one] • install the newest driver from the card maker's website ({ $site }), with its “clean installation” choice if it has one: the driver from the computer's maker or from Windows Update may come without Vulkan;
+       *[other] • install the newest driver of each card from its maker's website ({ $site }), with its “clean installation” choice if it has one: the drivers from the computer's maker or from Windows Update may come without Vulkan;
+    }
+    • restart the PC;
+    • if it still fails, turn off the programs that add a virtual screen or draw over games, then start Aurora Viewer again.
 
     Details: { $e }
 app-graphics-start-log = The log of this start: { $log }
@@ -5305,6 +5321,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = Could not set
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = Cannot disable scripts. Damage is enabled throughout the region, so scripts must be allowed for weapons to work.
 ui-land-files-could-not-read-the-file = Could not read the file.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Cannot take objects from multiple regions at once
+build-take-no-permitted-objects = Cannot take any objects from this selection
+build-take-properties-unavailable = Take could not be completed because the object permissions were not received. Try again.
+build-take-region-changed = Take could not be completed because the region changed
+build-take-objects-changed = Take could not be completed because an object is no longer available or its permissions or restrictions changed
+build-take-folder-changed = Take could not be completed because the destination folder is no longer available
 build-copy-no-permission = Copy failed because you lack permission to copy the object '{ $name }'.
 build-copy-no-permission-unnamed = Copy failed because you lack permission to copy the object.
 world-groups-could-not-join-the-session-it-no-longer-exists = Could not join the session (it no longer exists).
@@ -5512,7 +5533,7 @@ media-plugins-page-waiting = Downloading the media plugins: { $percent }%…
 media-plugins-page-failed = Could not download the media plugins yet (Preferences › Sound and voice › Media)
 media-plugins-page-offer = Web pages and media need Aurora’s web and media support (about { $size } MB).
 media-plugins-consent-title = Download web and media support?
-media-plugins-consent = Web pages (profiles, search, the web browser) and shared media need Aurora’s web and media support: about { $size } MB, downloaded once from GitHub and kept on this computer.
+media-plugins-consent-updates = Web pages (profiles, search, the web browser) and media on objects need Aurora's web and media support: about { $size } MB, downloaded from GitHub, kept on this computer and updated with the viewer.
 media-plugins-consent-later = Not now
 media-plugins-consent-later-hint = You can download it later in Preferences › Sound and voice › Media, or where a web page or media would show.
 common-inventory = Inventory
@@ -6819,6 +6840,9 @@ world-profiles-lifetime-premium = Lifetime Premium
 world-profiles-premium = Premium
 world-profiles-premium-plus = Premium Plus
 ui-context-take = Take
+ui-context-take-not-owned = You do not own all of the objects you are taking.
+ui-context-take-permissions-warning = If you continue, next owner permissions will be applied and may restrict your ability to modify or copy these objects.
+ui-context-take-question = Are you sure you want to take these items?
 world-notifications-take-l-from-your-account = Take L$ from your account
 world-notifications-take-control-of-your-keys = Take control of your keys
 ui-context-take-copy = Take copy
@@ -7517,10 +7541,6 @@ appearance-xml-export-failed = Could not export the appearance file.
 appearance-xml-export-refused = You do not have permission to export this item. Exporting requires the Modify permission.
 appearance-xml-export-mine = Export my appearance XML…
 appearance-xml-saved = Appearance saved to { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 worn item was left out of the export because you do not have permission to modify it.
-   *[other] { $count } worn items were left out of the export because you do not have permission to modify them.
-    }
 common-unmute = Unmute
 ui-options-restore-default-shortcuts = Reset default shortcuts
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restore the local environment (selected sky, water and day cycle) at the next login
@@ -12710,11 +12730,16 @@ ui-land-p-of-max = of { $max }
 ui-land-p-for = For
 ui-land-p-nearby = Nearby
 ui-land-p-nearby-tip = Ban them now, for the time chosen above.
+ui-land-p-choose-tip = Choose from your friends, who is nearby, a search by name or a UUID.
 ui-land-p-permanent = Permanent
 ui-land-p-sent = Bans and list changes are sent right away. Each one can be undone.
 ui-land-people-tab = People
 ui-land-p-undo-full = Undo would make a list longer than { $max } residents, so nothing was changed.
 ui-land-p-did-ban = { $name } is banned.
+ui-land-p-did-ban-several = { $count ->
+    [one] { $count } resident is banned.
+   *[other] { $count } residents are banned.
+    }
 ui-land-p-did-allow = { $name } is always allowed.
 ui-land-p-did-remove = { $count ->
     [one] { $count } resident taken off the list.
@@ -18251,6 +18276,8 @@ import-checks-open = { $count ->
    *[other] { $count } to look at
     }
 import-checks-nothing = Nothing to fix. It can go up as it is.
+import-checks-nothing-unsure = Nothing to fix in the file, but it may already be in your inventory.
+import-checks-unsure = check inventory first
 import-check-leave = Ignore
 import-check-undo = Undo
 import-check-left = Ignored: { $head }
