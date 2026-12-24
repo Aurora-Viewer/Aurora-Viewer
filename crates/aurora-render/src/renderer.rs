@@ -12890,6 +12890,14 @@ impl Backend {
         crate::present::choose_for(&self.present_modes, self.vsync, self.direct, forced)
     }
 
+    /// The window showed one more frame, the interface alone included:
+    /// counted while direct presentation's first frames are shown with vsync.
+    fn vsync_first_shown(&mut self) {
+        if let Some(first) = &mut self.vsync_first {
+            first.presented();
+        }
+    }
+
     /// Direct presentation: the window's swapchain made again in its mode,
     /// once the frames before it were shown with vsync
     /// (`present::VsyncFirst`); not while minimised, where the window has no
@@ -15108,6 +15116,9 @@ impl Backend {
                 }
             }
             self.set_presentation(self.vsync, self.direct, cfg!(target_os = "linux") && self.fg_on());
+            // (again: `end_vsync_first` and the line above may have changed
+            // it since, and the frame limiter follows it)
+            stats.present_mode = Some(self.config.present_mode);
             // Windows' frame generation, or Reflex alone: the frame's token
             // and its first markers, before the acquire (Reflex's sleep is
             // the main thread's, before it reads the next frame's input:
@@ -15424,6 +15435,9 @@ impl Backend {
                 fg.present(&self.device, &self.queue, index, None);
                 stats.presented = true;
                 self.present_gate.untracked();
+            }
+            if window_frame && stats.presented {
+                self.vsync_first_shown();
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
             let spent = Spent { writes, lists: draw_lists };
@@ -22912,8 +22926,8 @@ impl Backend {
         if window_frame {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
             self.publish_reflex_alone();
-            if let Some(first) = self.vsync_first.as_mut().filter(|_| stats.presented) {
-                first.presented();
+            if stats.presented {
+                self.vsync_first_shown();
             }
         }
         prof.mark("present");

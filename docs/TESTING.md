@@ -19016,13 +19016,17 @@ What the inventory must show with these scenarios:
   (`aurora-render/src/present.rs`, `VsyncFirst`: the measurements). The log
   says `presentation: Immediate (vsync off, direct, …)`, then
   `presentation: Immediate after the first frames with vsync`; `direct=` in
-  the `perf settings` line is the saved setting. To test it on a PC that
+  the `perf settings` line is the saved setting. The modes named here are
+  those of a window that has them all, as on Windows with an NVIDIA card
+  (the log lists them, `surface supports`); one without `Immediate` goes
+  through no first frames with vsync. To test it on a PC that
   has the slow path (PresentMon says `Composed: Copy with GPU GDI`): the
   NVIDIA setting "Vulkan/OpenGL present method" on Auto, vsync and the
   frame rate limit off, the same spot, one launch with `0` and one with
   `1`; compare the fps and `r_present` (`AURORA_PROFILE=1`), and look for
-  tearing while the camera turns. Then turn the setting on in a session
-  started without it, resize the window, go fullscreen and back, and move
+  tearing while the camera turns. Then start the viewer without the
+  variable, which wins over the setting for the whole launch, and with the
+  setting off: turn it on, resize the window, go fullscreen and back, and move
   the window to another screen and back: the fps must stay high. Turn vsync
   on in the session: the setting is greyed, the log says `presentation:
   FifoRelaxed (vsync on)` and the tearing stops. Turned off in a session,
