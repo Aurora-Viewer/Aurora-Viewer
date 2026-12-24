@@ -129,6 +129,18 @@ pub fn task_agent_mask(item: &aurora_net::build::TaskItem, agent: Uuid) -> u32 {
     }
 }
 
+/// Whether `agent` may change next-owner permissions on a task inventory item
+/// (Second Life rule: must own the item and hold MODIFY rights on it).
+pub fn can_set_task_next_owner(item: &aurora_net::build::TaskItem, agent: Uuid) -> bool {
+    item.owner_id == agent && (task_agent_mask(item, agent) & MODIFY) != 0
+}
+
+/// Whether `agent` may change next-owner permissions on a world object
+/// (Second Life rule: must own the object and hold MODIFY rights on it).
+pub fn can_set_object_next_owner(owner_id: Uuid, owner_mask: u32, agent: Uuid) -> bool {
+    owner_id == agent && (owner_mask & MODIFY) != 0
+}
+
 /// LLSidepanelItemInfo::updatePermissions (indra/newview/llsidepaneliteminfo.cpp):
 /// stored objects need these flags so their changed masks are applied on rez.
 /// The triples contain group, everyone and next-owner masks, in that order.

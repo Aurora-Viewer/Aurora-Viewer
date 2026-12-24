@@ -558,13 +558,14 @@ impl App {
                 if it.owner_id != self.world.agent_id {
                     return Some(Err(McpError::PermissionDenied(format!("'{}' is not yours", it.name))));
                 }
-                if (it.owner_mask & perm::MODIFY) == 0 {
+                if !crate::world::inventory::actions::can_set_task_next_owner(&it, self.world.agent_id) {
                     // Second Life's rule (the Legacy Viewer greys the boxes out too)
+                    let owner_mask = crate::world::inventory::actions::task_agent_mask(&it, self.world.agent_id);
                     return Some(Err(McpError::PermissionDenied(format!(
                         "'{}' is no-modify for you (owner: copy {}, transfer {}), and Second Life only lets you set next-owner permissions on what you can modify. Set them on the original before it is copied (object_set_permissions on the object, or task_item_permissions where you can modify it).",
                         it.name,
-                        (it.owner_mask & perm::COPY) != 0,
-                        (it.owner_mask & perm::TRANSFER) != 0
+                        (owner_mask & perm::COPY) != 0,
+                        (owner_mask & perm::TRANSFER) != 0
                     ))));
                 }
                 let set = |m: u32, bit: u32, on: Option<bool>| match on {
@@ -612,7 +613,7 @@ impl App {
                 if pr.owner_id != self.world.agent_id {
                     return Some(Err(McpError::PermissionDenied("this object is not yours".into())));
                 }
-                if (pr.owner_mask & perm::MODIFY) == 0 {
+                if !crate::world::inventory::actions::can_set_object_next_owner(pr.owner_id, pr.owner_mask, self.world.agent_id) {
                     return Some(Err(McpError::PermissionDenied(
                         "this object is no-modify for you, and Second Life only lets you set next-owner permissions on what you can modify"
                             .into(),
@@ -772,6 +773,9 @@ impl App {
         let Some(idx) = self.world.objects.index_of_uuid(&p.object_uuid) else {
             return Some(Err(McpError::InvalidParams(format!("object {} is gone", p.local_id))));
         };
+        if let Err(e) = self.check_object_modify_permission(idx) {
+            return Some(Err(e));
+        }
         if let Some(old) = items.iter().find(|it| !it.is_folder && it.name == item.name) {
             if !replace {
                 return Some(Err(McpError::InvalidParams(format!(

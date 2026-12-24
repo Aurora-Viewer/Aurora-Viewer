@@ -517,7 +517,7 @@ impl McpRouter {
                 })))
             }
 
-            "control_queue" => Ok(text_block(json!(self.leases.view()))),
+            "control_queue" => Ok(text_block(json!(self.leases.public_view()))),
 
             "control_release" | "viewer_control_release" => {
                 let (released, rollbacks) = self.leases.release(lease_id.as_deref())?;
@@ -4017,7 +4017,7 @@ fn extract_structured_content(content_blocks: &[Value]) -> Option<Value> {
     parsed.is_object().then_some(parsed)
 }
 
-fn is_mutating_tool_call(name: &str, args: &Value) -> bool {
+pub fn is_mutating_tool_call(name: &str, args: &Value) -> bool {
     if REQUIRES_LEASE_TOOLS.contains(&name) || LOCAL_STATE_MUTATING_TOOLS.contains(&name) {
         return true;
     }
@@ -8587,5 +8587,19 @@ mod tests {
         assert_eq!((restored2, pending2), (1, 0));
         assert!(!router.leases.has_pending_rollbacks());
         retry_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn control_queue_excludes_active_lease_id() {
+        let (tx, _rx) = crate::create_bridge_channels();
+        let router = McpRouter::new(tx, McpProfile::All);
+        let acq = router
+            .call_tool("control_acquire", json!({ "owner": "secret-owner", "purpose": "inspect" }))
+            .await;
+        let lid = acq["structuredContent"]["lease"]["lease_id"].as_str().unwrap().to_owned();
+        let queue_res = router.call_tool("control_queue", json!({})).await;
+        assert_eq!(queue_res["isError"], json!(false));
+        assert_eq!(queue_res["structuredContent"]["active"]["owner"], json!("secret-owner"));
+        assert!(!queue_res.to_string().contains(&lid), "control_queue must never expose lease_id");
     }
 }

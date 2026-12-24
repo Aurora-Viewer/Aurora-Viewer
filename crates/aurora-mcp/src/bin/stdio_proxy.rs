@@ -108,7 +108,8 @@ fn main() {
                 let method = item.parsed.get("method").and_then(Value::as_str).unwrap_or("");
                 let params = item.parsed.get("params").cloned().unwrap_or_else(|| json!({}));
                 let timeout = if method == "tools/call" { TOOL_CALL_TIMEOUT } else { OTHER_TIMEOUT };
-                match forward_http(addr, item.body.as_bytes(), &session_id, timeout, &tokens, &mut conn) {
+                let idempotent = is_idempotent_request(&item.parsed);
+                match forward_http(addr, item.body.as_bytes(), &session_id, timeout, idempotent, &tokens, &mut conn) {
                     Ok(Some(reply_body)) if !reply_body.trim().is_empty() => write_line(&stdout, reply_body.trim()),
                     Ok(_) => {}
                     Err(e) => {
@@ -378,10 +379,36 @@ fn handle_offline_request(req_id: Value, method: &str, params: &Value, port: u16
     }
 }
 
+fn is_idempotent_request(parsed: &Value) -> bool {
+    let method = parsed.get("method").and_then(Value::as_str).unwrap_or("");
+    match method {
+        "initialize"
+        | "ping"
+        | "tools/list"
+        | "resources/list"
+        | "resources/read"
+        | "resources/templates/list"
+        | "prompts/list"
+        | "prompts/get" => true,
+        "tools/call" => {
+            let Some(params) = parsed.get("params") else {
+                return false;
+            };
+            let Some(tool_name) = params.get("name").and_then(Value::as_str) else {
+                return false;
+            };
+            let args = params.get("arguments").unwrap_or(&Value::Null);
+            !aurora_mcp::router::is_mutating_tool_call(tool_name, args)
+        }
+        _ => false,
+    }
+}
+
 enum HttpAttempt {
     Reply(Option<String>),
     Unauthorized,
-    Failed(std::io::Error),
+    FailedBeforeWrite(std::io::Error),
+    FailedAfterWrite(std::io::Error),
 }
 
 const MAX_PROXY_LINE_BYTES: usize = 16 * 1024;
@@ -436,7 +463,7 @@ fn forward_http_once(
             // proxy-guard: loopback-only MCP stdio proxy connecting to 127.0.0.1
             let stream = match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
                 Ok(s) => s,
-                Err(e) => return HttpAttempt::Failed(e),
+                Err(e) => return HttpAttempt::FailedBeforeWrite(e),
             };
             conn.insert(BufReader::new(stream))
         }
@@ -449,25 +476,24 @@ fn forward_http_once(
         "POST /mcp HTTP/1.1\r\nHost: {addr}\r\n{auth_line}Mcp-Session-Id: {session_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
         body.len()
     );
-    if let Err(e) = reader
-        .get_mut()
-        .write_all(req.as_bytes())
-        .and_then(|()| reader.get_mut().write_all(body))
-        .and_then(|()| reader.get_mut().flush())
-    {
+    if let Err(e) = reader.get_mut().write_all(req.as_bytes()) {
         *conn = None;
-        return HttpAttempt::Failed(e);
+        return HttpAttempt::FailedBeforeWrite(e);
+    }
+    if let Err(e) = reader.get_mut().write_all(body).and_then(|()| reader.get_mut().flush()) {
+        *conn = None;
+        return HttpAttempt::FailedAfterWrite(e);
     }
 
     let status_line = match read_line_limited_retry(reader, MAX_PROXY_LINE_BYTES) {
         Ok(None) => {
             *conn = None;
-            return HttpAttempt::Failed(std::io::Error::new(ErrorKind::UnexpectedEof, "connection closed"));
+            return HttpAttempt::FailedAfterWrite(std::io::Error::new(ErrorKind::UnexpectedEof, "connection closed"));
         }
         Ok(Some(line)) => line,
         Err(e) => {
             *conn = None;
-            return HttpAttempt::Failed(e);
+            return HttpAttempt::FailedAfterWrite(e);
         }
     };
     let status_code = status_line
@@ -483,7 +509,7 @@ fn forward_http_once(
         match read_line_limited_retry(reader, MAX_PROXY_LINE_BYTES) {
             Ok(None) => {
                 *conn = None;
-                return HttpAttempt::Failed(std::io::Error::new(ErrorKind::UnexpectedEof, "eof in headers"));
+                return HttpAttempt::FailedAfterWrite(std::io::Error::new(ErrorKind::UnexpectedEof, "eof in headers"));
             }
             Ok(Some(line)) => {
                 let trimmed = line.trim_end_matches(['\r', '\n']);
@@ -493,7 +519,7 @@ fn forward_http_once(
                 header_count += 1;
                 if header_count > MAX_PROXY_HEADERS {
                     *conn = None;
-                    return HttpAttempt::Failed(std::io::Error::new(ErrorKind::InvalidData, "too many HTTP response headers"));
+                    return HttpAttempt::FailedAfterWrite(std::io::Error::new(ErrorKind::InvalidData, "too many HTTP response headers"));
                 }
                 if let Some((k, v)) = trimmed.split_once(':') {
                     if k.trim().eq_ignore_ascii_case("content-length") {
@@ -505,7 +531,7 @@ fn forward_http_once(
             }
             Err(e) => {
                 *conn = None;
-                return HttpAttempt::Failed(e);
+                return HttpAttempt::FailedAfterWrite(e);
             }
         }
     }
@@ -513,7 +539,7 @@ fn forward_http_once(
     let payload_res = if let Some(len) = content_length {
         if len > MAX_PROXY_RESPONSE_BYTES {
             *conn = None;
-            return HttpAttempt::Failed(std::io::Error::new(
+            return HttpAttempt::FailedAfterWrite(std::io::Error::new(
                 ErrorKind::InvalidData,
                 "HTTP response body exceeds 16 MiB limit",
             ));
@@ -545,7 +571,7 @@ fn forward_http_once(
         Ok(b) => b,
         Err(e) => {
             *conn = None;
-            return HttpAttempt::Failed(e);
+            return HttpAttempt::FailedAfterWrite(e);
         }
     };
 
@@ -572,6 +598,7 @@ fn forward_http(
     body: &[u8],
     session_id: &str,
     read_timeout: Duration,
+    idempotent: bool,
     tokens: &TokenCache,
     conn: &mut Option<BufReader<TcpStream>>,
 ) -> Result<Option<String>, std::io::Error> {
@@ -587,11 +614,35 @@ fn forward_http(
             HttpAttempt::Unauthorized => {
                 return Err(std::io::Error::new(ErrorKind::PermissionDenied, "HTTP 401 Unauthorized"));
             }
-            HttpAttempt::Failed(_) if was_reused && attempt == 0 => {
+            HttpAttempt::FailedBeforeWrite(_) if was_reused && attempt == 0 => {
                 *conn = None;
             }
-            HttpAttempt::Failed(e) => return Err(e),
+            HttpAttempt::FailedAfterWrite(_) if idempotent && was_reused && attempt == 0 => {
+                *conn = None;
+            }
+            HttpAttempt::FailedBeforeWrite(e) | HttpAttempt::FailedAfterWrite(e) => return Err(e),
         }
     }
     Err(std::io::Error::other("request failed after retries"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idempotent_request_classification_blocks_mutating_retries() {
+        assert!(is_idempotent_request(&json!({ "method": "initialize" })));
+        assert!(is_idempotent_request(&json!({ "method": "tools/list" })));
+        assert!(is_idempotent_request(
+            &json!({ "method": "tools/call", "params": { "name": "connection_status", "arguments": {} } })
+        ));
+        assert!(!is_idempotent_request(
+            &json!({ "method": "tools/call", "params": { "name": "prim_rez_new", "arguments": {} } })
+        ));
+        assert!(!is_idempotent_request(
+            &json!({ "method": "tools/call", "params": { "name": "economy_pay_avatar", "arguments": {} } })
+        ));
+        assert!(!is_idempotent_request(&json!({ "method": "unknown/custom" })));
+    }
 }

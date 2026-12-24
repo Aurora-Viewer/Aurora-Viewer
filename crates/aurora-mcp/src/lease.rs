@@ -35,6 +35,31 @@ pub struct LeaseSnapshot {
     pub rollback_count: usize,
 }
 
+/// Public lease view returned by `control_queue` without exposing the bearer `lease_id`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicLeaseSnapshot {
+    pub owner: String,
+    #[serde(default)]
+    pub purpose: String,
+    pub ttl_seconds: u64,
+    pub remaining_seconds: u64,
+    pub expires_at_unix_ms: u64,
+    pub rollback_count: usize,
+}
+
+impl From<LeaseSnapshot> for PublicLeaseSnapshot {
+    fn from(s: LeaseSnapshot) -> Self {
+        Self {
+            owner: s.owner,
+            purpose: s.purpose,
+            ttl_seconds: s.ttl_seconds,
+            remaining_seconds: s.remaining_seconds,
+            expires_at_unix_ms: s.expires_at_unix_ms,
+            rollback_count: s.rollback_count,
+        }
+    }
+}
+
 struct ActiveLease {
     lease_id: String,
     owner: String,
@@ -161,7 +186,7 @@ pub enum AcquireOutcome {
     Waiting(Waiting),
 }
 
-/// What the viewer's control bar and `control_queue` show.
+/// What the viewer's control bar shows (internal, includes `lease_id`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlView {
     pub mode: HumanMode,
@@ -171,6 +196,28 @@ pub struct ControlView {
     /// Seconds until an unanswered Ask lets it in.
     pub asking_auto_in_secs: Option<u64>,
     pub queue: Vec<QueuedAgent>,
+}
+
+/// Restricted view returned by `control_queue` without exposing the active `lease_id`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicControlView {
+    pub mode: HumanMode,
+    pub active: Option<PublicLeaseSnapshot>,
+    pub asking: Option<QueuedAgent>,
+    pub asking_auto_in_secs: Option<u64>,
+    pub queue: Vec<QueuedAgent>,
+}
+
+impl From<ControlView> for PublicControlView {
+    fn from(v: ControlView) -> Self {
+        Self {
+            mode: v.mode,
+            active: v.active.map(PublicLeaseSnapshot::from),
+            asking: v.asking,
+            asking_auto_in_secs: v.asking_auto_in_secs,
+            queue: v.queue,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -489,6 +536,11 @@ impl LeaseManager {
             queue: sh.queue.iter().map(queued).collect(),
             active,
         }
+    }
+
+    /// Restricted control-queue view safe to return to MCP callers (omits `lease_id`).
+    pub fn public_view(&self) -> PublicControlView {
+        self.view().into()
     }
 
     /// The person allowed `owner` (Allow on the card).

@@ -79,6 +79,7 @@ fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
 /// Entry in the serialized COF (Current Outfit Folder) mutation queue.
 pub struct QueuedCofMutation {
     pub operation: AppearanceOperation,
+    pub lease_id: Option<String>,
     pub reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
 }
 
@@ -97,8 +98,17 @@ pub struct CofMutationQueue {
 }
 
 impl CofMutationQueue {
-    pub fn enqueue(&mut self, operation: AppearanceOperation, reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>) {
-        self.queue.push_back(QueuedCofMutation { operation, reply_tx });
+    pub fn enqueue(
+        &mut self,
+        operation: AppearanceOperation,
+        lease_id: Option<String>,
+        reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
+    ) {
+        self.queue.push_back(QueuedCofMutation {
+            operation,
+            lease_id,
+            reply_tx,
+        });
     }
 
     pub fn is_busy(&self) -> bool {
@@ -470,10 +480,12 @@ impl McpBridge {
         self.server_handle.is_some() || self.rx.is_some() || self.events.is_some()
     }
 
+    pub(super) fn is_lease_active(&self, id: &str) -> bool {
+        self.server_handle.as_ref().is_some_and(|h| h.leases.is_lease_active(id))
+    }
+
     pub(super) fn voice_transmit_active(&self) -> bool {
-        self.voice_transmit_lease
-            .as_deref()
-            .is_some_and(|id| self.server_handle.as_ref().is_some_and(|h| h.leases.is_lease_active(id)))
+        self.voice_transmit_lease.as_deref().is_some_and(|id| self.is_lease_active(id))
     }
 
     #[inline]
@@ -956,17 +968,20 @@ impl App {
                         }
                     }
                     let resp = match result {
-                        Ok(saved) => Ok(ViewerResponse::Json(json!({
-                            "compiled": saved.compiled,
-                            "object_local_id": pending.local_id,
-                            "object_uuid": pending.object_uuid.to_string(),
-                            "script_item_id": pending.item_id.to_string(),
-                            "script_name": pending.script_name,
-                            "asset_id": saved.asset.to_string(),
-                            "source_bytes": pending.source_bytes,
-                            "source_sha256": pending.source_sha256,
-                            "errors": saved.errors,
-                        }))),
+                        Ok(saved) => {
+                            let asset_ids = crate::world::inventory::asset_ids::AssetIds::of(&self.world);
+                            Ok(ViewerResponse::Json(json!({
+                                "compiled": saved.compiled,
+                                "object_local_id": pending.local_id,
+                                "object_uuid": pending.object_uuid.to_string(),
+                                "script_item_id": pending.item_id.to_string(),
+                                "script_name": pending.script_name,
+                                "asset_id": asset_ids.id(saved.asset).to_string(),
+                                "source_bytes": pending.source_bytes,
+                                "source_sha256": pending.source_sha256,
+                                "errors": saved.errors,
+                            })))
+                        }
                         Err(err) => Ok(ViewerResponse::Json(json!({
                             "compiled": false,
                             "object_local_id": pending.local_id,
@@ -1599,6 +1614,12 @@ impl App {
         if self.mcp_bridge.cof_queue.active.is_none() && cof_ready {
             while let Some(next) = self.mcp_bridge.cof_queue.queue.pop_front() {
                 if next.reply_tx.is_closed() {
+                    continue;
+                }
+                if let Some(lid) = next.lease_id.as_deref()
+                    && !self.mcp_bridge.is_lease_active(lid)
+                {
+                    let _ = next.reply_tx.send(Err(McpError::NoActiveLease));
                     continue;
                 }
                 match self.dispatch_cof_operation(&next.operation) {
@@ -2735,7 +2756,7 @@ impl App {
                 }))));
             }
             ViewerRequest::AppearanceMutate { operation } => {
-                self.mcp_bridge.cof_queue.enqueue(operation, reply_tx);
+                self.mcp_bridge.cof_queue.enqueue(operation, lease_id, reply_tx);
             }
             ViewerRequest::PrimRezNew {
                 position,
@@ -8711,6 +8732,7 @@ mod tests {
                 attach_point: None,
                 replace_existing: false,
             },
+            None,
             tx1,
         );
         q.enqueue(
@@ -8718,6 +8740,7 @@ mod tests {
                 folder_id: Uuid::new_v4(),
                 append: false,
             },
+            None,
             tx2,
         );
         assert_eq!(q.pending_len(), 2);
