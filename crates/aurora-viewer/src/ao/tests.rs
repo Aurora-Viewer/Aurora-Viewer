@@ -2025,7 +2025,7 @@ fn the_walk_stays_through_a_turn_signal_until_the_avatar_has_stopped() {
             let mut server = glam::Vec3::new(10.0, 10.0, 20.0);
             world
                 .agent
-                .on_server_update_at(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
+                .on_server_update_simulated(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
             let mut runtime = Runtime::default();
             let mut listed: Option<PlayingAnimation> = None;
             let mut sent = Vec::new();
@@ -2039,7 +2039,7 @@ fn the_walk_stays_through_a_turn_signal_until_the_avatar_has_stopped() {
                 server += velocity * dt;
                 world
                     .agent
-                    .on_server_update_at(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
+                    .on_server_update_simulated(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
                 world.agent.update(&Default::default(), false, dt, 5.0);
                 let state = if walking { State::Walking } else { State::TurningLeft };
                 if listed.is_none_or(|l| l.id != state.motion()) {
@@ -2388,7 +2388,7 @@ fn with_aurora_movement_the_walk_stays_until_the_avatar_has_stopped() {
             world.update_own_locomotion(None, 0.0, at(0), None);
             world
                 .agent
-                .on_server_update_at(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
+                .on_server_update_simulated(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
             world.agent.set_predicting(true);
             let mut runtime = Runtime::default();
             let mut listed: Option<PlayingAnimation> = None;
@@ -2402,7 +2402,7 @@ fn with_aurora_movement_the_walk_stays_until_the_avatar_has_stopped() {
                 server += velocity * dt;
                 world
                     .agent
-                    .on_server_update_at(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
+                    .on_server_update_simulated(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
                 let state = match walking {
                     true => State::Walking,
                     false if answered >= off => State::TurningLeft,
