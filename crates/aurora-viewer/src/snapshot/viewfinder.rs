@@ -194,7 +194,7 @@ pub const KEPT_VIEW_MOVE_MAX: f64 = 4.0;
 /// opening of the session, like its tilt (the human's request, 2026-11-18:
 /// leaving the photo mode to change a setting lost the framing), as long as
 /// the avatar has not moved away (`KEPT_VIEW_MOVE_MAX`) and the camera is
-/// still the ordinary one behind it (`restore`, #5098). In global metres
+/// available for restoration (`restore`, #5098, #6239, #6185). In global metres
 /// (`camera::presets::to_global`), so that it holds across a region
 /// crossing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -236,37 +236,43 @@ impl KeptView {
     /// The view to put back when the photo mode opens, or None when the
     /// camera stays where it is.
     ///
-    /// `back` only asks whether the avatar is still beside the old shot.
-    /// That put the last photo back over a camera the user had since moved,
-    /// and over a vehicle or a script that locks the camera: `set_view`
-    /// unlocks it, so the view jumps to the last shot (or, once that shot
-    /// is gone after a relog, onto the avatar) and Escape cannot return the
-    /// ordinary follow camera (#5098). A locked camera is never replaced.
-    /// A camera the user moved is replaced only when it is already showing
-    /// this shot. The ordinary camera behind an avatar that has not walked
-    /// away still takes the framing back, which is what leaving the photo
-    /// mode to change a setting is for.
+    /// With Keep the framing enabled, ordinary camera movement between
+    /// openings does not discard the saved composition (#6239, #6185).
+    /// A locked vehicle or scripted camera is never replaced because
+    /// `set_view` would unlock it (#5098). An active joystick flycam
+    /// retains ownership of its view and lens, even on the saved shot.
     pub fn restore(&self, origin: (u32, u32), avatar: glam::Vec3, reach: f32, open: OpenView) -> Option<(glam::Vec3, glam::Vec3)> {
-        if open.locked {
+        if open.held() {
             return None;
         }
-        let (eye, at) = self.back(origin, avatar, reach)?;
-        if open.moved && !Self::shown(eye, at, open.eye, open.at) {
-            return None;
-        }
-        Some((eye, at))
+        self.back(origin, avatar, reach)
     }
 }
 
 /// Where the camera is as the photo mode opens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OpenView {
-    pub eye: glam::Vec3,
-    pub at: glam::Vec3,
-    /// A vehicle's sit camera or a scripted follow camera holds the view.
+    /// A vehicle, script or temporary camera owner holds the view.
     pub locked: bool,
-    /// The user moved it off the ordinary camera behind the avatar.
-    pub moved: bool,
+    /// A joystick flycam currently owns the view.
+    pub flycam: bool,
+}
+
+impl OpenView {
+    pub(crate) fn current(camera: &crate::camera::Camera, scripted: bool, temporary_owner: bool, rlva: &crate::world::rlva::Rlva) -> Self {
+        Self {
+            locked: camera.photo_camera_locked(scripted)
+                || camera.photo_framing_external_view()
+                || temporary_owner
+                || rlva.camera_preset_locked(uuid::Uuid::nil())
+                || rlva.camera_value("setcam_fov").is_some(),
+            flycam: camera.photo_camera_flycam(),
+        }
+    }
+
+    pub(crate) fn held(self) -> bool {
+        self.locked || self.flycam
+    }
 }
 
 /// Escape with the photo window closed, and the Director not flying, is the
@@ -1338,11 +1344,10 @@ mod tests {
         assert!(!escape_resets_camera(false, true), "the Director keeps its free camera");
     }
 
-    /// #5098: moving the camera, or a vehicle that locks it, then opening
-    /// the photo window jumped back to the last shot. `back` still finds
-    /// that shot (the avatar has not moved); `restore` must not use it.
+    /// #6239 and #6185: restore the saved shot after ordinary camera
+    /// movement, while preserving the controlled-camera protection (#5098).
     #[test]
-    fn issue_5098_opening_keeps_a_moved_camera_and_a_vehicle_lock() {
+    fn kept_framing_restores_a_moved_camera_but_respects_camera_control() {
         use glam::Vec3;
         let kept = KeptView {
             eye: [256_010.0, 512_020.0, 25.0],
@@ -1357,45 +1362,21 @@ mod tests {
             .back(origin, avatar, 64.0)
             .expect("the avatar stayed, so the old rule would jump");
         let follow = OpenView {
-            eye: Vec3::new(8.0, 20.0, 24.0),
-            at: avatar + Vec3::Z,
             locked: false,
-            moved: false,
+            flycam: false,
         };
         assert_eq!(
             kept.restore(origin, avatar, 64.0, follow),
             Some(shot),
-            "the ordinary camera takes the framing back"
+            "ordinary camera movement does not discard kept framing"
         );
-        let moved = OpenView {
-            eye: Vec3::new(30.0, 40.0, 28.0),
-            at: Vec3::new(32.0, 40.0, 27.0),
-            locked: false,
-            moved: true,
-        };
-        assert!(kept.restore(origin, avatar, 64.0, moved).is_none(), "a camera the user moved stays");
-        let same = OpenView {
-            eye: shot.0,
-            at: shot.1,
-            locked: false,
-            moved: true,
-        };
-        assert_eq!(kept.restore(origin, avatar, 64.0, same), Some(shot), "already on the shot");
-        let locked = OpenView {
-            eye: Vec3::new(40.0, 10.0, 30.0),
-            at: Vec3::new(42.0, 10.0, 29.0),
-            locked: true,
-            moved: false,
-        };
+        let flycam = OpenView { flycam: true, ..follow };
+        assert!(
+            kept.restore(origin, avatar, 64.0, flycam).is_none(),
+            "an active joystick flycam retains its own view, even on the saved shot"
+        );
+        let locked = OpenView { locked: true, ..follow };
         assert!(kept.restore(origin, avatar, 64.0, locked).is_none(), "a vehicle lock stays");
-        // even when the locked camera happens to sit on the old shot
-        let locked_on_shot = OpenView {
-            eye: shot.0,
-            at: shot.1,
-            locked: true,
-            moved: false,
-        };
-        assert!(kept.restore(origin, avatar, 64.0, locked_on_shot).is_none());
         assert!(
             kept.restore(origin, Vec3::new(40.0, 20.0, 22.0), 64.0, follow).is_none(),
             "walked away"
