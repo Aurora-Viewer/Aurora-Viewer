@@ -317,71 +317,51 @@ impl SubjectPose {
         self.positions = pose.positions;
         true
     }
-    /// `keep_offsets` after a load. A joint switched off does not show, so
-    /// its stored pose, the file's or its own, stays as it is for when it is
-    /// switched on again: neither retargeted nor a reason to bend the joints
-    /// above it. A `foreign` joint's place came with the bone lengths of the
-    /// body the file was made on: switched off, it takes this body's.
-    pub(super) fn retarget(&mut self, rig: &Rig, reference: &Self, foreign: &[usize]) {
-        self.off_joints_at(reference, foreign, |pose| pose.keep_offsets(rig, reference));
-        for (unfitted, on) in self.unfitted.iter_mut().zip(&self.enabled) {
-            *unfitted &= !on;
-        }
-    }
-    /// Fit with the joints switched off at this body's places, as they show,
-    /// so that the places of the joints below are read there. Each then has
-    /// its own pose back, but the place of the `foreign` ones.
-    fn off_joints_at(&mut self, reference: &Self, foreign: &[usize], fit: impl FnOnce(&mut Self)) {
-        let off: Vec<_> = (0..self.enabled.len()).filter(|&b| !self.enabled[b]).collect();
-        let kept: Vec<_> = off
-            .iter()
-            .filter(|b| !foreign.contains(b))
-            .map(|&b| (b, self.rotations[b], self.positions[b]))
-            .collect();
-        // (all of them, before any place below is read)
-        for bone in off {
-            self.positions[bone] = reference.positions[bone];
-        }
-        fit(self);
-        for (bone, rotation, position) in kept {
-            self.rotations[bone] = rotation;
-            self.positions[bone] = position;
-        }
-    }
-    /// The retargeting of the joints a file loaded switched off, once they
-    /// are switched on: their file's place is reached by bending the joints
-    /// above, without moving them from this body's (`keep_offsets`). A place
-    /// the user gave a joint is not a file's and comes back as it was.
-    pub(super) fn fit_loaded(&mut self, rig: &Rig, reference: &Self) {
-        let fitted: Vec<_> = rig.order.iter().copied().filter(|&b| self.unfitted[b] && self.enabled[b]).collect();
-        self.off_joints_at(reference, &[], |pose| pose.reach_with_offsets(rig, reference, fitted.clone()));
-        for bone in fitted {
-            self.unfitted[bone] = false;
-        }
-    }
-    /// Retarget imported translations without changing the subject's shaped
-    /// parent offsets. Only an unparented root may translate freely.
-    fn keep_offsets(&mut self, rig: &Rig, reference: &Self) {
-        let translated = rig
+    /// Fit the positions a loaded file gives whole (`whole`: an animation's,
+    /// an old pose file's) to this shape: they are another body's offsets, or
+    /// a zero, so the joint keeps its own and the ones above it turn to reach
+    /// the place. Only an unparented root may translate freely. A pose saved
+    /// as changes from the joint's own place brings no other body's lengths:
+    /// its offsets stay as saved, as Firestorm's loadJointPosition
+    /// (indra/newview/fsposeranimator.cpp) sets them. Solved too, a torso
+    /// moved by a millimetre turned the upper body over (the spine folds back
+    /// on itself: mSpine1 stands where mTorso does). A joint switched off does
+    /// not show, so nothing bends to reach its place: it only takes this
+    /// body's for a whole one, and the joints below are read with it where it
+    /// shows, at this body's place.
+    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self, whole: &[bool]) {
+        let translated: Vec<_> = rig
             .order
             .iter()
             .copied()
-            .filter(|b| rig.parent[*b].is_some() && self.positions[*b] != reference.positions[*b])
+            .filter(|b| whole[*b] && rig.parent[*b].is_some() && self.positions[*b] != reference.positions[*b])
             .collect();
-        self.reach_with_offsets(rig, reference, translated);
-    }
-    /// Give these joints (parents first) the reference's offsets, and bend
-    /// the joints above them towards the places they had.
-    fn reach_with_offsets(&mut self, rig: &Rig, reference: &Self, translated: Vec<usize>) {
         if translated.is_empty() {
             return;
+        }
+        let kept: Vec<_> = (0..self.enabled.len())
+            .filter(|&b| !self.enabled[b])
+            .map(|b| {
+                let whole = whole[b] && rig.parent[b].is_some();
+                (b, self.rotations[b], if whole { reference.positions[b] } else { self.positions[b] })
+            })
+            .collect();
+        // (all of them, before any place below is read)
+        for &(bone, ..) in &kept {
+            self.positions[bone] = reference.positions[bone];
         }
         let requested = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
         for &bone in &translated {
             self.positions[bone] = reference.positions[bone];
         }
         for bone in translated {
-            self.move_joint_for_import(rig, bone, requested[bone].w_axis.truncate());
+            if self.enabled[bone] {
+                self.move_joint_for_import(rig, bone, requested[bone].w_axis.truncate());
+            }
+        }
+        for (bone, rotation, position) in kept {
+            self.rotations[bone] = rotation;
+            self.positions[bone] = position;
         }
     }
 }

@@ -209,7 +209,7 @@ impl Document {
         let mut pose = (*session.pose).clone();
         let mut lock = Vec::new();
         let mut released = vec![false; rig.len()];
-        let mut foreign = Vec::new();
+        let mut whole = vec![false; rig.len()];
         for joint in &self.joints {
             let Some(&bone) = rig.names.get(&joint.name) else { continue };
             if selective && session.edited(bone) && session.pose.enabled[bone] {
@@ -241,10 +241,7 @@ impl Document {
                 } else {
                     base.0
                 };
-                // the offset of another body's bone, not a place of this one's
-                if matches!(self.channels, Channels::LegacyAbsolute) && bone != rig.pelvis {
-                    foreign.push(bone);
-                }
+                whole[bone] = self.channels == Channels::LegacyAbsolute;
                 // a scale the poser cannot keep leaves the joint's own, not
                 // the whole pose refused
                 pose.scales[bone] = if data::scale_valid(scale) { scale } else { base.1 };
@@ -252,13 +249,6 @@ impl Document {
             pose.locks.remove(&bone);
             // Firestorm's selective load re-enables each loaded joint.
             pose.enabled[bone] = if selective { true } else { joint.enabled };
-            if !rotations_only {
-                // (a foreign place is replaced by the body's own below)
-                pose.unfitted[bone] = !pose.enabled[bone]
-                    && rig.parent[bone].is_some()
-                    && !foreign.contains(&bone)
-                    && pose.positions[bone] != session.base.positions[bone];
-            }
             // a joint left to the animation holds no place, as when it is
             // switched off in the window (`Session::set_joints_enabled`)
             if joint.locked && pose.enabled[bone] {
@@ -271,7 +261,7 @@ impl Document {
         // a joint kept in a selective load keeps its lock, unless the file
         // now drives its chain (`Pose::forget_locks`)
         pose.forget_locks(rig, &released);
-        pose.retarget(rig, &session.base, &foreign);
+        pose.keep_offsets(rig, &session.base, &whole);
         let world = pose.matrices(rig, model);
         for bone in lock {
             pose.locks.insert(bone, model * world[bone]);

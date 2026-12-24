@@ -35,10 +35,6 @@ pub(crate) struct Pose {
     /// The user chose a complete T-pose. Its rotations are authored even
     /// where numerically equal to rest; a joint reset can release one again.
     pub hold_rotation: Vec<bool>,
-    /// The place of a joint a file loaded switched off, when it is not this
-    /// body's: it is fitted to the body when the joint is switched on
-    /// (`fit_loaded`), as a load does for the joints it poses.
-    pub unfitted: Vec<bool>,
 }
 impl Pose {
     pub fn capture(rig: &Rig, frame: &Frame) -> Option<Self> {
@@ -51,7 +47,6 @@ impl Pose {
             scales,
             locks: HashMap::new(),
             enabled: vec![true; rig.len()],
-            unfitted: vec![false; rig.len()],
         })
     }
     pub fn valid(&self, rig: &Rig) -> bool {
@@ -61,7 +56,6 @@ impl Pose {
             && self.origin.len() == rig.len()
             && self.enabled.len() == rig.len()
             && self.hold_rotation.len() == rig.len()
-            && self.unfitted.len() == rig.len()
             && self
                 .rotations
                 .iter()
@@ -86,7 +80,6 @@ impl Pose {
             origin: self.origin.clone(),
             enabled: self.enabled.clone(),
             hold_rotation: self.hold_rotation.clone(),
-            unfitted: self.unfitted.clone(),
         };
         pose.keep_switched_off(self);
         for bone in self.locks.keys() {
@@ -462,7 +455,6 @@ impl Session {
             pose.enabled[bone] = on;
             pose.locks.remove(&bone);
         }
-        pose.fit_loaded(rig, &self.base);
     }
     /// One step back, or forward again. False when there was none.
     pub fn history(&mut self, redo: bool) -> bool {
@@ -498,7 +490,6 @@ impl Session {
             origin: rig.local_rot.clone(),
             enabled: self.pose.enabled.clone(),
             hold_rotation: resolved.hold_rotation,
-            unfitted: resolved.unfitted,
         };
         pose.valid(rig).then_some(pose)
     }

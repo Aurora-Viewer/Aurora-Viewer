@@ -2414,6 +2414,8 @@ fn queue_row(
             Status::Ready if !crate::imports::checks::open(entry, imports.sound_limit, prices).is_empty() => {
                 paint_icon(ui, "alert-triangle-filled", mark, on_face(p.warn));
             }
+            // it may be in the inventory already: the tooltip says so
+            Status::Ready if entry.unsure.is_some() => paint_icon(ui, "alert-triangle-filled", mark, on_face(p.warn)),
             // a local preview is never uploaded: its eye, not a tick
             Status::Ready if local => paint_icon(ui, widgets::local_texture::ICON, mark, on_face(p.muted)),
             Status::Ready | Status::Done(_) => paint_icon(ui, "circle-check-filled", mark, on_face(p.success)),
@@ -2765,17 +2767,7 @@ fn footer_bar(
         }
         if busy {
             ui.spinner();
-            let done = imports
-                .entries
-                .iter()
-                .filter(|e| imports.choice.accepts(e) && matches!(e.status, Status::Done(_)))
-                .count();
-            let all = done
-                + imports
-                    .entries
-                    .iter()
-                    .filter(|e| imports.choice.accepts(e) && e.selected && !matches!(e.status, Status::Done(_)))
-                    .count();
+            let (done, all) = imports.upload_progress();
             let current = imports
                 .entries
                 .iter()
@@ -2790,13 +2782,18 @@ fn footer_bar(
                 ))
                 .strong(),
             );
-            ui.label(RichText::new(current).color(p.muted));
+            // the bar beside the button, on the line of the text; the name
+            // takes the room they leave, cut short rather than under the bar
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if flat_button(ui, p, aurora_i18n::tr!("import-cancel-remaining")).clicked() {
                     actions.push(Action::Cancel);
                 }
                 let fraction = if all == 0 { 0.0 } else { done as f32 / all as f32 };
-                widgets::progress(ui, p, "import_upload_progress", fraction, 220.0, "", None);
+                let width = (ui.available_width() - 120.0).clamp(60.0, 220.0);
+                widgets::progress(ui, p, "import_upload_progress", fraction, width, "", None);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(current).color(p.muted)).truncate());
+                });
             });
             return;
         }

@@ -446,7 +446,6 @@ mod tests {
             locks: std::collections::HashMap::new(),
             origin: rig.local_rot.clone(),
             hold_rotation: vec![false; rig.len()],
-            unfitted: vec![false; rig.len()],
             enabled: vec![true; rig.len()],
         })
     }

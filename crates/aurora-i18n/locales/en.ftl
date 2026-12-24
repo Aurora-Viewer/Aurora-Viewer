@@ -1303,6 +1303,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = Check the file name, folder and settings.
 import-service-unavailable = The required upload service is unavailable on this region’s server.
 import-rejected = Could not upload: the server denied the request. Your draft is preserved.
+import-price-failed = No price for “{ $name }”. Nothing was uploaded, and your draft is preserved.
 import-error-http = HTTP response: { $status }
 import-error-code = Code: { $code }
 import-error-no-details = The server provided no further reason.
@@ -2859,6 +2860,21 @@ app-graphics-start-failed-advice =
     • on a PC with two graphics cards, check that both are enabled in Device Manager, and that the monitor is plugged into the card that should draw;
     • on a laptop with AMD and NVIDIA graphics, update the AMD driver from AMD's website as well as the NVIDIA driver;
     • restart the PC.
+
+    Details: { $e }
+app-graphics-start-unlisted =
+    { $count ->
+        [one] Windows shows a graphics card ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. The card's Vulkan driver is probably missing or damaged.
+       *[other] Windows shows graphics cards ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. Their Vulkan drivers are probably missing or damaged.
+    }
+
+    What to try:
+    { $count ->
+        [one] • install the newest driver from the card maker's website ({ $site }), with its “clean installation” choice if it has one: the driver from the computer's maker or from Windows Update may come without Vulkan;
+       *[other] • install the newest driver of each card from its maker's website ({ $site }), with its “clean installation” choice if it has one: the drivers from the computer's maker or from Windows Update may come without Vulkan;
+    }
+    • restart the PC;
+    • if it still fails, turn off the programs that add a virtual screen or draw over games, then start Aurora Viewer again.
 
     Details: { $e }
 app-graphics-start-log = The log of this start: { $log }
@@ -4649,6 +4665,8 @@ build-ui-features-convex-hull = Convex hull
 build-ui-features-physics-none-root-hint = Only the child prims of a linkset can use the physics shape None: the root prim, or a prim on its own, keeps Prim or Convex hull.
 common-environment = Environment
 ui-environment-shared-environment = Shared environment
+ui-environment-lighting-closed-for-shared = Personal lighting was closed: back to the region's or parcel's shared environment.
+ui-environment-shared-environment-pick-tip = Return sky, water and day cycle to the region's or parcel's shared environment
 ui-options-shared-environment-region-parcel-eep-day-cycle = Shared environment = region / parcel EEP day cycle
 ui-bars-shared-environments-region = Shared environments (region)
 common-sending-to-destination = Sending to destination…
@@ -4907,10 +4925,13 @@ ui-options-surface-color = Window background
 ui-options-surface-color-help = The bars, fields and buttons follow from it.
 ui-options-text-color = Text
 ui-options-text-color-help = The secondary text follows from it. It is made lighter or darker when needed to stay readable on the background.
+ui-options-teal-color = Highlight color
+ui-options-teal-color-help = The skin’s teal: the tags of what is worn or active, the group titles in name tags, the notification icons, the tags in menus and the end of the progress bars. Links in chat have their own colors, on the Colors tab.
 ui-options-all-interface-colors = Every interface color
 ui-options-reset-all = Reset all
 ui-options-interface-colors-text-adjusted = The text was adjusted to stay readable on this background (a 4.5:1 contrast at least).
 ui-options-interface-colors-accent-adjusted = The accent was adjusted to stay visible on this background (a 3:1 contrast at least).
+ui-options-interface-colors-teal-adjusted = The highlight color was adjusted to stay readable on this background (a 4.5:1 contrast at least).
 ui-options-color-blindness = Color blindness
 ui-options-color-blindness-help = The interface’s colors adapt to your color vision: what is told apart by color (online, away, busy, success, warnings, errors…) stays easy to tell apart. The status dots also differ by their shape.
 ui-options-color-blindness-strength = Strength
@@ -5305,6 +5326,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = Could not set
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = Cannot disable scripts. Damage is enabled throughout the region, so scripts must be allowed for weapons to work.
 ui-land-files-could-not-read-the-file = Could not read the file.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Cannot take objects from multiple regions at once
+build-take-no-permitted-objects = Cannot take any objects from this selection
+build-take-properties-unavailable = Take could not be completed because the object permissions were not received. Try again.
+build-take-region-changed = Take could not be completed because the region changed
+build-take-objects-changed = Take could not be completed because an object is no longer available or its permissions or restrictions changed
+build-take-folder-changed = Take could not be completed because the destination folder is no longer available
 build-copy-no-permission = Copy failed because you lack permission to copy the object '{ $name }'.
 build-copy-no-permission-unnamed = Copy failed because you lack permission to copy the object.
 world-groups-could-not-join-the-session-it-no-longer-exists = Could not join the session (it no longer exists).
@@ -5593,7 +5619,7 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Opening 
 ui-profile-this-user-has-no-picks = No picks
 ui-profile-this-user-has-no-classified-listings = No classified listings
 ui-inventory-controls-library = Library
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = The camera can move beyond the draw distance, below ground and closer to objects.
+ui-options-camera-the-camera-can-go-below-ground-and-closer-to = The camera can go below ground and closer to objects, and zoom out farther.
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = After a teleport within the region, the camera returns behind your avatar. Off, it stays where it is.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = The camera follows your avatar with a lag: higher values move it more smoothly and slowly. Default is 1. 0 disables the lag.
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = The camera follows the object it is focused on as the object moves.
@@ -6313,6 +6339,9 @@ world-mutes-empty-name = Empty name.
 ui-options-probe-count = Probe count
 ui-options-probe-range = Probe range
 ui-options-probe-range-help = How far around you the scene gets reflection probes, within the draw distance (farther costs nothing more in video memory).
+ui-options-probe-refresh = Probe refresh rate
+ui-options-probe-refresh-help = How many probe faces are recaptured a second once every probe has its capture. Lower saves graphics time; reflections follow changes in the scene more slowly. New probes are captured at once, whatever the rate.
+ui-options-probe-refresh-suffix = { " /s" }
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = Maximum pages / videos loaded at once (PluginInstancesTotal)
 ui-options-maximum-particles-0-disabled = Maximum particles (0 disables particles)
 ui-options-names = Names
@@ -6819,6 +6848,9 @@ world-profiles-lifetime-premium = Lifetime Premium
 world-profiles-premium = Premium
 world-profiles-premium-plus = Premium Plus
 ui-context-take = Take
+ui-context-take-not-owned = You do not own all of the objects you are taking.
+ui-context-take-permissions-warning = If you continue, next owner permissions will be applied and may restrict your ability to modify or copy these objects.
+ui-context-take-question = Are you sure you want to take these items?
 world-notifications-take-l-from-your-account = Take L$ from your account
 world-notifications-take-control-of-your-keys = Take control of your keys
 ui-context-take-copy = Take copy
@@ -7517,10 +7549,6 @@ appearance-xml-export-failed = Could not export the appearance file.
 appearance-xml-export-refused = You do not have permission to export this item. Exporting requires the Modify permission.
 appearance-xml-export-mine = Export my appearance XML…
 appearance-xml-saved = Appearance saved to { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 worn item was left out of the export because you do not have permission to modify it.
-   *[other] { $count } worn items were left out of the export because you do not have permission to modify them.
-    }
 common-unmute = Unmute
 ui-options-restore-default-shortcuts = Reset default shortcuts
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restore the local environment (selected sky, water and day cycle) at the next login
@@ -7834,6 +7862,8 @@ follow-title = Following
 follow-distance = Target distance
 follow-teleport-if-stuck = Teleport if stuck
 follow-teleport-if-stuck-tip = When blocked, teleport beside the target and resume following. When off, stop following instead.
+follow-teleport-if-stuck-blocked = Direct teleport is disabled in the destination region.
+follow-teleport-if-stuck-stopped = Follow stopped: direct teleport is disabled in the destination region.
 follow-recovering = Resuming after teleport…
 ui-context-go-to-avatar = Go to
 ui-context-stop-following = Stop following
@@ -7901,6 +7931,8 @@ ui-emoji-favorites = Favorites
 ui-emoji-favorite = Favorite
 ui-emoji-no-favorites = No favorite yet: right-click an emoji to keep it here.
 ui-options-vertical-synchronization = Vertical synchronization
+ui-options-direct-present = Direct display
+ui-options-direct-present-tip = Lowers latency and can raise the frame rate. The image may tear when the camera turns quickly. Off by default.
 ui-options-borderless-fullscreen = Fullscreen
 ui-options-borderless-fullscreen-help = Fills the current monitor, without borders. Alt+Enter turns it on or off (not while typing).
 ui-options-graphics-card = Graphics card
@@ -8412,7 +8444,7 @@ login-vr-start-off = Aurora closed unexpectedly last time while your VR software
 login-vr-start-off-ok = OK
 login-vr-start-off-back-on = Set up VR at startup
 login-camera-limits-title = Camera limits are back on
-login-camera-limits = As in the Legacy Viewer, the camera stays within the draw distance again and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behavior.
+login-camera-limits-stays-above-ground-again = The camera stays above ground and a little away from objects again, and stops in front of walls. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behavior.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Camera preferences
 common-teleport-2 = Teleport
@@ -8795,7 +8827,6 @@ photo-section-resolution = Resolution
 photo-section-destination = Destination
 photo-section-in-image = In the image
 photo-section-camera = Camera
-photo-section-file = File and folder
 photo-aspect-window = Window
 photo-resolution-window = Window
 photo-resolution-custom = Custom
@@ -9082,6 +9113,8 @@ ui-options-world-look-choose-help = Open the World filters window: the same filt
 ui-options-world-look-open = Choose…
 photo-lut-mine = My LUTs
 photo-lut-failed = Could not read the LUT: { $error }
+photo-lut-importing = The chosen LUTs are still being imported: try again in a moment.
+photo-lut-import-stopped = The LUT import stopped before it finished
 photo-look-a-fine-grain = Fine grain
 photo-look-a-fine-grain-tip = A light film grain, most visible in the middle tones
 photo-look-a-silver-grain = Silver black and white
@@ -9421,6 +9454,7 @@ photo-guide-center = Center
 photo-guide-off = No guide
 photo-save-dialog = Save the photo
 photo-folder-dialog = Folder of the photos
+photo-dialog-already-open = The “{ $dialog }” window is already open: finish or close it first.
 photo-images = Images
 keybinds-photo-window = Photo window
 keybinds-photo-to-disk = Take a photo to disk
@@ -11414,6 +11448,7 @@ ui-context-sit-stand = Sit / stand
 ui-context-save-backup = Backup
 ui-context-save-collada = Collada
 ui-context-save-obj = OBJ
+ui-context-save-gltf = glTF
 ui-context-remove-from-display-exceptions = Remove from display exceptions
 
 script-color-hint = Possible color: click to open the color picker.
@@ -16400,6 +16435,9 @@ object-export-collada = Collada (.dae)
 object-export-obj = Wavefront OBJ (.obj)
 object-export-collada-files = Collada file
 object-export-obj-files = Wavefront OBJ file
+object-export-gltf = glTF binary (.glb)
+object-export-gltf-files = glTF binary file
+object-export-gltf-png = A glTF file holds its textures inside, as PNG.
 object-export-object-info = Object information
 object-export-prims = Exportable prims: { $count } / { $total }
 object-export-textures = Exportable textures: { $count } / { $total }
@@ -18200,6 +18238,8 @@ import-checks-open = { $count ->
    *[other] { $count } to look at
     }
 import-checks-nothing = Nothing to fix. It can go up as it is.
+import-checks-nothing-unsure = Nothing to fix in the file, but it may already be in your inventory.
+import-checks-unsure = check inventory first
 import-check-leave = Ignore
 import-check-undo = Undo
 import-check-left = Ignored: { $head }

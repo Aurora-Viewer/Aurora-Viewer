@@ -248,6 +248,7 @@ const BEFORE: &[&str] = &[
     "reflection_probes",
     "probe_count",
     "probe_range",
+    "probe_refresh",
     "colored_sky_ambient",
     "antialiasing",
     "specular_aa",
@@ -2206,6 +2207,7 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-accent-color"),
         tr!("ui-options-surface-color"),
         tr!("ui-options-text-color"),
+        tr!("ui-options-teal-color"),
         tr!("ui-options-color-vision"),
         tr!("ui-options-chat-bubble-duration"),
         tr!("ui-options-toast-duration"),
@@ -2246,6 +2248,23 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
     let found = counts(&mut s, &cx::fold(tr!("ui-options-text-size")));
     assert_eq!(found.hits(Page::Accessibility), 0);
     assert!(found.hits(Page::Appearance) >= 1);
+}
+
+/// A highlight too dark for the windows is drawn lighter: the page says so,
+/// and says nothing of one that reads as chosen.
+#[test]
+fn the_page_says_when_the_highlight_colour_was_moved() {
+    let note = aurora_i18n::tr!("ui-options-interface-colors-teal-adjusted");
+    for (teal, moved) in [(None, false), (Some([244, 114, 182, 255]), false), (Some([30, 58, 138, 255]), true)] {
+        let mut frames = Frames::new();
+        let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+        s.interface_colors.teal = teal;
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Appearance, 2, Vec::new());
+        }
+        assert_eq!(texts.iter().any(|t| t.source == note), moved, "{teal:?}");
+    }
 }
 
 /// A row shown on Accessibility edits its page's setting: its modified dot
