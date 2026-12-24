@@ -3204,6 +3204,10 @@ session, including writes queued during the read. Both inventory styles and
 the advanced rule builder display a warning while saving is disabled. A
 successful read merges the latest early edit with the loaded searches before
 any write, even if the account has since changed or the early list is empty.
+Successive logins using the same file wait off the frame thread for the
+preceding worker to finish, including its final write attempt. Other
+accounts do not wait for that file, and a failed worker spawn preserves
+the predecessor's completion channel for the next login.
 Converted quoted Name rules use quick search's whole-word comparison on the
 generated label, including significant spaces; manual Is rules still use
 their existing bare-name pattern. The view cache tracks worn tags for

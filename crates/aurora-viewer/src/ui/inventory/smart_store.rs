@@ -8,6 +8,7 @@
 use super::smart::SmartQuery;
 use crossbeam_channel::{self as mpsc, Receiver, Sender};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -28,6 +29,8 @@ struct Store {
     revision: u64,
     writer: Option<Sender<Vec<Saved>>>,
     saving_disabled: bool,
+    /// Completion of the last worker for each file, across account changes.
+    workers: HashMap<PathBuf, Receiver<()>>,
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
@@ -67,23 +70,75 @@ fn read_saved(path: &Path) -> std::io::Result<Vec<Saved>> {
 /// thread, then every change is written back atomically. Replaces the
 /// searches of a previous account.
 pub fn load(account_dir: PathBuf) {
-    let path = account_dir.join(FILE);
-    let (writer, writes) = mpsc::unbounded::<Vec<Saved>>();
-    with(|store| {
-        *store = Store {
-            revision: store.revision + 1,
-            ..Store::default()
-        };
-        store.writer = Some(writer.clone());
+    start_load(&STORE, account_dir.join(FILE), |job| {
+        std::thread::Builder::new()
+            .name("aurora-smart-searches".into())
+            .spawn(move || job.run(&STORE))
+            .map(|_| ())
     });
-    let identity = writer.clone();
-    let spawned = std::thread::Builder::new().name("aurora-smart-searches".into()).spawn(move || {
-        load_and_write(&STORE, path, writer, writes);
-    });
-    if let Err(error) = spawned {
-        log::warn!("Cannot start the smart searches' storage: {error}");
-        with(|store| disable_saving(store, &identity));
+}
+
+struct LoadJob {
+    path: PathBuf,
+    writer: Sender<Vec<Saved>>,
+    writes: Receiver<Vec<Saved>>,
+    predecessor: Option<Receiver<()>>,
+    finished: Sender<()>,
+}
+
+impl LoadJob {
+    fn run(self, storage: &Mutex<Option<Store>>) {
+        let Self {
+            path,
+            writer,
+            writes,
+            predecessor,
+            finished,
+        } = self;
+        // Wait outside the store lock and off the frame thread. A successor
+        // must not read until its predecessor's final write attempt returns.
+        if let Some(previous) = predecessor {
+            let _ = previous.recv();
+        }
+        load_and_write(storage, path, writer, writes);
+        // Closing this channel also releases a successor on an early return
+        // or unwind. No message is ever sent on the completion channel.
+        drop(finished);
     }
+}
+
+fn start_load(storage: &Mutex<Option<Store>>, path: PathBuf, spawn: impl FnOnce(LoadJob) -> std::io::Result<()>) {
+    with_store(storage, |store| {
+        let (writer, writes) = mpsc::unbounded::<Vec<Saved>>();
+        store.saved.clear();
+        store.revision += 1;
+        store.saving_disabled = false;
+        // Close the preceding session's write channel, even if it has not
+        // finished its initial read yet.
+        store.writer = Some(writer.clone());
+        store.workers.retain(|_, done| done.try_recv() == Err(mpsc::TryRecvError::Empty));
+        let predecessor = store.workers.get(&path).cloned();
+        let (finished, completion) = mpsc::bounded(0);
+        let job = LoadJob {
+            path: path.clone(),
+            writer: writer.clone(),
+            writes,
+            predecessor,
+            finished,
+        };
+        // Register the successor under the same lock as the session switch.
+        // On spawn failure retain the existing predecessor: a later login
+        // must still wait for that worker rather than bypass its final write.
+        match spawn(job) {
+            Ok(()) => {
+                store.workers.insert(path, completion);
+            }
+            Err(error) => {
+                log::warn!("Cannot start the smart searches' storage: {error}");
+                disable_saving(store, &writer);
+            }
+        }
+    });
 }
 
 fn load_and_write(storage: &Mutex<Option<Store>>, path: PathBuf, writer: Sender<Vec<Saved>>, writes: Receiver<Vec<Saved>>) {
@@ -236,6 +291,199 @@ mod tests {
             name: "Early search".into(),
             query: SmartQuery::from_quick("Teegle", SearchField::Name),
         }
+    }
+
+    // Close the last session before the scoped threads are joined, including
+    // when an assertion fails while a worker is waiting for more writes.
+    struct CloseWriter<'a>(&'a Mutex<Option<Store>>);
+
+    impl Drop for CloseWriter<'_> {
+        fn drop(&mut self) {
+            with_store(self.0, |store| store.writer = None);
+        }
+    }
+
+    fn queue_searches(storage: &Mutex<Option<Store>>, saved: Vec<Saved>) {
+        with_store(storage, |store| {
+            store.saved = saved;
+            store.revision += 1;
+            store.writer.as_ref().unwrap().send(store.saved.clone()).unwrap();
+        });
+    }
+
+    fn wait_for_searches(storage: &Mutex<Option<Store>>, expected: &[Saved]) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !with_store(storage, |store| store.saved.as_slice() == expected) {
+            assert!(std::time::Instant::now() < deadline, "saved searches did not load");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn wait_for_worker(completion: &Receiver<()>) {
+        assert_eq!(
+            completion.recv_timeout(std::time::Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn returning_to_an_account_waits_for_its_previous_writer_before_loading() -> std::io::Result<()> {
+        let a = TestDir::new()?;
+        let b = TestDir::new()?;
+        let path_a = a.0.join(FILE);
+        let path_b = b.0.join(FILE);
+        let early = early_search();
+        let mut original = early.clone();
+        original.name = "Existing search".into();
+        let mut other = early.clone();
+        other.name = "Other account".into();
+        std::fs::write(&path_a, serde_json::to_vec(&[original.clone()])?)?;
+        std::fs::write(&path_b, serde_json::to_vec(&[other.clone()])?)?;
+        let storage = Mutex::new(None);
+        let storage = &storage;
+
+        std::thread::scope(|scope| {
+            let _close = CloseWriter(storage);
+            let (release, gate) = mpsc::bounded::<()>(0);
+            // The first login has queued edits but has not yet read A's file.
+            start_load(storage, path_a.clone(), |job| {
+                scope.spawn(move || {
+                    let _ = gate.recv();
+                    job.run(storage);
+                });
+                Ok(())
+            });
+            queue_searches(storage, vec![early.clone()]);
+            let first = with_store(storage, |store| store.workers[&path_a].clone());
+
+            // B loads without waiting for A, even while A's gate is closed.
+            start_load(storage, path_b.clone(), |job| {
+                assert!(job.predecessor.is_none());
+                scope.spawn(move || job.run(storage));
+                Ok(())
+            });
+            wait_for_searches(storage, std::slice::from_ref(&other));
+
+            // A's second login cannot read or write ahead of its first.
+            start_load(storage, path_a.clone(), |job| {
+                let previous = job.predecessor.as_ref().unwrap();
+                assert!(previous.same_channel(&first));
+                assert_eq!(previous.try_recv(), Err(mpsc::TryRecvError::Empty));
+                scope.spawn(move || job.run(storage));
+                Ok(())
+            });
+            drop(release);
+            original.id = 2;
+            wait_for_searches(storage, &[original.clone(), early.clone()]);
+            assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+
+            // Delete the formerly loaded search in the newer session.
+            queue_searches(storage, vec![early.clone()]);
+            let second = with_store(storage, |store| {
+                store.writer = None;
+                store.workers[&path_a].clone()
+            });
+            wait_for_worker(&second);
+            assert_eq!(read_saved(&path_a).unwrap().as_slice(), std::slice::from_ref(&early));
+            assert_eq!(read_saved(&path_b).unwrap(), [other.clone()]);
+
+            // A third login must not resurrect the deleted search.
+            start_load(storage, path_a.clone(), |job| {
+                assert!(job.predecessor.is_none());
+                scope.spawn(move || job.run(storage));
+                Ok(())
+            });
+            wait_for_searches(storage, std::slice::from_ref(&early));
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_spawn_cannot_bypass_a_previous_accounts_pending_write() -> std::io::Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.0.join(FILE);
+        let early = early_search();
+        let mut original = early.clone();
+        original.name = "Existing search".into();
+        std::fs::write(&path, serde_json::to_vec(&[original.clone()])?)?;
+        let storage = Mutex::new(None);
+        let storage = &storage;
+
+        std::thread::scope(|scope| {
+            let _close = CloseWriter(storage);
+            let (release, gate) = mpsc::bounded::<()>(0);
+            start_load(storage, path.clone(), |job| {
+                scope.spawn(move || {
+                    let _ = gate.recv();
+                    job.run(storage);
+                });
+                Ok(())
+            });
+            queue_searches(storage, vec![early.clone()]);
+            let first = with_store(storage, |store| store.workers[&path].clone());
+
+            start_load(storage, path.clone(), |_| Err(std::io::Error::other("test spawn failure")));
+            with_store(storage, |store| {
+                assert!(store.saving_disabled);
+                assert!(store.writer.is_none());
+                assert!(store.workers[&path].same_channel(&first));
+            });
+            start_load(storage, path.clone(), |job| {
+                assert!(job.predecessor.as_ref().unwrap().same_channel(&first));
+                scope.spawn(move || job.run(storage));
+                Ok(())
+            });
+            drop(release);
+            original.id = 2;
+            wait_for_searches(storage, &[original.clone(), early.clone()]);
+            with_store(storage, |store| assert!(!store.saving_disabled));
+            assert_eq!(read_saved(&path).unwrap(), [original.clone(), early.clone()]);
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_read_releases_the_next_login_without_writing_queued_edits() -> std::io::Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.0.join(FILE);
+        let invalid = b"not valid json";
+        std::fs::write(&path, invalid)?;
+        let storage = Mutex::new(None);
+        let storage = &storage;
+
+        std::thread::scope(|scope| {
+            let _close = CloseWriter(storage);
+            let (release, gate) = mpsc::bounded::<()>(0);
+            start_load(storage, path.clone(), |job| {
+                scope.spawn(move || {
+                    let _ = gate.recv();
+                    job.run(storage);
+                });
+                Ok(())
+            });
+            queue_searches(storage, vec![early_search()]);
+            let first = with_store(storage, |store| store.workers[&path].clone());
+
+            start_load(storage, path.clone(), |job| {
+                assert!(job.predecessor.as_ref().unwrap().same_channel(&first));
+                scope.spawn(move || job.run(storage));
+                Ok(())
+            });
+            let mut later = early_search();
+            later.name = "Second login's temporary search".into();
+            queue_searches(storage, vec![later.clone()]);
+            let second = with_store(storage, |store| store.workers[&path].clone());
+            drop(release);
+            wait_for_worker(&second);
+            assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+            with_store(storage, |store| {
+                assert!(store.saving_disabled);
+                assert!(store.writer.is_none());
+                assert_eq!(store.saved, [later]);
+            });
+            assert_eq!(std::fs::read(&path).unwrap().as_slice(), invalid);
+        });
+        Ok(())
     }
 
     #[test]
