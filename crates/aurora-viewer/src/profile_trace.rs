@@ -949,10 +949,10 @@ impl Recorder {
         let phase_of = |step: &str| RENDER_PHASES.iter().position(|p| *p == step);
         let phase_ms = |step: &str| phase_of(step).map_or(0.0, |i| stats.cpu_phases[i].max(0.0));
         let phase_wait = |step: &str| phase_of(step).map_or(0.0, |i| stats.cpu_waits[i]);
-        let buffer_ms = phase_ms("resources_buffer");
-        let texture_ms = phase_ms("resources_texture");
-        let replay_rest = (writes - buffer_ms - texture_ms).max(0.0);
-        let later_rest = (phase_ms("resources_rest") - replay_rest).max(0.0);
+        let buffer_raw = phase_ms("resources_buffer");
+        let texture_raw = phase_ms("resources_texture");
+        let replay_rest_raw = (writes - buffer_raw - texture_raw).max(0.0);
+        let later_rest = (phase_ms("resources_rest") - replay_rest_raw).max(0.0);
         // the offset of the acquire step from the sample start: the
         // replay's actual span when its start was stamped (the
         // setup gap included), else the replay's duration alone,
@@ -961,25 +961,55 @@ impl Recorder {
         // started during its setup: its acquire passes the capture
         // guard above, its start does not) begins at the origin
         // instead: `at` would clamp the start to the origin while
-        // the full prefix pushed acquire past its actual place.
-        let (mut cursor, sample_start) = match stats.writes_started {
-            Some(w0) if writes > 0.0 && w0 <= started => {
-                let w0 = self.epoch.map_or(w0, |epoch| w0.max(epoch));
-                let prefix = started.duration_since(w0).as_secs_f32() * 1000.0;
-                if prefix >= writes {
-                    (prefix, self.at(w0))
-                } else {
-                    (writes, self.at(started).saturating_sub(us(writes)))
+        // the full prefix pushed acquire past its actual place. One
+        // that overlaps the origin (its start before it, its end
+        // after) has that prefix cut off (`replay_cut`): the replay
+        // slice and its children keep only the part after the
+        // origin, so acquire stays at its actual instant rather
+        // than being pushed later by the whole replay.
+        let (mut cursor, sample_start, replay_cut) = match stats.writes_started {
+            Some(w0) if writes > 0.0 && w0 <= started => match self.epoch {
+                Some(epoch) if w0 < epoch => {
+                    let cut = epoch.duration_since(w0).as_secs_f32() * 1000.0;
+                    let prefix = started.duration_since(epoch).as_secs_f32() * 1000.0;
+                    if cut < writes {
+                        let clipped = writes - cut;
+                        if prefix >= clipped {
+                            (prefix, 0, cut)
+                        } else {
+                            (clipped, self.at(started).saturating_sub(us(clipped)), cut)
+                        }
+                    } else if prefix >= writes {
+                        // wholly before the origin: laid at the origin
+                        (prefix, 0, 0.0)
+                    } else {
+                        (writes, self.at(started).saturating_sub(us(writes)), 0.0)
+                    }
                 }
-            }
-            _ => (writes, self.at(started).saturating_sub(us(writes))),
+                _ => {
+                    let prefix = started.duration_since(w0).as_secs_f32() * 1000.0;
+                    if prefix >= writes {
+                        (prefix, self.at(w0), 0.0)
+                    } else {
+                        (writes, self.at(started).saturating_sub(us(writes)), 0.0)
+                    }
+                }
+            },
+            _ => (writes, self.at(started).saturating_sub(us(writes)), 0.0),
         };
-        let gap = (cursor - writes).max(0.0);
+        let replay_ms = writes - replay_cut;
+        // a child of the replay, laid at `start` ms into it: only
+        // the part after `replay_cut` is kept
+        let clip = |start: f32, len: f32| -> f32 { (start + len).max(replay_cut) - start.max(replay_cut) };
+        let buffer_ms = clip(0.0, buffer_raw);
+        let texture_ms = clip(buffer_raw, texture_raw);
+        let replay_rest = clip(buffer_raw + texture_raw, replay_rest_raw);
+        let gap = (cursor - replay_ms).max(0.0);
         let mut phases = Vec::new();
         let mut submit_us = None;
         for (i, &name) in RENDER_PHASES.iter().enumerate() {
-            if name == "acquire" && us(writes) > 0 {
-                phases.push(("resources", writes, 0.0));
+            if name == "acquire" && us(replay_ms) > 0 {
+                phases.push(("resources", replay_ms, 0.0));
                 if us(gap) > 0 {
                     phases.push(("setup", gap, 0.0));
                 }
@@ -4019,6 +4049,58 @@ mod tests {
         ] {
             assert!(json.contains(slice), "missing {slice}: {json}");
         }
+    }
+
+    #[test]
+    fn a_replay_overlapping_the_epoch_is_clipped_to_it() {
+        // recording starts 5 ms into the replay: the epoch is at
+        // 5 ms, the replay ran 0-8 ms (buffer 0-4, texture 4-7,
+        // rest 7-8) and acquire is at 10 ms (5 ms after the
+        // origin). The replay slice keeps only its 5-8 ms part
+        // (3 ms), its children keep the part after the origin
+        // (texture 5-7 ms, rest 7-8 ms), the 2 ms setup gap follows
+        // and acquire exports at its actual 5 ms, not 8 ms
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(
+            t0 + Duration::from_millis(5),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        let mut set = |step: &str, ms: f32| {
+            phases[RENDER_PHASES.iter().position(|p| *p == step).expect("phase")] = ms;
+        };
+        set("acquire", 1.0);
+        set("resources", 14.0);
+        set("resources_buffer", 4.0);
+        set("resources_texture", 3.0);
+        set("resources_rest", 7.0);
+        rec.record_render(&RenderStats {
+            frame_index: 41,
+            render_started: Some(t0 + Duration::from_millis(10)),
+            cpu_phases: phases,
+            writes_ms: 8.0,
+            writes_started: Some(t0),
+            ..Default::default()
+        });
+        let json = rec.to_json();
+        for slice in [
+            "\"name\":\"resources\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":0,\"dur\":3000",
+            "\"name\":\"setup\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":3000,\"dur\":2000",
+            "\"name\":\"acquire\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":5000,\"dur\":1000",
+            "\"name\":\"resources\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":6000,\"dur\":6000",
+            "\"name\":\"resources_texture\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":0,\"dur\":2000",
+            "\"name\":\"resources_rest\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":2000,\"dur\":1000",
+            "\"name\":\"resources_rest\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":6000,\"dur\":6000",
+        ] {
+            assert!(json.contains(slice), "missing {slice}: {json}");
+        }
+        assert!(!json.contains("resources_buffer"), "buffer before the origin is dropped: {json}");
     }
 
     #[test]
