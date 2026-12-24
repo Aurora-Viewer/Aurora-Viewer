@@ -48,6 +48,11 @@ impl App {
         // (the readback is followed even without steps: the first frame of
         // the steps must not take the last measure from before for a new one)
         let load = self.draw_load();
+        if self.draw_stepping_readback.restarted()
+            && let Some(steps) = &mut self.settings.draw_stepping
+        {
+            steps.renderer_restarted();
+        }
         let Some(steps) = self.settings.draw_stepping else {
             return;
         };

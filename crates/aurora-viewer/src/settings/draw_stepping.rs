@@ -172,6 +172,8 @@ pub struct Readback {
     /// The arrival came with a frame that told no measure (the GPU still
     /// busy): the next one told is of the place left, and gives `left`.
     adrift: bool,
+    /// The last measure told is the first of a new renderer.
+    restarted: bool,
     /// The last measure of the world's own frames.
     world: (Option<f32>, Option<f32>),
     /// Waiting for the first measure of the place arrived at.
@@ -199,6 +201,13 @@ impl Readback {
         self.timed = false;
     }
 
+    /// The last [`Readback::load`] was the first of a new renderer (a lost
+    /// card): a heavy run under way was the old one's
+    /// ([`Stepping::renderer_restarted`]).
+    pub fn restarted(&self) -> bool {
+        self.restarted
+    }
+
     /// The [`Load`] of this frame. Its GPU times are not `fresh` when they
     /// are the last ones again, or a photo's (its frames, drawn larger and
     /// at the photo's quality, are not the world's load): the
@@ -206,6 +215,7 @@ impl Readback {
     /// a fast one between two measures.
     pub fn load(&mut self, waiting: u32, m: Measure) -> Load {
         self.timed |= m.timed;
+        self.restarted = false;
         if self.adrift && m.read != 0 {
             self.adrift = false;
             self.last = m.read;
@@ -218,6 +228,8 @@ impl Readback {
             if m.read < self.last {
                 // a new renderer (a lost card) counts from the start
                 self.left = 0;
+                self.world = (None, None);
+                self.restarted = true;
             }
             self.last = m.read;
         }
@@ -271,6 +283,13 @@ pub struct Stepping {
 }
 
 impl Stepping {
+    /// A new renderer after a lost card: the frames it draws make a heavy
+    /// run of their own, or none. The distances found too heavy stay: the
+    /// place is the same.
+    pub fn renderer_restarted(&mut self) {
+        self.heavy_since = None;
+    }
+
     /// An arrival, a border crossed on the way included: the gaps count from
     /// it (gTeleportArrivalTimer.reset in process_agent_movement_complete),
     /// and what the place left made heavy says nothing of this one.
@@ -897,6 +916,39 @@ mod tests {
         r.arrived(first + 1);
         assert_eq!(r.load(0, world(1, 50.0, 4.0)), load(0, 50.0, 4.0));
         assert_eq!(r.load(0, world(2, 51.0, 4.0)), load(0, 51.0, 4.0));
+    }
+
+    #[test]
+    fn a_heavy_run_does_not_outlive_its_renderer() {
+        let t0 = Instant::now();
+        let (s, _) = start(None, 256.0, t0);
+        let mut r = Readback::default();
+        r.load(0, world(40, 120.0, 60.0));
+        assert!(!r.restarted());
+        let mut s = Stepping {
+            step: 64.0,
+            heavy_since: Some(t0),
+            ..s
+        };
+        // the new renderer's first frame, heavy too, long after the old run
+        // began
+        let now = t0 + Duration::from_secs(30);
+        let first = r.load(0, world(1, 120.0, 60.0));
+        assert!(r.restarted() && first.fresh);
+        s.renderer_restarted();
+        let Tick::Hold(next) = at(s, 64.0, true, false, first, now) else {
+            panic!("a run of its own starts");
+        };
+        assert_eq!((next.step, next.heavy_since), (64.0, Some(now)));
+        r.load(0, world(2, 120.0, 60.0));
+        assert!(!r.restarted(), "told once");
+        // a photo first: the old renderer's times are gone all the same
+        let photo = Measure {
+            photo: true,
+            ..world(1, 300.0, 90.0)
+        };
+        assert_eq!(r.load(0, photo), quiet());
+        assert!(r.restarted());
     }
 
     #[test]
