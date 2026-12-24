@@ -2311,6 +2311,11 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     if state.enter_pending || state.reveal {
         ui.ctx().request_repaint();
     }
+    if query_words(&state.query).is_empty() {
+        // the unfiltered menu lists no rows of the search: an Enter on the
+        // next frame finds none to click
+        state.count = 0;
+    }
     state.frame = frame;
     let (key, rect) = (keep_open_id(ui.layer_id()), field.response.rect);
     ui.ctx().data_mut(|d| {

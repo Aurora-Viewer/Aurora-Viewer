@@ -82,7 +82,8 @@ fn ctrl_alt_character<'a>(
 /// one `triggered` runs everywhere, while the key given to Command Search
 /// (`command_search`) opens the palette only from the viewer's own window
 /// (`command_search_can_open`), so in a window outside it types its
-/// character instead of doing nothing.
+/// character instead of doing nothing; a text field focused there keeps it
+/// even while the palette is open in the viewer's window.
 #[cfg(any(target_os = "windows", test))]
 fn bound_in(triggered: bool, command_search: bool, main_window: bool) -> bool {
     triggered || (command_search && main_window)
