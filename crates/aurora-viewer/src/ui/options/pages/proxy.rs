@@ -266,10 +266,12 @@ pub fn group(cx: &mut Cx) {
 /// The anchors this viewer installed at startup stay in the row until it
 /// closes, whatever the setting holds since (`in_use_row`): removed here,
 /// they serve until then, and a settings file that could not be read after
-/// the install leaves the setting empty while they serve. Also once the
-/// dates of one have passed since the install: new connections refuse it
-/// then, but a connection it secured earlier stays in the pool, so the row
-/// says so instead of going.
+/// the install leaves the setting empty while they serve. Also while one is
+/// outside its dates: the verifier keeps it, trusts it again as soon as its
+/// dates hold (a start date reached, a clock corrected), and does not close
+/// the connections it secured, so the row says so instead of going
+/// (`outside_notice`), under the setting's list too while the setting is
+/// the value installed.
 /// The row then says whether the next start installs them again
 /// (`NextStart`).
 fn extra_anchors(cx: &mut Cx) {
@@ -304,6 +306,10 @@ fn extra_anchors(cx: &mut Cx) {
                                 .color(p.warn),
                         );
                     }
+                    let of_installed = s.proxy.extra_ca_pem == aurora_net::installed_extra_anchors();
+                    if outside_notice(of_installed, found.outside_dates()) {
+                        outside_line(ui, &p);
+                    }
                     ui.add_space(2.0);
                     remove = action_button(
                         ui,
@@ -323,15 +329,8 @@ fn extra_anchors(cx: &mut Cx) {
                     let found = described(&mut st.proxy.extra_ca_in_use, installed);
                     anchor_lines(ui, &p, found);
                     // the lines list the anchors within their dates only
-                    if found.lapsed() > 0 {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(tr!("ui-options-proxy-extra-ca-in-use-lapsed"))
-                                    .size(11.5)
-                                    .color(p.warn),
-                            )
-                            .wrap(),
-                        );
+                    if outside_notice(true, found.outside_dates()) {
+                        outside_line(ui, &p);
                     }
                     let next = NextStart::of(s.save_blocked, s.extra_ca_saved());
                     let color = if next == NextStart::Gone { p.muted } else { p.warn };
@@ -367,6 +366,13 @@ fn anchor_lines(ui: &mut egui::Ui, p: &Palette, found: &ExtraAnchors) {
     }
 }
 
+/// The line under a list of the value installed, for its anchors that are
+/// outside their dates.
+fn outside_line(ui: &mut egui::Ui, p: &Palette) {
+    let text = aurora_i18n::tr!("ui-options-proxy-extra-ca-in-use-outside");
+    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.warn)).wrap());
+}
+
 /// The value this viewer installed its anchors from (`installed`,
 /// aurora-net's `installed_extra_anchors`) while it is not the setting's
 /// `value`: the verifier trusts them until the viewer closes, so the row
@@ -377,22 +383,32 @@ fn still_in_use<'a>(installed: &'a str, value: &str) -> Option<&'a str> {
     (!installed.is_empty() && installed != value).then_some(installed)
 }
 
-/// [`still_in_use`], for a value that has something in use ([`serves`]).
+/// [`still_in_use`], for a value the verifier keeps an anchor of
+/// ([`kept`]).
 fn in_use_row<'a>(slot: &mut Option<(String, ExtraAnchors)>, installed: &'a str, value: &str) -> Option<&'a str> {
     still_in_use(installed, value).filter(|installed| {
         let found = described(slot, installed);
-        serves(found.anchors.len(), found.lapsed())
+        kept(found.anchors.len(), found.outside_dates())
     })
 }
 
-/// Whether a value installed has something in use: an anchor within its
-/// dates (`trusted`, for the new connections), or one whose end passed
-/// since the install (`lapsed`, aurora-net's `ExtraAnchors::lapsed`), for
-/// the connections it secured, which are not closed. An entry that never
-/// served (a damaged block, an anchor already expired at the install) is
-/// not in use.
-fn serves(trusted: usize, lapsed: usize) -> bool {
-    trusted > 0 || lapsed > 0
+/// Whether the verifier keeps an anchor of a value installed: one within
+/// its dates (`trusted`), or one outside them (`outside`, aurora-net's
+/// `ExtraAnchors::outside_dates`), which it trusts again once its dates
+/// hold and whose earlier connections are not closed. The dates alone do
+/// not say whether such an anchor served (the clock may have been
+/// corrected), so the row stays for any. An entry that is not kept (a
+/// damaged block) gives no row.
+fn kept(trusted: usize, outside: usize) -> bool {
+    trusted > 0 || outside > 0
+}
+
+/// Whether a list says that anchors outside their dates are missing from
+/// it: `outside` of them, in a list of the value installed (`of_installed`).
+/// Never under the setting's list while it is another value: its anchors
+/// outside their dates may never have been installed.
+fn outside_notice(of_installed: bool, outside: usize) -> bool {
+    of_installed && outside > 0
 }
 
 /// Whether the next start installs again the anchors still in use.
@@ -715,23 +731,27 @@ AAAA
     }
 
     #[test]
-    fn extra_ca_installed_row_follows_what_is_in_use() {
-        // an anchor within its dates, or one whose end passed since the
-        // install (counted by aurora-net, tested there with a certificate
-        // that expires): the row of the value installed stays
-        assert!(serves(1, 0));
-        assert!(serves(0, 1));
-        assert!(!serves(0, 0));
-        // an entry refused for its format never served: no row for it, and
-        // so no line about dates under it
+    fn extra_ca_installed_row_follows_what_the_verifier_keeps() {
+        // an anchor within its dates, or one outside them (expired, or not
+        // valid yet; counted by aurora-net, tested there with dated
+        // certificates): the row of the value installed stays
+        assert!(kept(1, 0));
+        assert!(kept(0, 1));
+        assert!(!kept(0, 0));
+        // an entry refused for its format is not kept: no row for it
         let damaged = "not a certificate";
         let found = aurora_net::describe_extra_anchors(damaged);
         assert!(found.anchors.is_empty() && found.refused_entries() > 0);
-        assert_eq!(found.lapsed(), 0);
+        assert_eq!(found.outside_dates(), 0);
         let mut slot = None;
         assert_eq!(in_use_row(&mut slot, damaged, ""), None);
         assert_eq!(in_use_row(&mut slot, "# nothing\n", ""), None);
-        let text = aurora_i18n::tr!("ui-options-proxy-extra-ca-in-use-lapsed");
+        // the line about dates: under the installed list, and under the
+        // setting's only while the setting is the value installed
+        assert!(outside_notice(true, 1));
+        assert!(!outside_notice(true, 0));
+        assert!(!outside_notice(false, 1));
+        let text = aurora_i18n::tr!("ui-options-proxy-extra-ca-in-use-outside");
         assert!(!text.is_empty() && !text.starts_with("ui-options"));
     }
 

@@ -10534,9 +10534,9 @@ Viewer's upload window.
     installed at startup are no longer the setting's (removed with Remove
     all, or a settings file that could not be read after the install), the
     row stays and lists them as installed and in use until the viewer
-    closes, also once the dates of one have passed since the start (new
-    connections refuse it, a connection it secured earlier is not closed),
-    and says whether they
+    closes, also while one is outside its dates (the verifier keeps it:
+    new connections refuse it until its dates hold, a connection it secured
+    earlier is not closed), and says whether they
     come back at the next start: removed and saved, a removal the settings
     file does not hold yet (Preferences save when they close; a refused
     write is tried again), or a session that saves no settings. A saved

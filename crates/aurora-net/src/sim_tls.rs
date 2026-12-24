@@ -519,9 +519,9 @@ pub struct ExtraAnchors {
     /// The second the dates were checked at, when the value has an authority
     /// with dates to check.
     described_at: Option<i64>,
-    /// The authorities whose end passed between the install and the
-    /// description ([`ExtraAnchors::lapsed`]).
-    lapsed: usize,
+    /// The authorities kept that were outside their dates at the
+    /// description ([`ExtraAnchors::outside_dates`]).
+    outside_dates: usize,
 }
 
 impl ExtraAnchors {
@@ -533,14 +533,19 @@ impl ExtraAnchors {
         self.refused.iter().map(|r| r.entries).sum()
     }
 
-    /// How many authorities of the value had not reached their end when it
-    /// was installed and have since: new connections refuse them, but the
-    /// connections one of them secured before are not closed, so the
-    /// Preferences go on showing the value as in use. An entry refused for
-    /// another reason (a damaged block, an authority that had already
-    /// expired at the install or is not valid yet) is not one of them.
-    pub fn lapsed(&self) -> usize {
-        self.lapsed
+    /// How many authorities of the value the verifier keeps without
+    /// trusting them at the time of the description: those outside their
+    /// dates, not valid yet or expired. They are not in `anchors`, but once
+    /// the value is installed the verifier holds them until the viewer
+    /// closes: it trusts one again as soon as its dates contain the time of
+    /// a connection (a start date reached, a clock corrected), and the
+    /// connections one secured while within them are not closed. Whether
+    /// one served is not known from its dates (the clock may have been
+    /// corrected since), so the Preferences show an installed value while it
+    /// has any. An entry that is not kept (a damaged block, one that is no
+    /// authority, one past a limit) is not counted.
+    pub fn outside_dates(&self) -> usize {
+        self.outside_dates
     }
 
     /// Whether an authority may have entered or left its dates since the
@@ -738,9 +743,7 @@ fn read_extra_anchors(pem: &str, counted_at: UnixTime, dates: Option<UnixTime>) 
                 out.changes_at = Some(out.changes_at.map_or(at, |first| first.min(at)));
             }
             if let Some(why) = validity.outside(now) {
-                if !validity.ended_by(counted_at) && validity.ended_by(now) {
-                    out.lapsed += 1;
-                }
+                out.outside_dates += 1;
                 refusals.add(format!("{subject} (SHA-256 {sha256}) {why}"));
                 continue;
             }
@@ -2467,22 +2470,30 @@ mod tests {
         let kept = describe_extra_anchors_at(&pem, ymd(2027, 6, 1));
         assert!(!kept.outdated_at(ymd(2027, 12, 31)));
         assert!(kept.outdated_at(ymd(2028, 1, 2)));
-        // Its end passed after the install: it is counted as lapsed, for
-        // the connections it secured, which are not closed
-        let lapsed = |pem: &str, installed, now| read_extra_anchors(pem, installed, Some(now)).lapsed();
-        assert_eq!(lapsed(&pem, ymd(2027, 1, 1), ymd(2027, 6, 1)), 0);
-        assert_eq!(lapsed(&pem, ymd(2027, 1, 1), ymd(2028, 1, 2)), 1);
-        // not one that never served: already expired at the install, not
-        // valid yet, or a block refused for its format
-        assert_eq!(lapsed(&pem, ymd(2028, 6, 1), ymd(2028, 6, 2)), 0);
+        // What the verifier keeps without trusting it now is counted, so
+        // that the Preferences go on showing an installed value: past its
+        // end since the install (the connections it secured are not closed)
+        let outside = |pem: &str, installed, now| read_extra_anchors(pem, installed, Some(now)).outside_dates();
+        assert_eq!(outside(&pem, ymd(2027, 1, 1), ymd(2027, 6, 1)), 0);
+        assert_eq!(outside(&pem, ymd(2027, 1, 1), ymd(2028, 1, 2)), 1);
+        // already expired at the install: kept all the same, and trusted if
+        // the clock is corrected into its dates, as the verifier shows
+        assert_eq!(outside(&pem, ymd(2028, 6, 1), ymd(2028, 6, 2)), 1);
+        let late = installed_verifier(&pem, ymd(2028, 6, 1));
+        assert_eq!(late.extra.len(), 1);
+        assert_eq!(late.decide(&chain[0], &[], &name, ymd(2027, 6, 1)), Ok(Accepted::ExtraAnchor));
+        // not valid yet: kept until its dates start
         let early = dated_root(KeyPair::generate().unwrap(), (2029, 1, 1), (2030, 1, 1)).pem();
-        assert_eq!(lapsed(&early, ymd(2027, 1, 1), ymd(2028, 1, 2)), 0);
+        assert_eq!(outside(&early, ymd(2027, 1, 1), ymd(2028, 1, 2)), 1);
+        assert_eq!(outside(&early, ymd(2027, 1, 1), ymd(2029, 6, 1)), 0);
+        // a block refused for its format is not kept: an entry, not counted
         let damaged = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
         let shown = read_extra_anchors(damaged, ymd(2027, 1, 1), Some(ymd(2028, 1, 2)));
-        assert_eq!((shown.refused_entries(), shown.lapsed()), (1, 0));
-        // one that became valid after the install and ended since did serve
-        let brief = dated_root(KeyPair::generate().unwrap(), (2027, 3, 1), (2027, 9, 1)).pem();
-        assert_eq!(lapsed(&brief, ymd(2027, 1, 1), ymd(2028, 1, 2)), 1);
+        assert_eq!((shown.refused_entries(), shown.outside_dates()), (1, 0));
+        // each one is counted, beside the ones within their dates
+        let both = format!("{pem}{early}");
+        let shown = read_extra_anchors(&both, ymd(2027, 1, 1), Some(ymd(2027, 6, 1)));
+        assert_eq!((shown.anchors.len(), shown.outside_dates()), (1, 1));
     }
 
     #[test]
