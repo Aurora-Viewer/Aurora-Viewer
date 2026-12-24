@@ -245,6 +245,9 @@ pub enum Kind {
     /// The ffmpeg pack the Director's recording downloads
     /// (`director_ffmpeg::pack_root`).
     FfmpegPack,
+    /// The DOOM game files, their saved games and options
+    /// (`settings::doom_dir`).
+    Doom,
     Transcripts,
     BlenderBackups,
     /// The LiveMesh link's secret files (`blender_live::token`).
@@ -362,6 +365,7 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
     out.push((Kind::Instances, crate::instances::folder()));
     out.push((Kind::MediaPlugins, crate::settings::media_plugins_dir()));
     out.push((Kind::FfmpegPack, crate::director_ffmpeg::pack_root()));
+    out.push((Kind::Doom, crate::settings::doom_dir()));
     out.extend(transcripts.iter().cloned().map(|dir| (Kind::Transcripts, dir)));
     out.extend(
         blender
@@ -451,6 +455,7 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Instances => tr!("uninstall-kind-instances"),
         Kind::MediaPlugins => tr!("uninstall-kind-media-plugins"),
         Kind::FfmpegPack => tr!("uninstall-kind-ffmpeg-pack"),
+        Kind::Doom => tr!("uninstall-kind-doom"),
         Kind::Transcripts => tr!("uninstall-kind-transcripts"),
         Kind::BlenderBackups => tr!("uninstall-kind-blender-backups"),
         Kind::BlenderLive => tr!("uninstall-kind-blender-live"),

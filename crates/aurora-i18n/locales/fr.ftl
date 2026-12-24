@@ -4013,6 +4013,7 @@ uninstall-kind-logs = Journaux
 uninstall-kind-instances = Fichiers d’état des viewers ouverts
 uninstall-kind-media-plugins = Plugins média
 uninstall-kind-ffmpeg-pack = ffmpeg téléchargé pour l’enregistrement du Director
+uninstall-kind-doom = Fichiers de jeu, parties sauvegardées et options de DOOM
 uninstall-kind-transcripts = Historique des conversations (dossier choisi)
 uninstall-kind-blender-backups = Sauvegardes des préférences de Blender faites par l'installeur du module
 uninstall-kind-blender-live = Clés de connexion de LiveMesh (Blender et Maya)

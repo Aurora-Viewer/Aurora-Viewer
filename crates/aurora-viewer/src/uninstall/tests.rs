@@ -576,11 +576,12 @@ fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
     for file in files.iter().filter(|f| **f != this_file) {
         written.extend(data_folders_written(&std::fs::read_to_string(file).expect("source")));
     }
-    let writers: [(&str, Kind, Option<PathBuf>); 5] = [
+    let writers: [(&str, Kind, Option<PathBuf>); 6] = [
         ("logs", Kind::Logs, Some(crate::logging::logs_dir())),
         ("instances", Kind::Instances, Some(crate::instances::folder())),
         ("media-plugins", Kind::MediaPlugins, Some(crate::settings::media_plugins_dir())),
         ("ffmpeg", Kind::FfmpegPack, Some(crate::director_ffmpeg::pack_root())),
+        ("doom", Kind::Doom, Some(crate::settings::doom_dir())),
         ("blender-live", Kind::BlenderLive, crate::blender_live::token_folder()),
     ];
     let named: std::collections::BTreeSet<String> = writers.iter().map(|(name, ..)| (*name).to_owned()).collect();

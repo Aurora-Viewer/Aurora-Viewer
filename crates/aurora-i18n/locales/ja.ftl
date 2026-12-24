@@ -3936,6 +3936,7 @@ uninstall-kind-logs = ログ
 uninstall-kind-instances = 起動中のビューアの状態ファイル
 uninstall-kind-media-plugins = メディアプラグイン
 uninstall-kind-ffmpeg-pack = ディレクターの録画用にダウンロードしたffmpeg
+uninstall-kind-doom = DOOMのゲームファイル、セーブデータ、オプション
 uninstall-kind-transcripts = 会話履歴（選択したフォルダ）
 uninstall-kind-blender-backups = アドオンのインストーラが作成したBlender設定のバックアップ
 uninstall-kind-blender-live = LiveMeshの接続キー（BlenderとMaya）
