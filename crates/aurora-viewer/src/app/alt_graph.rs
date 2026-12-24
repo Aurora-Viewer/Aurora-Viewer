@@ -411,7 +411,7 @@ mod tests {
 
 #[cfg(test)]
 mod ctrl_alt_text_tests {
-    use super::ctrl_alt_character;
+    use super::{bound_in, ctrl_alt_character};
     #[test]
     fn iso_ctrl_alt_text_recovers_layout_symbols_without_typing_shortcuts() {
         // (text field focused, chord not bound)
