@@ -181,12 +181,17 @@ impl Readback {
     /// world's last times then stand, so that a slow scene is not taken for
     /// a fast one between two measures.
     pub fn load(&mut self, waiting: u32, m: Measure) -> Load {
-        if m.read < self.last {
-            // a new renderer (a lost card) counts from the start
-            self.left = 0;
+        // (0: nothing measured yet, or statistics left empty while the
+        // renderer catches up, which say nothing)
+        let new = m.read != 0 && m.read != self.last;
+        if new {
+            if m.read < self.last {
+                // a new renderer (a lost card) counts from the start
+                self.left = 0;
+            }
+            self.last = m.read;
         }
-        let new = m.read != self.last && m.read > self.left;
-        self.last = m.read;
+        let new = new && m.read > self.left;
         let fresh = new && !m.photo && (m.gpu_ms.is_some() || m.shadow_ms.is_some());
         if fresh {
             self.world = (m.gpu_ms, m.shadow_ms);
@@ -827,6 +832,19 @@ mod tests {
         }
         let first = 8 + READS_IN_FLIGHT;
         assert_eq!(r.load(0, world(first, 90.0, 4.0)), load(0, 90.0, 4.0));
+        // a frame with empty statistics is not one: the measure told again
+        // after it is still the old one, and the arrival still stands
+        let none = Measure {
+            read: 0,
+            gpu_ms: None,
+            shadow_ms: None,
+            photo: false,
+        };
+        assert_eq!(r.load(0, none), stale(90.0, 4.0));
+        assert_eq!(r.load(0, world(first, 90.0, 4.0)), stale(90.0, 4.0));
+        r.arrived();
+        r.load(0, none);
+        assert_eq!(r.load(0, world(first + 1, 120.0, 60.0)), quiet());
         // a renderer started again after a lost card counts from 1
         r.arrived();
         assert_eq!(r.load(0, world(1, 50.0, 4.0)), load(0, 50.0, 4.0));
