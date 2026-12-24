@@ -16,7 +16,8 @@
 //! names as "username (display name)", moderators' names bold and their text
 //! in italics, "(You)", brackets, history faded to 0.4, and the window
 //! opening on the offline messages. `group` or `nova` opens that
-//! conversation at frame 780.
+//! conversation at frame 780; `paging` opens the window then, on numbered
+//! transcripts long enough to scroll.
 
 use super::{DEMO_FRIEND, DEMO_GROUP1, DEMO_GROUP3, DEMO_NOVA};
 use crate::ui::chat::conversation_options::{FontStyle, Settings, TabNames, TabOrder};

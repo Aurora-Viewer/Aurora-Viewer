@@ -3998,8 +3998,9 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     to_field
 }
 
-/// Page Up / Down and Home / End from the lines or the message field. A field
-/// that holds a draft (`drafting`) keeps Home and End for its caret.
+/// Page Up / Down and Home / End from the lines or the message field. The
+/// field keeps a key bound to one of its chat shortcuts, and Home and End
+/// while it holds a draft (`drafting`), for its caret.
 fn navigate_transcript(
     ui: &egui::Ui,
     transcript: &egui::Response,
@@ -4072,6 +4073,7 @@ fn navigate_transcript(
         })
         .collect::<Vec<_>>()
         .into_iter();
+    let keys = shortcuts::get(ctx);
     let height = viewport.height();
     // Keep a little context between pages, even when the pane is very short.
     let page = height - 10.0_f32.min(height * 0.5);
@@ -4086,13 +4088,14 @@ fn navigate_transcript(
                     return true;
                 }
                 // text typed earlier in this frame is a draft already
-                Event::Text(_) | Event::Paste(_) if focused == Some(true) => {
+                Event::Text(_) | Event::Paste(_) | Event::Ime(egui::ImeEvent::Commit(_)) if focused == Some(true) => {
                     drafting = true;
                     return true;
                 }
                 Event::Key {
                     key: Key::Home | Key::End, ..
                 } if focused == Some(true) && drafting => return true,
+                _ if focused == Some(true) && keys.any_pressed(event) => return true,
                 Event::Key {
                     key,
                     pressed: true,
@@ -6600,6 +6603,18 @@ mod tests {
         assert_eq!(frame(composer, &[Key::PageDown], Modifiers::NONE, true), 90.0);
         drafting.set(false);
         assert_eq!(frame(composer, &[Key::End], Modifiers::NONE, true), end);
+        // Page Up bound to a chat shortcut stays the field's, and still
+        // scrolls from the lines
+        let mut bound = crate::keybinds::KeyBindings::default();
+        let page_up = crate::keybinds::Input::key(winit::keyboard::KeyCode::PageUp);
+        bound.set(
+            crate::keybinds::Action::ChatHistoryPrevious,
+            0,
+            Some(crate::keybinds::Binding::captured(page_up, Default::default())),
+        );
+        super::shortcuts::publish(&ctx, &bound);
+        assert_eq!(frame(composer, &[Key::PageUp], Modifiers::NONE, true), end);
+        assert_eq!(frame(transcript, &[Key::PageUp], Modifiers::NONE, true), older);
         assert_eq!(
             frame_with_correction(composer, &[Key::Home], Modifiers::NONE, true, 30.0, 100.0),
             0.0
