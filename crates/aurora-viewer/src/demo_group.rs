@@ -165,7 +165,7 @@ pub fn members_tab() -> Option<Uuid> {
 }
 
 /// `<scenario>:members:find`: an account name typed in the Members tab's
-/// filter, the one of the officer the list shows as "Tess ✨" (#7145).
+/// filter, the one of the builder the list shows as "Tess ✨" (#7145).
 pub fn members_filter() -> Option<&'static str> {
     let v = std::env::var("AURORA_DEMO_GROUP_PROFILE").ok()?;
     v.split(':').skip(1).any(|p| p == "find").then_some("tesstouch")
