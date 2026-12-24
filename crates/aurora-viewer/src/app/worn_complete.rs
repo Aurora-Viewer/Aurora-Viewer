@@ -10,15 +10,28 @@
 //!
 //! So, once a second, the avatars within the draw distance, on every side,
 //! are compared with their lists, which asks nothing of anyone. When some
-//! have missed as many objects for [`STUCK`] and the others are not arriving
-//! any more, their region alone is asked for everything, until nothing is
-//! missing and their prims have stopped coming ([`SETTLED`]), or until the
-//! region has nothing more to send ([`QUIET`]); then it is told the usual
-//! mode again. The region stops at once when it is: ended by a clock, in a
-//! place of 75 avatars, the request left 14 of them without what was on its
-//! way. What did not come is asked for again three times at most while its
-//! avatar stays ([`RETRY`]), so that a list naming an object already detached
-//! does not cost a request a minute.
+//! have missed as many objects for [`STUCK`], the others are not arriving
+//! any more and the regions have done sending ([`Flow`]), their region alone
+//! is asked for everything, until nothing is missing and their prims have
+//! stopped coming ([`SETTLED`]), or until the region has nothing more to send;
+//! then it is told the usual mode again. The region stops at once when it is:
+//! ended by a clock, in a place of 75 avatars, the request left 14 of them
+//! without what was on its way. What did not come is asked for again three
+//! times at most while its avatar stays ([`RETRY`]), so that a list naming an
+//! object already detached does not cost a request a minute.
+//!
+//! **A change of mode is not free.** The region starts its sending all over
+//! again at each one, the request and its end alike: 11 000 to 19 000 objects
+//! the viewer has already, 20 to 50 s in a busy region, before the next new
+//! one. Told by clocks alone (until 2026-12-24), every one of 17 requests cut
+//! a region that was sending at full speed, half of what then came was known,
+//! and the request made 30 s after another ended cut the usual mode's own
+//! pass before it reached what was missing. So a region at work is left to
+//! it, before a request, during one and after, and what it sends is counted
+//! whether new or not: only that tells a pass going on from its end. No other
+//! viewer asks for this by itself: the Second Life viewer sends the `360`
+//! mode for its 360° photo and from its Advanced menu only, Firestorm and
+//! Alchemy for a window that lists the objects around as well.
 //!
 //! Meanwhile an avatar of which less than three quarters has come is not
 //! shown undressed (`Scene::set_awaited`, scene/loading.rs): those still
@@ -29,7 +42,7 @@
 //! whatever is missing.
 use super::*;
 use aurora_net::RegionHandle;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -41,16 +54,19 @@ const STUCK: Duration = Duration::from_secs(10);
 const STUCK_LONG: Duration = Duration::from_secs(25);
 /// No prim of theirs came for this long: they are complete.
 const SETTLED: Duration = Duration::from_secs(5);
-/// The region sent fewer than [`TRICKLE`] new objects for this long: it has
-/// no more (an avatar's first objects came up to 20 s after the request, the
-/// region sending others meanwhile, over 100 a second). Asking again is what
-/// brings the rest, 15 to 30 s after a request ended: one is not kept open
-/// because avatars come and go (2026-12-01).
-const QUIET: Duration = Duration::from_secs(15);
-/// A region that has sent nothing yet is waited for longer: one of 85
+/// What the regions send is counted over this long ([`Flow`]).
+const SPAN: Duration = Duration::from_secs(10);
+/// A pause no longer than this is not the end of what a region sends.
+const LULL: Duration = Duration::from_secs(5);
+/// Fewer objects than this are not a region at work, nor an answer.
+const TRICKLE: usize = 30;
+/// A region that has sent nothing new yet is waited for longer: one of 85
 /// avatars took 16 to 31 s to answer (2026-12-01).
 const UNANSWERED: Duration = Duration::from_secs(45);
-const TRICKLE: usize = 30;
+/// A region at work that dresses nobody is left to it no longer than this:
+/// going again through the 30 000 objects of a busy place takes 80 s, and one
+/// whose scripts change its objects all the time never looks done.
+const PATIENCE: Duration = Duration::from_secs(90);
 /// A request lasts no longer, should the region never be quiet.
 const LONGEST: Duration = Duration::from_secs(300);
 /// And another does not follow before this.
@@ -87,6 +103,86 @@ struct Near {
     id: Uuid,
     region: RegionHandle,
     missing: Vec<Uuid>,
+}
+
+/// What a look is told besides the avatars.
+#[derive(Debug, Clone, Copy)]
+struct Now {
+    at: Instant,
+    /// The objects received in full since the login, known already or not
+    /// (`Stats::objects_full`: not those found in the object cache, which
+    /// come much faster than any region sends).
+    received: u64,
+    /// A window already asks for everything.
+    everything: bool,
+}
+
+/// Whether the regions are still going through what they have to send.
+///
+/// The measure is relative, as connections differ: a pass keeps its pace,
+/// new objects or not, and drops to a third of it or less once done, to what
+/// changes around (busy regions, 2026-12-23 and 24: 52 % of the pass's best
+/// at the least during one, 38 % at the most after).
+#[derive(Debug, Default)]
+struct Flow {
+    /// Received, and gained by the avatars, at the looks of the last [`SPAN`].
+    seen: VecDeque<(Instant, u64, usize)>,
+    /// Objects received in the last [`SPAN`], and at the most since the mode
+    /// last changed.
+    rate: u64,
+    pass: u64,
+    /// Missing objects that came to the avatars, in all and in that time.
+    gained: usize,
+    gaining: usize,
+    /// What each avatar missed at the last look.
+    missed: HashMap<Uuid, usize>,
+    /// Enough of them came for more to be on their way.
+    dressing: bool,
+    /// The last look that found the regions at their pace, or the last
+    /// change of mode.
+    sending: Option<Instant>,
+    turned: Option<Instant>,
+}
+
+impl Flow {
+    /// `missing`: the objects the avatars wait for, those given up apart.
+    fn see(&mut self, near: &[Near], missing: usize, now: Now) {
+        let gained: usize = near
+            .iter()
+            .filter_map(|a| Some(self.missed.get(&a.id)?.saturating_sub(a.missing.len())))
+            .sum();
+        self.gained += gained;
+        self.missed = near.iter().map(|a| (a.id, a.missing.len())).collect();
+        self.seen.push_back((now.at, now.received, self.gained));
+        while self.seen.get(1).is_some_and(|(t, ..)| now.at.saturating_duration_since(*t) >= SPAN) {
+            self.seen.pop_front();
+        }
+        if let Some((_, received, gained)) = self.seen.front() {
+            (self.rate, self.gaining) = (now.received.saturating_sub(*received), self.gained - gained);
+        }
+        self.pass = self.pass.max(self.rate);
+        if self.rate >= TRICKLE as u64 && self.rate * 2 >= self.pass {
+            self.sending = Some(now.at);
+        }
+        // (one in twenty in that time: a few strays do not count)
+        self.dressing = self.gaining > 0 && self.gaining * 20 >= missing;
+    }
+
+    /// The regions were told another mode: they start all over again.
+    fn starts_again(&mut self, now: Instant) {
+        self.seen.drain(..self.seen.len().saturating_sub(1));
+        (self.rate, self.gaining, self.pass, self.dressing) = (0, 0, 0, false);
+        (self.sending, self.turned) = (Some(now), Some(now));
+    }
+
+    fn at_work(&self, now: Instant) -> bool {
+        self.dressing || self.sending.is_some_and(|t| now.saturating_duration_since(t) < LULL)
+    }
+
+    /// They have been long enough in this mode to have gone through it all.
+    fn had_its_time(&self, now: Instant) -> bool {
+        self.turned.is_none_or(|t| now.saturating_duration_since(t) >= PATIENCE)
+    }
 }
 
 #[derive(Debug)]
@@ -132,20 +228,37 @@ impl Request {
         }
     }
 
-    fn over(&self, missing: usize, now: Instant) -> bool {
+    /// `at_work`: the regions are (`Flow::at_work`).
+    fn over(&self, missing: usize, at_work: bool, now: Instant) -> bool {
         let since = |t: Instant| now.saturating_duration_since(t);
         let settled = missing == 0 && since(self.came) >= SETTLED;
-        let patience = if self.answered { QUIET } else { UNANSWERED };
-        let quiet = since(self.flowed) >= patience;
-        self.avatars.is_empty() || (since(self.since) >= self.least && (settled || quiet)) || since(self.since) >= LONGEST
+        // it has no more: the usual mode brings some of the rest, sooner
+        // than waiting here for the few objects that change
+        let done = !at_work && (self.answered || since(self.since) >= UNANSWERED);
+        let nothing_new = since(self.flowed) >= PATIENCE;
+        self.avatars.is_empty() || (since(self.since) >= self.least && (settled || done || nothing_new)) || since(self.since) >= LONGEST
     }
 }
 
 /// What a look changed, for the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
-    Started { avatars: usize, missing: usize },
-    Ended { avatars: usize, missing: usize, prims: usize },
+    Started {
+        avatars: usize,
+        missing: usize,
+    },
+    /// Some have waited long enough, but the regions are at work (told once
+    /// until the mode changes).
+    LeftToIt {
+        avatars: usize,
+        missing: usize,
+        received: u64,
+    },
+    Ended {
+        avatars: usize,
+        missing: usize,
+        prims: usize,
+    },
 }
 
 /// What was asked for and did not come.
@@ -179,6 +292,11 @@ pub(super) struct WornComplete {
     pub(super) missing_roots: Option<usize>,
     /// How many objects each incomplete avatar misses, since when.
     watched: HashMap<Uuid, (usize, Instant)>,
+    /// What the regions send, and whether [`Change::LeftToIt`] was told.
+    flow: Flow,
+    left_to_it: bool,
+    /// A window asked for everything at the last look.
+    everything: bool,
     /// What was asked for and did not come, by avatar.
     asked: HashMap<Uuid, GivenUp>,
     /// When each avatar first missed something.
@@ -210,21 +328,30 @@ impl WornComplete {
         let mut avatars = self.request.take().map_or_else(HashMap::new, |r| r.avatars);
         avatars.insert(id, region);
         self.request = Some(Request::new(avatars, RELOADED, now));
+        self.starts_again(now);
+    }
+
+    fn starts_again(&mut self, now: Instant) {
+        self.flow.starts_again(now);
+        self.left_to_it = false;
     }
 
     /// Every [`LOOK`]. `near`: the avatars within the draw distance; `here`:
     /// an avatar is still in the scene; `prims`: the worn prims of one;
-    /// `objects`: the objects of these regions; `everything`: a window
-    /// already asks for everything.
+    /// `objects`: the objects of these regions.
     fn look(
         &mut self,
         near: &[Near],
         here: impl Fn(&Uuid) -> bool,
         prims: impl Fn(&Uuid) -> usize,
         objects: impl Fn(&[RegionHandle]) -> usize,
-        everything: bool,
-        now: Instant,
+        told: Now,
     ) -> Option<Change> {
+        let now = told.at;
+        if self.everything != told.everything {
+            self.everything = told.everything;
+            self.starts_again(now);
+        }
         self.asked.retain(|id, _| here(id));
         let wanting: Vec<(&Near, usize)> = near
             .iter()
@@ -237,6 +364,8 @@ impl WornComplete {
             })
             .filter(|(_, missing)| *missing > 0)
             .collect();
+        self.flow.see(near, wanting.iter().map(|(_, m)| m).sum(), told);
+        let at_work = self.flow.at_work(now);
         let regions = self.regions();
         if let Some(r) = &mut self.request {
             r.avatars.retain(|id, _| near.iter().any(|a| a.id == *id));
@@ -245,7 +374,7 @@ impl WornComplete {
             r.avatars.extend(more.map(|(a, _)| (a.id, a.region)));
             r.see(r.avatars.keys().map(prims).sum(), objects(&regions), now);
             let missing: usize = wanting.iter().filter(|(a, _)| regions.contains(&a.region)).map(|(_, m)| m).sum();
-            if !r.over(missing, now) {
+            if !r.over(missing, at_work, now) {
                 return None;
             }
             let given_up = |a: &&Near| regions.contains(&a.region) && !a.missing.is_empty() && !r.avatars.is_empty();
@@ -262,6 +391,7 @@ impl WornComplete {
             self.request = None;
             self.watched.clear();
             self.ended = Some(now);
+            self.starts_again(now);
             return Some(change);
         }
         self.watched.retain(|id, _| wanting.iter().any(|(a, _)| a.id == *id));
@@ -279,16 +409,27 @@ impl WornComplete {
         };
         let stuck = waits(STUCK);
         let rested = self.ended.is_none_or(|t| now.saturating_duration_since(t) >= REST);
-        if everything || !rested || stuck == 0 || (stuck < wanting.len() && waits(STUCK_LONG) == 0) {
+        if told.everything || !rested || stuck == 0 || (stuck < wanting.len() && waits(STUCK_LONG) == 0) {
             return None;
         }
         // (those still arriving as well: the region is asked anyway)
         let avatars: HashMap<Uuid, RegionHandle> = wanting.iter().map(|(a, _)| (a.id, a.region)).collect();
+        let missing: usize = wanting.iter().map(|(_, m)| m).sum();
+        let too_long = waits(PATIENCE) > 0 && self.flow.had_its_time(now) && !self.flow.dressing;
+        if at_work && !too_long {
+            let first = !std::mem::replace(&mut self.left_to_it, true);
+            return first.then_some(Change::LeftToIt {
+                avatars: avatars.len(),
+                missing,
+                received: self.flow.rate,
+            });
+        }
         let change = Change::Started {
             avatars: avatars.len(),
-            missing: wanting.iter().map(|(_, m)| m).sum(),
+            missing,
         };
         self.request = Some(Request::new(avatars, Duration::ZERO, now));
+        self.starts_again(now);
         Some(change)
     }
 
@@ -399,8 +540,11 @@ impl App {
             |id| self.world.objects.index_of_uuid(id).is_some(),
             |id| self.worn_prims(id),
             |regions| self.objects_of(regions),
-            self.interest_list.everything(),
-            now,
+            Now {
+                at: now,
+                received: self.net.stats.objects_full.load(std::sync::atomic::Ordering::Relaxed),
+                everything: self.interest_list.everything(),
+            },
         );
         awaited.extend(state.awaited(&near, now));
         state.slowest = state.slowest.max(now.elapsed());
@@ -412,6 +556,14 @@ impl App {
                     state.regions().len()
                 );
             }
+            Some(Change::LeftToIt {
+                avatars,
+                missing,
+                received,
+            }) => log::info!(
+                "avatars without what they wear: {avatars} within the draw distance, {missing} objects missing, the regions still send ({received} objects in {} s): left to it",
+                SPAN.as_secs()
+            ),
             Some(Change::Ended { avatars, missing, prims }) => {
                 log::info!(
                     "avatars without what they wear: request over, {avatars} avatars, {prims} worn prims, {missing} objects still missing, looked at in {:.2} ms at most",
@@ -511,13 +663,21 @@ mod tests {
         }
     }
 
+    fn told(at: Instant, received: u64) -> Now {
+        Now {
+            at,
+            received,
+            everything: false,
+        }
+    }
+
     /// Looks every second for `seconds`, the world unchanged and the region
     /// silent.
     fn looks(w: &mut WornComplete, near: &[Near], prims: usize, t: &mut Instant, seconds: u32) -> Vec<(u32, Change)> {
         (1..=seconds)
             .filter_map(|s| {
                 *t += SECOND;
-                w.look(near, |_| true, |_| prims, |_| 1000, false, *t).map(|c| (s, c))
+                w.look(near, |_| true, |_| prims, |_| 1000, told(*t, 1000)).map(|c| (s, c))
             })
             .collect()
     }
@@ -595,7 +755,7 @@ mod tests {
         assert_eq!(log[0], (11, started));
         assert_eq!(log.len(), 2);
         // gone, then back: asked again
-        assert!(w.look(&[], |_| false, |_| 0, |_| 0, false, t).is_none());
+        assert!(w.look(&[], |_| false, |_| 0, |_| 0, told(t, 1000)).is_none());
         assert_eq!(looks(&mut w, &stale, 4, &mut t, 20).len(), 1);
     }
 
@@ -608,19 +768,20 @@ mod tests {
         looks(&mut w, &all, 4, &mut t, 11);
         for s in 0..40 {
             t += SECOND;
-            assert_eq!(w.look(&all, |_| true, |_| 4, |_| 1000 + s / 5, false, t), None, "{s} s");
+            let sent = 1000 + s / 5;
+            assert_eq!(w.look(&all, |_| true, |_| 4, |_| sent, told(t, sent as u64)), None, "{s} s");
         }
-        // it answers: until it is quiet
+        // it answers: until it has done
         let mut over = None;
         for s in 1..=30 {
             t += SECOND;
             let sent = 1010 + s.min(10) * 80;
-            if w.look(&all, |_| true, |_| 4, |_| sent, false, t).is_some() {
+            if w.look(&all, |_| true, |_| 4, |_| sent, told(t, sent as u64)).is_some() {
                 over = Some(s);
                 break;
             }
         }
-        assert_eq!(over, Some(25));
+        assert_eq!(over, Some(19), "9 s after its last");
     }
 
     #[test]
@@ -668,21 +829,22 @@ mod tests {
         assert_eq!(w.regions(), [7]);
         for s in 0..120 {
             t += SECOND;
-            let look = w.look(&all, |_| true, |_| 4, |_| 1000 + s * 100, false, t);
+            let look = w.look(&all, |_| true, |_| 4, |_| 1000 + s * 100, told(t, 1000 + s as u64 * 100));
             assert_eq!(look, None, "{s} s");
         }
-        // nearly nothing more comes: quiet
+        // nearly nothing more comes: it has done
         let ended = (1..=20).find(|s| {
             t += SECOND;
-            w.look(&all, |_| true, |_| 4, |_| 12_900 + s, false, t).is_some()
+            w.look(&all, |_| true, |_| 4, |_| 12_900 + s, told(t, 12_900 + *s as u64)).is_some()
         });
-        assert_eq!(ended, Some(15));
+        assert_eq!(ended, Some(10));
         // never quiet: LONGEST
         let (mut w, mut t) = (WornComplete::default(), Instant::now());
         looks(&mut w, &all, 4, &mut t, 11);
         let ended = (1..=400).find(|s| {
             t += SECOND;
-            w.look(&all, |_| true, |_| 4, |_| 1000 + s * 100, false, t).is_some()
+            w.look(&all, |_| true, |_| 4, |_| 1000 + s * 100, told(t, 1000 + *s as u64 * 100))
+                .is_some()
         });
         assert_eq!(ended, Some(300));
     }
@@ -697,9 +859,9 @@ mod tests {
         let ended = (1..=60).find(|s| {
             t += SECOND;
             let sent = 1000 + (*s).min(5) * 100;
-            w.look(&all, |_| true, |_| 4 + s % 3, |_| sent, false, t).is_some()
+            w.look(&all, |_| true, |_| 4 + s % 3, |_| sent, told(t, sent as u64)).is_some()
         });
-        assert_eq!(ended, Some(20));
+        assert_eq!(ended, Some(17));
     }
 
     /// "Reload avatar" of one, the others still missing theirs.
@@ -710,11 +872,12 @@ mod tests {
         w.reload(id(1), 7, t);
         for s in 0..60 {
             t += SECOND;
-            assert_eq!(w.look(&all, |_| true, |_| 4, |_| 1000 + s * 100, false, t), None, "{s} s");
+            let sent = 1000 + s * 100;
+            assert_eq!(w.look(&all, |_| true, |_| 4, |_| sent, told(t, sent as u64)), None, "{s} s");
         }
         let whole = [near(1, 7, 0..0), near(2, 7, 0..0)];
         t += SECOND;
-        assert!(w.look(&whole, |_| true, |_| 4, |_| 7000, false, t).is_some());
+        assert!(w.look(&whole, |_| true, |_| 4, |_| 7000, told(t, 7000)).is_some());
     }
 
     #[test]
@@ -722,8 +885,8 @@ mod tests {
         let (mut w, mut t) = (WornComplete::default(), Instant::now());
         let mut started = None;
         for s in 0..60 {
-            // (the second one gets an object every second)
-            let all = [near(1, 7, 0..5), near(2, 8, 0..(100 - s))];
+            // (the second one gets an object now and then)
+            let all = [near(1, 7, 0..5), near(2, 8, 0..(100 - s / 8))];
             if let Some((_, c)) = looks(&mut w, &all, 4, &mut t, 1).pop() {
                 started = Some((s, c));
                 break;
@@ -735,7 +898,7 @@ mod tests {
                 25,
                 Change::Started {
                     avatars: 2,
-                    missing: 5 + 75
+                    missing: 5 + 97
                 }
             ))
         );
@@ -755,7 +918,17 @@ mod tests {
         let (mut w, t) = (WornComplete::default(), Instant::now());
         for s in 0..60 {
             assert!(
-                w.look(&other, |_| true, |_| 4, |_| 0, true, t + SECOND * s).is_none(),
+                w.look(
+                    &other,
+                    |_| true,
+                    |_| 4,
+                    |_| 0,
+                    Now {
+                        everything: true,
+                        ..told(t + SECOND * s, 0)
+                    }
+                )
+                .is_none(),
                 "Area Search asks already"
             );
         }
@@ -786,5 +959,208 @@ mod tests {
         w.asked.insert(id(1), GivenUp::new(t));
         w.reload(id(1), 7, t);
         assert!(w.asked.is_empty());
+    }
+
+    /// A busy region: 100 avatars of 20 objects among 25 000, sent one avatar
+    /// after another. Told a mode, it goes through what it sent already, then
+    /// through what that pass still brings, then sends what changes only.
+    struct Region {
+        now: Instant,
+        /// The avatars dressed by the first pass, the `360` one, and the
+        /// usual one that follows.
+        dresses: [u32; 3],
+        /// Objects a second during each pass, and after them.
+        pace: [usize; 3],
+        idle: usize,
+        /// Of these, new ones.
+        idle_new: usize,
+        passes: usize,
+        wide: bool,
+        known: Vec<bool>,
+        pass: std::collections::VecDeque<usize>,
+        count: usize,
+        received: u64,
+    }
+
+    impl Region {
+        const OBJECTS: usize = 25_000;
+        const AVATARS: u32 = 100;
+
+        fn busy(dresses: [u32; 3]) -> Region {
+            let mut r = Region {
+                now: Instant::now(),
+                dresses,
+                pace: [370; 3],
+                idle: 80,
+                idle_new: 3,
+                passes: 0,
+                wide: false,
+                known: vec![false; Region::OBJECTS],
+                pass: Default::default(),
+                count: 0,
+                received: 0,
+            };
+            r.start_pass();
+            r
+        }
+
+        /// The wearer of an object: one in twelve is worn.
+        fn wearer(object: usize) -> Option<u32> {
+            let avatar = (object / 12 / 20) as u32;
+            (object.is_multiple_of(12) && avatar < Region::AVATARS).then_some(avatar)
+        }
+
+        fn start_pass(&mut self) {
+            let dressed = self.dresses[self.passes.min(2)];
+            let brings = |o: &usize| !self.known[*o] && Region::wearer(*o).is_none_or(|a| a < dressed);
+            let again = (0..Region::OBJECTS).filter(|o| self.known[*o]);
+            self.pass = again.chain((0..Region::OBJECTS).filter(brings)).collect();
+            self.passes += 1;
+        }
+
+        fn second(&mut self, wide: bool) {
+            self.now += SECOND;
+            if wide != self.wide {
+                self.wide = wide;
+                self.start_pass();
+            }
+            if self.pass.is_empty() {
+                self.count += self.idle_new;
+                self.received += self.idle as u64;
+            }
+            let pace = self.pace[(self.passes - 1).min(2)];
+            for o in self.pass.drain(..pace.min(self.pass.len())) {
+                self.count += usize::from(!std::mem::replace(&mut self.known[o], true));
+                self.received += 1;
+            }
+        }
+
+        fn near(&self) -> Vec<Near> {
+            let mut all: Vec<Near> = (0..Region::AVATARS).map(|a| near(u128::from(a) + 1, 7, 0..0)).collect();
+            for o in (0..Region::OBJECTS).filter(|o| !self.known[*o]) {
+                if let Some(a) = Region::wearer(o) {
+                    all[a as usize].missing.push(id(1_000_000 + o as u128));
+                }
+            }
+            all
+        }
+
+        /// `seconds` of it, told what `w` asks: the changes, and when every
+        /// avatar had all it wears.
+        fn run(&mut self, w: &mut WornComplete, seconds: u32) -> (Vec<(u32, Change)>, Option<u32>) {
+            let (mut log, mut dressed) = (Vec::new(), None);
+            for s in 1..=seconds {
+                self.second(!w.regions().is_empty());
+                let near = self.near();
+                if dressed.is_none() && near.iter().all(|a| a.missing.is_empty()) {
+                    dressed = Some(s);
+                }
+                let change = w.look(&near, |_| true, |_| 4, |_| self.count, told(self.now, self.received));
+                log.extend(change.map(|c| (s, c)));
+            }
+            (log, dressed)
+        }
+    }
+
+    /// The arrival of 2026-12-24: the request came after 27 s, in the best of
+    /// the sending, and the region went through 8000 objects again first.
+    #[test]
+    fn a_region_that_dresses_the_avatars_is_not_asked() {
+        let mut region = Region::busy([100; 3]);
+        let mut w = WornComplete::default();
+        let (log, dressed) = region.run(&mut w, 300);
+        assert_eq!(dressed, Some(65), "the time of one pass");
+        assert!(
+            matches!(log[..], [(11, Change::LeftToIt { avatars: 83, .. })]),
+            "told once: {log:?}"
+        );
+    }
+
+    /// The region that stops before the end (2026-12-23: 31 avatars left
+    /// after two requests): it is asked once it has done, for as long as it
+    /// brings something, and its pass in the usual mode is not cut by another
+    /// request 40 s later, which it was before it reached them.
+    #[test]
+    fn each_pass_goes_to_its_end_and_no_further() {
+        // (then with a mode more than twice as fast as the other)
+        for pace in [[370; 3], [370, 800, 350], [800, 350, 800]] {
+            let mut region = Region::busy([60, 85, 100]);
+            region.pace = pace;
+            let mut w = WornComplete::default();
+            let (log, dressed) = region.run(&mut w, 600);
+            let requests: Vec<&(u32, Change)> = log.iter().filter(|(_, c)| !matches!(c, Change::LeftToIt { .. })).collect();
+            let [
+                (asked, Change::Started { avatars: 40, missing: 800 }),
+                (over, Change::Ended { missing: 300, .. }),
+            ] = requests[..]
+            else {
+                panic!("one request, for the last 40 avatars, then the last 15: {log:?}");
+            };
+            // the first pass, then the same again and 500 more, then all
+            let [first, second, third] = [(24_200, 0), (24_700, 1), (25_000, 2)].map(|(n, p)| u32::div_ceil(n, pace[p] as u32));
+            assert!((first + 9..=first + 12).contains(asked), "asked at {asked}");
+            assert!((second + 9..=second + 12).contains(&(over - asked)), "over at {over}");
+            assert!(dressed.is_some_and(|s| s <= over + third + 1), "dressed at {dressed:?}");
+        }
+    }
+
+    /// The scenery first, at full pace, then what is worn, far slower.
+    #[test]
+    fn a_region_that_slows_down_but_dresses_them_is_not_asked() {
+        let (mut w, mut t, mut received) = (WornComplete::default(), Instant::now(), 0);
+        for s in 0..150_u32 {
+            t += SECOND;
+            let left = 1000 - 10 * u128::from(s.saturating_sub(30)).min(100);
+            received += if s < 30 { 400 } else { 60 };
+            let all: Vec<Near> = (0..50).map(|a| near(a + 1, 7, 0..left.saturating_sub(a * 20).min(20))).collect();
+            let change = w.look(&all, |_| true, |_| 4, |_| 1000, told(t, received));
+            assert!(!matches!(change, Some(Change::Started { .. })), "at {s} s, {left} missing");
+        }
+    }
+
+    #[test]
+    fn a_region_never_done_is_asked_all_the_same() {
+        // its scripts change its objects all the time
+        let mut region = Region::busy([60, 100, 100]);
+        (region.idle, region.idle_new) = (region.pace[0], 0);
+        let mut w = WornComplete::default();
+        let (log, dressed) = region.run(&mut w, 600);
+        let started = log.iter().find(|(_, c)| matches!(c, Change::Started { .. })).map(|(s, _)| *s);
+        assert_eq!(started, Some(PATIENCE.as_secs() as u32 + 1));
+        assert!(dressed.is_some(), "{log:?}");
+        assert!(w.regions().is_empty(), "and told the usual mode again");
+    }
+
+    /// The pace is the connection's: four times slower, the same decision.
+    #[test]
+    fn a_slow_connection_is_not_a_region_that_has_done() {
+        let mut region = Region::busy([100; 3]);
+        (region.pace, region.idle, region.idle_new) = ([100; 3], 20, 1);
+        let mut w = WornComplete::default();
+        let (log, dressed) = region.run(&mut w, 400);
+        assert_eq!(dressed, Some(240));
+        assert!(!log.iter().any(|(_, c)| matches!(c, Change::Started { .. })), "{log:?}");
+    }
+
+    #[test]
+    fn a_window_that_closes_starts_the_region_again() {
+        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        let all = [near(1, 7, 0..20)];
+        let mut received = 0;
+        let mut look = |w: &mut WornComplete, sent: u64, everything: bool| {
+            (t, received) = (t + SECOND, received + sent);
+            let now = Now {
+                everything,
+                ..told(t, received)
+            };
+            w.look(&all, |_| true, |_| 4, |_| 1000, now)
+        };
+        // Area Search: its rush, then nothing more
+        assert!((0..60).all(|s| look(&mut w, if s < 30 { 400 } else { 5 }, true).is_none()));
+        // closed: what the region sends again is not cut
+        let told = (0..40).filter_map(|_| look(&mut w, 350, false)).collect::<Vec<_>>();
+        assert!(matches!(told[..], [Change::LeftToIt { .. }]), "{told:?}");
+        let asked = (1..=20).find(|_| matches!(look(&mut w, 5, false), Some(Change::Started { .. })));
+        assert_eq!(asked, Some(10));
     }
 }

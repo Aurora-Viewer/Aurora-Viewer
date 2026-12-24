@@ -14535,19 +14535,25 @@ that completes after 10 s has a line too. J2 writes the report at once.
 **`AURORA_WORN_COMPLETE=0`** — the avatars left without what they wear are
 not completed, to compare (`app/worn_complete.rs`). Otherwise, once avatars
 within the draw distance, in view or not, have missed as many listed objects
-for 10 s (25 s when others are still arriving), their region alone is asked
-for everything, until none is missing and their prims have stopped coming for
-5 s, or until the region has sent fewer than 30 new objects in 15 s (45 s
-before its first ones, 5 minutes at most); the next request waits 30 s, and
-what did not come is asked for again three times at most, 30 s later twice,
-then 4 minutes. Meanwhile an avatar of which less than three quarters has come
-stays a cloud or the rez effect's grid, past the 60 s limit, until given up
-after three requests. The log says it in lines opening with `avatars without what they wear`. "Reload
+for 10 s (25 s when others are still arriving) and the regions have done
+sending, their region alone is asked for everything, until none is missing
+and their prims have stopped coming for 5 s, or until the region has done
+(not before 45 s when nothing new came; 5 minutes at most); the next request
+waits 30 s, and what did not come is asked for again three times at most:
+30 s later twice, then 4 minutes. A region has done when what it sends,
+known already or not, has been under half of its best since the mode last
+changed for 5 s (counted over 10 s), and few of the missing objects still
+come; one that never looks done is asked after 90 s in which it dressed
+nobody. Meanwhile an avatar of which less than three quarters has come stays
+a cloud or the rez effect's grid, past the 60 s limit, until given up after
+three requests. The log says it in lines opening with `avatars without what
+they wear`; the one ending in `left to it` says that some have waited long
+enough but the regions still send, once until the mode changes. "Reload
 avatar" on someone else makes the same request for at least 20 s.
 
 With the logo or hidden mode, point the camera at a waiting avatar.
-The same 10 s and 25 s thresholds apply regardless of the camera or
-display mode. The wait starts after the loading screen clears.
+The same thresholds apply regardless of the camera or display mode. The
+wait starts after the loading screen clears.
 
 **`AURORA_DEMO_WORN_COMPLETE=1`**: Violet Wolf's list names its two objects
 and three that come 3 s after they are asked for. Expected in the log, after
