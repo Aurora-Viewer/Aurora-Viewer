@@ -144,6 +144,7 @@ impl MediaManager {
                     .gpu
                     .get(om.idx)
                     .is_some_and(|g| g.owner_avatar == world.objects.index_of_uuid(&world.agent_id))
+                    && !world.hud_put_away(om.idx)
             })
             .filter_map(|(id, om)| {
                 let d = om.data.as_ref()?;

@@ -8879,7 +8879,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   `hud-lock` seeds a temporary HUD with a point removal lock while requesting
   hidden HUDs and wireframe rendering. Capture after frame 810: the HUD is
   visible, the world stays filled and the log reports `locked=true,
-  shown=true, wireframe=false`.
+  shown=true, wireframe=false`. With `AURORA_DEMO_HUDS=1`, the avatar wears
+  eight HUDs: only the locked one ("HUD 31" and its card) is left on screen,
+  without the text of the others; Alt+Shift+H (or Alt+Shift+C) brings them
+  back and hides them again.
   `sphere-blend`, `sphere-blur`, `sphere-variable`, `sphere-chromatic` and
   `sphere-pixel` close Preferences at frame 700 and apply each GPU vision
   mode to the same scene. `overlay` uses the demo's transparent-hole texture
