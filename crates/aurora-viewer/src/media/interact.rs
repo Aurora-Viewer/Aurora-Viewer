@@ -286,6 +286,13 @@ impl MediaManager {
     /// force. Port of LLViewerMediaImpl::isTransparentAt (Second Life
     /// viewer PR #6015 by shadoskill, indra/newview/llviewermedia.cpp,
     /// originally LGPL 2.1 only).
+    ///
+    /// Justified difference from the rendering reference: the Second Life
+    /// viewer's Default release has no transparent media background and
+    /// keeps every click on the page (AGENTS.md section 2). The behaviour
+    /// follows that open PR instead, behind the off-by-default
+    /// `transparent_background` setting; with the setting off this returns
+    /// false and the page keeps the Default release's result.
     fn is_transparent_at(&self, key: &MediaKey, st: Vec2) -> bool {
         if !self.transparent_background {
             return false;

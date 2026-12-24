@@ -453,6 +453,15 @@ pub struct MediaSettings {
     /// the world shows through where the page paints nothing and fully
     /// transparent pixels let clicks through (off by default; needs the
     /// patched CEF plugin).
+    ///
+    /// Off by default: the Second Life viewer's Default release (the
+    /// rendering reference, AGENTS.md section 2) draws every media page
+    /// opaque and has no default to copy here; the transparent behaviour
+    /// comes from Second Life viewer PR #6015 by shadoskill, still open
+    /// against its `develop`. With the setting off, Aurora keeps the
+    /// Default release's result (a white canvas that takes every click),
+    /// so existing screens and HUDs whose pages paint no background do
+    /// not change. The user turns the setting on to get the feature.
     pub transparent_background: bool,
     /// PluginInstancesTotal.
     pub max_instances: usize,

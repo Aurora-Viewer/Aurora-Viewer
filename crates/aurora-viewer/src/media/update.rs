@@ -948,6 +948,15 @@ impl MediaManager {
             // (`aurora_media::unpremultiply`). A video plugin's fourth
             // byte is no alpha, and an older CEF plugin paints an opaque
             // canvas: both stay opaque.
+            //
+            // Justified difference from the rendering reference: the
+            // Second Life viewer's Default release has no transparent
+            // media background and draws every page opaque, so there is
+            // no Default release behaviour to follow here (AGENTS.md
+            // section 2). The behaviour follows the open Second Life
+            // viewer PR #6015 against `develop` instead, behind the
+            // off-by-default `transparent_background` setting; with the
+            // setting off the Default release's opaque result stays.
             let preserve_alpha = self.transparent_background && p.transparent_capable();
             let rect = match (fresh || reclassify, p.dirty()) {
                 (false, Some(r)) => (
