@@ -693,8 +693,13 @@ fn saved_palette(ui: &mut egui::Ui, p: &Palette, slots: &[crate::ui::color_picke
                 if ui.is_rect_visible(rect) {
                     let painter = ui.painter().with_clip_rect(rect);
                     patch(&painter, p, rect, [r, g, b, 255], false, radius);
-                    let edge = if response.hovered() { p.violet_light } else { p.raised };
-                    painter.rect_stroke(rect, radius, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+                    // high contrast: the shared outline, so a dark slot stands out from the panel
+                    let edge = if response.hovered() {
+                        Stroke::new(1.0, p.violet_light)
+                    } else {
+                        super::border_stroke(p, Stroke::new(1.0, p.raised))
+                    };
+                    painter.rect_stroke(rect, radius, edge, egui::StrokeKind::Inside);
                 }
                 if cfg!(test) {
                     ui.ctx().data_mut(|d| d.insert_temp(palette_slot_id(slot), rect));
