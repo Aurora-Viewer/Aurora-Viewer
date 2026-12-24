@@ -146,6 +146,9 @@ impl Load {
 pub struct Measure {
     /// Which measure it is (`gpu_read`; 0: none yet).
     pub read: u64,
+    /// The device has GPU timers (`gpu_timed`; false too in statistics left
+    /// empty).
+    pub timed: bool,
     pub gpu_ms: Option<f32>,
     pub shadow_ms: Option<f32>,
     /// A photo's or a capture's frame, not the view's.
@@ -169,18 +172,24 @@ pub struct Readback {
     /// The last measure of the world's own frames.
     world: (Option<f32>, Option<f32>),
     /// Waiting for the first measure of the place arrived at.
-    unknown: bool,
+    waiting: bool,
+    /// The device has GPU timers. Without them there is no measure to wait
+    /// for: the arrival queue alone paces the steps.
+    timed: bool,
 }
 
 impl Readback {
     /// An arrival: the times of the place left say nothing of this one, nor
-    /// do those of its frames that are still to come back.
-    pub fn arrived(&mut self) {
+    /// do those of its frames that are still to come back. `read` is the
+    /// renderer's last measure (0: none known): the login screen's frames
+    /// count too, and the steps have not followed those.
+    pub fn arrived(&mut self, read: u64) {
+        if read != 0 {
+            self.last = read;
+        }
         self.left = self.last + READS_IN_FLIGHT;
         self.world = (None, None);
-        // (a device without timestamps has never given one: the arrival
-        // queue alone paces the steps there)
-        self.unknown = self.last > 0;
+        self.waiting = true;
     }
 
     /// The [`Load`] of this frame. Its GPU times are not `fresh` when they
@@ -189,6 +198,7 @@ impl Readback {
     /// world's last times then stand, so that a slow scene is not taken for
     /// a fast one between two measures.
     pub fn load(&mut self, waiting: u32, m: Measure) -> Load {
+        self.timed |= m.timed;
         // (0: nothing measured yet, or statistics left empty while the
         // renderer catches up, which say nothing)
         let new = m.read != 0 && m.read != self.last;
@@ -203,14 +213,14 @@ impl Readback {
         let fresh = new && !m.photo && (m.gpu_ms.is_some() || m.shadow_ms.is_some());
         if fresh {
             self.world = (m.gpu_ms, m.shadow_ms);
-            self.unknown = false;
+            self.waiting = false;
         }
         Load {
             waiting,
             gpu_ms: self.world.0,
             shadow_ms: self.world.1,
             fresh,
-            unknown: self.unknown,
+            unknown: self.waiting && self.timed,
         }
     }
 }
@@ -783,6 +793,7 @@ mod tests {
     fn world(read: u64, gpu: f32, shadow: f32) -> Measure {
         Measure {
             read,
+            timed: true,
             gpu_ms: Some(gpu),
             shadow_ms: Some(shadow),
             photo: false,
@@ -816,6 +827,7 @@ mod tests {
         // a device without timestamps
         let none = Measure {
             read: 0,
+            timed: false,
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
@@ -846,7 +858,7 @@ mod tests {
     fn an_arrival_forgets_the_times_of_the_place_left() {
         let mut r = Readback::default();
         r.load(0, world(7, 120.0, 60.0));
-        r.arrived();
+        r.arrived(7);
         let quiet = || Load { unknown: true, ..quiet() };
         assert_eq!(r.load(0, world(7, 120.0, 60.0)), quiet());
         // its frames still in flight
@@ -859,23 +871,50 @@ mod tests {
         // after it is still the old one, and the arrival still stands
         let none = Measure {
             read: 0,
+            timed: false,
             gpu_ms: None,
             shadow_ms: None,
             photo: false,
         };
         assert_eq!(r.load(0, none), stale(90.0, 4.0));
         assert_eq!(r.load(0, world(first, 90.0, 4.0)), stale(90.0, 4.0));
-        r.arrived();
+        r.arrived(0);
         r.load(0, none);
         assert_eq!(r.load(0, world(first + 1, 120.0, 60.0)), quiet());
         // a renderer started again after a lost card counts from 1
-        r.arrived();
+        r.arrived(first + 1);
         assert_eq!(r.load(0, world(1, 50.0, 4.0)), load(0, 50.0, 4.0));
         assert_eq!(r.load(0, world(2, 51.0, 4.0)), load(0, 51.0, 4.0));
-        // a device that gives no times has none to wait for
+    }
+
+    #[test]
+    fn the_first_arrival_waits_for_a_measure_only_where_the_card_gives_them() {
+        let none = |timed| Measure {
+            read: 0,
+            timed,
+            gpu_ms: None,
+            shadow_ms: None,
+            photo: false,
+        };
+        // no timers: nothing to wait for
         let mut r = Readback::default();
-        r.arrived();
-        assert!(!r.load(0, none).unknown);
+        r.arrived(0);
+        assert_eq!(r.load(0, none(false)), quiet());
+        // timers, and nothing back from them yet
+        let mut r = Readback::default();
+        r.arrived(0);
+        assert!(r.load(0, none(true)).unknown);
+        // statistics left empty do not take the timers away
+        assert!(r.load(0, none(false)).unknown);
+        assert_eq!(r.load(0, world(1 + READS_IN_FLIGHT, 90.0, 4.0)), load(0, 90.0, 4.0));
+        // the login screen's frames, measured before any step, are not the
+        // place's
+        let mut r = Readback::default();
+        r.arrived(300);
+        for read in 300..=300 + READS_IN_FLIGHT {
+            assert_eq!(r.load(0, world(read, 2.0, 0.5)), Load { unknown: true, ..quiet() });
+        }
+        assert_eq!(r.load(0, world(301 + READS_IN_FLIGHT, 90.0, 4.0)), load(0, 90.0, 4.0));
     }
 
     #[test]

@@ -3155,6 +3155,8 @@ pub struct RenderStats {
     /// Which measure `gpu_ms` is, counted by the renderer from 1 (0: none
     /// yet). The same until the next one comes back from the GPU.
     pub gpu_read: u64,
+    /// The device has GPU timers: a measure not there yet will come.
+    pub gpu_timed: bool,
     /// Video memory the render targets that follow the image's size take
     /// for each of its pixels, with the MSAA samples, the effects and the
     /// TAA history of the current settings: measured with wgpu's counters

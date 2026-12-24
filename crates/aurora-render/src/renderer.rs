@@ -23398,6 +23398,7 @@ impl Backend {
         stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
         stats.gpu_is_photo = self.timer.as_ref().is_some_and(|t| t.last_is_photo);
         stats.gpu_read = self.timer.as_ref().map_or(0, |t| t.reads);
+        stats.gpu_timed = self.timer.is_some();
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
         stats.gpu_photo_ms = self.timer.as_ref().and_then(|t| t.last_photo_ms);
         stats.target_bytes_per_pixel = self

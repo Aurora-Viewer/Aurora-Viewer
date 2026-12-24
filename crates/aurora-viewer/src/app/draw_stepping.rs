@@ -29,7 +29,7 @@ impl App {
     /// The login's first arrival, or a teleport to another region finished
     /// (LLStartUp STATE_STARTED, LLAgent::teleportCore).
     pub(super) fn start_draw_stepping(&mut self, why: &str) {
-        self.draw_stepping_readback.arrived();
+        self.draw_stepping_readback.arrived(self.last_render.gpu_read);
         if let Some(steps) = draw_stepping::begin(&mut self.settings, Instant::now()) {
             log::info!("draw distance stepping ({why}): {} m, up to {} m", steps.step, steps.user);
         }
@@ -37,7 +37,7 @@ impl App {
 
     /// An arrival, or a region's border crossed (`Stepping::arrived`).
     pub(super) fn draw_stepping_arrived(&mut self) {
-        self.draw_stepping_readback.arrived();
+        self.draw_stepping_readback.arrived(self.last_render.gpu_read);
         if let Some(steps) = &mut self.settings.draw_stepping {
             steps.arrived(Instant::now());
         }
@@ -105,6 +105,7 @@ impl App {
             waiting,
             draw_stepping::Measure {
                 read: self.last_render.gpu_read,
+                timed: self.last_render.gpu_timed,
                 gpu_ms: self.last_render.gpu_ms,
                 shadow_ms,
                 photo: self.last_render.gpu_is_photo,
