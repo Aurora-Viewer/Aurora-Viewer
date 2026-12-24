@@ -26,9 +26,10 @@
 //
 // The colour is egui-wgpu's (egui.wgsl of egui-wgpu 0.36, MIT OR
 // Apache-2.0): vertex colour times texture in gamma space, dithered. Added
-// here: the depth each mesh stands at, its comparison with the scene's, and
+// here: the depth each mesh stands at, its comparison with the scene's,
 // under temporal anti-aliasing that comparison steadied over the frames
-// (`steady`).
+// (`steady`), and the labels drawn again on frame generation's frame where
+// that frame has them (`vs_moved`, `fs_moved_*`).
 
 struct Locals {
     // the surface in points, then in pixels
@@ -44,10 +45,17 @@ struct Locals {
     // this frame's clip space, without the jitter, to the last frame's
     // (renderer.rs `camera_reproj`)
     reproj: mat4x4<f32>,
+    // 1: `scene_motion` tells what the prepass drew by its normal, not by
+    // its motion (renderer.rs `drawn_by_normal`)
+    motion_by_normal: u32,
 }
 
 @group(0) @binding(0) var<uniform> locals: Locals;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
+// The prepass's normals (xy) and screen motion (zw, from the last frame's
+// place to this one's, in uv, without the jitter), at the depth's size; a
+// single texel of zeros when nothing drew it. Read by `fs_moved_*` only.
+@group(0) @binding(2) var scene_motion: texture_2d<f32>;
 @group(1) @binding(0) var tex_color: texture_2d<f32>;
 @group(1) @binding(1) var tex_sampler: sampler;
 // The part of each pixel the labels showed in the last frame, at the
@@ -62,6 +70,9 @@ struct VertexOutput {
     // Labels keep a constant depth; world guides interpolate depth along
     // their projected segment. Their screen-space vertices all have w=1.
     @location(2) @interpolate(linear) depth: f32,
+    // In pixels (y down), how far `vs_moved` drew the vertex from where
+    // this frame's own pass drew it (0 there)
+    @location(3) @interpolate(linear) shift: vec2<f32>,
     @builtin(position) position: vec4<f32>,
 }
 
@@ -96,6 +107,22 @@ fn unpack_color(color: u32) -> vec4<f32> {
     ) / 255.0;
 }
 
+// A vertex `shift` pixels (y down) from where egui laid it.
+fn vertex(pos: vec2<f32>, tex_coord: vec2<f32>, color: u32, depth: f32, shift: vec2<f32>) -> VertexOutput {
+    var out: VertexOutput;
+    out.tex_coord = tex_coord;
+    out.color = unpack_color(color);
+    out.depth = depth;
+    out.shift = shift;
+    out.position = vec4<f32>(
+        2.0 * pos.x / locals.screen_size.x - 1.0 + 2.0 * shift.x / locals.screen_px.x,
+        1.0 - 2.0 * pos.y / locals.screen_size.y - 2.0 * shift.y / locals.screen_px.y,
+        0.0,
+        1.0,
+    );
+    return out;
+}
+
 @vertex
 fn vs_main(
     @location(0) a_pos: vec2<f32>,
@@ -103,17 +130,21 @@ fn vs_main(
     @location(2) a_color: u32,
     @location(3) a_depth: f32,
 ) -> VertexOutput {
-    var out: VertexOutput;
-    out.tex_coord = a_tex_coord;
-    out.color = unpack_color(a_color);
-    out.depth = a_depth;
-    out.position = vec4<f32>(
-        2.0 * a_pos.x / locals.screen_size.x - 1.0,
-        1.0 - 2.0 * a_pos.y / locals.screen_size.y,
-        0.0,
-        1.0,
-    );
-    return out;
+    return vertex(a_pos, a_tex_coord, a_color, a_depth, vec2<f32>(0.0));
+}
+
+// Frame generation's frame (label_depth.rs `render_moved`): the vertex
+// drawn `a_shift` pixels from its place in this frame, where that frame has
+// it.
+@vertex
+fn vs_moved(
+    @location(0) a_pos: vec2<f32>,
+    @location(1) a_tex_coord: vec2<f32>,
+    @location(2) a_color: u32,
+    @location(3) a_depth: f32,
+    @location(4) a_shift: vec2<f32>,
+) -> VertexOutput {
+    return vertex(a_pos, a_tex_coord, a_color, a_depth, a_shift);
 }
 
 // The scene's depth around a pixel, compared with a label's.
@@ -293,4 +324,208 @@ fn fs_steady_gamma_framebuffer(in: VertexOutput) -> SteadyOut {
     let gamma = color_gamma(in);
     let part = steady(in.position.xy, in.depth);
     return SteadyOut(gamma * part, history_out(part, in.depth));
+}
+
+// What the scene has nearest to the camera around a pixel.
+struct Nearest {
+    // reverse-Z: the largest
+    depth: f32,
+    // its texel of the scene's depth
+    texel: vec2<i32>,
+}
+
+// The nearest of the texels `cover` weighs at `frag`.
+fn nearest_at(frag: vec2<f32>) -> Nearest {
+    let size = vec2<f32>(textureDimensions(scene_depth));
+    let at = (frag + locals.jitter) / locals.screen_px * size - 0.5;
+    let base = vec2<i32>(floor(at));
+    let f = fract(at);
+    let last = vec2<i32>(size) - 1;
+    var n = Nearest(-1.0, vec2<i32>(0));
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1u);
+        let weight = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
+        let texel = clamp(base + o, vec2<i32>(0), last);
+        let depth = textureLoad(scene_depth, texel, 0);
+        if weight >= TAP_WEIGHT_MIN && depth > n.depth {
+            n = Nearest(depth, texel);
+        }
+    }
+    return n;
+}
+
+// How far `n`, seen at `frag`, moved on the screen since the last frame, in
+// pixels: its own motion where the prepass drew it (an avatar that walks, or
+// that the camera follows), else the camera's through its depth, as frame
+// generation has it (frame_gen.wgsl `input_motion`, dlss_motion.wgsl
+// `motion_of`).
+fn motion_of(frag: vec2<f32>, n: Nearest) -> vec2<f32> {
+    let last = vec2<i32>(textureDimensions(scene_motion)) - 1;
+    let m = textureLoad(scene_motion, min(n.texel, last), 0);
+    let drawn = select(any(m.zw != vec2<f32>(0.0)), any(m.xy != vec2<f32>(0.0)), locals.motion_by_normal == 1u);
+    if n.depth > 0.0 && drawn {
+        return m.zw * locals.screen_px;
+    }
+    let uv = frag / locals.screen_px;
+    let was = locals.reproj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(n.depth, 1e-7), 1.0);
+    if was.w <= 1e-6 {
+        return vec2<f32>(0.0);
+    }
+    return frag - vec2<f32>(was.x / was.w * 0.5 + 0.5, 0.5 - was.y / was.w * 0.5) * locals.screen_px;
+}
+
+// Where in this frame to look for what stands at a pixel of frame
+// generation's frame.
+struct Stood {
+    at: vec2<f32>,
+    // what stands there is at the pixel on the generated frame
+    leads_back: bool,
+    // it does, and it is nearer than the label
+    hides: bool,
+    // the farthest depth the search met on its way (reverse-Z: the smallest)
+    farthest: f32,
+}
+
+// Frame generation's frame has everything half the way back to its place in
+// the last frame: what it shows at `frag` stands in this frame half its own
+// motion further, which only this frame's depth and motion tell, at that
+// very place. So look at `start`, go to where what is there would have to
+// stand to be at `frag`, and look again, `steps` times. Where two things
+// that move apart meet, the search can end on one that is somewhere else on
+// the generated frame (just behind a head that moved away): it counts only
+// when its half way back does end at `frag`.
+fn stood(frag: vec2<f32>, start: vec2<f32>, depth: f32, steps: i32) -> Stood {
+    var at = start;
+    var n = nearest_at(at);
+    var farthest = n.depth;
+    for (var k = 0; k < steps; k++) {
+        at = frag + 0.5 * motion_of(at, n);
+        n = nearest_at(at);
+        farthest = min(farthest, n.depth);
+    }
+    // (within a texel of the depth, the motion's own step)
+    let texel = locals.screen_px / vec2<f32>(textureDimensions(scene_depth));
+    let miss = length(at - 0.5 * motion_of(at, n) - frag);
+    let leads_back = miss <= max(1.0, max(texel.x, texel.y));
+    return Stood(at, leads_back, leads_back && n.depth > depth, farthest);
+}
+
+// The part shown of a label that neither search found anything to hide with.
+// When one leads back, the generated frame shows what it found, which is
+// behind the label. When none does, the generated frame shows something this
+// frame has covered, like the strip of a wall beside a head that moved on.
+// The searches then went to and fro between the head and what is beside it:
+// the farthest thing they met stands for what was uncovered, and hides the
+// label too if it is nearer.
+fn uncovered(near: Stood, along: Stood, depth: f32) -> f32 {
+    let all_nearer = min(near.farthest, along.farthest) > depth;
+    return select(1.0, 0.0, !near.leads_back && !along.leads_back && all_nearer);
+}
+
+// Around a pixel, in pixels of a 1080-line surface: close by and a step
+// further, on the axes and across them.
+const AROUND: array<vec2<f32>, 8> = array<vec2<f32>, 8>(
+    vec2<f32>(4.0, 4.0), vec2<f32>(-4.0, 4.0), vec2<f32>(4.0, -4.0), vec2<f32>(-4.0, -4.0),
+    vec2<f32>(12.0, 0.0), vec2<f32>(-12.0, 0.0), vec2<f32>(0.0, 12.0), vec2<f32>(0.0, -12.0),
+);
+
+// A first place for `stood`: half the motion of the nearest thing at `frag`
+// or close to it. Along the side of a head it moves toward, the generated
+// frame's head covers pixels this frame shows the background at, and the
+// background alone would never lead to it.
+fn start_around(frag: vec2<f32>) -> vec2<f32> {
+    let size = vec2<f32>(textureDimensions(scene_depth));
+    let last = vec2<i32>(size) - 1;
+    let reach = max(1.0, locals.screen_px.y / 1080.0);
+    var from_px = frag;
+    var n = nearest_at(frag);
+    for (var k = 0; k < 8; k++) {
+        let at = frag + AROUND[k] * reach;
+        let texel = clamp(vec2<i32>(floor((at + locals.jitter) / locals.screen_px * size)), vec2<i32>(0), last);
+        let depth = textureLoad(scene_depth, texel, 0);
+        if depth > n.depth {
+            n = Nearest(depth, texel);
+            from_px = at;
+        }
+    }
+    return frag + 0.5 * motion_of(from_px, n);
+}
+
+// `shown` for a fragment of frame generation's frame (`vs_moved`): the part
+// that frame's scene leaves of it. What hides a label has its own motion,
+// not the label's: a head near the camera, turning with it, hardly moves
+// while the tag far behind it crosses the screen. Two searches, the nearer
+// answer kept: from what is around the pixel, and from the place this
+// frame drew the fragment, which what moves with the label shares. Where
+// neither finds what the generated frame shows: `uncovered`.
+fn shown_moved(in: VertexOutput) -> f32 {
+    if stands_nowhere(in.depth) {
+        return 1.0;
+    }
+    let frag = in.position.xy;
+    let near = stood(frag, start_around(frag), in.depth, 1);
+    let along = stood(frag, frag - in.shift, in.depth, 2);
+    var part = uncovered(near, along, in.depth);
+    if near.hides {
+        part = shown(near.at, in.depth);
+    }
+    if along.hides {
+        part = min(part, shown(along.at, in.depth));
+    }
+    return part;
+}
+
+// `shown_moved` under temporal anti-aliasing: the part steadied as this
+// frame's pass did at that place, from the same history (the last frame's).
+// Nothing is written to it.
+fn steady_moved(in: VertexOutput) -> f32 {
+    if stands_nowhere(in.depth) {
+        return 1.0;
+    }
+    let frag = in.position.xy;
+    let near = stood(frag, start_around(frag), in.depth, 1);
+    let along = stood(frag, frag - in.shift, in.depth, 2);
+    var part = uncovered(near, along, in.depth);
+    if near.hides {
+        part = steady(near.at, in.depth);
+    }
+    if along.hides {
+        part = min(part, steady(along.at, in.depth));
+    }
+    return part;
+}
+
+@fragment
+fn fs_moved_linear_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+    let gamma = color_gamma(in);
+    let part = shown_moved(in);
+    if part <= 0.0 {
+        discard;
+    }
+    return vec4<f32>(linear_from_gamma_rgb(gamma.rgb), gamma.a) * part;
+}
+
+@fragment
+fn fs_moved_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+    let gamma = color_gamma(in);
+    let part = shown_moved(in);
+    if part <= 0.0 {
+        discard;
+    }
+    return gamma * part;
+}
+
+// Under temporal anti-aliasing (`steady_moved`).
+@fragment
+fn fs_moved_steady_linear_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+    let gamma = color_gamma(in);
+    let part = steady_moved(in);
+    return vec4<f32>(linear_from_gamma_rgb(gamma.rgb), gamma.a) * part;
+}
+
+@fragment
+fn fs_moved_steady_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+    let gamma = color_gamma(in);
+    let part = steady_moved(in);
+    return gamma * part;
 }

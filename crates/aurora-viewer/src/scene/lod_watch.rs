@@ -94,6 +94,12 @@ pub struct LodWatch {
 }
 
 impl LodWatch {
+    /// A change to the adaptive geometry policy can move a level boundary
+    /// with a stationary camera. Recheck it through the ordinary event budget.
+    pub(super) fn invalidate(&mut self) {
+        self.settings = None;
+    }
+
     /// The camera of this frame and the settings of the detail levels. A
     /// change of the settings makes every object due. Tells whether the
     /// camera moved, or the settings changed, since the last frame.

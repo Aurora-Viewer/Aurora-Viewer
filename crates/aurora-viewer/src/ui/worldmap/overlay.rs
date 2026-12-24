@@ -5,6 +5,7 @@
 //   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @showloc and @tplm checks)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -78,6 +79,10 @@ const BUTTON_H: f32 = 26.0;
 const NAV_BUTTON: f32 = 28.0;
 /// Widest row of layer pills.
 const LAYERS_MAX_W: f32 = 520.0;
+/// The Sectors pill's place among the layers (`layers`).
+const SECTORS_PILL: usize = 6;
+/// The scale bar's longest length (points).
+const SCALE_BAR_MAX: f32 = 100.0;
 /// One click of the zoom buttons: twice or half the pixels per region.
 const ZOOM_STEP: f32 = 1.0;
 const ASSET_LANDMARK: i32 = 3;
@@ -761,7 +766,8 @@ impl WorldMapUi {
         }
         let fade = if dragging { 0.55 } else { 1.0 };
         let card = self.place_card(ui, p, world, tiles, cam, pictures, map, fade, actions);
-        self.nav(ui, p, world, map, fade, actions);
+        let nav = self.nav(ui, p, world, map, fade, actions);
+        self.scale_bar(ui, p, map, nav, card, fade);
         let layers = self.layers(ui, p, opts, map, fade);
         if let Some(tab) = self.ov.drawer {
             let mut top = map.top() + EDGE + SEARCH_ROW_H + GAP;
@@ -773,7 +779,7 @@ impl WorldMapUi {
         }
         self.search_panel(ui, p, world, cam, pictures, map, fade, now, focus_search);
         let compass_size = if map.width().min(map.height()) < 400.0 { 10.0 } else { 12.0 };
-        super::super::minimap::draw_directions_avoiding(&ui.painter().with_clip_rect(map), map, 0.0, compass_size, |label| {
+        super::super::minimap::draw_major_directions_avoiding(&ui.painter().with_clip_rect(map), map, compass_size, |label| {
             self.ov.rects.iter().any(|(_, panel)| panel.expand(1.0).intersects(label))
         });
     }
@@ -1178,7 +1184,7 @@ impl WorldMapUi {
         let mut ask: Option<Ask> = None;
         let total: f32 = rows.iter().map(|r| r.height() + ROW_GAP).sum();
         let avail = ui.available_height();
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("worldmap-drawer", tab as u8))
             .auto_shrink([false, false])
             .max_height(avail)
@@ -1593,6 +1599,15 @@ impl WorldMapUi {
                 name: None,
             },
             PillFace {
+                icon: "polygon",
+                tint: p.violet_light,
+                label: aurora_i18n::tr!("ui-worldmap-sectors"),
+                badges: Vec::new(),
+                on: opts.world_sectors,
+                enabled: self.agni,
+                name: None,
+            },
+            PillFace {
                 icon: "globe-filled",
                 tint: p.teal,
                 label: aurora_i18n::tr!("ui-worldmap-globe"),
@@ -1618,25 +1633,59 @@ impl WorldMapUi {
             aurora_i18n::tr!("ui-worldmap-landmarks-layer"),
             aurora_i18n::tr!("ui-worldmap-infohubs"),
             aurora_i18n::tr!("ui-worldmap-telehubs"),
+            aurora_i18n::tr!("ui-worldmap-sectors-hint"),
             aurora_i18n::tr!("ui-worldmap-globe-hint"),
             aurora_i18n::tr!("ui-worldmap-layer-options"),
         ];
-        // rows filled from the left, each pushed against the right edge
-        let side_width = map.width() - SEARCH_W - 2.0 * EDGE - GAP - 2.0 * f32::from(PAD) - 2.0;
-        let compact = faces.iter().any(|face| face.width(ui) > side_width);
-        let (max_w, top) = if compact {
-            for face in &mut faces {
-                face.label = "";
-                face.badges.clear();
+        // a greyed pill says why: the details wait for a closer zoom, the
+        // sectors for Agni
+        let greyed = |i: usize| {
+            if i == SECTORS_PILL {
+                aurora_i18n::tr!("ui-worldmap-sectors-agni-only")
+            } else {
+                aurora_i18n::tr!("ui-worldmap-zoom-in-to-see-details")
             }
+        };
+        // the icons alone (human request, 2026-12-19: two rows of named
+        // pills crowded the map's top): the layer's name, and what it shows
+        // when the name does not say it, on hover; the events' with the
+        // ratings shown
+        let names: Vec<&str> = faces
+            .iter()
+            .zip(tips)
+            .map(|(f, tip)| if f.label.is_empty() { tip } else { f.label })
+            .collect();
+        let hovers: Vec<String> = (0..faces.len())
+            .map(|i| {
+                let (name, tip) = (names[i], tips[i]);
+                let mut text = if tip.to_lowercase().contains(&name.to_lowercase()) {
+                    tip.to_owned()
+                } else {
+                    format!("{name}\n{tip}")
+                };
+                if !faces[i].badges.is_empty() {
+                    text = format!("{text} · {}", faces[i].badges.join(", "));
+                }
+                text
+            })
+            .collect();
+        for face in &mut faces {
+            face.label = "";
+            face.badges.clear();
+        }
+        let widths: Vec<f32> = faces.iter().map(|f| f.width(ui)).collect();
+        // one row beside the search where it fits, else under it; rows
+        // filled from the left, each pushed against the right edge
+        let row_w = widths.iter().sum::<f32>() + 5.0 * (widths.len() as f32 - 1.0);
+        let side_width = map.width() - SEARCH_W - 2.0 * EDGE - GAP - 2.0 * f32::from(PAD) - 2.0;
+        let (max_w, top) = if row_w <= side_width {
+            (side_width.min(LAYERS_MAX_W), map.top() + EDGE)
+        } else {
             (
                 map.width() - 2.0 * EDGE - 2.0 * f32::from(PAD) - 2.0,
                 map.top() + EDGE + SEARCH_ROW_H + GAP,
             )
-        } else {
-            (side_width.min(LAYERS_MAX_W), map.top() + EDGE)
         };
-        let widths: Vec<f32> = faces.iter().map(|f| f.width(ui)).collect();
         let mut rows: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
         let (mut start, mut w) = (0, 0.0);
         for (i, fw) in widths.iter().enumerate() {
@@ -1671,11 +1720,11 @@ impl WorldMapUi {
                 let rect = Rect::from_min_size(pos2(x, y), Vec2::new(widths[i], PILL_H));
                 let id = ui.scope_id().with(("layer", i));
                 let mut resp = faces[i].show(ui, p, rect, id);
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, faces[i].enabled, faces[i].on, tips[i]));
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, faces[i].enabled, faces[i].on, names[i]));
                 resp = if faces[i].enabled {
-                    resp.on_hover_text(tips[i])
+                    resp.on_hover_text(&hovers[i])
                 } else {
-                    resp.on_hover_text(aurora_i18n::tr!("ui-worldmap-zoom-in-to-see-details"))
+                    resp.on_hover_text(format!("{}\n{}", names[i], greyed(i)))
                 };
                 if i == faces.len() - 1 {
                     crate::ui::menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
@@ -1700,6 +1749,13 @@ impl WorldMapUi {
                             "grid-pattern-filled",
                             aurora_i18n::tr!("ui-worldmap-grid-coordinates"),
                             &mut opts.world_grid_coords,
+                        );
+                        crate::ui::menu::toggle(
+                            ui,
+                            p,
+                            "border-inner",
+                            aurora_i18n::tr!("ui-worldmap-region-borders"),
+                            &mut opts.world_region_borders,
                         );
                         crate::ui::menu::toggle(
                             ui,
@@ -1731,7 +1787,8 @@ impl WorldMapUi {
             Some(3) => opts.world_landmarks ^= true,
             Some(4) => opts.world_infohubs ^= true,
             Some(5) => opts.world_telehubs ^= true,
-            Some(6) => opts.world_globe ^= true,
+            Some(SECTORS_PILL) => opts.world_sectors ^= true,
+            Some(7) => opts.world_globe ^= true,
             _ => {}
         }
         layer_rect
@@ -1740,7 +1797,7 @@ impl WorldMapUi {
     /// Bottom right: zoom in and out, back to our position, home.
     /// `can_go_home`: RLVa leaves Teleport Home allowed (the Go Home button
     /// of LLFloaterWorldMap).
-    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, map: Rect, fade: f32, actions: &mut Vec<WorldMapAction>) {
+    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, map: Rect, fade: f32, actions: &mut Vec<WorldMapAction>) -> Rect {
         let can_go_home = world.rlva_home_button_enabled();
         let mut panel = self.ov.open(
             ui,
@@ -1766,7 +1823,7 @@ impl WorldMapUi {
         let home = widgets::action_button_if(ui, p, "home-filled", "", ActionKind::Flat, size, can_go_home)
             .on_hover_text(aurora_i18n::tr!("common-go-home"))
             .clicked();
-        self.ov.close(panel);
+        let rect = self.ov.close(panel);
         if zin || zout {
             self.zoom_step(if zin { ZOOM_STEP } else { -ZOOM_STEP });
         }
@@ -1776,6 +1833,60 @@ impl WorldMapUi {
         if home {
             actions.push(WorldMapAction::TeleportHome);
         }
+        rect
+    }
+
+    /// Bottom, beside the zoom buttons: the scale, a bar and the round
+    /// length it stands for (human request, 2026-12-19; Aurora's own, the
+    /// reference viewers' world maps show none, the mini-map's style). On
+    /// the globe it holds across the middle of the view, measured on the
+    /// globe as it is turned. Left out where it would run into the place
+    /// card.
+    fn scale_bar(&mut self, ui: &mut egui::Ui, p: &Palette, map: Rect, nav: Rect, card: Option<Rect>, fade: f32) {
+        let flat = self.zoom.exp2();
+        let ppm = match &self.globe {
+            Some(g) => g.view(map, self.zoom).points_per_metre_across(map.center()).unwrap_or(flat),
+            None => flat,
+        };
+        let Some(metres) = scale_bar_metres(ppm, SCALE_BAR_MAX) else {
+            return;
+        };
+        let bar = (metres as f32 * ppm).round();
+        let text = if metres >= 1000 {
+            aurora_i18n::tr!("ui-worldmap-scale-km", d = aurora_i18n::integer(i64::from(metres / 1000))).to_string()
+        } else {
+            aurora_i18n::tr!("ui-minimap-scale-m", d = aurora_i18n::integer(i64::from(metres))).to_string()
+        };
+        let galley = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(11.0), p.ink);
+        let content = vec2(bar + 5.0 + galley.size().x, galley.size().y.max(12.0));
+        let width = content.x + 2.0 * f32::from(PAD) + 2.0;
+        let right = nav.left() - GAP;
+        if right - width < map.left() + EDGE || card.is_some_and(|c| c.right() + GAP > right - width) {
+            return;
+        }
+        // anchored by its left edge at the width of this frame: a right
+        // anchor aligns with the size of the frame before, which shifts the
+        // panel for a frame when the bar's length changes
+        let mut panel = self.ov.open(
+            ui,
+            p,
+            "scale",
+            pos2(right - width, map.bottom() - EDGE),
+            Align2::LEFT_BOTTOM,
+            Some(width),
+            fade,
+        );
+        let ui = &mut panel.frame.content_ui;
+        let (r, resp) = ui.allocate_exact_size(content, Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        let painter = ui.painter();
+        let (x, y) = (r.left(), r.center().y + 3.0);
+        painter.add(egui::Shape::line(
+            vec![pos2(x, y - 4.0), pos2(x, y), pos2(x + bar, y), pos2(x + bar, y - 4.0)],
+            Stroke::new(1.2, p.ink),
+        ));
+        painter.galley(pos2(x + bar + 5.0, r.center().y - galley.size().y * 0.5), galley, p.ink);
+        self.ov.close(panel);
     }
 
     /// LLFloaterWorldMap::onCoordinatesCommit: `trackURL` with all three
@@ -2038,11 +2149,12 @@ impl WorldMapUi {
         Self::friend_altitude_hint(ui, p, world);
         ui.add_space(8.0);
         let (mut go, mut copy, mut info, mut show, mut clear, mut track_region) = (false, false, false, false, false, false);
-        // wraps: Track region makes the row wider than a narrow card
+        // one line (human request, 2026-12-19): Teleport, then Track region,
+        // named (its icon is Teleport's, the region tracker's everywhere),
+        // then the others as icons named on hover; wraps in a narrow card
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let h = Vec2::new(0.0, BUTTON_H);
-            let icon_only = Vec2::new(30.0, BUTTON_H);
             go = widgets::action_button_if(
                 ui,
                 p,
@@ -2053,30 +2165,6 @@ impl WorldMapUi {
                 can_teleport,
             )
             .clicked();
-            copy = widgets::action_button_if(
-                ui,
-                p,
-                "link-filled",
-                aurora_i18n::tr!("common-copy-slurl"),
-                ActionKind::Flat,
-                h,
-                slurl.is_some() && !world.rlva.has("showloc"),
-            )
-            .clicked();
-            info = widgets::action_button_if(
-                ui,
-                p,
-                "info-circle-filled",
-                aurora_i18n::tr!("ui-worldmap-info"),
-                ActionKind::Flat,
-                h,
-                source.is_some() && !world.rlva.has("showloc"),
-            )
-            .on_hover_text(aurora_i18n::tr!("ui-worldmap-info-help"))
-            .clicked();
-            show = widgets::action_button_if(ui, p, "focus-centered", "", ActionKind::Flat, icon_only, !ours && track.is_some())
-                .on_hover_text(aurora_i18n::tr!("ui-worldmap-show-selection"))
-                .clicked();
             track_region = widgets::action_button_if(
                 ui,
                 p,
@@ -2087,13 +2175,38 @@ impl WorldMapUi {
                 !ours && region.is_some() && !world.rlva.has("showloc"),
             )
             .clicked();
-            clear = widgets::action_button_if(ui, p, "backspace-filled", "", ActionKind::Flat, icon_only, !ours)
-                .on_hover_text(format!(
-                    "{}\n{}",
-                    aurora_i18n::tr!("ui-waypoint-remove"),
-                    aurora_i18n::tr!("ui-waypoint-remove-help")
-                ))
-                .clicked();
+            copy = card_icon(
+                ui,
+                p,
+                "link-filled",
+                aurora_i18n::tr!("common-copy-slurl"),
+                None,
+                slurl.is_some() && !world.rlva.has("showloc"),
+            );
+            info = card_icon(
+                ui,
+                p,
+                "info-circle-filled",
+                aurora_i18n::tr!("ui-worldmap-info"),
+                Some(aurora_i18n::tr!("ui-worldmap-info-help")),
+                source.is_some() && !world.rlva.has("showloc"),
+            );
+            show = card_icon(
+                ui,
+                p,
+                "focus-centered",
+                aurora_i18n::tr!("ui-worldmap-show-selection"),
+                None,
+                !ours && track.is_some(),
+            );
+            clear = card_icon(
+                ui,
+                p,
+                "backspace-filled",
+                aurora_i18n::tr!("ui-waypoint-remove"),
+                Some(aurora_i18n::tr!("ui-waypoint-remove-help")),
+                !ours,
+            );
         });
         let ctx = ui.ctx().clone();
         let rect = self.ov.close(panel);
@@ -2147,6 +2260,51 @@ impl WorldMapUi {
         }
         Some(rect)
     }
+}
+
+/// The length the world map's scale bar stands for: the longest of 1, 2, 5,
+/// 10… metres, up to 200 km, that fits `max` points at `ppm` points per
+/// metre.
+fn scale_bar_metres(ppm: f32, max: f32) -> Option<u32> {
+    [1, 2, 5]
+        .into_iter()
+        .flat_map(|m| [1, 10, 100, 1000, 10_000, 100_000].map(|p| m * p))
+        .filter(|metres| *metres <= 200_000 && *metres as f32 * ppm <= max)
+        .max()
+}
+
+#[cfg(test)]
+#[test]
+fn the_world_map_s_scale_bar_stands_for_a_round_length_that_fits() {
+    // fully zoomed in (16 pixels a metre), the flat map at its widest (a
+    // pixel a region), the globe seen whole (about a pixel for four
+    // regions), and past the longest length
+    for (zoom, metres) in [
+        (4.0f32, 5),
+        (0.0, 100),
+        (-3.0, 500),
+        (-6.0, 5000),
+        (-8.0, 20_000),
+        (-10.0, 100_000),
+        (-12.0, 200_000),
+    ] {
+        let ppm = zoom.exp2();
+        assert_eq!(scale_bar_metres(ppm, SCALE_BAR_MAX), Some(metres), "zoom {zoom}");
+        assert!(metres as f32 * ppm <= SCALE_BAR_MAX);
+    }
+    assert_eq!(scale_bar_metres(200.0, SCALE_BAR_MAX), None, "not even a metre fits");
+}
+
+/// An icon-only button of the place card, clicked: its name, and `help`
+/// under it, on hover; its name for the screen readers.
+fn card_icon(ui: &mut egui::Ui, p: &Palette, icon: &str, name: &str, help: Option<&str>, enabled: bool) -> bool {
+    let resp = widgets::action_button_if(ui, p, icon, "", ActionKind::Flat, Vec2::new(30.0, BUTTON_H), enabled);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    let tip = match help {
+        Some(help) => format!("{name}\n{help}"),
+        None => name.to_owned(),
+    };
+    resp.on_hover_text(tip).clicked()
 }
 
 /// The grey capitals over a group of suggestions.

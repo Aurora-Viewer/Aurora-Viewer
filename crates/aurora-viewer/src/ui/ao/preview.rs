@@ -131,7 +131,9 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, set: Option<&Set>, runtime: &
     let layers = set.and_then(|s| s.states.get(&state.state)).map_or(0, |c| c.tracks.len().min(2));
     let segments = if names.len() > 1 { SEGMENTS + 6.0 } else { 0.0 };
     let height = EYEBROW + HERO + layers as f32 * LAYER + segments;
-    let bottom = rect.bottom() - STAGE_BAR;
+    // the bar's room only while it holds something (the camera's buttons):
+    // without, the caption comes down into it (human request, 2026-12-21)
+    let bottom = rect.bottom() - if state.stage.bar_empty() { 14.0 } else { STAGE_BAR };
     let caption = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 18.0, bottom - height),
         egui::pos2(rect.right() - 18.0, bottom),
@@ -144,14 +146,22 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, set: Option<&Set>, runtime: &
     // that the camera never moves
     state.stage.keep_bottom = EYEBROW + HERO + SEGMENTS + 6.0 + 8.0;
     let spoken = aurora_i18n::tr!("ao-preview");
+    // the ground's switch in the title's row, at its right (human request,
+    // 2026-12-21), not in the bar under the figure
+    state.stage.ground_in_bar = false;
     let _ = state.stage.show(ui, p, rect, title_room, Default::default(), spoken, &|_| None);
     let y = rect.top() + title_room / 2.0;
+    let corner = egui::Rect::from_center_size(egui::pos2(rect.right() - 22.0, y), Vec2::splat(28.0));
+    let mut switch = ui.new_child(egui::UiBuilder::new().id_salt("ao_preview_ground").max_rect(corner));
+    if crate::ui::object_stage::ground_switch(&mut switch, p, state.stage.light) {
+        state.stage.light = !state.stage.light;
+    }
     widgets::paint_glyph(ui.painter(), "eye-filled", egui::pos2(rect.left() + 22.0, y), 15.0, muted);
     widgets::paint_elided(
         ui,
         aurora_i18n::tr!("ao-preview"),
         egui::pos2(rect.left() + 36.0, y),
-        rect.width() - 50.0,
+        rect.width() - 86.0,
         egui::FontId::new(13.0, super::super::fonts::semibold(ui.ctx())),
         ink,
     );

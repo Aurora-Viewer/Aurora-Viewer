@@ -232,7 +232,7 @@ impl App {
             }
         }
         if drag && (710..=760).contains(&self.frame_count) {
-            self.camera_mouse_delta(6.0, 0.0);
+            self.camera_mouse_delta(6.0, 0.0, false);
         }
         if self.frame_count == if drag || held { 761 } else { 701 } {
             self.mouse_input(MouseButton::Left, false, false);

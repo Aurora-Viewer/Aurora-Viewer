@@ -291,7 +291,7 @@ pub fn table(
         return;
     }
     let nav = board::Nav::begin(ui, "inspect_people", people.len(), 8);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("inspect_people")
         .auto_shrink([false, false])
         .show_rows(ui, 27.0, people.len(), |ui, range| {

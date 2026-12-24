@@ -39,6 +39,34 @@ pub fn icon_track(
     lit: TrackLit,
     cells: &[(TrackFace, &str, &str)],
 ) -> Option<usize> {
+    track_cells(ui, p, id, cell, chosen, lit, cells, false)
+}
+
+/// `icon_track` with each word beside its icon instead of under it, for a
+/// track in a short bar (the import window's look switch).
+pub fn icon_track_inline(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: &str,
+    cell: egui::Vec2,
+    chosen: usize,
+    lit: TrackLit,
+    cells: &[(TrackFace, &str, &str)],
+) -> Option<usize> {
+    track_cells(ui, p, id, cell, chosen, lit, cells, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn track_cells(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: &str,
+    cell: egui::Vec2,
+    chosen: usize,
+    lit: TrackLit,
+    cells: &[(TrackFace, &str, &str)],
+    inline: bool,
+) -> Option<usize> {
     let n = cells.len() as f32;
     let size = egui::vec2(cell.x * n + TRACK_INSET * 2.0, cell.y + TRACK_INSET * 2.0);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -64,10 +92,21 @@ pub fn icon_track(
                 .rect_filled(rect, super::inner_radius(ui.visuals()), p.raised.gamma_multiply(0.5 * hover));
         }
         let ink = if on { chosen_ink } else { p.muted.lerp_to_gamma(p.ink, hover) };
-        let glyph = if label.is_empty() {
-            rect.center()
-        } else {
-            egui::pos2(rect.center().x, rect.top() + 14.0)
+        // beside: the icon and its word centred together on one line
+        let word = (!label.is_empty()).then(|| {
+            ui.painter().layout_no_wrap(
+                (*label).to_owned(),
+                egui::FontId::proportional(if inline { 12.0 } else { 10.5 }),
+                ink,
+            )
+        });
+        let glyph = match &word {
+            None => rect.center(),
+            Some(galley) if inline => {
+                let width = (16.0 + 6.0 + galley.size().x).min(rect.width() - 4.0);
+                egui::pos2(rect.center().x - width * 0.5 + 8.0, rect.center().y)
+            }
+            Some(_) => egui::pos2(rect.center().x, rect.top() + 14.0),
         };
         match glyph_face {
             TrackFace::Icon(name) => crate::ui::viewfinder::icon(
@@ -86,16 +125,14 @@ pub fn icon_track(
                 );
             }
         }
-        if !label.is_empty() {
-            let galley = ui
-                .painter()
-                .layout_no_wrap((*label).to_owned(), egui::FontId::proportional(10.5), ink);
-            let left = rect.center().x - galley.size().x.min(rect.width() - 4.0) * 0.5;
-            ui.painter().with_clip_rect(rect.shrink(2.0)).galley(
-                egui::pos2(left, rect.bottom() - 9.0 - galley.size().y * 0.5),
-                galley,
-                ink,
-            );
+        if let Some(galley) = word {
+            let at = if inline {
+                egui::pos2(glyph.x + 8.0 + 6.0, rect.center().y - galley.size().y * 0.5)
+            } else {
+                let left = rect.center().x - galley.size().x.min(rect.width() - 4.0) * 0.5;
+                egui::pos2(left, rect.bottom() - 9.0 - galley.size().y * 0.5)
+            };
+            ui.painter().with_clip_rect(rect.shrink(2.0)).galley(at, galley, ink);
         }
         let name = if label.is_empty() { *tip } else { *label };
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));

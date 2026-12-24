@@ -212,7 +212,7 @@ fn new_conversation(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut Chat
                 crate::ui::menu::info(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-chat-no-groups"));
             } else {
                 let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0).max(120.0);
-                egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(room).show(ui, |ui| {
                     for g in groups {
                         if crate::ui::menu::item(ui, p, "users-group", &g.name) {
                             actions.push(ConvAction::StartGroupChat(g.id));
@@ -370,7 +370,7 @@ pub(super) fn show(
     // the list's top to the bottom of its second entry, as this frame lays
     // it out (headings and spacing included); the scroll offset moves both
     let mut two = TwoEntries::default();
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("conversation_column")
         .max_height(list_h)
         .auto_shrink([false, false])

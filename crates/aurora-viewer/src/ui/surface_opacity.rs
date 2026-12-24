@@ -7,6 +7,8 @@
 //   llui/llmenugl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Hecklezz (FS:TJ, Conversations opacity) and Ansariel
+//     Hiller (FS:Ansariel, mini-map opacity)
 //   newview/piemenu.cpp, newview/piemenu.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2011, Zi Ree @ Second Life

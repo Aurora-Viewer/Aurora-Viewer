@@ -67,10 +67,7 @@ impl Face {
         };
         if let Some(id) = object.visual_material(index) {
             let mut material = scene.materials.peek(&id).map(|m| (*m).clone()).unwrap_or_default();
-            if object
-                .local_appearance(index)
-                .and_then(crate::world::objects::LocalAppearance::surface)
-                .is_none()
+            if object.takes_simulator_override(index)
                 && let Some(override_) = world
                     .gltf_overrides
                     .get(&object.key)

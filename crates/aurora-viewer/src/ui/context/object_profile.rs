@@ -119,7 +119,7 @@ impl ObjectProfileUi {
         floater.min_size = egui::vec2(380.0, 420.0);
         floater.show(ctx, p, &mut open, |ui| {
             ui.push_id(id, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
                     if index.is_some() {
                         general::show(ui, p, &mut self.editor, world, false);
                     } else {

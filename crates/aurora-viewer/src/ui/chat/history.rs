@@ -613,7 +613,7 @@ impl HistoryUi {
         let wash = find::wash(p);
         let (lines, clock, view, selection) = (&self.lines, self.clock, &mut self.view, &mut self.selection);
         // a page opens at its end, the most recent of its messages
-        let area = crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("chat_history", self.page))
+        let area = crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), ("chat_history", self.page))
             .stick_to_bottom(true)
             // the view moves the offset before this frame's wheel (`View::show`)
             .animated(false)

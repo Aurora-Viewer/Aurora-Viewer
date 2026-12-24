@@ -65,7 +65,7 @@ fn a_selection_held_past_a_scroll_area_scrolls_it_faster_while_held_and_both_way
     let mut text = long_text();
     let id = egui::Id::unique("field");
     let field = |ui: &mut egui::Ui, text: &mut String| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("area")
             .max_height(VIEW_HEIGHT)
             .auto_shrink([false, false])
@@ -135,7 +135,7 @@ fn a_field_outside_any_scroll_area_never_scrolls_another_one() {
         egui::Area::new(egui::Id::unique("other_area"))
             .fixed_pos(egui::pos2(0.0, 250.0))
             .show(ui.ctx(), |ui| {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("other")
                     .max_height(100.0)
                     .show(ui, |ui| {

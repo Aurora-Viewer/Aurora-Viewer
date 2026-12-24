@@ -149,7 +149,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
         });
         ui.vertical(|ui| {
             // (scrolled when a large text or a short window leaves no room)
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("outfit_portrait_choices")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {

@@ -659,7 +659,7 @@ pub(super) fn group_picker(ctx: &egui::Context, p: &Palette, tool: &mut BuildToo
         Vec2::new(260.0, 300.0),
     )
     .show(ctx, p, &mut open, |ui| {
-        egui::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
             if ui
                 .selectable_label(false, RichText::new(aurora_i18n::tr!("extra-none")).size(12.0))
                 .double_clicked()

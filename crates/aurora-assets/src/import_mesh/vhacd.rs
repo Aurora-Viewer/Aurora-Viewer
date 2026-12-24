@@ -36,6 +36,10 @@ unsafe extern "C" {
         triangle_count: *mut u32,
     ) -> bool;
 }
+/// Bounds on what a piece may hold before it is copied out: far above any
+/// hull V-HACD makes, they only keep a broken result from taking memory.
+const MAX_RAW_VERTICES: u32 = 65_536;
+const MAX_RAW_FACES: u32 = 131_072;
 struct Result(NonNull<c_void>);
 impl Drop for Result {
     fn drop(&mut self) {
@@ -108,11 +112,15 @@ pub(super) fn analyze(
                 std::ptr::null_mut(),
                 &mut faces,
             )
-        } || !(3..=options.max_vertices).contains(&vertices)
-            || faces == 0
-            || faces > 4096
+        } || vertices > MAX_RAW_VERTICES
+            || faces > MAX_RAW_FACES
         {
             return Err(AssetError::invalid("physics hull geometry"));
+        }
+        // a piece that cannot be a hull is left out; the shape fails only
+        // when none is left (process::analyze_progress)
+        if vertices < 3 || faces == 0 {
+            continue;
         }
         let mut hull = Hull {
             vertices: vec![[0.0; 3]; vertices as usize],
@@ -134,7 +142,10 @@ pub(super) fn analyze(
         {
             return Err(AssetError::invalid("physics hull data"));
         }
-        hulls.push(hull);
+        // V-HACD can return a piece past the vertex limit: fitted to it
+        if let Some(hull) = super::process::fit_hull(hull, options.max_vertices) {
+            hulls.push(hull);
+        }
     }
     Ok(hulls)
 }

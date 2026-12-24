@@ -175,6 +175,8 @@ impl GivenUp {
 #[derive(Default)]
 pub(super) struct WornComplete {
     looked: Option<Instant>,
+    /// Number of missing attachment roots at the last survey, for profiling.
+    pub(super) missing_roots: Option<usize>,
     /// How many objects each incomplete avatar misses, since when.
     watched: HashMap<Uuid, (usize, Instant)>,
     /// What was asked for and did not come, by avatar.
@@ -369,7 +371,7 @@ impl App {
             self.scene.set_awaited(Default::default());
             return;
         }
-        self.demo_worn_complete();
+        self.demo_worn_complete(false);
         let now = Instant::now();
         if self.worn_complete.looked.is_some_and(|t| now.saturating_duration_since(t) < LOOK) {
             return;
@@ -389,6 +391,7 @@ impl App {
                 }
             })
             .collect();
+        self.worn_complete.missing_roots = Some(near.iter().map(|a| a.missing.len()).sum());
         let mut state = std::mem::take(&mut self.worn_complete);
         state.looked = Some(now);
         let change = state.look(
@@ -424,13 +427,23 @@ impl App {
     /// AURORA_DEMO_WORN_COMPLETE=1: Violet Wolf's list names its two objects
     /// and three that come 3 s after everything is asked; =<n>: and n prims
     /// high above, for how long the looks take (docs/TESTING.md).
-    fn demo_worn_complete(&mut self) {
+    /// With =arrival announce the missing items before the first render
+    /// so the test exercises the logo instead of a later outfit change.
+    pub(super) fn demo_worn_complete(&mut self, setup: bool) {
         if !self.demo {
             return;
         }
         let Ok(arg) = std::env::var("AURORA_DEMO_WORN_COMPLETE") else {
             return;
         };
+        let announce = if arg == "arrival" {
+            setup
+        } else {
+            !setup && self.frame_count == 300
+        };
+        if !announce && (setup || self.worn_complete.request.is_none()) {
+            return;
+        }
         let wolf = crate::demo::wolf_attachments(false);
         let Some(first) = wolf.first() else { return };
         let missing: Vec<aurora_net::objects::ObjectUpdate> = (0u32..3)
@@ -441,7 +454,7 @@ impl App {
                 o
             })
             .collect();
-        if self.frame_count == 300 {
+        if announce {
             let Some(NetEvent::Appearance(mut look)) = crate::demo::classic_events(&self.world.avatar_lib.shape_params).into_iter().nth(1)
             else {
                 return;

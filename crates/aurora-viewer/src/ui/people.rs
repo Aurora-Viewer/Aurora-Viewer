@@ -942,98 +942,100 @@ fn friends_tab(
     ui.add_space(2.0);
     let now = ui.input(|i| i.time);
     let all = st.friends_tab == 1;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        let mut shown = 0;
-        for f in friends.iter().filter(|f| all || f.online) {
-            let name = world.social.name_in(NameScope::Roster, &f.id);
-            if !matches_name(world, NameScope::Roster, &f.id, &name, &filter) {
-                continue;
-            }
-            shown += 1;
-            ui.push_id(f.id, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(22.0);
-                    if settings.pictures {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(radar::PICTURE), egui::Sense::hover());
-                        let pic = pics.get(&f.id);
-                        if pic.is_none() && ui.is_rect_visible(rect) {
-                            st.want_pic(f.id, now);
+    crate::ui::scroll_area::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let mut shown = 0;
+            for f in friends.iter().filter(|f| all || f.online) {
+                let name = world.social.name_in(NameScope::Roster, &f.id);
+                if !matches_name(world, NameScope::Roster, &f.id, &name, &filter) {
+                    continue;
+                }
+                shown += 1;
+                ui.push_id(f.id, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(22.0);
+                        if settings.pictures {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(radar::PICTURE), egui::Sense::hover());
+                            let pic = pics.get(&f.id);
+                            if pic.is_none() && ui.is_rect_visible(rect) {
+                                st.want_pic(f.id, now);
+                            }
+                            widgets::avatar_picture(ui, p, rect, pic, &name, !f.online);
                         }
-                        widgets::avatar_picture(ui, p, rect, pic, &name, !f.online);
-                    }
-                    widgets::status_dot(ui, widgets::online_color(p, f.online));
-                    let col = if f.online { p.indigo_light } else { p.muted };
-                    // complete names can be long: cut before the rights
-                    // and buttons (full name on hover)
-                    let buttons = if settings.permissions { 168.0 } else { 108.0 };
-                    let w = (ui.available_width() - buttons).max(60.0);
-                    let r = ui
-                        .allocate_ui_with_layout(egui::vec2(w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(RichText::new(name).size(13.0).color(col))
-                                    .truncate()
-                                    .sense(egui::Sense::click()),
-                            )
-                        })
-                        .inner;
-                    if r.double_clicked() {
-                        actions.push(PeopleAction::OpenIm(f.id));
-                    }
-                    // menu_fs_contacts_friends.xml
-                    menu::context_menu(&r, p, |ui| context::avatar_roster_menu(ui, p, world, f.id, AvatarList::Friend));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        // the icons these actions have in the avatar menus
-                        if widgets::icon_button(ui, p, "car-filled", aurora_i18n::tr!("common-request-teleport"), f.online) {
-                            context::request(ui.ctx(), context::CtxAction::RequestTeleport(f.id));
-                        }
-                        if widgets::icon_button(ui, p, "send-filled", aurora_i18n::tr!("common-offer-teleport"), f.online) {
-                            actions.push(PeopleAction::OfferTeleport(f.id));
-                        }
-                        if widgets::icon_button(
-                            ui,
-                            p,
-                            "message-circle-filled",
-                            aurora_i18n::tr!("ui-people-instant-message-im"),
-                            true,
-                        ) {
+                        widgets::status_dot(ui, widgets::online_color(p, f.online));
+                        let col = if f.online { p.indigo_light } else { p.muted };
+                        // complete names can be long: cut before the rights
+                        // and buttons (full name on hover)
+                        let buttons = if settings.permissions { 168.0 } else { 108.0 };
+                        let w = (ui.available_width() - buttons).max(60.0);
+                        let r = ui
+                            .allocate_ui_with_layout(egui::vec2(w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(name).size(13.0).color(col))
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                )
+                            })
+                            .inner;
+                        if r.double_clicked() {
                             actions.push(PeopleAction::OpenIm(f.id));
                         }
-                        if widgets::icon_button(ui, p, "user-filled", aurora_i18n::tr!("common-view-profile"), true) {
-                            actions.push(PeopleAction::RosterProfile(f.id));
-                        }
-                        if !settings.permissions {
-                            return;
-                        }
-                        ui.add_space(2.0);
-                        // Rights granted to me: 1 online status, 2 map location, 4 modify
-                        // objects, with the icons of the contacts window
-                        for (bit, icon, tip) in [
-                            (4, "pencil-filled", aurora_i18n::tr!("ui-people-i-can-modify-their-objects")),
-                            (2, "map-pin-filled", aurora_i18n::tr!("extra-i-can-see-them-on-the-map")),
-                            (1, "eye-filled", aurora_i18n::tr!("ui-people-i-can-see-their-online-status")),
-                        ] {
-                            let on = f.rights_has & bit != 0;
-                            let (cell, hover) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                            if let Some(texture) = super::icons::global(icon) {
-                                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                                let tint = if on { p.violet_light } else { p.muted_dim.gamma_multiply(0.6) };
-                                ui.painter().image(texture.id(), cell.shrink(0.5), uv, tint);
+                        // menu_fs_contacts_friends.xml
+                        menu::context_menu(&r, p, |ui| context::avatar_roster_menu(ui, p, world, f.id, AvatarList::Friend));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            // the icons these actions have in the avatar menus
+                            if widgets::icon_button(ui, p, "car-filled", aurora_i18n::tr!("common-request-teleport"), f.online) {
+                                context::request(ui.ctx(), context::CtxAction::RequestTeleport(f.id));
                             }
-                            hover.on_hover_text(tip);
-                        }
+                            if widgets::icon_button(ui, p, "send-filled", aurora_i18n::tr!("common-offer-teleport"), f.online) {
+                                actions.push(PeopleAction::OfferTeleport(f.id));
+                            }
+                            if widgets::icon_button(
+                                ui,
+                                p,
+                                "message-circle-filled",
+                                aurora_i18n::tr!("ui-people-instant-message-im"),
+                                true,
+                            ) {
+                                actions.push(PeopleAction::OpenIm(f.id));
+                            }
+                            if widgets::icon_button(ui, p, "user-filled", aurora_i18n::tr!("common-view-profile"), true) {
+                                actions.push(PeopleAction::RosterProfile(f.id));
+                            }
+                            if !settings.permissions {
+                                return;
+                            }
+                            ui.add_space(2.0);
+                            // Rights granted to me: 1 online status, 2 map location, 4 modify
+                            // objects, with the icons of the contacts window
+                            for (bit, icon, tip) in [
+                                (4, "pencil-filled", aurora_i18n::tr!("ui-people-i-can-modify-their-objects")),
+                                (2, "map-pin-filled", aurora_i18n::tr!("extra-i-can-see-them-on-the-map")),
+                                (1, "eye-filled", aurora_i18n::tr!("ui-people-i-can-see-their-online-status")),
+                            ] {
+                                let on = f.rights_has & bit != 0;
+                                let (cell, hover) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                                if let Some(texture) = super::icons::global(icon) {
+                                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                                    let tint = if on { p.violet_light } else { p.muted_dim.gamma_multiply(0.6) };
+                                    ui.painter().image(texture.id(), cell.shrink(0.5), uv, tint);
+                                }
+                                hover.on_hover_text(tip);
+                            }
+                        });
                     });
                 });
-            });
-        }
-        if shown == 0 {
-            ui.label(
-                RichText::new(aurora_i18n::tr!("ui-people-nobody-here-yet"))
-                    .size(12.0)
-                    .color(p.muted),
-            );
-        }
-    });
+            }
+            if shown == 0 {
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("ui-people-nobody-here-yet"))
+                        .size(12.0)
+                        .color(p.muted),
+                );
+            }
+        });
 }
 
 /// Our groups (the groups tab of LLPanelPeople): a row has the bell of its
@@ -1059,73 +1061,75 @@ fn groups_tab(ui: &mut egui::Ui, p: &Palette, world: &World, filter: &str, actio
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     let ui = &mut ui;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        if groups.is_empty() {
-            ui.label(RichText::new(aurora_i18n::tr!("ui-people-no-groups-yet")).size(12.0).color(p.muted));
-        } else if plan.show_none {
-            // "none" on top (LLGroupList::refresh), with the same
-            // differences as Conversations › Contacts › Groups (#2788): it
-            // reads "None (no group tag)" and stays while filtering
-            ui.horizontal(|ui| {
-                ui.set_min_height(22.0);
-                let name = aurora_i18n::tr!("ui-contacts-none-no-group-tag");
-                let r = legacy_group_name(ui, p, world, Uuid::nil(), name, p.ink, ui.available_width());
-                menu::context_menu(&r, p, |ui| {
-                    let active = world.groups.active.is_nil();
-                    if menu::item_if(ui, p, "circle-check-filled", aurora_i18n::tr!("common-activate"), !active) {
+    crate::ui::scroll_area::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if groups.is_empty() {
+                ui.label(RichText::new(aurora_i18n::tr!("ui-people-no-groups-yet")).size(12.0).color(p.muted));
+            } else if plan.show_none {
+                // "none" on top (LLGroupList::refresh), with the same
+                // differences as Conversations › Contacts › Groups (#2788): it
+                // reads "None (no group tag)" and stays while filtering
+                ui.horizontal(|ui| {
+                    ui.set_min_height(22.0);
+                    let name = aurora_i18n::tr!("ui-contacts-none-no-group-tag");
+                    let r = legacy_group_name(ui, p, world, Uuid::nil(), name, p.ink, ui.available_width());
+                    menu::context_menu(&r, p, |ui| {
+                        let active = world.groups.active.is_nil();
+                        if menu::item_if(ui, p, "circle-check-filled", aurora_i18n::tr!("common-activate"), !active) {
+                            context::request(ui.ctx(), context::CtxAction::ActivateGroup(Uuid::nil()));
+                        }
+                    });
+                    if r.double_clicked() && !world.groups.active.is_nil() {
                         context::request(ui.ctx(), context::CtxAction::ActivateGroup(Uuid::nil()));
                     }
                 });
-                if r.double_clicked() && !world.groups.active.is_nil() {
-                    context::request(ui.ctx(), context::CtxAction::ActivateGroup(Uuid::nil()));
-                }
-            });
-        }
-        if let Some(query) = &plan.no_match {
-            ui.label(
-                RichText::new(aurora_i18n::tr!(
-                    "ui-contacts-no-group-containing-was-found",
-                    value0 = query.clone(),
-                ))
-                .size(12.0)
-                .color(p.muted),
-            );
-        }
-        for &g in &plan.items {
-            ui.horizontal(|ui| {
-                ui.set_min_height(22.0);
-                let blocked = world.mutes.group_chat_muted(&g.id);
-                let col = if blocked { p.muted } else { p.ink };
-                let name_w = (ui.available_width() - 56.0).max(60.0);
-                let r = legacy_group_name(ui, p, world, g.id, &g.name, col, name_w);
-                let r = if blocked {
-                    r.on_hover_text(aurora_i18n::tr!("ui-people-group-chat-blocked"))
-                } else {
-                    r
-                };
-                // menu_people_groups.xml
-                menu::context_menu(&r, p, |ui| context::group_menu(ui, p, world, g.id));
-                if r.double_clicked() {
-                    actions.push(PeopleAction::GroupChat(g.id));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    // the icon "View info" has in the menu of the row
-                    if widgets::icon_button(ui, p, "info-circle-filled", aurora_i18n::tr!("people-group-profile"), true) {
-                        super::group_profile::request_open(ui.ctx(), g.id);
-                    }
-                    let (icon, tip) = if g.accept_notices {
-                        ("bell-filled", aurora_i18n::tr!("people-group-notices-on"))
+            }
+            if let Some(query) = &plan.no_match {
+                ui.label(
+                    RichText::new(aurora_i18n::tr!(
+                        "ui-contacts-no-group-containing-was-found",
+                        value0 = query.clone(),
+                    ))
+                    .size(12.0)
+                    .color(p.muted),
+                );
+            }
+            for &g in &plan.items {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(22.0);
+                    let blocked = world.mutes.group_chat_muted(&g.id);
+                    let col = if blocked { p.muted } else { p.ink };
+                    let name_w = (ui.available_width() - 56.0).max(60.0);
+                    let r = legacy_group_name(ui, p, world, g.id, &g.name, col, name_w);
+                    let r = if blocked {
+                        r.on_hover_text(aurora_i18n::tr!("ui-people-group-chat-blocked"))
                     } else {
-                        ("bell-off", aurora_i18n::tr!("people-group-notices-off"))
+                        r
                     };
-                    if widgets::icon_button(ui, p, icon, tip, true) {
-                        actions.push(PeopleAction::GroupNotices(g.id, !g.accept_notices));
+                    // menu_people_groups.xml
+                    menu::context_menu(&r, p, |ui| context::group_menu(ui, p, world, g.id));
+                    if r.double_clicked() {
+                        actions.push(PeopleAction::GroupChat(g.id));
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        // the icon "View info" has in the menu of the row
+                        if widgets::icon_button(ui, p, "info-circle-filled", aurora_i18n::tr!("people-group-profile"), true) {
+                            super::group_profile::request_open(ui.ctx(), g.id);
+                        }
+                        let (icon, tip) = if g.accept_notices {
+                            ("bell-filled", aurora_i18n::tr!("people-group-notices-on"))
+                        } else {
+                            ("bell-off", aurora_i18n::tr!("people-group-notices-off"))
+                        };
+                        if widgets::icon_button(ui, p, icon, tip, true) {
+                            actions.push(PeopleAction::GroupNotices(g.id, !g.accept_notices));
+                        }
+                    });
                 });
-            });
-        }
-    });
+            }
+        });
     let at = egui::pos2(footer.left() + 2.0, footer.bottom() - 8.0);
     let font = egui::FontId::proportional(12.0);
     widgets::paint_elided(ui, &count, at, footer.width() - 4.0, font, p.muted);
@@ -1198,84 +1202,86 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
     let w = widgets::header_width(ui, list);
     let title = aurora_i18n::tr!("ui-people-name", value0 = format!("{}", entries.len()));
     widgets::header_row(ui, p, &[(&title, w - 160.0), (aurora_i18n::tr!("common-type"), 70.0), ("", 90.0)]);
-    let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        if entries.is_empty() {
-            ui.label(
-                RichText::new(aurora_i18n::tr!("ui-people-nobody-is-blocked"))
-                    .size(12.0)
-                    .color(p.muted),
-            );
-        }
-        for m in entries
-            .iter()
-            .filter(|m| filter.is_empty() || m.name.to_lowercase().contains(filter))
-        {
-            ui.horizontal(|ui| {
-                ui.set_min_height(20.0);
-                let name = if m.name.is_empty() {
-                    aurora_i18n::tr!("common-unnamed")
-                } else {
-                    m.name.as_str()
-                };
-                let partial = m.kind != MuteType::ByName && m.flags != 0;
-                let name_w = (ui.available_width() - 170.0).max(60.0);
-                let r = ui
-                    .allocate_ui_with_layout(Vec2::new(name_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(name).size(13.0).color(if partial { p.muted } else { p.ink }))
-                                .truncate()
-                                .sense(egui::Sense::click()),
-                        )
-                    })
-                    .inner;
-                let r = if partial {
-                    r.on_hover_text(aurora_i18n::tr!("ui-people-partial-block-right-click-for-details"))
-                } else {
-                    r
-                };
-                // menu_fs_block_list.xml
-                menu::context_menu(&r, p, |ui| {
-                    if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-unblock")) {
-                        actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
-                    }
-                    if m.kind != MuteType::ByName {
-                        for (bit, icon, label) in [
-                            (flag::VOICE_CHAT, "microphone-off", aurora_i18n::tr!("ui-people-block-voice")),
-                            (flag::TEXT_CHAT, "message-off", aurora_i18n::tr!("ui-people-block-text")),
-                            (flag::PARTICLES, "sparkles-filled", aurora_i18n::tr!("common-block-particles")),
-                            (flag::OBJECT_SOUNDS, "volume-off", aurora_i18n::tr!("ui-people-block-object-sounds")),
-                        ] {
-                            // a set flag means "not blocked" (LLMute flags)
-                            let mut on = m.flags & bit == 0;
-                            if menu::toggle(ui, p, icon, label, &mut on) {
-                                actions.push(PeopleAction::BlockFlag {
-                                    id: m.id,
-                                    name: m.name.clone(),
-                                    kind: m.kind,
-                                    flag: bit,
-                                    on,
-                                });
+    let out = crate::ui::scroll_area::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if entries.is_empty() {
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("ui-people-nobody-is-blocked"))
+                        .size(12.0)
+                        .color(p.muted),
+                );
+            }
+            for m in entries
+                .iter()
+                .filter(|m| filter.is_empty() || m.name.to_lowercase().contains(filter))
+            {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(20.0);
+                    let name = if m.name.is_empty() {
+                        aurora_i18n::tr!("common-unnamed")
+                    } else {
+                        m.name.as_str()
+                    };
+                    let partial = m.kind != MuteType::ByName && m.flags != 0;
+                    let name_w = (ui.available_width() - 170.0).max(60.0);
+                    let r = ui
+                        .allocate_ui_with_layout(Vec2::new(name_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(name).size(13.0).color(if partial { p.muted } else { p.ink }))
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
+                            )
+                        })
+                        .inner;
+                    let r = if partial {
+                        r.on_hover_text(aurora_i18n::tr!("ui-people-partial-block-right-click-for-details"))
+                    } else {
+                        r
+                    };
+                    // menu_fs_block_list.xml
+                    menu::context_menu(&r, p, |ui| {
+                        if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-unblock")) {
+                            actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
+                        }
+                        if m.kind != MuteType::ByName {
+                            for (bit, icon, label) in [
+                                (flag::VOICE_CHAT, "microphone-off", aurora_i18n::tr!("ui-people-block-voice")),
+                                (flag::TEXT_CHAT, "message-off", aurora_i18n::tr!("ui-people-block-text")),
+                                (flag::PARTICLES, "sparkles-filled", aurora_i18n::tr!("common-block-particles")),
+                                (flag::OBJECT_SOUNDS, "volume-off", aurora_i18n::tr!("ui-people-block-object-sounds")),
+                            ] {
+                                // a set flag means "not blocked" (LLMute flags)
+                                let mut on = m.flags & bit == 0;
+                                if menu::toggle(ui, p, icon, label, &mut on) {
+                                    actions.push(PeopleAction::BlockFlag {
+                                        id: m.id,
+                                        name: m.name.clone(),
+                                        kind: m.kind,
+                                        flag: bit,
+                                        on,
+                                    });
+                                }
                             }
                         }
-                    }
-                    menu::separator(ui, p);
-                    if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {
-                        actions.push(PeopleAction::Profile(m.id));
-                    }
+                        menu::separator(ui, p);
+                        if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {
+                            actions.push(PeopleAction::Profile(m.id));
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if widgets::flat_button(ui, p, aurora_i18n::tr!("common-unblock")).clicked() {
+                            actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
+                        }
+                        ui.add_sized(
+                            [66.0, 18.0],
+                            egui::Label::new(RichText::new(m.kind.label()).size(12.0).color(p.muted)),
+                        );
+                    });
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("common-unblock")).clicked() {
-                        actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
-                    }
-                    ui.add_sized(
-                        [66.0, 18.0],
-                        egui::Label::new(RichText::new(m.kind.label()).size(12.0).color(p.muted)),
-                    );
-                });
-            });
-        }
-    });
+            }
+        });
     widgets::remember_scroll_bar(ui, list, &out);
 }
 

@@ -82,7 +82,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                             ui.set_width(list_w);
                             ui.set_max_width(list_w);
                             ui.set_min_height(list_h);
-                            egui::ScrollArea::vertical()
+                            crate::ui::scroll_area::ScrollArea::vertical()
                                 .id_salt(("land_xp", kind))
                                 .max_height(list_h)
                                 .auto_shrink([false, false])

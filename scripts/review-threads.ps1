@@ -2,16 +2,15 @@
 .SYNOPSIS
     CodeRabbit's review threads on a pull request (AGENTS.md section 11,
     HUMANS.md "CodeRabbit"): lists the open ones, shows one, and posts a reply
-    in one. The main ruleset requires every review thread to be resolved
-    before the merge; CodeRabbit resolves its own once the conversation
-    settles it. The rules are in scripts/tools/review-threads.ps1; this
+    in one. CodeRabbit is advisory: nothing waits on its threads before a
+    merge; it resolves its own once convinced. The rules are in scripts/tools/review-threads.ps1; this
     script reads GitHub and only writes with -Reply, a reply in an open
     thread that CodeRabbit started on that pull request.
 
 .EXAMPLE
     ./scripts/review-threads.ps1 -Pr 6379
     The open CodeRabbit threads of #6379: id, file and line, the finding, the
-    replies so far. "None open" once CodeRabbit has resolved them all.
+    replies so far. "None open" when none is left open.
 
 .EXAMPLE
     ./scripts/review-threads.ps1 -Pr 6379 -Show 4900227363

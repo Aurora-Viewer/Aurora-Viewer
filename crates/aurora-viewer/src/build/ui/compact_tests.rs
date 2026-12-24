@@ -1604,6 +1604,10 @@ struct Inspector {
     text_fonts: Vec<(String, f32)>,
     /// A window drawn before the build tools that takes Escape for itself.
     escape_taken_first: bool,
+    /// Draws the DeleteItems question of an object's contents after the
+    /// build tools, as the app does (`App::contents_delete_dialog`), and
+    /// deletes once it is confirmed.
+    contents_delete_dialog: bool,
     /// The keys the build tools are given as held.
     mods: Mods,
     /// Object > Profile, drawn after the build tools when open: its General
@@ -1641,6 +1645,7 @@ impl Inspector {
             inventory_surface: None,
             numeric_drag: None,
             escape_taken_first: false,
+            contents_delete_dialog: false,
             mods: Mods::default(),
             zoom_fraction: 0.0,
             native_pixels_per_point: 1.0,
@@ -1694,6 +1699,14 @@ impl Inspector {
                 self.mods,
                 &mut env,
             );
+            if self.contents_delete_dialog {
+                use super::super::contents_delete;
+                contents_delete::drop_if_window_gone(&mut self.tool, &self.world, None);
+                let palette = crate::theme::Theme::default().palette();
+                if let Some(delete) = contents_delete::show(ui.ctx(), &palette, &mut self.tool) {
+                    let _ = contents_delete::delete_now(&mut self.tool, &self.world, delete.object, &delete.items);
+                }
+            }
             if let Some(profile) = &mut self.profile {
                 let facts = Default::default();
                 profile.show(ui.ctx(), &crate::theme::Theme::default().palette(), &mut self.world, &facts);

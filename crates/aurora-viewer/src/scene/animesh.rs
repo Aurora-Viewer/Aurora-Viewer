@@ -261,8 +261,8 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
             face.indices.extend(quad.map(|k| base + k));
         }
     }
-    if layered && super::jobs::legacy_triangle_order() {
-        aurora_assets::legacy_triangle_order(&mut face.indices, face.vertices.len());
+    if layered {
+        super::jobs::order_mesh(&mut face.indices, face.vertices.len());
     }
     face
 }

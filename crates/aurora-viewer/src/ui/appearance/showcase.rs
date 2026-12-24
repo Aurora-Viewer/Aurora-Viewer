@@ -276,7 +276,7 @@ pub(super) fn show(
     g.add_space(6.0);
     let scope = banner_scope(filter, shown, &outfits, no_picture, no_picture_here);
     banner(&mut g, p, world, st, scope, actions);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("appearance_showcase")
         .auto_shrink([false, false])
         .show(&mut g, |ui| {
@@ -305,7 +305,7 @@ pub(super) fn show(
         // would fit once the bar narrows it, hide the bar, widen and
         // overflow again, frame after frame (#4633)
         let side = widgets::scrolled_width(&v);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("appearance_showcase_preview")
             .auto_shrink([false, false])
             .show(&mut v, |ui| match picked {
@@ -334,7 +334,7 @@ fn rail_column(
     no_picture: usize,
     actions: &mut Vec<Action>,
 ) {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("appearance_showcase_rail")
         .auto_shrink([false, false])
         .show(ui, |ui| {

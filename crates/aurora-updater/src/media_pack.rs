@@ -149,7 +149,7 @@ static HELD: std::sync::Mutex<Vec<(PathBuf, Locked)>> = std::sync::Mutex::new(Ve
 /// is not enough: the lock belongs to the open file (`flock`), and on Linux a
 /// program another thread is starting holds a copy of it until it runs, so
 /// the lock would stay for that moment and another claim would be refused.
-struct Locked(File);
+pub(crate) struct Locked(pub(crate) File);
 
 impl Drop for Locked {
     fn drop(&mut self) {

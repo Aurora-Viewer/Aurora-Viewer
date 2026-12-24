@@ -8,6 +8,8 @@
 //   newview/roles_constants.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, group pinning) and Kitty Barnett
+//     (RLVa:KB, @setgroup greying)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -73,7 +75,7 @@ fn list(ui: &mut egui::Ui, c: &mut Ctx, _data: &super::RadarData, st: &mut Peopl
     ui.add_space(5.0);
     let sorted = c.world.groups.sorted();
     let plan = crate::world::groups::plan_group_list(&sorted, &st.filter, |g| &g.name);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-groups-rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -516,7 +518,7 @@ fn group_sheet(ui: &mut egui::Ui, c: &mut Ctx, _data: &super::RadarData, st: &mu
     // the head stays put above what scrolls, the bar in its own strip
     let (top, rest) = super::sheet::split_head(content);
     let closed = head(&mut super::sheet::child(ui, top, ("people-group-sheet-head", id)), c, st, &g);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("people-group-sheet-scroll", id))
         .auto_shrink([false, false])
         .show(&mut super::sheet::child(ui, rest, ("people-group-sheet", id)), |ui| {

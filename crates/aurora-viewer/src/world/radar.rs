@@ -4,6 +4,8 @@
 //   newview/fsradarentry.cpp, newview/fsradarentry.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, radar alert sounds) and Arrehn
+//     Oberlander (FS:AO, radar chat channel)
 //   newview/fsradarlistctrl.cpp
 //     Copyright (c) 2011 Arrehn Oberlander
 //     originally LGPL 2.1 only

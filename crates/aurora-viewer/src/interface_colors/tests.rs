@@ -165,6 +165,7 @@ fn the_skin_bases_give_back_the_skin() {
         accent: some(s.violet),
         surface: some(s.panel),
         text: some(s.ink),
+        teal: some(s.teal),
     };
     let (p, adjusted) = derive(s, &all);
     assert_same(&p, &s);
@@ -180,6 +181,10 @@ fn the_skin_bases_give_back_the_skin() {
         },
         InterfaceColors {
             text: some(s.ink),
+            ..Default::default()
+        },
+        InterfaceColors {
+            teal: some(s.teal),
             ..Default::default()
         },
     ] {
@@ -231,6 +236,71 @@ fn an_accent_moves_its_family_only() {
     }
 }
 
+/// The teal is one colour for all its uses: a chosen one replaces it and
+/// moves nothing else, whatever the accent.
+#[test]
+fn a_teal_moves_itself_only() {
+    let s = skin();
+    for accent in [None, rgba("#14B8A6")] {
+        let without = InterfaceColors {
+            accent,
+            ..Default::default()
+        };
+        let (before, _) = derive(s, &without);
+        let (p, adjusted) = derive(
+            s,
+            &InterfaceColors {
+                teal: rgba("#F472B6"),
+                ..without
+            },
+        );
+        assert_eq!(p.teal, hex("#F472B6"));
+        assert!(!adjusted.teal);
+        for ((name, c), (_, was)) in colors(&p).into_iter().zip(colors(&before)) {
+            assert_eq!(c == was, name != "teal", "{name}: {was:?} → {c:?}");
+        }
+    }
+}
+
+/// Whatever the teal and the background, it reads 4.5:1 (it colours text:
+/// the group titles, the menu tags), keeps its hue, and the page is told
+/// when it had to move.
+#[test]
+fn any_teal_reads_on_any_background() {
+    let s = skin();
+    for surface in [None, rgba("#F4F4F8"), rgba("#101014"), rgba("#3A2433"), rgba("#808080")] {
+        for teal in sweep() {
+            let (p, adjusted) = derive(
+                s,
+                &InterfaceColors {
+                    surface,
+                    teal: some(teal),
+                    ..Default::default()
+                },
+            );
+            let case = format!("{teal:?} → {:?} on {:?}", p.teal, p.panel);
+            assert!(contrast(p.teal, p.panel) >= TEXT, "{case}");
+            assert_eq!(adjusted.teal, contrast(teal, p.panel) < TEXT, "{case}");
+            if !adjusted.teal {
+                assert_eq!(p.teal, teal, "{case}");
+            }
+            let ([_, c, h], [_, _, hw]) = (lch(lab(p.teal)), lch(lab(teal)));
+            if c > 0.03 {
+                assert!((h - hw).sin().abs() < 0.15, "{case}: the hue");
+            }
+        }
+    }
+    // the skin's own teal moves without a note: nobody chose it
+    let (light, adjusted) = derive(
+        s,
+        &InterfaceColors {
+            surface: rgba("#F4F4F8"),
+            ..Default::default()
+        },
+    );
+    assert!(light.teal != s.teal && !adjusted.teal);
+}
+
 /// A pink theme: the surfaces take the panel's hue, the muted texts the
 /// text's, the states stay.
 #[test]
@@ -242,6 +312,7 @@ fn a_tinted_theme_tints_its_surfaces_and_texts() {
             accent: rgba("#EC4899"),
             surface: rgba("#3A2433"),
             text: rgba("#FCE7F3"),
+            ..Default::default()
         },
     );
     assert_eq!(adjusted, Adjusted::default());
@@ -347,11 +418,12 @@ fn any_accent_keeps_its_text_and_shows_on_the_panel() {
 }
 
 #[test]
-fn the_demo_variable_reads_the_three_colours() {
-    let c = parse("accent:#14B8A6, surface:#3A2433,text:FCE7F3,other:#000000");
+fn the_demo_variable_reads_the_four_colours() {
+    let c = parse("accent:#14B8A6, surface:#3A2433,text:FCE7F3,teal:#F472B6,other:#000000");
     assert_eq!(c.accent, rgba("#14B8A6"));
     assert_eq!(c.surface, rgba("#3A2433"));
     assert_eq!(c.text, rgba("#FCE7F3"));
+    assert_eq!(c.teal, rgba("#F472B6"));
     assert_eq!(parse("accent:#14B8A6").surface, None);
 }
 

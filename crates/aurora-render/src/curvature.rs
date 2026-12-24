@@ -22,7 +22,7 @@ pub const EARTH_RADIUS: f32 = 6_371_000.0;
 
 /// The radii the setting allows (m): from a small moon to a gas giant. The
 /// name tags, hover text, beacons, gizmos, ray picks and the GPU culling
-/// still work in the flat world (TASKS.md); down to 1,000 km they stray by
+/// still work in the flat world (the AV plan); down to 1,000 km they stray by
 /// at most 3 cm at 256 m and half a metre at 1 km, under a pixel to a few
 /// at those distances.
 pub const RADIUS_MIN: f32 = 1_000_000.0;

@@ -108,6 +108,7 @@ pub(super) fn contents(
 ) {
     if !inv.folders.contains_key(&st.browse) {
         st.browse = inv.root;
+        st.browse_moved_itself();
     }
     sync(st);
     let mut go = None;
