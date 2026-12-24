@@ -943,8 +943,9 @@ For #6239, #6185 and #7051, open the viewfinder with Keep the framing enabled,
 compose a shot, close the window, move the ordinary camera without moving
 the avatar, and reopen the viewfinder. The saved composition must return.
 Repeat with Keep the framing disabled: the current camera must remain.
-Check that a vehicle or scripted camera is not overridden, and that
-walking more than four meters still discards the old framing (#4604).
+Check that walking more than four meters still discards the old framing
+(#4604), and that sitting down on a seat with a camera of its own does not
+bring back a shot composed standing (#5098).
 With Keep the framing enabled, repeat using a tilted shot with a changed
 lens and, separately, a free-camera shot. Close the viewfinder and open
 Appearance › an outfit › Photo mode. The square viewfinder must frame the
@@ -996,6 +997,14 @@ photo, clear it through a manual viewing-angle change, then close Photo
 Mode: the superseded lens must not return. Repeat with the force arriving
 immediately before closure, clearing it through a manual viewing-angle
 change after closing Photo Mode.
+
+On a seat with a camera of its own (#6937), add
+`AURORA_DEMO_CAMERA=sit-stay` (a sit camera) or `scripted-sit-stay` (a
+scripted follow camera): the avatar sits down at frame 300 and stays there.
+Compose a shot in the viewfinder, close it, press Escape (the seat's camera
+comes back) and open the viewfinder again: the shot comes back, with its
+lens and tilt, and Escape once the viewfinder is closed gives the seat's
+camera back.
 
 `AURORA_DEMO_SNAPSHOT`: `viewfinder` opens the photo mode in its
 viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
@@ -1875,7 +1884,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|sit-stay|scripted|scripted-sit|scripted-sit-stay|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -2002,6 +2011,10 @@ when unfocused") is ignored during a screenshot.
   Standing at 700 sends only an avatar parent update, without a camera-clear
   message: both seat sources must be deactivated locally, and the camera
   must return to third person. Capture at 640 (locked) and 760 (released).
+  `sit-stay` and `scripted-sit-stay` sit down the same way, with the sit
+  camera alone or with the root's follow camera from frame 320, on a seat
+  that does not turn and that the avatar never leaves: a parked vehicle or
+  a pose stand, to try something by hand.
 - **`AURORA_DEMO_TP`**: teleport after the fade of the initial loading
   (frame 240 at the earliest). `1` or `"x,y,z"`: immediate local arrival,
   without a loading screen; `remote` simulates the progress between regions.
