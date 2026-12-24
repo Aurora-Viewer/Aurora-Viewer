@@ -727,6 +727,101 @@ fn a_head_position_drag_bends_the_neck_and_the_neck_itself_moves_directly() {
 }
 
 #[test]
+fn a_face_position_drag_moves_that_joint_alone_and_never_turns_the_head() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let base = editor.poser.sessions[&world.agent_id].base.clone();
+    let placed = base.matrices(rig, Mat4::IDENTITY);
+    for name in [
+        "mFaceEar1Left",
+        "mFaceEar2Right",
+        "mFaceJaw",
+        "mFaceLipCornerLeft",
+        "mFaceRoot",
+        "mEyeLeft",
+    ] {
+        let bone = rig.names[name];
+        let mut pose = (*base).clone();
+        let target = placed[bone].w_axis.truncate() + Vec3::new(0.01, -0.005, 0.008);
+        assert!(pose.move_joint(rig, bone, target, false), "{name}");
+        assert_eq!(pose.rotations, base.rotations, "{name}: no joint turns, the head included (#3972)");
+        for joint in 0..rig.len() {
+            if joint != bone {
+                assert_eq!(pose.positions[joint], base.positions[joint], "{name} moves alone");
+            }
+        }
+        let moved = pose.matrices(rig, Mat4::IDENTITY)[bone].w_axis.truncate();
+        assert!(moved.abs_diff_eq(target, 1e-4), "{name} reaches the drag: {moved} vs {target}");
+    }
+    // a hand still bends its arm
+    let wrist = rig.names["mWristLeft"];
+    let mut pose = (*base).clone();
+    assert!(pose.move_joint(rig, wrist, placed[wrist].w_axis.truncate() + Vec3::new(0.03, 0.02, 0.02), false));
+    assert_ne!(pose.rotations[rig.names["mElbowLeft"]], base.rotations[rig.names["mElbowLeft"]]);
+}
+
+/// A face Position edit is a translation of its own: Save and Load keep
+/// it, and the head does not turn back (#3972).
+#[test]
+fn a_moved_face_joint_stays_where_it_was_put_after_save_and_load() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let mut session = editor.poser.sessions[&world.agent_id].clone();
+    let (ear, head) = (rig.names["mFaceEar1Left"], rig.names["mHead"]);
+    let placed = session.base.matrices(rig, Mat4::IDENTITY);
+    let target = placed[ear].w_axis.truncate() + Vec3::new(0.01, -0.005, 0.008);
+    assert!(Arc::make_mut(&mut session.pose).move_joint(rig, ear, target, false));
+    let document = document::Document::capture(rig, &session, "Ear".into(), 4);
+    let bytes = serde_json::to_vec(&document).unwrap();
+    let decoded: document::Document = serde_json::from_slice(&bytes).unwrap();
+    for mode in [document::LoadMode::All, document::LoadMode::Selective] {
+        let mut destination = data::Session::new((*session.base).clone());
+        assert!(decoded.apply(rig, &mut destination, mode, Mat4::IDENTITY), "{mode:?}");
+        assert!(
+            destination.pose.rotations[head].dot(session.base.rotations[head]).abs() > 0.99999,
+            "{mode:?}: the head does not turn"
+        );
+        let loaded = destination.pose.matrices(rig, Mat4::IDENTITY)[ear].w_axis.truncate();
+        assert!(
+            loaded.abs_diff_eq(target, 1e-4),
+            "{mode:?}: the ear stays put: {loaded} vs {target}"
+        );
+    }
+}
+
+/// A face joint under a parent with a mirrored (negative) scale lands on
+/// its Position target: the solver no longer reads the parent's rotation
+/// back from a matrix whose mirrored scale glam decomposes on another axis,
+/// with a half turn (#3972).
+#[test]
+fn a_face_joint_under_a_mirrored_parent_reaches_its_position_target() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let base = editor.poser.sessions[&world.agent_id].base.clone();
+    let (head, ear_base, ear_tip) = (rig.names["mHead"], rig.names["mFaceEar1Left"], rig.names["mFaceEar2Left"]);
+    assert_eq!(rig.parent[ear_tip], Some(ear_base));
+    for mirror in [Vec3::new(1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, 1.0), Vec3::new(1.0, 1.0, -1.0)] {
+        for turn in [Quat::IDENTITY, Quat::from_euler(EulerRot::XYZ, 0.3, -0.4, 0.5)] {
+            let mut pose = (*base).clone();
+            pose.scales[ear_base] *= mirror;
+            pose.rotations[head] = (pose.rotations[head] * turn).normalize();
+            pose.rotations[ear_base] = (pose.rotations[ear_base] * Quat::from_rotation_z(0.6)).normalize();
+            let before = pose.clone();
+            let placed = pose.matrices(rig, Mat4::IDENTITY);
+            let target = placed[ear_tip].w_axis.truncate() + Vec3::new(0.012, -0.007, 0.009);
+            assert!(pose.move_joint(rig, ear_tip, target, false), "{mirror} {turn}");
+            let moved = pose.matrices(rig, Mat4::IDENTITY)[ear_tip].w_axis.truncate();
+            assert!(
+                moved.abs_diff_eq(target, 1e-4),
+                "scale {mirror}, head turn {turn}: the ear tip reaches the drag: {moved} vs {target}"
+            );
+            assert_eq!(pose.rotations, before.rotations, "{mirror} {turn}: no joint turns");
+            assert_eq!(pose.scales, before.scales, "{mirror} {turn}: the signed scale is kept");
+        }
+    }
+}
+
+#[test]
 fn poser_joint_only_setting_defaults_off_and_persists() {
     let default = Config::default();
     assert!(!default.move_joint_only);
