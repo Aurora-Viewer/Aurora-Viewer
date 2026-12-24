@@ -183,9 +183,17 @@ struct Joints {
     rest: Vec<(usize, glam::Mat4)>,
 }
 
-/// How far apart two binds of a joint may be, as matrices, and still be the
-/// same: a millimetre, or as much at a metre from the joint.
+/// How far apart two binds of a joint may be and still be the same: a
+/// millimetre, and a turn or a scale that moves a point as little at a metre.
 const SAME_BIND: f32 = 1e-3;
+
+/// Whether two binds of a joint are the same. The turn and the scale are
+/// compared one relative to the other: a joint bound very small would pass
+/// for one half its size otherwise.
+fn same_bind(a: glam::Mat4, b: glam::Mat4) -> bool {
+    let relative = glam::Mat3::from_mat4(a).inverse() * glam::Mat3::from_mat4(b);
+    a.w_axis.abs_diff_eq(b.w_axis, SAME_BIND) && relative.abs_diff_eq(glam::Mat3::IDENTITY, SAME_BIND)
+}
 
 /// The skins (their places in `skins`) that share a skeleton: those that bind
 /// every joint they have in common at the same place. One for the parts of a
@@ -206,7 +214,7 @@ fn rigs(skeleton: &Skeleton, skins: &[&SkinInfo]) -> Vec<Vec<usize>> {
         let agrees = |rig: &HashMap<String, glam::Mat4>| {
             binds
                 .iter()
-                .all(|(joint, bind)| rig.get(joint).is_none_or(|b| b.abs_diff_eq(*bind, SAME_BIND)))
+                .all(|(joint, bind)| rig.get(joint).is_none_or(|b| same_bind(*b, *bind)))
         };
         match rigs.iter_mut().find(|(_, rig)| agrees(rig)) {
             Some((members, rig)) => {
@@ -1113,6 +1121,19 @@ mod tests {
         let (doc, bin) = glb_of(&|skin| skin.inverse_bind[0].w_axis.x += 1e-4);
         assert_eq!(pelvises(&doc), 1);
         assert_bind_pose(&doc, &bin);
+        // mChest bound very small, then half as small: not the same either
+        let small = |scale: f32| {
+            let bind = glam::Mat4::from_scale_rotation_translation(Vec3::splat(scale), glam::Quat::IDENTITY, Vec3::Z);
+            bind.inverse()
+        };
+        let skeleton = skeleton().expect("skeleton");
+        let skin = |scale| {
+            let mut skin = (*rigged_model().1).clone();
+            skin.inverse_bind[0] = small(scale);
+            skin
+        };
+        let (a, b, c) = (skin(1.0 / 512.0), skin(1.0 / 1024.0), skin(1.0 / 512.1));
+        assert_eq!(rigs(skeleton, &[&a, &b, &c]), [vec![0, 2], vec![1]]);
         // mChest bound turned: a skeleton of its own, both in their bind pose
         let (doc, bin) = glb_of(&|skin| skin.inverse_bind[0] = glam::Mat4::from_rotation_x(0.8) * skin.inverse_bind[0]);
         assert_eq!((pelvises(&doc), doc["skins"].as_array().expect("skins").len()), (2, 2));
