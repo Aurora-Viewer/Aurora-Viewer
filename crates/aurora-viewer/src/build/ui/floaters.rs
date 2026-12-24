@@ -1181,15 +1181,19 @@ mod object_delete_tests {
         assert!(test.tool.open, "Escape answered the question, not the build tools");
     }
 
-    /// After a slow frame both keys come in one: the Escape is still the
-    /// question's, not the build tools' Close.
+    /// After a slow frame both keys come in one: the Escape is not the build
+    /// tools' Close. The question has the keys from the next frame on, when
+    /// egui knows it as the top modal.
     #[test]
-    fn an_escape_in_the_frame_of_the_delete_answers_the_question() {
+    fn an_escape_in_the_frame_of_the_delete_does_not_close_the_build_tools() {
         let mut test = Test::new(true);
         test.frame(None, false, false);
         test.frame([egui::Key::Delete, egui::Key::Escape], false, false);
         assert!(test.tool.open, "the build tools stay open");
-        assert!(test.tool.ui.object_delete.is_none(), "answered by the Escape");
+        assert!(test.tool.ui.object_delete.is_some());
+        test.frame(Some(egui::Key::Escape), false, false);
+        assert!(test.tool.open);
+        assert!(test.tool.ui.object_delete.is_none());
         assert_eq!(test.deletes(), 0);
         assert_eq!(test.tool.selection.len(), 1);
     }

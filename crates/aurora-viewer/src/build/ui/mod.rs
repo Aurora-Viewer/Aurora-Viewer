@@ -591,8 +591,8 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             ctx.input_mut(|i| {
                 i.consume_key(m, key);
             });
-            // Delete just asked: the keys after it in this frame are the
-            // question's, like those of the next frames (above).
+            // Delete just asked: the keys after it in this frame are no more
+            // the build tools' than those of the next frames (above).
             if tool.ui.object_delete.is_some() {
                 return;
             }
