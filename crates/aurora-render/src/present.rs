@@ -38,15 +38,23 @@ use crate::outside::{NoImage, NoImages};
 ///   waiting one more refresh), else `Fifo`, which every surface has;
 /// - vsync off: `Mailbox` (never waits for the screen, no tearing), else
 ///   `Immediate` (never waits, tears), else `Fifo`; `Immediate` first while
-///   NVIDIA's Streamline hooks the swapchains ([`unpaced_order`]).
+///   NVIDIA's Streamline hooks the swapchains ([`unpaced_order`]), and for
+///   direct presentation ([`choose_for`]).
 ///
 /// `forced` (AURORA_PRESENT_MODE) wins when the surface supports it.
 pub(crate) fn choose(supported: &[PresentMode], vsync: bool, forced: Option<PresentMode>) -> PresentMode {
-    choose_with(supported, vsync, forced, crate::dlss::hooks_swapchains())
+    choose_for(supported, vsync, false, forced)
 }
 
-/// [`choose`], with Streamline's hooks on the swapchains or not (`hooked`).
-fn choose_with(supported: &[PresentMode], vsync: bool, forced: Option<PresentMode>, hooked: bool) -> PresentMode {
+/// [`choose`] for the viewer's window: `Immediate` first for direct
+/// presentation too (`direct`, [`VsyncFirst`]).
+pub(crate) fn choose_for(supported: &[PresentMode], vsync: bool, direct: bool, forced: Option<PresentMode>) -> PresentMode {
+    choose_with(supported, vsync, forced, direct || crate::dlss::hooks_swapchains())
+}
+
+/// [`choose`], with `Immediate` before `Mailbox` or not (`immediate`:
+/// Streamline's hooks on the swapchains, or direct presentation).
+fn choose_with(supported: &[PresentMode], vsync: bool, forced: Option<PresentMode>, immediate: bool) -> PresentMode {
     let has = |m: PresentMode| supported.contains(&m);
     if let Some(mode) = forced.filter(|m| has(*m)) {
         return mode;
@@ -54,14 +62,15 @@ fn choose_with(supported: &[PresentMode], vsync: bool, forced: Option<PresentMod
     let wanted: &[PresentMode] = if vsync {
         &[PresentMode::FifoRelaxed]
     } else {
-        unpaced_order(hooked)
+        unpaced_order(immediate)
     };
     wanted.iter().copied().find(|m| has(*m)).unwrap_or(PresentMode::Fifo)
 }
 
 /// The modes that never wait for the screen, in the order vsync off takes
-/// them: `Mailbox` first, unless Streamline hooks the swapchains (`hooked`,
-/// Windows builds with the `dlss` feature and NVIDIA's files).
+/// them: `Mailbox` first, unless `immediate` is asked: direct presentation
+/// ([`VsyncFirst`]), or Streamline's hooks on the swapchains (Windows builds
+/// with the `dlss` feature and NVIDIA's files).
 ///
 /// Streamline's frame generation plugin (`sl.dlss_g`, 2.14.16) makes every
 /// swapchain itself once it is loaded at its start, and paces a `Mailbox`
@@ -72,8 +81,8 @@ fn choose_with(supported: &[PresentMode], vsync: bool, forced: Option<PresentMod
 /// still held each `Mailbox` acquire (120 FPS, against 600 under
 /// `Immediate`). `Immediate` is the mode it takes as vsync off, as
 /// Firestorm's vsync off (`wglSwapIntervalEXT(0)`) is: it may tear.
-fn unpaced_order(hooked: bool) -> &'static [PresentMode] {
-    if hooked {
+fn unpaced_order(immediate: bool) -> &'static [PresentMode] {
+    if immediate {
         &[PresentMode::Immediate, PresentMode::Mailbox]
     } else {
         &[PresentMode::Mailbox, PresentMode::Immediate]
@@ -103,6 +112,131 @@ pub(crate) fn forced() -> Option<PresentMode> {
         }
         mode
     })
+}
+
+/// What the settings ask of the viewer's window (Preferences › Graphics ›
+/// Smoothness).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Presentation {
+    /// Vertical synchronization.
+    pub vsync: bool,
+    /// Direct presentation ([`VsyncFirst`]): means nothing with vsync, nor on
+    /// a card it is not offered on ([`direct_offered`]).
+    pub direct: bool,
+}
+
+/// NVIDIA's PCI vendor id.
+const NVIDIA: u32 = 0x10de;
+
+/// Whether the settings offer direct presentation on a card of `vendor`: on
+/// Windows with an NVIDIA one, whose driver has the slow path it leaves
+/// ([`VsyncFirst`]). Not while Streamline hooks the swapchains: it makes them
+/// its own way, in `Immediate` already ([`unpaced_order`]).
+pub(crate) fn direct_offered(vendor: u32) -> bool {
+    direct_offered_with(cfg!(windows), vendor, crate::dlss::hooks_swapchains())
+}
+
+fn direct_offered_with(windows: bool, vendor: u32, hooked: bool) -> bool {
+    windows && vendor == NVIDIA && !hooked
+}
+
+/// Whether the window presents directly: the setting where it is `offered`,
+/// or `AURORA_DIRECT_PRESENT` for this launch, whatever the setting and the
+/// card. Never with vsync, under Streamline's hooks, nor in a mode
+/// `AURORA_PRESENT_MODE` forces, which is then the one to measure.
+pub(crate) fn direct(asked: Presentation, offered: bool) -> bool {
+    let barred = forced().is_some() || crate::dlss::hooks_swapchains();
+    direct_with(asked, offered, direct_forced(), barred)
+}
+
+fn direct_with(asked: Presentation, offered: bool, launch: Option<bool>, barred: bool) -> bool {
+    !asked.vsync && !barred && launch.unwrap_or(asked.direct && offered)
+}
+
+/// AURORA_DIRECT_PRESENT value: `1` or `0`.
+fn parse_direct(value: &str) -> Option<bool> {
+    match value.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Direct presentation forced on or off for this process, read once.
+fn direct_forced() -> Option<bool> {
+    static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| {
+        let value = std::env::var("AURORA_DIRECT_PRESENT").ok()?;
+        let on = parse_direct(&value);
+        if on.is_none() {
+            log::warn!("AURORA_DIRECT_PRESENT={value}: neither 0 nor 1, ignored");
+        }
+        on
+    })
+}
+
+/// How many frames are shown with vsync first. One was enough where the slow
+/// path was found; frame generation's pacing thread may still hold the three
+/// it has room for when the swapchain is made again (frame_gen_present.rs
+/// `SLOTS`), so one more makes sure that the window showed one.
+const VSYNC_FIRST_FRAMES: u32 = 4;
+
+/// Direct presentation: a window's first frames shown with vsync, before its
+/// swapchain is made again in `Immediate`.
+///
+/// NVIDIA's Windows driver ("Vulkan/OpenGL present method" on Auto) can keep
+/// a window on a slow path, where each image is copied through GDI, until one
+/// of its swapchains was made with vsync. Measured on an RTX 4070 Ti SUPER
+/// (621.47, one 60 Hz screen, PresentMon):
+///
+/// | Start | FPS | Latency | Path |
+/// |---|---|---|---|
+/// | `Mailbox` | 160 | 30.8 ms | `Composed: Copy with GPU GDI` |
+/// | `Immediate` | 160 | 30.6 ms | `Composed: Copy with GPU GDI` |
+/// | one frame with vsync, then `Immediate` | 275 | 13.3 ms | `Hardware: Independent Flip` |
+///
+/// Those are of an empty region; in a busy one, the same three starts gave
+/// 99, 103 and 173 FPS.
+///
+/// `Mailbox` after vsync leaves that path too, but holds at twice the
+/// screen's rate (120 FPS there), so `Immediate` it is, which tore there. Not
+/// every NVIDIA card has the slow path, and one without it gains nothing from
+/// the tearing: hence a setting, off by default. The Second Life viewer,
+/// Firestorm and Alchemy draw with OpenGL and have no such choice.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct VsyncFirst {
+    mode: PresentMode,
+    left: u32,
+}
+
+impl VsyncFirst {
+    /// The frames to show before `chosen`, on a window that presents in `now`
+    /// (None: it has no swapchain yet). None when there are none to show:
+    /// direct presentation off (`direct`), no `Immediate` on this surface, or
+    /// a window that has vsync now.
+    pub(crate) fn before(supported: &[PresentMode], now: Option<PresentMode>, chosen: PresentMode, direct: bool) -> Option<Self> {
+        let has_vsync = matches!(now, Some(PresentMode::Fifo | PresentMode::FifoRelaxed));
+        (direct && chosen == PresentMode::Immediate && !has_vsync).then(|| Self {
+            // the mode the vsync setting takes
+            mode: choose_with(supported, true, None, false),
+            left: VSYNC_FIRST_FRAMES,
+        })
+    }
+
+    /// The mode of these frames.
+    pub(crate) fn mode(&self) -> PresentMode {
+        self.mode
+    }
+
+    /// One more frame reached the window.
+    pub(crate) fn presented(&mut self) {
+        self.left = self.left.saturating_sub(1);
+    }
+
+    /// They were all shown: the chosen mode is due.
+    pub(crate) fn done(&self) -> bool {
+        self.left == 0
+    }
 }
 
 /// Whether the window's surface is made again before a switch from `old` to
@@ -623,6 +757,94 @@ mod tests {
         // not offered by the surface: the usual rule
         assert_eq!(choose(&[Fifo, Mailbox], false, Some(Immediate)), Mailbox);
         assert_eq!(choose(&[Fifo], true, Some(Mailbox)), Fifo);
+    }
+
+    /// `direct_with` on a setting asked where it is offered.
+    const DIRECT: Presentation = Presentation {
+        vsync: false,
+        direct: true,
+    };
+
+    #[test]
+    fn direct_presentation_is_offered_on_windows_with_an_nvidia_card() {
+        const AMD: u32 = 0x1002;
+        const INTEL: u32 = 0x8086;
+        assert!(direct_offered_with(true, NVIDIA, false));
+        for vendor in [AMD, INTEL, 0] {
+            assert!(!direct_offered_with(true, vendor, false), "{vendor:#x}");
+        }
+        assert!(!direct_offered_with(false, NVIDIA, false), "Linux and macOS");
+        assert!(!direct_offered_with(true, NVIDIA, true), "Streamline makes the swapchains");
+    }
+
+    #[test]
+    fn direct_presentation_follows_the_setting_where_it_is_offered() {
+        assert!(direct_with(DIRECT, true, None, false));
+        assert!(!direct_with(Presentation::default(), true, None, false), "off by default");
+        // settings brought from another PC
+        assert!(!direct_with(DIRECT, false, None, false));
+        let synced = Presentation { vsync: true, ..DIRECT };
+        assert!(!direct_with(synced, true, None, false), "vsync wins");
+    }
+
+    #[test]
+    fn a_launch_forces_direct_presentation_but_not_over_vsync_nor_a_forced_mode() {
+        assert!(direct_with(Presentation::default(), false, Some(true), false));
+        assert!(!direct_with(DIRECT, true, Some(false), false));
+        let synced = Presentation { vsync: true, ..DIRECT };
+        assert!(!direct_with(synced, true, Some(true), false));
+        assert!(!direct_with(DIRECT, true, Some(true), true));
+        assert_eq!(parse_direct("1"), Some(true));
+        assert_eq!(parse_direct(" 0 "), Some(false));
+        for bad in ["", "on", "2", "-1"] {
+            assert_eq!(parse_direct(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn direct_presentation_is_immediate_with_vsync_off() {
+        assert_eq!(choose_with(&ALL, false, None, true), Immediate);
+        assert_eq!(choose_for(&ALL, false, true, None), Immediate);
+        assert_eq!(choose_for(&ALL, false, false, None), choose(&ALL, false, None));
+        // vsync turned on in the session: synchronized again (`direct_with`
+        // turns direct presentation off with it)
+        assert_eq!(choose_for(&ALL, true, false, None), FifoRelaxed);
+        // a mode forced for the launch, or for Linux's frame generation
+        assert_eq!(choose_for(&ALL, false, true, Some(Fifo)), Fifo);
+    }
+
+    #[test]
+    fn vsync_first_shows_its_frames_then_gives_way() {
+        let mut first = VsyncFirst::before(&ALL, None, Immediate, true).expect("a new window");
+        assert_eq!(first.mode(), FifoRelaxed);
+        for shown in 0..VSYNC_FIRST_FRAMES {
+            assert!(!first.done(), "after {shown} frames");
+            first.presented();
+        }
+        assert!(first.done());
+        // (a frame more, before the swapchain is made again)
+        first.presented();
+        assert!(first.done());
+        // without the relaxed mode, the one every surface has
+        let first = VsyncFirst::before(&[Fifo, Immediate], None, Immediate, true);
+        assert_eq!(first.map(|f| f.mode()), Some(Fifo));
+    }
+
+    #[test]
+    fn vsync_first_only_where_the_window_had_none_and_goes_to_immediate() {
+        // the setting turned on in a session, from the other vsync-off modes
+        for now in [Mailbox, Immediate] {
+            assert!(VsyncFirst::before(&ALL, Some(now), Immediate, true).is_some(), "{now:?}");
+        }
+        // vsync turned off in a session: the window has it now
+        for now in [Fifo, FifoRelaxed] {
+            assert_eq!(VsyncFirst::before(&ALL, Some(now), Immediate, true), None, "{now:?}");
+        }
+        assert_eq!(VsyncFirst::before(&ALL, None, Immediate, false), None, "the setting off");
+        // (Mailbox after vsync is held at twice the screen's rate)
+        for chosen in [Mailbox, Fifo, FifoRelaxed] {
+            assert_eq!(VsyncFirst::before(&ALL, None, chosen, true), None, "{chosen:?}");
+        }
     }
 
     #[test]
