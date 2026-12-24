@@ -124,6 +124,7 @@ pub struct McpRouter {
     manifests: Mutex<ManifestCache>,
     pub status_snapshot: Arc<std::sync::RwLock<Value>>,
     next_op_id: std::sync::atomic::AtomicU64,
+    rollback_mutation_lock: tokio::sync::Mutex<()>,
 }
 
 impl McpRouter {
@@ -149,6 +150,7 @@ impl McpRouter {
             manifests: Mutex::new(ManifestCache::default()),
             status_snapshot: Arc::new(std::sync::RwLock::new(default_status_snapshot())),
             next_op_id: std::sync::atomic::AtomicU64::new(1),
+            rollback_mutation_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -603,6 +605,11 @@ impl McpRouter {
                 let operation = req_str(args, "operation")?;
                 let call_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let timeout_s = args.get("timeout").and_then(Value::as_u64).unwrap_or(15).clamp(1, 60);
+                let _rb_guard = if api == "LLViewerControl" {
+                    Some(self.rollback_mutation_lock.lock().await)
+                } else {
+                    None
+                };
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(
                         lease_id,
@@ -1038,6 +1045,7 @@ impl McpRouter {
                     .ok_or_else(|| McpError::InvalidParams("missing 'value'".into()))?;
                 let rollback_on_lease_end = args.get("rollback_on_lease_end").and_then(Value::as_bool).unwrap_or(true);
 
+                let _rb_guard = self.rollback_mutation_lock.lock().await;
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(
                         lease_id,
@@ -1083,6 +1091,7 @@ impl McpRouter {
                 let position = parse_vec3(args, "position")?;
                 let focus = parse_vec3(args, "focus")?;
                 let fov_deg = args.get("fov_deg").and_then(Value::as_f64).map(|v| v as f32);
+                let _rb_guard = self.rollback_mutation_lock.lock().await;
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(
                         lease_id,
@@ -1096,6 +1105,7 @@ impl McpRouter {
             }
 
             "camera_release" => {
+                let _rb_guard = self.rollback_mutation_lock.lock().await;
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(
                         lease_id,
@@ -1112,6 +1122,7 @@ impl McpRouter {
                 let yaw_deg = args.get("yaw").and_then(Value::as_f64).unwrap_or(30.0) as f32;
                 let pitch_deg = args.get("pitch").and_then(Value::as_f64).unwrap_or(15.0) as f32;
                 let distance = args.get("distance").and_then(Value::as_f64).unwrap_or(3.0) as f32;
+                let _rb_guard = self.rollback_mutation_lock.lock().await;
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(
                         lease_id,
@@ -1180,6 +1191,7 @@ impl McpRouter {
                         return Err(McpError::InvalidParams(format!("unknown camera_control mode '{other}'")));
                     }
                 };
+                let _rb_guard = self.rollback_mutation_lock.lock().await;
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(lease_id, ViewerRequest::CameraControl { command }, 5000)
                     .await?;
@@ -1200,6 +1212,7 @@ impl McpRouter {
                     .ok_or_else(|| McpError::InvalidParams("missing 'transforms' array".into()))?;
                 let transforms: Vec<BoneTransform> =
                     serde_json::from_value(transforms_val).map_err(|e| McpError::InvalidParams(format!("invalid BoneTransform: {e}")))?;
+                let _rb_guard = self.rollback_mutation_lock.lock().await;
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(lease_id, ViewerRequest::PoserSetBones { subject, transforms }, 5000)
                     .await?;
@@ -1350,6 +1363,7 @@ impl McpRouter {
 
                 let mut pending_encodes = Vec::with_capacity(views);
                 let mut moved_camera = false;
+                let mut active_lease = lease_id;
                 let mut loop_err: Option<McpError> = None;
                 for i in 0..views {
                     let angle = (i as f32) * std::f32::consts::TAU / (views as f32);
@@ -1358,28 +1372,37 @@ impl McpRouter {
                         focus[1] + radius * angle.sin(),
                         focus[2] + height_offset,
                     ];
-                    let (cam_resp, eff_lease) = match self
-                        .send_to_viewer_leased(
-                            lease_id.clone(),
-                            ViewerRequest::CameraControl {
-                                command: CameraCommand::ManualTransform {
-                                    position: pos,
-                                    focus,
-                                    fov_deg: None,
+                    let cam_move_res = {
+                        let _rb_guard = self.rollback_mutation_lock.lock().await;
+                        match self
+                            .send_to_viewer_leased(
+                                active_lease.clone(),
+                                ViewerRequest::CameraControl {
+                                    command: CameraCommand::ManualTransform {
+                                        position: pos,
+                                        focus,
+                                        fov_deg: None,
+                                    },
                                 },
-                            },
-                            5000,
-                        )
-                        .await
-                    {
-                        Ok(r) => r,
-                        Err(e) => {
-                            loop_err = Some(e);
-                            break;
+                                5000,
+                            )
+                            .await
+                        {
+                            Ok((cam_resp, eff_lease)) => {
+                                if eff_lease.is_some() {
+                                    active_lease = eff_lease.clone();
+                                }
+                                let _ = self.handle_camera_response(eff_lease.as_deref(), cam_resp).await;
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
                         }
                     };
+                    if let Err(e) = cam_move_res {
+                        loop_err = Some(e);
+                        break;
+                    }
                     moved_camera = true;
-                    let _ = self.handle_camera_response(eff_lease.as_deref(), cam_resp).await;
                     // the free camera is placed at once, but a frame already in
                     // flight was drawn from the old view: let a few go by so the
                     // picture is the one the manifest names
@@ -1413,9 +1436,10 @@ impl McpRouter {
 
                 // Always release temporary orbit camera back to viewer camera, even if a step failed (A14).
                 if moved_camera {
+                    let _rb_guard = self.rollback_mutation_lock.lock().await;
                     let _ = self
                         .send_to_viewer(
-                            lease_id,
+                            active_lease,
                             ViewerRequest::CameraControl {
                                 command: CameraCommand::Release,
                             },
@@ -1465,15 +1489,16 @@ impl McpRouter {
                 });
                 let manifest_json = serde_json::to_string_pretty(&manifest).unwrap_or_default();
                 let manifest_id_file = manifest_id.clone();
-                let manifest_path = tokio::task::spawn_blocking(move || {
+                let manifest_path = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, McpError> {
                     let out_dir = vision::capture_output_dir();
                     let path = out_dir.join(format!("manifest-{manifest_id_file}.json"));
-                    let _ = vision::write_private_file(&path, manifest_json.as_bytes());
+                    vision::write_private_file(&path, manifest_json.as_bytes())
+                        .map_err(|e| McpError::Internal(format!("manifest write failed: {e}")))?;
                     vision::maybe_prune_capture_dir(&out_dir);
-                    path
+                    Ok(path)
                 })
                 .await
-                .map_err(|e| McpError::Internal(format!("manifest write join error: {e}")))?;
+                .map_err(|e| McpError::Internal(format!("manifest write join error: {e}")))??;
                 self.manifests.lock().insert(manifest_id, manifest.clone());
 
                 Ok(text_block(json!({
@@ -2777,6 +2802,7 @@ impl McpRouter {
                     .and_then(Value::as_f64)
                     .map(|f| f as f32);
 
+                let _rb_guard = self.rollback_mutation_lock.lock().await;
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(lease_id, ViewerRequest::EnvironmentSetTime { preset, time_of_day }, 5_000)
                     .await?;
@@ -2851,6 +2877,7 @@ impl McpRouter {
                     .or_else(|| args.get("on"))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
+                let _rb_guard = self.rollback_mutation_lock.lock().await;
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(lease_id, ViewerRequest::VoiceTransmit { transmitting }, 5_000)
                     .await?;
@@ -2879,6 +2906,7 @@ impl McpRouter {
                     .and_then(Value::as_str)
                     .map(str::to_owned);
 
+                let _rb_guard = self.rollback_mutation_lock.lock().await;
                 let (resp, eff_lease) = self
                     .send_to_viewer_leased(
                         lease_id,
@@ -3822,7 +3850,7 @@ impl McpRouter {
                 val
             }
             "aurora://events/recent" => {
-                let (events, _, last_seq, subscribed) = self.events.read_for_session(session_id, Some(0), None, 50);
+                let (events, last_seq, subscribed) = self.events.read_recent_for_session(session_id, 50);
                 let has_world = events.iter().any(|e| is_untrusted_event_source(&e.source));
                 let mut obj = json!({
                     "session_id": session_id,
@@ -3891,6 +3919,8 @@ impl McpRouter {
                 "AURORA_MCP_POLICY=locked: mutating actions are disabled in read-only mode".into(),
             ));
         }
+
+        validate_dry_run_args(name, args)?;
 
         let lease_id = args.get("lease_id").and_then(Value::as_str);
         let active_lease = self.leases.status();
@@ -3964,6 +3994,345 @@ impl McpRouter {
             "note": "dry_run: true — no viewer or world state was mutated and no rate-limit tokens were consumed",
         }))
     }
+}
+
+fn validate_dry_run_args(name: &str, args: &Value) -> Result<(), McpError> {
+    match name {
+        "camera_set" => {
+            parse_vec3(args, "position")?;
+            parse_vec3(args, "focus")?;
+        }
+        "camera_control" => {
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("follow_avatar");
+            match mode {
+                "follow_avatar" | "release" | "orbit" => {}
+                "focus_object" => {
+                    req_str(args, "object_id")?;
+                }
+                "manual_transform" => {
+                    parse_vec3(args, "position")?;
+                    if parse_opt_vec3(args, "look_at")?.is_none() {
+                        parse_vec3(args, "focus")?;
+                    }
+                }
+                other => return Err(McpError::InvalidParams(format!("unknown camera_control mode '{other}'"))),
+            }
+        }
+        "avatar_walk_to" => {
+            if parse_opt_vec3(args, "global_position")?.is_none() {
+                parse_vec3(args, "position")?;
+            }
+        }
+        "nav_move_and_teleport" => {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("walk_to");
+            match action {
+                "walk_to" => {
+                    parse_vec3_or_xyz(args)?;
+                }
+                "teleport" => {
+                    parse_opt_vec3_or_xyz(args, [128.0, 128.0, 25.0])?;
+                }
+                _ => {}
+            }
+        }
+        "prim_rez_new" => {
+            parse_vec3(args, "position")?;
+            parse_opt_vec3(args, "scale")?;
+            parse_opt_vec4(args, "rotation_quat")?;
+        }
+        "prim_transform" => {
+            if let Some(arr) = args.get("transforms") {
+                let _: Vec<PrimTransformSpec> =
+                    serde_json::from_value(arr.clone()).map_err(|e| McpError::InvalidParams(format!("invalid 'transforms' array: {e}")))?;
+            } else {
+                args.get("local_id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| McpError::InvalidParams("missing 'local_id' or 'transforms'".into()))?;
+                parse_opt_vec3(args, "position")?;
+                parse_opt_vec4(args, "rotation_quat")?;
+                parse_opt_vec3(args, "rotation_euler_deg")?;
+                parse_opt_vec3(args, "scale")?;
+            }
+        }
+        "prim_set_shape" => {
+            args.get("local_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_opt_vec2(args, "path_cut")?;
+            parse_opt_vec2(args, "profile_cut")?;
+            parse_opt_vec2(args, "twist")?;
+            parse_opt_vec4(args, "color")?;
+            parse_opt_uuid(args, "texture_id")?;
+        }
+        "prim_set_material" => {
+            args.get("local_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_opt_uuid(args, "texture_id")?;
+            parse_opt_uuid(args, "material_id")?;
+            parse_opt_vec4(args, "color")?;
+            parse_opt_vec2(args, "repeats")?;
+            parse_opt_vec2(args, "offsets")?;
+        }
+        "prim_set_particles" => {
+            args.get("local_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_opt_uuid(args, "texture_id")?;
+            parse_opt_vec4(args, "start_color")?;
+            parse_opt_vec4(args, "end_color")?;
+            parse_opt_vec2(args, "start_scale")?;
+            parse_opt_vec2(args, "end_scale")?;
+            parse_opt_vec3(args, "accel")?;
+            parse_opt_vec3(args, "omega")?;
+        }
+        "prim_duplicate" => {
+            let local_ids = parse_u32_vec(args, "local_ids", "local_id")?;
+            if local_ids.is_empty() {
+                return Err(McpError::InvalidParams("provide 'local_id' or non-empty 'local_ids'".into()));
+            }
+            parse_opt_vec3(args, "offset")?;
+        }
+        "linkset_transform" => {
+            let root_local_id = args
+                .get("root_local_id")
+                .or_else(|| args.get("local_id"))
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let local_ids = parse_u32_vec(args, "local_ids", "local_id")?;
+            if root_local_id.is_none() && local_ids.is_empty() {
+                return Err(McpError::InvalidParams(
+                    "provide 'root_local_id', 'local_id', or 'local_ids'".into(),
+                ));
+            }
+            let translate = args.get("translate").map(|_| parse_vec3(args, "translate")).transpose()?;
+            let rotate_deg = args.get("rotate_deg").map(|_| parse_vec3(args, "rotate_deg")).transpose()?;
+            let _pivot = args.get("pivot").map(|_| parse_vec3(args, "pivot")).transpose()?;
+            let scale_factor = args.get("scale_factor").map(|_| parse_vec3(args, "scale_factor")).transpose()?;
+            if translate.is_none() && rotate_deg.is_none() && scale_factor.is_none() {
+                return Err(McpError::InvalidParams(
+                    "provide at least one of 'translate', 'rotate_deg', or 'scale_factor'".into(),
+                ));
+            }
+        }
+        "object_touch" => {
+            args.get("local_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_opt_vec2(args, "uv")?;
+            parse_opt_vec2(args, "st")?;
+        }
+        "avatar_sit" => {
+            if parse_opt_uuid(args, "target_uuid")?.is_none() {
+                parse_opt_uuid(args, "object_id")?;
+            }
+            parse_opt_vec3(args, "offset")?;
+        }
+        "setting_set" | "settings_set" => {
+            args.get("key")
+                .or_else(|| args.get("name"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| McpError::InvalidParams("missing 'key' or 'name'".into()))?;
+            args.get("value").ok_or_else(|| McpError::InvalidParams("missing 'value'".into()))?;
+        }
+        "comms_send" => {
+            let message = req_str(args, "message")?;
+            if message.len() > MAX_CHAT_MESSAGE_BYTES {
+                return Err(McpError::InvalidParams(format!(
+                    "message is {} UTF-8 bytes, exceeding Second Life's {MAX_CHAT_MESSAGE_BYTES}-byte limit per chat/IM message; split it into shorter messages",
+                    message.len()
+                )));
+            }
+            parse_opt_uuid(args, "target_uuid")?;
+        }
+        "economy_pay_avatar" => {
+            args.get("target_uuid")
+                .or_else(|| args.get("recipient"))
+                .or_else(|| args.get("to"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| McpError::InvalidParams("missing 'target_uuid'".into()))?;
+            let amount = args
+                .get("amount")
+                .or_else(|| args.get("amount_l$"))
+                .and_then(Value::as_i64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'amount'".into()))?;
+            if amount <= 0 {
+                return Err(McpError::InvalidParams("'amount' must be greater than 0".into()));
+            }
+        }
+        "economy_pay_object" => {
+            args.get("target_local_id")
+                .or_else(|| args.get("local_id"))
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'target_local_id'".into()))?;
+            let amount = args
+                .get("amount")
+                .or_else(|| args.get("amount_l$"))
+                .and_then(Value::as_i64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'amount'".into()))?;
+            if amount <= 0 {
+                return Err(McpError::InvalidParams("'amount' must be greater than 0".into()));
+            }
+        }
+        "notecard_write" => {
+            parse_opt_uuid(args, "item_id")?;
+            parse_opt_uuid(args, "folder_id")?;
+            args.get("body")
+                .or_else(|| args.get("content"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| McpError::InvalidParams("Missing required string parameter: body".into()))?;
+        }
+        "teleport_landmark" => {
+            parse_req_uuid(args, "item_id")?;
+        }
+        "poser_set_bones" => {
+            parse_opt_uuid(args, "subject")?;
+            let transforms_val = args
+                .get("transforms")
+                .cloned()
+                .ok_or_else(|| McpError::InvalidParams("missing 'transforms' array".into()))?;
+            let _: Vec<BoneTransform> =
+                serde_json::from_value(transforms_val).map_err(|e| McpError::InvalidParams(format!("invalid BoneTransform: {e}")))?;
+        }
+        "viewer_call" => {
+            req_str(args, "api")?;
+            req_str(args, "operation")?;
+        }
+        "prim_delete" => {
+            let _: Vec<u32> = args
+                .get("local_ids")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_u64).map(|n| n as u32).collect())
+                .unwrap_or_default();
+        }
+        "prim_link" => {
+            let local_ids: Vec<u32> = args
+                .get("local_ids")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_u64).map(|n| n as u32).collect())
+                .unwrap_or_default();
+            if local_ids.is_empty() {
+                return Err(McpError::InvalidParams("missing 'local_ids'".into()));
+            }
+        }
+        "prim_set_physics_properties" | "prim_set_media" | "prim_set_metadata" => {
+            args.get("local_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+        }
+        "prim_set_sculpt" => {
+            args.get("local_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_opt_uuid(args, "sculpt_texture")?;
+        }
+        "prim_set_gltf_material" => {
+            args.get("local_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_opt_uuid(args, "asset_id").or_else(|_| parse_opt_uuid(args, "material_id"))?;
+        }
+        "lsl_write_and_compile" => {
+            parse_opt_uuid(args, "script_item_id")?;
+            req_str(args, "source_code")?;
+        }
+        "lsd_mutate" => {
+            if !args.get("local_model").and_then(Value::as_bool).unwrap_or(false) {
+                return Err(McpError::InvalidParams(
+                    "Pass local_model: true only to use the model itself.".into(),
+                ));
+            }
+            args.get("object_local_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'object_local_id'".into()))?;
+            let ops = args
+                .get("operations")
+                .cloned()
+                .ok_or_else(|| McpError::InvalidParams("missing 'operations' array".into()))?;
+            let _: Vec<LsdOperation> =
+                serde_json::from_value(ops).map_err(|e| McpError::InvalidParams(format!("invalid LsdOperation: {e}")))?;
+        }
+        "inventory_move" => {
+            let mut ids = parse_uuid_vec(args, "ids")?;
+            if let Some(single) = parse_opt_uuid(args, "item_id")? {
+                ids.push(single);
+            }
+            if let Some(single) = parse_opt_uuid(args, "id")? {
+                ids.push(single);
+            }
+            if ids.is_empty() {
+                return Err(McpError::InvalidParams("provide 'id'/'item_id' or non-empty 'ids'".into()));
+            }
+            let target_folder_id = parse_opt_uuid(args, "target_folder_id")?;
+            let target_folder_path = args.get("target_folder_path").and_then(Value::as_str);
+            if target_folder_id.is_none() && target_folder_path.is_none() {
+                return Err(McpError::InvalidParams("provide 'target_folder_id' or 'target_folder_path'".into()));
+            }
+        }
+        "inventory_rename" => {
+            parse_req_uuid(args, "id")?;
+            req_str(args, "name")?;
+        }
+        "inventory_delete" => {
+            let _: Vec<Uuid> = match args.get("item_ids").or_else(|| args.get("item_id")) {
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .and_then(|s| Uuid::parse_str(s).ok())
+                            .ok_or_else(|| McpError::InvalidParams("item_ids must be UUIDs".into()))
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(Value::String(s)) => {
+                    vec![Uuid::parse_str(s).map_err(|_| McpError::InvalidParams("item_id must be a UUID".into()))?]
+                }
+                _ => return Err(McpError::InvalidParams("give item_ids (an array of UUIDs)".into())),
+            };
+        }
+        "inventory_copy" => {
+            let mut ids = parse_uuid_vec(args, "ids")?;
+            if let Some(single) = parse_opt_uuid(args, "item_id")? {
+                ids.push(single);
+            }
+            if ids.is_empty() {
+                return Err(McpError::InvalidParams("provide 'item_id' or non-empty 'ids'".into()));
+            }
+            let target_folder_id = parse_opt_uuid(args, "target_folder_id")?;
+            let target_folder_path = args.get("target_folder_path").and_then(Value::as_str);
+            if target_folder_id.is_none() && target_folder_path.is_none() {
+                return Err(McpError::InvalidParams("provide 'target_folder_id' or 'target_folder_path'".into()));
+            }
+        }
+        "inventory_rez_object" => {
+            parse_req_uuid(args, "item_id")?;
+            parse_vec3(args, "position")?;
+        }
+        "object_take_or_derez" => {
+            args.get("local_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| McpError::InvalidParams("missing 'local_id'".into()))?;
+            parse_opt_uuid(args, "folder_id")?;
+            parse_opt_uuid(args, "destination_object_id")?;
+        }
+        "asset_upload" => {
+            let _ = args.get("action").and_then(Value::as_str);
+        }
+        "voice_set_user_volume" => {
+            req_str(args, "avatar_uuid")
+                .or_else(|_| req_str(args, "target_uuid"))
+                .or_else(|_| req_str(args, "agent_id"))?;
+            args.get("volume")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| McpError::InvalidParams("missing required number 'volume' [0.0..1.0]".into()))?;
+        }
+        "voice_set_user_mute" => {
+            req_str(args, "avatar_uuid")
+                .or_else(|_| req_str(args, "target_uuid"))
+                .or_else(|_| req_str(args, "agent_id"))?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn ok_tool_result(content_blocks: Vec<Value>) -> Value {
@@ -8601,5 +8970,91 @@ mod tests {
         assert_eq!(queue_res["isError"], json!(false));
         assert_eq!(queue_res["structuredContent"]["active"]["owner"], json!("secret-owner"));
         assert!(!queue_res.to_string().contains(&lid), "control_queue must never expose lease_id");
+    }
+
+    #[tokio::test]
+    async fn dry_run_validates_mutating_tool_arguments() {
+        let (tx, _rx) = crate::create_bridge_channels();
+        let router = McpRouter::new(tx, McpProfile::All);
+        let res = router
+            .call_tool(
+                "camera_set",
+                json!({ "position": [10.0, 20.0], "focus": [1.0, 2.0, 3.0], "dry_run": true }),
+            )
+            .await;
+        assert_eq!(res["isError"], json!(true));
+        let ok_res = router
+            .call_tool(
+                "camera_set",
+                json!({ "position": [10.0, 20.0, 30.0], "focus": [1.0, 2.0, 3.0], "dry_run": true }),
+            )
+            .await;
+        assert_eq!(ok_res["isError"], json!(false));
+        assert_eq!(ok_res["structuredContent"]["dry_run"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn capture_orbit_reuses_auto_acquired_lease_across_views_and_release() {
+        let (tx, mut rx) = crate::create_bridge_channels();
+        let mut router = McpRouter::new(tx, McpProfile::All);
+        router.leases = Arc::new(LeaseManager::new(true));
+
+        let seen = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+        let seen_task = Arc::clone(&seen);
+        let viewer_task = tokio::spawn(async move {
+            while let Some(env) = rx.recv().await {
+                match env.request {
+                    ViewerRequest::CameraControl {
+                        command: CameraCommand::ManualTransform { .. },
+                    } => {
+                        seen_task.lock().push(("move".into(), env.lease_id.clone()));
+                        let _ = env.reply_tx.send(Ok(ViewerResponse::CameraMutated {
+                            previous_camera: None,
+                            state: json!({ "ok": true }),
+                        }));
+                    }
+                    ViewerRequest::CameraControl {
+                        command: CameraCommand::Release,
+                    } => {
+                        seen_task.lock().push(("release".into(), env.lease_id.clone()));
+                        let _ = env.reply_tx.send(Ok(ViewerResponse::CameraMutated {
+                            previous_camera: None,
+                            state: json!({ "ok": true }),
+                        }));
+                        break;
+                    }
+                    ViewerRequest::ViewportCapture { .. } => {
+                        let _ = env.reply_tx.send(Ok(ViewerResponse::FrameCaptured(crate::bridge::RawCapturedFrame {
+                            width: 2,
+                            height: 2,
+                            buffer_type: CaptureBufferType::ColorRgb,
+                            rgba_bytes: vec![255; 16],
+                            near_clip: 0.1,
+                            far_clip: 128.0,
+                            camera_position: [0.0, 0.0, 0.0],
+                            camera_focus: [128.0, 128.0, 25.0],
+                            in_demo_mode: true,
+                        })));
+                    }
+                    _ => {
+                        let _ = env.reply_tx.send(Err(McpError::Internal("unexpected request".into())));
+                    }
+                }
+            }
+        });
+
+        let res = router
+            .call_tool("capture_orbit", json!({ "focus": [128.0, 128.0, 25.0], "views": 2 }))
+            .await;
+        viewer_task.await.unwrap();
+        assert_eq!(res["isError"], json!(false), "capture_orbit failed: {res}");
+        let log = seen.lock().clone();
+        assert_eq!(log.len(), 3, "expected 2 moves + 1 release, got {log:?}");
+        assert_eq!(log[0].0, "move");
+        assert_eq!(log[1].0, "move");
+        assert_eq!(log[2].0, "release");
+        let first_lease = log[0].1.clone().expect("auto-acquired lease");
+        assert_eq!(log[1].1.as_deref(), Some(first_lease.as_str()));
+        assert_eq!(log[2].1.as_deref(), Some(first_lease.as_str()));
     }
 }

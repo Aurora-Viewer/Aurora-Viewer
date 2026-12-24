@@ -324,6 +324,26 @@ impl EventBus {
         (events, used_after, last_seq, active_sources)
     }
 
+    /// Reads the newest `limit` buffered events matching the session's active
+    /// subscriptions, returned in ascending sequence order.
+    pub fn read_recent_for_session(&self, session_id: &str, limit: usize) -> (Vec<Arc<McpEvent>>, u64, Vec<String>) {
+        let limit = limit.clamp(1, 200);
+        let st = self.state.lock();
+        let last_seq = st.next_seq;
+        let session_sources: HashSet<String> = st.sessions.get(session_id).map(|s| s.sources.clone()).unwrap_or_default();
+        let mut events: Vec<Arc<McpEvent>> = st
+            .buffer
+            .iter()
+            .rev()
+            .filter(|ev| session_sources.contains("*") || session_sources.contains(&ev.source))
+            .take(limit)
+            .cloned()
+            .collect();
+        events.reverse();
+        let active_sources = sorted_sources(&session_sources);
+        (events, last_seq, active_sources)
+    }
+
     pub fn subscribe_broadcast(&self) -> broadcast::Receiver<Arc<McpEvent>> {
         self.tx.subscribe()
     }
@@ -615,5 +635,19 @@ mod tests {
         let (allowed_other, uris_other) = bus.sse_match("sess-x", "radar", Some(&["*".into()]));
         assert!(allowed_other);
         assert!(uris_other.is_empty());
+    }
+
+    #[test]
+    fn read_recent_for_session_returns_newest_matching_events() {
+        let bus = EventBus::new();
+        bus.subscribe_session("s-tail", "chat");
+        for i in 1..=55 {
+            bus.publish("chat", "ChatFromSimulator", json!({ "n": i }));
+        }
+        let (recent, last_seq, _) = bus.read_recent_for_session("s-tail", 50);
+        assert_eq!(last_seq, 55);
+        assert_eq!(recent.len(), 50);
+        assert_eq!(recent.first().unwrap().seq, 6);
+        assert_eq!(recent.last().unwrap().seq, 55);
     }
 }
