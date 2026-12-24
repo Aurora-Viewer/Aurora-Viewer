@@ -364,6 +364,18 @@ pub(crate) fn select(ctx: &egui::Context, id: Id, range: Range<usize>, focus: bo
     }
 }
 
+/// [`select`] for one cursor that must keep its row affinity
+/// (`prefer_next_row` at a wrapped row's start), which a plain char
+/// range would rebuild away.
+pub(crate) fn select_cursor(ctx: &egui::Context, id: Id, cursor: CCursor, focus: bool) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+    state.store(ctx, id);
+    if focus {
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+}
+
 pub(crate) fn bytes(source: &str, range: CCursorRange) -> Range<usize> {
     let [start, end] = range.sorted_cursors();
     source.byte_index_from_char_index(start.index).0..source.byte_index_from_char_index(end.index).0

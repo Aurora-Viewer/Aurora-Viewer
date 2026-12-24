@@ -4493,6 +4493,7 @@ fn tabs_row(
                 ui.painter().galley_with_override_text_color(pos, galley, col);
             }
             let resp = resp.on_hover_text(*label);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, *enabled, sel, *label));
             if resp.clicked() && !sel {
                 *selected = i;
                 changed = true;
