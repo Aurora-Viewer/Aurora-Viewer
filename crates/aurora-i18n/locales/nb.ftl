@@ -4843,7 +4843,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Det er e
 ui-profile-this-user-has-no-picks = Denne brukeren har ingen utvalgte steder
 ui-profile-this-user-has-no-classified-listings = Denne brukeren har ingen annonser
 ui-inventory-controls-library = Bibliotek
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Kameraet kan bevege seg utenfor visningsavstanden, under bakken og nærmere objekter
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Etter en teleport innenfor regionen går kameraet tilbake bak avataren din. Når dette er av, blir det stående der det er.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Kameraet følger avataren din med en forsinkelse: høyere verdier gjør bevegelsen jevnere og langsommere (1 som standard, 0 = ingen)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Kameraet følger objektet det er fokusert på når objektet beveger seg
@@ -7501,7 +7500,6 @@ login-photo-quality-off = Aurora ble uventet lukket forrige gang mens «Fotokval
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Slå den på igjen
 login-camera-limits-title = Kameragrensene er på igjen
-login-camera-limits = Som i Legacy Viewer holder kameraet seg igjen innenfor visningsavstanden og stopper foran vegger og objekter. For å slå dette av igjen: Innstillinger › Kamera › Atferd, «Ubegrenset kamera» og «Slå av kamerakollisjoner».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Kamerainnstillinger
 common-teleport-2 = Teleporter
