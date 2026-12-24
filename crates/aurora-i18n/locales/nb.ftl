@@ -8332,7 +8332,6 @@ photo-vf-help-adjust = Juster uten å se bort
 photo-vf-help-wheel = Hjul
 photo-vf-help-wheel-text = Kamerazoom, som utenfor søkeren (Ctrl eller Shift alene beholder kamerahøydene sine)
 photo-vf-help-alt-shift-wheel = Alt + Shift + hjul
-photo-vf-help-alt-shift-wheel-text = Blenderåpning (f/1,4 til f/22)
 photo-vf-help-alt-wheel = Alt + hjul
 photo-vf-help-alt-wheel-text = Den understrekede verdien i den nederste linjen (først brennvidden). Et klikk på en verdi understreker den, dra eller bruk hjulet over den for å endre den; avstanden bytter til manuell fokus
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + hjul

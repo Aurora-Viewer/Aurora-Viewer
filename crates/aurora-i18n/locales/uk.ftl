@@ -8464,7 +8464,6 @@ photo-vf-help-adjust = Налаштування, не відводячи пог�
 photo-vf-help-wheel = Коліщатко
 photo-vf-help-wheel-text = Масштаб камери, як і поза видошукачем (Ctrl або Shift окремо зберігають свої висоти камери)
 photo-vf-help-alt-shift-wheel = Alt + Shift + коліщатко
-photo-vf-help-alt-shift-wheel-text = Діафрагма (від f/1.4 до f/22)
 photo-vf-help-alt-wheel = Alt + коліщатко
 photo-vf-help-alt-wheel-text = Підкреслене значення нижньої панелі (спершу фокусна відстань). Клацання по значенню підкреслює його, перетягування або коліщатко над ним змінює його; відстань перемикає на ручне фокусування
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + коліщатко

@@ -8331,7 +8331,6 @@ photo-vf-help-adjust = Regolare senza distogliere lo sguardo
 photo-vf-help-wheel = Rotellina
 photo-vf-help-wheel-text = Lo zoom della camera, come fuori dal mirino (Ctrl o Maiusc da soli mantengono le loro altezze della camera)
 photo-vf-help-alt-shift-wheel = Alt + Maiusc + rotellina
-photo-vf-help-alt-shift-wheel-text = Apertura (da f/1.4 a f/22)
 photo-vf-help-alt-wheel = Alt + rotellina
 photo-vf-help-alt-wheel-text = Il valore sottolineato della barra in basso (all'inizio la lunghezza focale). Un clic su un valore lo sottolinea, un trascinamento o la rotellina sopra di esso lo gira; la distanza passa alla messa a fuoco manuale
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + rotellina

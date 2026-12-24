@@ -27,8 +27,14 @@ pub const MIN_FOCUS: f32 = 0.3;
 pub const FAR: f32 = 1000.0;
 /// Distances from here are shown as infinity.
 pub const INFINITY: f32 = 100.0;
-/// The apertures the dial steps through (thirds of a stop, like a lens).
-pub const STOPS: [f32; 16] = [1.4, 1.8, 2.0, 2.2, 2.8, 3.5, 4.0, 4.5, 5.6, 6.3, 8.0, 9.0, 11.0, 13.0, 16.0, 22.0];
+/// The apertures the dial steps through: every third of a stop of the
+/// photo's lens (`dof::PHOTO_F_NUMBER`), as engraved on one, a whole stop
+/// every third place.
+pub const STOPS: [f32; 49] = [
+    0.5, 0.56, 0.63, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.5, 2.8, 3.2, 3.5, 4.0, 4.5, 5.0, 5.6, 6.3, 7.1, 8.0, 9.0,
+    10.0, 11.0, 13.0, 14.0, 16.0, 18.0, 20.0, 22.0, 25.0, 29.0, 32.0, 36.0, 40.0, 45.0, 51.0, 57.0, 64.0, 72.0, 81.0, 90.0, 102.0, 114.0,
+    128.0,
+];
 /// The focal lengths of the keys 1 to 5 (mm, full frame).
 pub const FOCAL_PRESETS: [f32; 5] = [24.0, 35.0, 50.0, 85.0, 135.0];
 /// The exposure scale's reach, in stops either side of Preferences'.
@@ -760,14 +766,54 @@ pub fn exposure_at(ev: f32, base: f32) -> f32 {
     (base * ev.exp2()).clamp(*range.start(), *range.end())
 }
 
+/// Where the aperture `f` is on the dial: the index of its stop in `STOPS`,
+/// or a place between two for a value set elsewhere (the slider).
+pub fn stop_place(f: f32) -> f32 {
+    let last = STOPS.len() - 1;
+    let f = f.clamp(STOPS[0], STOPS[last]);
+    let i = STOPS.partition_point(|s| *s <= f).saturating_sub(1).min(last - 1);
+    let (a, b) = (STOPS[i], STOPS[i + 1]);
+    i as f32 + (f / a).ln() / (b / a).ln()
+}
+
+/// The mark after (`dir` > 0) or before the place `u` of a dial whose marks
+/// are the whole numbers. The tolerance only takes in the rounding of a place
+/// on a mark: a tenth of an f-number at f/114 is 0.008 of a stop.
+pub fn next_place(u: f32, dir: i32) -> f32 {
+    if dir > 0 {
+        (u + 0.001).floor() + 1.0
+    } else {
+        (u - 0.001).ceil() - 1.0
+    }
+}
+
+/// The aperture dial turned a stop (`dir` > 0 closes it) from `f`, the depth
+/// of field on or off: past the last stop all is sharp (off), and back.
+pub fn turn_aperture(on: bool, f: f32, dir: i32) -> (bool, f32) {
+    let last = STOPS[STOPS.len() - 1];
+    match (on, dir > 0) {
+        (false, true) => (false, f),
+        (false, false) => (true, last),
+        (true, true) if f >= last => (false, f),
+        _ => (true, step_aperture(f, dir)),
+    }
+}
+
+/// The decimals an f-number is written with, as on a lens: f/11, f/2.8,
+/// f/0.56.
+pub fn aperture_decimals(f: f32) -> usize {
+    if f >= 10.0 {
+        0
+    } else if f < 1.0 && ((f * 10.0).round() / 10.0 - f).abs() > 0.004 {
+        2
+    } else {
+        1
+    }
+}
+
 /// The stop after (`dir` > 0) or before `f` on the dial.
 pub fn step_aperture(f: f32, dir: i32) -> f32 {
-    let i = STOPS
-        .iter()
-        .enumerate()
-        .min_by(|a, b| (a.1 - f).abs().total_cmp(&(b.1 - f).abs()))
-        .map_or(0, |(i, _)| i);
-    STOPS[(i as i32 + dir).clamp(0, STOPS.len() as i32 - 1) as usize]
+    STOPS[next_place(stop_place(f), dir).clamp(0.0, (STOPS.len() - 1) as f32) as usize]
 }
 
 /// The focal length after a click of the dial: 6 % a click, at least one
@@ -1202,10 +1248,74 @@ mod tests {
     }
 
     #[test]
+    fn the_aperture_dial_goes_by_thirds_of_a_stop_over_the_whole_lens() {
+        assert_eq!((STOPS[0], STOPS[STOPS.len() - 1]), (0.5, 128.0));
+        // a third of a stop is a sixth of a doubling; the engraved numbers
+        // are rounded (f/11 to f/13 is the widest, 1.45 thirds)
+        for pair in STOPS.windows(2) {
+            let thirds = (pair[1] / pair[0]).log2() * 6.0;
+            assert!((0.6..=1.5).contains(&thirds), "f/{} to f/{}: {thirds} thirds", pair[0], pair[1]);
+        }
+        for (i, f) in STOPS.iter().enumerate() {
+            let exact = 0.5 * (i as f32 / 6.0).exp2();
+            assert!((f / exact - 1.0).abs() < 0.06, "stop {i}: f/{f}, exactly f/{exact}");
+        }
+    }
+
+    #[test]
+    fn an_aperture_between_two_stops_is_between_their_marks() {
+        for (i, f) in STOPS.iter().enumerate() {
+            assert!((stop_place(*f) - i as f32).abs() < 1e-3, "f/{f}");
+        }
+        let (a, b) = (stop_place(3.5), stop_place(4.0));
+        assert!(stop_place(3.7) > a + 0.1 && stop_place(3.7) < b - 0.1);
+        // out of the dial: its ends
+        assert_eq!(stop_place(0.1), 0.0);
+        assert_eq!(stop_place(900.0), (STOPS.len() - 1) as f32);
+    }
+
+    #[test]
+    fn a_dial_goes_to_the_next_mark_from_between_two() {
+        assert_eq!((next_place(5.0, 1), next_place(5.0, -1)), (6.0, 4.0));
+        assert_eq!((next_place(5.4, 1), next_place(5.4, -1)), (6.0, 5.0));
+        // a hair off a mark is that mark
+        assert_eq!((next_place(4.9999, 1), next_place(5.0001, -1)), (6.0, 4.0));
+    }
+
+    #[test]
+    fn all_is_sharp_past_the_last_stop_and_the_dial_comes_back_from_it() {
+        assert_eq!(turn_aperture(true, 2.8, 1), (true, 3.2));
+        assert_eq!(turn_aperture(true, 2.8, -1), (true, 2.5));
+        assert_eq!(turn_aperture(true, 128.0, 1), (false, 128.0));
+        assert_eq!(turn_aperture(false, 128.0, 1), (false, 128.0));
+        assert_eq!(turn_aperture(false, 2.8, -1), (true, 128.0));
+        assert_eq!(turn_aperture(true, 0.5, -1), (true, 0.5));
+    }
+
+    #[test]
+    fn f_numbers_are_written_like_on_a_lens() {
+        let text = |f: f32| format!("{f:.*}", aperture_decimals(f));
+        assert_eq!(text(2.8), "2.8");
+        assert_eq!(text(4.0), "4.0");
+        assert_eq!(text(11.0), "11");
+        assert_eq!(text(0.5), "0.5");
+        assert_eq!(text(0.56), "0.56");
+        assert_eq!(text(0.95), "0.95");
+    }
+
+    #[test]
     fn dials_step_and_stop_at_their_ends() {
-        assert_eq!(step_aperture(2.8, 1), 3.5);
-        assert_eq!(step_aperture(2.7, -1), 2.2);
-        assert_eq!(step_aperture(22.0, 1), 22.0);
+        assert_eq!(step_aperture(2.8, 1), 3.2);
+        assert_eq!(step_aperture(2.8, -1), 2.5);
+        assert_eq!(step_aperture(22.0, 1), 25.0);
+        assert_eq!(step_aperture(128.0, 1), 128.0);
+        assert_eq!(step_aperture(0.5, -1), 0.5);
+        // from between two stops (the slider's), the next one either way
+        assert_eq!(step_aperture(3.8, 1), 4.0);
+        assert_eq!(step_aperture(3.8, -1), 3.5);
+        // however close to a stop: it is not skipped
+        assert_eq!(step_aperture(114.1, -1), 114.0);
+        assert_eq!(step_aperture(113.9, 1), 114.0);
         assert_eq!(step_focal(50.0, 1, 10.0..=135.0), 53.0);
         assert_eq!(step_focal(10.0, -1, 10.0..=135.0), 10.0);
         assert_eq!(step_focal(12.0, 1, 10.0..=135.0), 13.0);
