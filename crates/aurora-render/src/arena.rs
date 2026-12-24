@@ -482,8 +482,7 @@ impl GeometryArena {
         if device.features().contains(crate::rt_shadows::FEATURES) {
             usage | wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::STORAGE
         } else {
-            // (the flakes of a gift are placed from it, flakes.rs)
-            usage | wgpu::BufferUsages::STORAGE
+            usage
         }
     }
 

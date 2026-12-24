@@ -10128,11 +10128,11 @@ Viewer's upload window.
   each gift lands: capture at `800,820,840,850,880,925`.
   `sent`: we give to that resident at 700 (a spark goes to them), who
   accepts at 900 (it comes back to us): capture at `715,745,770,790,925,960`.
-  As it lands (about 780) what the resident wears lifts off in flakes of
-  light, their avatar's movements included, and a soft wave in the air bends
-  the view around them. `sent-again` gives every 330 frames instead, to
+  As it lands (about 780) its light winds down around them in three bands,
+  lighting what they wear, then disperses over the ground in a mist, and a
+  soft wave in the air bends the view around them. `sent-again` gives every 330 frames instead, to
   watch it: from near with `AURORA_DEMO_CAMERA=zoom-resident`, capture at
-  `785,800,815,830,850,875`. The names, the texts and the windows do not
+  `790,805,825,850,880,910,940,985`. The names, the texts and the windows do not
   bend, and Reduce animations shows neither.
   Capture with `AURORA_FPS_LIMIT=60` at
   `715,745,790,860,1000,1290,1320,1420`. Check that a hidden giver

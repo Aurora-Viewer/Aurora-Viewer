@@ -58,6 +58,7 @@ impl App {
         if self.settings.moment_light {
             let waves = self.gift_moment.waves(env.colours);
             self.paint_pulse(ctx, waves);
+            self.paint_gift_light(ctx);
         }
         let mut answers = Vec::new();
         for action in actions {
@@ -114,12 +115,13 @@ impl App {
         let Some(at) = crate::ui::context::avatar_position(&self.world, &me) else {
             return;
         };
-        let up = (self.scene.name_tag_anchor(&me, at).z - at.z - 0.15).clamp(0.4, 2.5);
+        let (feet, height) = self.stands(&me, at);
         let pulse = aurora_render::ui_pulse::Pulse {
-            feet: at - Vec3::Z * up,
-            height: up * 2.0,
+            feet,
+            height,
             strength: 0.62,
             waves,
+            wrap: None,
         };
         let painter = ctx.layer_painter(egui::LayerId::background());
         aurora_render::ui_pulse::paint(&painter, ctx.content_rect(), pulse);
@@ -177,24 +179,44 @@ impl App {
         (lights, shadows)
     }
 
-    /// The flakes that lift off who a gift of ours reaches.
-    pub(super) fn gift_flakes(&self) -> Option<aurora_render::flakes::Flakes> {
-        let (who, time) = self.gift_moment.lifted().filter(|_| !self.settings.reduce_motion)?;
-        let avatar = self.world.objects.index_of_uuid(&who)? as u32;
+    /// The light of a gift of ours, around who it reaches.
+    pub(super) fn gift_light(&self) -> Option<aurora_render::gift_light::GiftLight> {
+        let (who, time) = self.gift_moment.reached().filter(|_| !self.settings.reduce_motion)?;
         let at = crate::ui::context::avatar_position(&self.world, &who)?;
-        let toward = (self.camera.position - at).with_z(0.0).normalize_or_zero();
-        // (a moment ahead, to make ready what draws it)
-        (time > -0.7).then(|| aurora_render::flakes::Flakes {
-            avatar,
+        let (feet, height) = self.stands(&who, at);
+        let toward = (self.camera.position - at).with_z(0.0).normalize_or(Vec3::X);
+        (time >= 0.0).then(|| aurora_render::gift_light::GiftLight {
+            feet,
+            height,
             // (the spark lands on their chest, on our side of them)
             from: at + toward * 0.15 + Vec3::Z * 0.35,
-            middle: at,
             time,
-            apart: self.camera.position.distance(at),
             // Aurora's teal and violet (linear)
             colours: [[0.09, 0.78, 0.72], [0.42, 0.22, 1.0]],
-            ..Default::default()
         })
+    }
+
+    /// What that light lays on them and on the ground around them.
+    fn paint_gift_light(&self, ctx: &egui::Context) {
+        let Some(light) = self.gift_light() else { return };
+        let pulse = aurora_render::ui_pulse::Pulse {
+            feet: light.feet,
+            height: light.height,
+            strength: 0.8,
+            waves: vec![aurora_render::ui_pulse::Wave {
+                time: light.time,
+                colours: light.colours.map(|c| c.map(|v| v.powf(1.0 / 2.2))),
+            }],
+            wrap: Some(light.side()),
+        };
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        aurora_render::ui_pulse::paint(&painter, ctx.content_rect(), pulse);
+    }
+
+    /// The feet of an avatar whose middle is `at`, and how tall it is.
+    fn stands(&self, who: &uuid::Uuid, at: Vec3) -> (Vec3, f32) {
+        let up = (self.scene.name_tag_anchor(who, at).z - at.z - 0.15).clamp(0.4, 2.5);
+        (at - Vec3::Z * up, up * 2.0)
     }
 
     /// AURORA_DEMO_GIFT, frame by frame.

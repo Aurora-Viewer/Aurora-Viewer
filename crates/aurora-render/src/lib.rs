@@ -56,8 +56,6 @@ mod dedicated;
 mod device_lost;
 mod dlss;
 mod dlss_fg;
-pub mod flakes;
-mod shards;
 /// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
 pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
 /// Whether DLSS draws now: Preferences reads it each frame, since Streamline can
@@ -153,6 +151,7 @@ mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
 pub mod gi;
+pub mod gift_light;
 pub mod gpu_alloc;
 pub mod gpu_cull;
 pub mod gpu_diagnostics;

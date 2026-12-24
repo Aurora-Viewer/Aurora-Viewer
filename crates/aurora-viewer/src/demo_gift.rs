@@ -8,7 +8,7 @@
 //! more 120 frames later, to the question. `look`: the details of
 //! the gift show as if the pointer were on it. `sent`: we give to that
 //! resident at `FIRST_AT`, who keeps it at `KEPT_AT`; `sent-again`: one
-//! after another, every `AGAIN` frames, to watch the flakes it lifts off
+//! after another, every `AGAIN` frames, to watch its light wind around
 //! them (`AURORA_DEMO_CAMERA=zoom-resident`: from near). `plain-light`
 //! leaves the light Aurora's colours and off the world.
 

@@ -429,7 +429,7 @@ struct PostU {
     /// linear RGB.
     cutout_key: [f32; 4],
     /// The wave in the air around who a gift reaches
-    /// (`crate::flakes::Flakes::ripple`).
+    /// (`crate::gift_light::GiftLight::ripple`).
     ripple: [[f32; 4]; 2],
 }
 
@@ -1805,8 +1805,8 @@ struct Pipelines {
     /// Aurora Weather's debris (debris.rs, `vs_debris`): cards and points
     /// tested against the depth, their edges a hashed alpha test.
     debris: wgpu::RenderPipeline,
-    /// The flakes of a gift (flakes.rs, `vs_flake`).
-    flakes: wgpu::RenderPipeline,
+    /// The bands of a gift's light (gift_light.rs, `vs_wrap`).
+    gift_light: wgpu::RenderPipeline,
     /// Rain prototype's splashes (`vs_rain_splash`).
     rain_splash: wgpu::RenderPipeline,
     /// Deep snow's surface (`vs_snow_mesh`) drawn whole in one pass: writes
@@ -3351,10 +3351,8 @@ pub(crate) struct Backend {
     fog: Option<crate::fog::Fog>,
     /// Aurora Weather's debris (debris.rs): made while it is on.
     debris: Option<crate::debris::Debris>,
-    /// The flakes of a gift (flakes.rs): made with the first.
-    flakes: Option<crate::flakes::FlakesPass>,
-    /// Its shards, on a card with mesh shaders (shards.rs).
-    shards: Option<crate::shards::ShardsPass>,
+    /// The bands of a gift's light (gift_light.rs): made with the first.
+    gift_bands: Option<wgpu::Buffer>,
     /// When the debris last moved, and its step this frame (s).
     debris_last: Option<Instant>,
     debris_dt: f32,
@@ -4644,7 +4642,13 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) 
         common_shader_for(paths),
         crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
-        concat!(include_str!("shaders/debris.wgsl"), "\n", include_str!("shaders/flakes.wgsl"))
+        concat!(
+            include_str!("shaders/debris.wgsl"),
+            "\n",
+            include_str!("shaders/gift_wrap.wgsl"),
+            "\n",
+            include_str!("shaders/gift_light.wgsl")
+        )
     );
     let mut src = crate::blend_exact::scene_source(src, features);
     if features.contains(wgpu::Features::SHADER_BARYCENTRICS) {
@@ -8068,8 +8072,7 @@ impl Backend {
             rt_now: false,
             fog: None,
             debris: None,
-            flakes: None,
-            shards: None,
+            gift_bands: None,
             debris_last: None,
             debris_dt: 0.0,
             fog_terms: None,
@@ -9249,14 +9252,14 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::Greater,
             ..base("debris", "vs_debris", "fs_debris")
         });
-        let flakes = pipe(PipeDesc {
+        let gift_light = pipe(PipeDesc {
             vb: Vb::Debris,
             cull: None,
             blend: Some(suppress),
             write_mask: wgpu::ColorWrites::ALL,
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Greater,
-            ..base("flakes", "vs_flake", "fs_flake")
+            ..base("gift light", "vs_wrap", "fs_wrap")
         });
         let rain_splash = pipe(PipeDesc {
             vb: Vb::None,
@@ -10332,7 +10335,7 @@ impl Backend {
             water_crest_mist: water_crest_mist.resolve(&mut done),
             rain: rain.resolve(&mut done),
             debris: debris.resolve(&mut done),
-            flakes: flakes.resolve(&mut done),
+            gift_light: gift_light.resolve(&mut done),
             rain_wet: rain_wet.resolve(&mut done),
             rain_wet_g: rain_wet_g.resolve(&mut done),
             rain_splash: rain_splash.resolve(&mut done),
@@ -17275,11 +17278,10 @@ impl Backend {
             cutout_key: f.cutout_key.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
             // (not on a photo drawn in parts, whose edges it would bend apart)
             ripple: f
-                .flakes
-                .as_ref()
+                .gift_light
                 .filter(|_| !f.cutout && f.photo_tile == Mat4::IDENTITY)
-                .map_or([[0.0; 4]; 2], |look| {
-                    look.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
+                .map_or([[0.0; 4]; 2], |light| {
+                    light.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
                 }),
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
@@ -19975,64 +19977,24 @@ impl Backend {
                 draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
             }
         }
-        // ---- the flakes of a gift (flakes.rs), on this frame's poses
-        let (mut flakes_draw, mut shards_draw) = (false, false);
-        if let Some(look) = f.flakes.as_ref().filter(|_| !f.cutout) {
-            let inputs = crate::flakes::Inputs {
-                records: &scene.records,
-                palettes: &scene.palettes,
-                skin_binds: &scene.skin_binds,
-                vertices: &scene.vertices,
-                skin: &scene.skin,
-                indices: &scene.indices,
-            };
-            let target = crate::shards::Target {
-                color: HDR_FORMAT,
-                depth: DEPTH_FORMAT,
-                samples: self.targets.color_msaa.as_ref().map_or(1, |view| view.texture().sample_count()),
-            };
-            if look.shards {
-                // (made while the light is still on its way)
-                if self.shards.as_ref().is_none_or(|shards| !shards.fits(target)) {
-                    let blend = wgpu::BlendState {
-                        color: premultiplied().color,
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Zero,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    };
-                    self.shards = extra(&mut self.oom, &self.device, self.lost.get(), "shards", |device| {
-                        crate::shards::ShardsPass::new(device, target, blend)
-                    });
-                }
-                if let Some(shards) = &mut self.shards {
-                    let up = f.sun_dir.z.clamp(0.0, 1.0).sqrt();
-                    let eye = crate::shards::Eye::new(
-                        fu.proj * fu.view,
-                        f.camera_pos,
-                        2.0 / (f.proj.y_axis.y.abs().max(1e-3) * self.targets.color_tex.height() as f32),
-                        look.middle,
-                        [f.sky_zenith, f.sky_horizon],
-                        [f.sun_color, f.sun_dir],
-                        up,
-                    );
-                    shards.prepare(&self.device, &self.queue, look, &eye, &inputs);
-                    shards_draw = true;
-                }
-            } else if crate::flakes::supported(&self.device) {
-                if self.flakes.is_none() {
-                    self.flakes = extra(
-                        &mut self.oom,
-                        &self.device,
-                        self.lost.get(),
-                        "flakes",
-                        crate::flakes::FlakesPass::new,
-                    );
-                }
-                if let Some(flakes) = &self.flakes {
-                    flakes_draw = flakes.encode(&self.device, &self.queue, &mut encoder, look, &inputs);
-                }
+        // ---- the bands of a gift's light (gift_light.rs)
+        let mut gift_bands = None;
+        if let Some(bands) = f.gift_light.filter(|_| !f.cutout).and_then(|light| light.bands()) {
+            if self.gift_bands.is_none() {
+                self.gift_bands = crate::gpu_alloc::try_buffer(
+                    &self.device,
+                    &wgpu::BufferDescriptor {
+                        label: Some("gift light"),
+                        size: std::mem::size_of_val(&bands) as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    },
+                )
+                .ok();
+            }
+            if let Some(buffer) = &self.gift_bands {
+                self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&bands));
+                gift_bands = Some(buffer.clone());
             }
         }
         // ---- Aurora Weather's debris (debris.rs): after the shadows (the
@@ -20917,12 +20879,10 @@ impl Backend {
                 pass.draw(0..crate::debris::VERTICES, 0..debris.pool());
             }
             pass_mark(pass, MARK_RAIN_END);
-            if let Some(flakes) = self.flakes.as_ref().filter(|_| flakes_draw) {
-                pass.set_pipeline(&self.pipelines.flakes);
-                flakes.draw(pass);
-            }
-            if let Some(shards) = self.shards.as_ref().filter(|_| shards_draw) {
-                shards.draw(pass);
+            if let Some(bands) = &gift_bands {
+                pass.set_pipeline(&self.pipelines.gift_light);
+                pass.set_vertex_buffer(0, bands.slice(..));
+                pass.draw(0..crate::gift_light::VERTICES, 0..crate::gift_light::BANDS);
             }
             // particles last: they rebind vertex buffer 0
             if n_particles > 0 {

@@ -91,7 +91,7 @@ struct PostParams {
     photo_part: vec4<f32>,
     // the key color of a cut-out live view (FrameParams::cutout_key), linear
     cutout_key: vec4<f32>,
-    // the wave in the air around who a gift reaches (flakes.rs `ripple`):
+    // the wave in the air around who a gift reaches (gift_light.rs `ripple`):
     // its middle (uv), how far it is and how wide (heights of the image)
     ripple: vec4<f32>,
     // how much it bends the view (heights; 0: no wave), the image's width

@@ -9,6 +9,9 @@
 //! over whose feet and since when ([`paint`]), and the renderer turns it
 //! into a callback of egui-wgpu ([`UiPulse::resolve`]). Those of one
 //! resident are drawn at a time.
+//!
+//! It also draws the light a gift of ours lays on who receives it and on the
+//! ground around them ([`Pulse::wrap`], `gift_light`).
 
 use crate::gpu_alloc::try_buffer;
 use crate::pipeline_cache::CachedPipelines;
@@ -24,8 +27,14 @@ pub const LASTS: f32 = 3.2;
 /// How far it goes (m).
 const REACH: f32 = 2.6;
 
+/// The shader, with the way a gift's light goes.
+const SOURCE: &str = concat!(include_str!("shaders/gift_wrap.wgsl"), "\n", include_str!("shaders/ui_pulse.wgsl"));
+
 /// The most drawn at once: the oldest ones, faint by then, go first.
 const WAVES: usize = 4;
+
+/// Those drawn in a frame: around us, and around who a gift of ours reaches.
+const DRAWN: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wave {
@@ -45,11 +54,16 @@ pub struct Pulse {
     pub strength: f32,
     /// The latest first.
     pub waves: Vec<Wave>,
+    /// The side a gift's light came from (`GiftLight::side`): it is that
+    /// light, winding around them, since the first wave's time and in its
+    /// colours, and no wave.
+    pub wrap: Option<f32>,
 }
 
 /// Draw `pulse` in `rect`, over the view and under what comes next.
 pub fn paint(painter: &egui::Painter, rect: Rect, mut pulse: Pulse) {
-    pulse.waves.retain(|wave| (0.0..LASTS).contains(&wave.time));
+    let lasts = if pulse.wrap.is_some() { crate::gift_light::LASTS } else { LASTS };
+    pulse.waves.retain(|wave| (0.0..lasts).contains(&wave.time));
     if !pulse.waves.is_empty() {
         painter.add(egui::Shape::Callback(egui::PaintCallback {
             rect,
@@ -90,6 +104,8 @@ struct Locals {
     /// Two for each wave: its first colour and its time (negative: none),
     /// its second colour.
     waves: [[f32; 4]; 2 * WAVES],
+    /// The time and the side of a gift's light (negative: none).
+    wrap: [f32; 4],
 }
 
 struct Draw {
@@ -111,7 +127,7 @@ pub(crate) struct UiPulse {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     /// Made with the first pulse; None while the memory refuses it.
-    locals: Option<wgpu::Buffer>,
+    locals: [Option<wgpu::Buffer>; DRAWN],
 }
 
 impl UiPulse {
@@ -119,7 +135,7 @@ impl UiPulse {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> UiPulse {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pulse"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ui_pulse.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
         });
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -191,7 +207,7 @@ impl UiPulse {
         UiPulse {
             pipeline,
             layout,
-            locals: None,
+            locals: [const { None }; DRAWN],
         }
     }
 
@@ -206,13 +222,17 @@ impl UiPulse {
         view_proj: Mat4,
         size: [u32; 2],
     ) {
-        let mut drawn = false;
+        let mut slots = self.locals.iter_mut();
         for p in primitives {
             let Some((shown, pulse)) = pulse_of(&p.primitive) else {
                 continue;
             };
-            if self.locals.is_none() {
-                self.locals = try_buffer(
+            let Some(slot) = slots.next() else {
+                hide(p);
+                continue;
+            };
+            if slot.is_none() {
+                *slot = try_buffer(
                     device,
                     &wgpu::BufferDescriptor {
                         label: Some("pulse locals"),
@@ -223,22 +243,26 @@ impl UiPulse {
                 )
                 .ok();
             }
-            let Some(buffer) = self.locals.as_ref().filter(|_| !drawn) else {
+            let Some(buffer) = slot.as_ref() else {
                 hide(p);
                 continue;
             };
-            drawn = true;
             let mut waves = [[-1.0; 4]; 2 * WAVES];
             for (slot, wave) in waves.as_chunks_mut::<2>().0.iter_mut().zip(&pulse.waves) {
                 let [[r, g, b], [r2, g2, b2]] = wave.colours;
-                slot[0] = [r, g, b, wave.time];
+                slot[0] = [r, g, b, if pulse.wrap.is_some() { -1.0 } else { wave.time }];
                 slot[1] = [r2, g2, b2, 0.0];
             }
+            let wrap = match (pulse.wrap, pulse.waves.first()) {
+                (Some(side), Some(wave)) => [wave.time, side, 0.0, 0.0],
+                _ => [-1.0; 4],
+            };
             let locals = Locals {
                 to_world: view_proj.inverse().to_cols_array_2d(),
                 feet: pulse.feet.extend(pulse.height).to_array(),
                 screen: [size[0] as f32, size[1] as f32, pulse.strength, REACH],
                 waves,
+                wrap,
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&locals));
             // (a few seconds of frames: not kept, the depth may be made again)
@@ -272,7 +296,7 @@ mod tests {
 
     #[test]
     fn the_shader_is_valid_and_agrees_on_the_locals_and_the_times() {
-        let src = include_str!("shaders/ui_pulse.wgsl");
+        let src = SOURCE;
         let module = match naga::front::wgsl::parse_str(src) {
             Ok(m) => m,
             Err(e) => panic!("{}", e.emit_to_string(src)),
@@ -301,6 +325,7 @@ mod tests {
                 time,
                 colours: [[1.0; 3]; 2],
             }],
+            wrap: None,
         };
         let mut output = ctx.run_ui(Default::default(), |_| {
             for time in [-0.1, 1.0, LASTS] {

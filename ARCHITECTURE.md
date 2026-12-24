@@ -4272,13 +4272,13 @@ slots, passed in the frame's `debris_pictures`).
 Blowing sand (`WeatherSettings::sand_blowing`, `RainLook::sand`) feeds the
 snow's memory, its lying snow drawn in the sand's colour (the drifts), and
 `sand_snakes` in `shaders/env.wgsl` draws wisps racing along the open ground.
-What a gift lifts off who receives it is `aurora-render`'s `flakes.rs`, asked
-for by `App::gift_flakes` (`app/gift_moment.rs`): each frame
-`shaders/flakes_place.wgsl` places flakes on the resident's posed triangles,
-read from the scene's own buffers, `vs_flake` / `fs_flake`
-(`shaders/flakes.wgsl`, in the scene module) draw them after the rain, and
-`rippled` in `shaders/post.wgsl` bends the finished view around them; none of
-it runs without a gift.
+The light a gift winds around who receives it is `aurora-render`'s
+`gift_light.rs`, asked for by `App::gift_light` (`app/gift_moment.rs`): one way
+down the body and over the ground (`shaders/gift_wrap.wgsl`), drawn as bands in
+the scene after the rain (`vs_wrap` / `fs_wrap`, `shaders/gift_light.wgsl`), as
+the light they lay on the body and the ground (`embrace` in
+`shaders/ui_pulse.wgsl`, from the depth), and as a wave that bends the finished
+view (`rippled` in `shaders/post.wgsl`); none of it runs without a gift.
 
 ### Legacy Places inventory commands
 

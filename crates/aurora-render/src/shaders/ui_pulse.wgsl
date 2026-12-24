@@ -18,6 +18,10 @@ struct Locals {
     // the surface's size, the strength, how far a pulse goes
     screen: vec4<f32>,
     waves: array<Wave, 4>,
+    // instead of them, the light of a gift around who receives it: the seconds
+    // since (none: < 0), the side it came from; its colours are the first
+    // wave's
+    wrap: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> l: Locals;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
@@ -152,6 +156,53 @@ fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
     return light;
 }
 
+// The light a gift winds around who receives it (gift_wrap.wgsl), where it
+// falls: on them under each band, then over the ground, which it reaches as
+// the bands do and where it whirls out in a mist, thinner and thinner.
+fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
+    let tall = l.feet.w;
+    let from_axis = length(s.apart.xy);
+    let up = s.apart.z;
+    let body = (1.0 - smoothstep(0.24, 0.4, from_axis / tall)) * smoothstep(0.0, 0.14, up) * (1.0 - smoothstep(tall, tall + 0.3, up));
+    var light = vec4<f32>(0.0);
+    if body > 0.0 {
+        let angle = atan2(s.apart.y, s.apart.x);
+        for (var k = 0u; k < WRAP_BANDS; k++) {
+            let band = f32(k);
+            let h = up / (tall * wrap_start(band));
+            if h >= 1.0 {
+                continue;
+            }
+            let u = wrap_at_height(h);
+            let behind = (wrap_head(time, band) - u) / WRAP_LONG;
+            let turn = (angle - wrap_angle(u, band, l.wrap.y)) / WRAP_TAU;
+            // (across the band, which goes down at a slant)
+            let d = (fract(turn + 0.5) - 0.5) * WRAP_TAU * max(from_axis, 0.1) * 0.5 / (0.058 * tall);
+            let glow = wrap_shown(clamp(behind, 0.0, 1.0)) * exp(-d * d) * body;
+            let tone = mix(first, second, smoothstep(0.1, 0.95, u * 0.62 + behind * 0.35));
+            light += vec4<f32>(tone * glow * 0.4, glow * 0.16);
+        }
+    }
+    let ground = (1.0 - body) * (1.0 - smoothstep(0.35, 0.9, abs(up)));
+    let head = wrap_head(time, 0.0);
+    if ground > 0.0 && head > 0.6 {
+        let far = wrap_round(0.0) * tall + 0.15 + wrap_beyond(head);
+        // the whirl of the bands goes on in it
+        let whirl = 1.5 * log(from_axis + 0.35) - time * 0.55;
+        let c = cos(whirl);
+        let n = sin(whirl);
+        let q = vec3<f32>(s.apart.x * c - s.apart.y * n, s.apart.x * n + s.apart.y * c, up);
+        let m = mist(q * vec3<f32>(1.25, 1.25, 1.0) + 5.0, time);
+        let behind = far - from_axis + m.wide * 1.3 + m.fine * 0.35;
+        let here = smoothstep(-0.25, 0.55, behind) * exp(-max(behind - 0.5, 0.0) / 0.95);
+        let left = smoothstep(0.6, 0.95, head) * (1.0 - smoothstep(0.5, 0.98, time / WRAP_LASTS + m.wide * 0.25));
+        let amount = here * left * ground * (0.12 + 0.42 * m.bare + 0.3 * m.wisps);
+        let tone = mix(first, second, clamp(from_axis / 1.9 + m.wide * 0.9, 0.0, 1.0));
+        light += vec4<f32>(tone * amount, amount * 0.45);
+    }
+    return light;
+}
+
 fn depth_at(texel: vec2<i32>, size: vec2<f32>) -> f32 {
     return textureLoad(scene_depth, clamp(texel, vec2<i32>(0), vec2<i32>(size) - 1), 0);
 }
@@ -199,6 +250,9 @@ fn shown(at: vec2<f32>) -> vec4<f32> {
     let near = place(vec2<f32>(texel) + 0.5, 1.0, size) - s.p;
     s.n *= select(-1.0, 1.0, dot(s.n, near) >= 0.0);
     var light = vec4<f32>(0.0);
+    if l.wrap.x >= 0.0 {
+        light = embrace(s, l.waves[0].first.rgb, l.waves[0].second.rgb, l.wrap.x);
+    }
     for (var k = 0; k < 4; k++) {
         let time = l.waves[k].first.w;
         if time >= 0.0 {

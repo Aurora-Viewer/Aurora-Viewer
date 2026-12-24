@@ -1,0 +1,146 @@
+//! What a gift does as it reaches a resident: its light opens where it
+//! touched them, winds around them in a few bands as thin as silk, then
+//! loosens at their feet and disperses over the ground, while a soft wave in
+//! the air bends the view around them. An Aurora addition, drawn on this
+//! viewer only; nothing of it is sent.
+//!
+//! Three passes draw that one light, on one way (shaders/gift_wrap.wgsl):
+//! the bands in the scene (shaders/gift_light.wgsl), before and behind the
+//! resident; the light they lay on the resident and the ground, from the
+//! scene's depth (`ui_pulse`, [`crate::ui_pulse::Pulse::wrap`]); and the wave
+//! in the final picture ([`GiftLight::ripple`]), under the interface.
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+
+/// How long it lasts (s): `WRAP_LASTS` in gift_wrap.wgsl.
+pub const LASTS: f32 = 4.4;
+
+/// The bands, and the vertices of one: `WRAP_BANDS` in gift_wrap.wgsl,
+/// `WRAP_STEPS` in gift_light.wgsl.
+pub(crate) const BANDS: u32 = 3;
+pub(crate) const VERTICES: u32 = 96 * 6;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GiftLight {
+    /// The feet of the resident, in the world, and how tall they are (m).
+    pub feet: Vec3,
+    pub height: f32,
+    /// Where the light touched them.
+    pub from: Vec3,
+    /// Seconds since.
+    pub time: f32,
+    /// The light's two colours (linear).
+    pub colours: [[f32; 3]; 2],
+}
+
+/// A band as `vs_wrap` takes it: the debris' instances, four vec4.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct Band {
+    feet: [f32; 4],
+    touch: [f32; 4],
+    first: [f32; 4],
+    second: [f32; 4],
+}
+
+/// The wave in the air that leaves with the light: how long (s) and how far
+/// (m) it goes, its width and how much it bends the view at its strongest
+/// (m, where the resident stands).
+const WAVE_LASTS: f32 = 1.7;
+const WAVE_FAR: f32 = 2.3;
+const WAVE_WIDE: f32 = 0.34;
+const WAVE_BEND: f32 = 0.075;
+/// The most it bends, from right beside them (heights of the image).
+const WAVE_MOST: f32 = 0.03;
+
+impl GiftLight {
+    /// The side of them the light came from (radians around them).
+    pub fn side(&self) -> f32 {
+        let way = self.from - self.feet;
+        way.y.atan2(way.x)
+    }
+
+    pub(crate) fn bands(&self) -> Option<[Band; BANDS as usize]> {
+        let [first, second] = self.colours;
+        let drawn = (0.0..LASTS).contains(&self.time) && self.feet.is_finite() && self.from.is_finite() && self.height > 0.0;
+        drawn.then(|| {
+            std::array::from_fn(|k| Band {
+                feet: self.feet.extend(self.height).to_array(),
+                touch: self.from.extend(self.time).to_array(),
+                first: [first[0], first[1], first[2], k as f32],
+                second: [second[0], second[1], second[2], self.side()],
+            })
+        })
+    }
+
+    /// The wave as the final pass takes it (post.wgsl `PostParams::ripple`),
+    /// on an image `aspect` times as wide as high; zeros: none.
+    pub(crate) fn ripple(&self, view_proj: Mat4, aspect: f32) -> [[f32; 4]; 2] {
+        let none = [[0.0; 4]; 2];
+        let t = self.time / WAVE_LASTS;
+        let clip = view_proj * self.from.extend(1.0);
+        if !(0.0..1.0).contains(&t) || !(clip.w > 0.2) {
+            return none;
+        }
+        // (heights of the image a metre covers there)
+        let metre = view_proj.row(1).truncate().length() * 0.5 / clip.w;
+        // fast at first, then slower and fainter to nothing
+        let far = WAVE_FAR * (1.0 - (1.0 - t).powi(2));
+        let left = (t / 0.2).min(1.0) * (1.0 - t).powf(1.5);
+        let look = [
+            [
+                0.5 + 0.5 * clip.x / clip.w,
+                0.5 - 0.5 * clip.y / clip.w,
+                far * metre,
+                WAVE_WIDE * (0.6 + 0.8 * t) * metre,
+            ],
+            [(WAVE_BEND * metre).min(WAVE_MOST) * left, aspect, self.time, left],
+        ];
+        if look.as_flattened().iter().all(|v| v.is_finite()) {
+            look
+        } else {
+            none
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn light(time: f32) -> GiftLight {
+        GiftLight {
+            feet: Vec3::new(0.0, 4.0, 0.0),
+            height: 1.9,
+            from: Vec3::new(0.0, 3.85, 1.3),
+            time,
+            colours: [[0.1, 0.8, 0.7], [0.4, 0.2, 1.0]],
+        }
+    }
+
+    #[test]
+    fn the_bands_are_there_while_it_lasts_and_agree_with_the_shaders() {
+        assert!(light(-0.1).bands().is_none() && light(LASTS).bands().is_none());
+        assert!(light(1.0).bands().is_some_and(|b| b[2].first[3] == 2.0));
+        let wrap = include_str!("shaders/gift_wrap.wgsl");
+        assert!(wrap.contains(&format!("const WRAP_LASTS: f32 = {LASTS:?};")));
+        assert!(wrap.contains(&format!("const WRAP_BANDS: u32 = {BANDS}u;")));
+        assert!(include_str!("shaders/gift_light.wgsl").contains(&format!("const WRAP_STEPS: f32 = {}.0;", VERTICES / 6)));
+    }
+
+    #[test]
+    fn the_wave_leaves_where_the_light_touched_and_dies_out() {
+        let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 1.3), Vec3::new(0.0, 3.85, 1.3), Vec3::Z);
+        let vp = Mat4::perspective_infinite_reverse_rh(1.0, 16.0 / 9.0, 0.1) * view;
+        let at = |time| light(time).ripple(vp, 16.0 / 9.0);
+        assert_eq!(at(-0.1), [[0.0; 4]; 2]);
+        assert_eq!(at(WAVE_LASTS), [[0.0; 4]; 2]);
+        let (early, late) = (at(0.3), at(1.4));
+        assert!((early[0][0] - 0.5).abs() < 1e-3 && (early[0][1] - 0.5).abs() < 1e-3);
+        assert!(late[0][2] > early[0][2] && late[1][0] < early[1][0] && early[1][0] <= WAVE_MOST);
+        // (behind the eye: none)
+        let away = Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1) * Mat4::look_at_rh(Vec3::ZERO, -Vec3::Y, Vec3::Z);
+        assert_eq!(light(0.3).ripple(away, 1.0), [[0.0; 4]; 2]);
+    }
+}
