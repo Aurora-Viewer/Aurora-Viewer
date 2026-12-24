@@ -66,6 +66,11 @@ pub(super) struct ImageJobs {
     pub(super) folder: Option<super::inventory_folder_image::FolderJob>,
     /// The upload of that composed picture, for its confirmation.
     pub(super) folder_upload: Option<Uuid>,
+    /// Locally uploaded wearable bake textures waiting for a renderer to
+    /// free them: (texture id, renderer slot). They outlive the auto image
+    /// session that made them, so the queue lives here and the auto image
+    /// frame drains it every frame.
+    pub(super) retired_bakes: Vec<(Uuid, u32)>,
     /// The outfit's paid HD picture (`outfit_hd`).
     pub hd: super::outfit_hd::OutfitHd,
 }
@@ -87,6 +92,7 @@ impl Default for ImageJobs {
             auto_image: None,
             folder: None,
             folder_upload: None,
+            retired_bakes: Vec::new(),
             hd: Default::default(),
         }
     }
@@ -94,6 +100,40 @@ impl Default for ImageJobs {
 impl ImageJobs {
     pub(super) fn contains_request(&self, request: Uuid) -> bool {
         self.requests.contains_key(&request)
+    }
+    /// An outfit, auto image or folder upload already runs, or the request
+    /// table is full; the folder job itself is not counted.
+    pub(super) fn other_picture_busy(&self) -> bool {
+        self.outfit.is_some() || self.auto_image.is_some() || self.folder_upload.is_some() || self.requests.len() >= 4
+    }
+    /// An outfit, item or folder picture already runs, or the shared image
+    /// jobs hold their full four requests.
+    pub(super) fn picture_busy(&self) -> bool {
+        self.folder.is_some() || self.other_picture_busy()
+    }
+    /// Forget one request and free the shared auto image slot if it names it.
+    fn release_request(&mut self, request: Uuid) {
+        self.requests.remove(&request);
+        if self.auto_image == Some(request) {
+            self.auto_image = None;
+        }
+    }
+    /// Drop the folder picture being composed or uploaded.
+    pub(super) fn cancel_folder(&mut self) {
+        self.folder = None;
+        if let Some(request) = self.folder_upload.take() {
+            self.release_request(request);
+        }
+    }
+    /// Cancel a pending auto image upload at logout. A folder upload owns the
+    /// shared slot and is left to `cancel_folder`.
+    pub(super) fn cancel_auto_image_upload(&mut self) -> Option<Uuid> {
+        let request = self.auto_image?;
+        if self.folder_upload == Some(request) {
+            return None;
+        }
+        self.release_request(request);
+        Some(request)
     }
     /// An item's picture is staged or being taken: the world is drawn
     /// alone, as LLFloaterSimpleSnapshot's snapshot skips render_ui and with
@@ -362,10 +402,23 @@ impl App {
             }
             return;
         }
+        if self.inventory_images.folder_upload == Some(request) {
+            // The folder's picture has no editor window: the result is the
+            // inventory's message, and the shared photo slot is freed.
+            self.inventory_images.folder_upload = None;
+            if self.inventory_images.auto_image == Some(request) {
+                self.inventory_images.auto_image = None;
+            }
+            self.inventory_ui.message = match error {
+                Some(error) => error,
+                None => aurora_i18n::tr!("ui-inventory-auto-image-saved").to_owned(),
+            };
+            return;
+        }
         if self.inventory_images.auto_image == Some(request) {
             self.inventory_images.auto_image = None;
             if error.is_some() {
-                self.inventory_auto_image_upload_done(error);
+                self.inventory_auto_image_upload_done(request, error);
             }
             return;
         }
@@ -382,14 +435,10 @@ impl App {
         let auto = self.inventory_images.auto_image == Some(request);
         let folder = self.inventory_images.folder_upload == Some(request);
         self.finish_inventory_image(request, error.clone());
-        if folder {
-            self.inventory_images.folder_upload = None;
-            self.inventory_ui.message = match error {
-                Some(error) => error,
-                None => aurora_i18n::tr!("ui-inventory-auto-image-saved").to_owned(),
-            };
-        } else if auto && error.is_none() {
-            self.inventory_auto_image_upload_done(None);
+        // A folder picture's outcome was already reported by
+        // `finish_inventory_image`; it has no auto image session to tell.
+        if auto && !folder && error.is_none() {
+            self.inventory_auto_image_upload_done(request, None);
         }
     }
     /// The item image window's Copy: an id the asset id rule allows went on
@@ -443,9 +492,20 @@ impl App {
                 // at once, with no preview
                 Ok(Some(Prepared::Photo(pixels))) if outfit || auto => {
                     self.inventory_images.requests.remove(&reply.request);
+                    let folder = self.inventory_images.folder_upload == Some(reply.request);
                     let request = Uuid::new_v4();
                     if auto {
                         self.inventory_images.auto_image = Some(request);
+                        if folder {
+                            // The crop was a step of the folder picture: its
+                            // confirmation follows the request the encode and
+                            // upload run under next.
+                            self.inventory_images.folder_upload = Some(request);
+                        }
+                        // The auto image session's crop also moves on to the
+                        // encode and upload request: its confirmation and
+                        // logout cancellation follow that id.
+                        self.inventory_auto_image_upload_moved(reply.request, request);
                     } else {
                         self.inventory_images.outfit = Some(request);
                     }
@@ -727,6 +787,44 @@ fn crop_at(image: &image::RgbaImage, [x, y]: [u32; 2]) -> Result<image::RgbaImag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_a_pending_auto_image_upload_frees_the_picture_slot() {
+        let request = Uuid::from_u128(0x51);
+        let mut jobs = ImageJobs {
+            auto_image: Some(request),
+            ..Default::default()
+        };
+        jobs.requests.insert(request, Uuid::from_u128(0x52));
+        assert!(jobs.picture_busy());
+        assert_eq!(jobs.cancel_auto_image_upload(), Some(request));
+        assert!(jobs.auto_image.is_none());
+        assert!(!jobs.contains_request(request));
+        assert!(!jobs.picture_busy(), "the cancelled upload must not block the next picture");
+        // A folder upload owns the shared slot: cancel_folder clears it.
+        jobs.folder_upload = Some(request);
+        jobs.auto_image = Some(request);
+        assert_eq!(jobs.cancel_auto_image_upload(), None);
+        assert_eq!(jobs.auto_image, Some(request));
+        jobs.cancel_folder();
+        assert!(!jobs.picture_busy());
+    }
+
+    #[test]
+    fn other_picture_busy_covers_outfit_and_the_request_cap() {
+        let mut jobs = ImageJobs::default();
+        assert!(!jobs.other_picture_busy());
+        jobs.outfit = Some(Uuid::from_u128(0x61));
+        assert!(jobs.other_picture_busy());
+        jobs.outfit = None;
+        for index in 0..4 {
+            jobs.requests.insert(Uuid::from_u128(0x70 + index), Uuid::nil());
+        }
+        assert!(jobs.other_picture_busy());
+        assert!(jobs.picture_busy());
+        jobs.requests.clear();
+        assert!(!jobs.other_picture_busy());
+    }
 
     #[test]
     fn thumbnail_callbacks_resolve_to_the_pane_that_started_the_request() {

@@ -41,6 +41,10 @@ const PREVIEW_EVERY: Duration = Duration::from_millis(500);
 /// Give up on a wearable bake after this long instead of sitting on
 /// "preparing" forever when a texture never arrives.
 const WEARABLE_WAIT: Duration = Duration::from_secs(30);
+/// How long cleanup waits for a requested removal to finish before retrying.
+const REMOVE_RETRY: Duration = Duration::from_secs(5);
+/// How many times cleanup asks the appearance service to take the item off.
+const REMOVE_ATTEMPTS: u8 = 3;
 /// Fraction of the measured centring error applied to the pan each preview.
 /// The error is measured from an image drawn with the current pan, so it is
 /// the *remaining* offset; adding it converges smoothly to the real centre.
@@ -83,6 +87,13 @@ struct WearablePhoto {
     /// downloading and must be released when the picture is over.
     acquired: bool,
     rx: Option<crossbeam_channel::Receiver<BakeReply>>,
+    /// The bake job has sent its Done reply; its textures may still wait for
+    /// their staged copies to finish.
+    replies_done: bool,
+    /// Bake textures whose staged texels are not ready to copy yet; uploaded
+    /// once their staging copy completes, as the wearable editor's preview
+    /// does (`wearable_editor::preview`).
+    waiting: Vec<bake_preview::Upload>,
     prepared: HashMap<usize, (Uuid, u32)>,
     started: Instant,
     done: bool,
@@ -303,6 +314,19 @@ fn status_row(ui: &mut egui::Ui, icon: &str, text: &str, color: egui::Color32) {
     });
 }
 
+/// Lay a cut-out picture over the chosen opaque background; Transparent
+/// leaves the cut-out as it is.
+fn apply_auto_image_background(pixels: &mut [u8], background: crate::settings::AutoImageBackground) {
+    match background {
+        crate::settings::AutoImageBackground::White => portrait::flatten(pixels, [255, 255, 255]),
+        crate::settings::AutoImageBackground::Grey => {
+            let rgb = portrait::backdrop_rgb(portrait::Backdrop::Grey).unwrap_or([64, 64, 64]);
+            portrait::flatten(pixels, rgb);
+        }
+        crate::settings::AutoImageBackground::Transparent => {}
+    }
+}
+
 /// Whether a flattened picture is essentially one flat colour: a failed bake
 /// can produce a clean but empty image that would otherwise be uploaded.
 fn looks_blank(pixels: &[u8]) -> bool {
@@ -321,6 +345,9 @@ pub(super) struct Session {
     item: Uuid,
     /// The worn attachment's root prim, once it arrives.
     attachment: Option<Uuid>,
+    /// The asset id requested for the wearable's text (`PreviewInventoryItem`)
+    /// and awaited until its reply is claimed.
+    wearable_asset: Option<Uuid>,
     /// Set for a system wearable: no object is worn for it.
     wearable: Option<WearablePhoto>,
     /// The local T-pose held for the photo, on this screen only.
@@ -359,12 +386,111 @@ pub(super) struct Session {
     shooting: bool,
     error: String,
     saved: bool,
+    /// The upload request for the chosen shot; the picture is marked saved
+    /// only when that request's confirmation arrives.
+    upload: Option<Uuid>,
     /// The camera, isolation and the temporary wear are back as they were;
     /// the window stays open only to show the result or the error.
     restored: bool,
     /// The window's first step: the item has not been worn yet.
     confirming: bool,
     open: bool,
+}
+
+/// A temporary attachment worn for an automatic picture that still has to be
+/// taken off. The window can close or end before the wear's outfit write
+/// answers, so this is kept apart from the session until the wear settles.
+pub(super) struct Restore {
+    item: Uuid,
+    /// The outfit write that asked for the temporary wear.
+    wear: Uuid,
+    /// When the wear's outfit write succeeded; the attachment is awaited from
+    /// then.
+    worn_at: Option<Instant>,
+    /// The latest outfit write that takes the item off, while it is in flight.
+    remove: Option<Uuid>,
+    /// When the latest removal was tried and how many times.
+    remove_at: Option<Instant>,
+    remove_attempts: u8,
+}
+
+/// What the restore's per-frame check asks the app to do now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreStep {
+    Wait,
+    Remove,
+    Done,
+    Abandoned,
+}
+
+impl Restore {
+    pub(super) fn wearing(item: Uuid, wear: Uuid) -> Self {
+        Self {
+            item,
+            wear,
+            worn_at: None,
+            remove: None,
+            remove_at: None,
+            remove_attempts: 0,
+        }
+    }
+
+    /// The outfit write `request` has answered: a failed temporary wear never
+    /// put anything on, so nothing is owed. Returns whether the restore stays.
+    pub(super) fn answered(&mut self, request: Uuid, ok: bool, now: Instant) -> bool {
+        if request != self.wear {
+            return true;
+        }
+        if ok {
+            self.worn_at = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// One pass after the session is over: wait while the appearance service
+    /// is busy or the wear has not settled, otherwise take the item off and
+    /// keep checking until it is neither worn nor linked.
+    fn step(&mut self, pending: Option<Uuid>, worn: bool, linked: bool, now: Instant) -> RestoreStep {
+        if self.remove.is_some() {
+            if pending.is_some() {
+                return RestoreStep::Wait;
+            }
+            // The removal write answered.
+            if !worn && !linked {
+                return RestoreStep::Done;
+            }
+            // Give the detach command time to remove the object before retrying.
+            if self.remove_at.is_none_or(|at| now.saturating_duration_since(at) < REMOVE_RETRY) {
+                return RestoreStep::Wait;
+            }
+            self.remove = None;
+        } else if pending.is_some() {
+            // Another outfit write (the temporary wear's answer, or a reload
+            // after a refused plan) is still in flight.
+            return RestoreStep::Wait;
+        }
+        let Some(worn_at) = self.worn_at else {
+            // No answer was seen yet and none is pending: settle from now so
+            // the cleanup cannot wait forever on a lost answer.
+            self.worn_at = Some(now);
+            return RestoreStep::Wait;
+        };
+        if worn || linked {
+            if self.remove_attempts >= REMOVE_ATTEMPTS {
+                return RestoreStep::Abandoned;
+            }
+            if self.remove_at.is_some_and(|at| now.saturating_duration_since(at) < REMOVE_RETRY) {
+                return RestoreStep::Wait;
+            }
+            return RestoreStep::Remove;
+        }
+        if now.saturating_duration_since(worn_at) > DRESS_WAIT {
+            return RestoreStep::Abandoned;
+        }
+        RestoreStep::Wait
+    }
 }
 
 impl App {
@@ -390,6 +516,7 @@ impl App {
         self.inventory_auto_image = Some(Session {
             item,
             attachment: None,
+            wearable_asset: None,
             wearable: None,
             pose: None,
             was_worn,
@@ -420,6 +547,7 @@ impl App {
             shooting: false,
             error: String::new(),
             saved: false,
+            upload: None,
             restored: false,
             confirming,
             open: true,
@@ -463,8 +591,11 @@ impl App {
             if let Some(s) = &mut self.inventory_auto_image {
                 s.attachment = Some(root);
             }
-        } else if !was_worn {
+        } else if !was_worn && self.appearance_ui.pending.is_none() {
             self.apply_appearance_action(crate::world::appearance::Action::Add(item));
+            if let Some((request, _)) = self.appearance_ui.pending {
+                self.inventory_auto_image_restores.push(Restore::wearing(item, request));
+            }
         }
     }
 
@@ -507,9 +638,24 @@ impl App {
         s.shot_wanted = false;
         s.shooting = false;
         s.wait = None;
+        s.wearable_asset = None;
         let (camera, fixed, isolation) = (s.camera.clone(), s.fixed, s.isolation.clone());
-        let (item, was_worn, confirming, had_wearable) = (s.item, s.was_worn, s.confirming, s.wearable.is_some());
+        let had_wearable = s.wearable.is_some();
         let wearable_ids = s.wearable.as_ref().map(|w| w.sources.clone()).unwrap_or_default();
+        // The uploaded bake textures belong to this picture alone: forget
+        // their local registrations and give their renderer slots back.
+        // Freeing a slot needs the renderer, which the callers of this
+        // function do not have, so the auto image frame frees them on its
+        // next pass; `preview_bakes` no longer refers to them.
+        let retired: Vec<(Uuid, u32)> = s
+            .wearable
+            .as_mut()
+            .map(|w| {
+                w.waiting.clear();
+                w.prepared.drain().map(|(_, entry)| entry).collect()
+            })
+            .unwrap_or_default();
+        self.inventory_images.retired_bakes.extend(retired);
         if let Some(pose) = pose {
             let id = self.world.agent_id;
             if self.scene.poser.get(&id).is_some_and(|held| Arc::ptr_eq(held, &pose)) {
@@ -528,20 +674,94 @@ impl App {
         let version = self.world.photo_isolation.version;
         self.world.photo_isolation = isolation;
         self.world.photo_isolation.version = version.wrapping_add(1);
-        // A system wearable is never worn for the picture (its bakes are
-        // composed locally), so there is nothing to take off even when the
-        // resident already had that wearable on. `worn_attachment_items`
-        // only sees attachment objects, not system layers.
-        if !was_worn && !confirming && !had_wearable && !self.demo {
-            self.apply_appearance_action(crate::world::appearance::Action::Remove(item));
+        // Only a temporary attachment wear has a restore queued; a system
+        // wearable or an item already on the avatar never made one, so ending
+        // before the wearable's asset arrives cannot take a worn layer off.
+        self.inventory_auto_image_restore_frame(Instant::now());
+        log::info!("inventory auto image: camera and isolation restored");
+    }
+
+    /// Continue the outfit cleanup of a temporary wear after its session is
+    /// over: wait until the wear settles, then take the item off.
+    fn inventory_auto_image_restore_frame(&mut self, now: Instant) {
+        if self.inventory_auto_image_restores.is_empty() {
+            return;
         }
-        log::info!("inventory auto image: camera, isolation and outfit restored");
+        // An open session may still be photographing the item.
+        if self.inventory_auto_image.as_ref().is_some_and(|s| !s.restored) {
+            return;
+        }
+        let worn = self.world.worn_attachment_items();
+        let cof = crate::world::appearance::cof(&self.world.inventory);
+        let links: Vec<Uuid> = cof
+            .map(|cof| {
+                crate::world::appearance::folder_links(&self.world.inventory, cof)
+                    .into_iter()
+                    .filter(|link| !link.folder)
+                    .map(|link| link.target)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut pending = self.appearance_ui.pending.map(|(request, _)| request);
+        for mut restore in std::mem::take(&mut self.inventory_auto_image_restores) {
+            let worn_now = worn.contains(&restore.item);
+            let linked_now = links.contains(&restore.item);
+            match restore.step(pending, worn_now, linked_now, now) {
+                RestoreStep::Wait => self.inventory_auto_image_restores.push(restore),
+                RestoreStep::Done => {
+                    log::info!("inventory auto image: temporary wear of {} taken off", restore.item);
+                }
+                RestoreStep::Abandoned => {
+                    if worn_now || linked_now {
+                        log::warn!(
+                            "inventory auto image: temporary wear of {} still attached after {} removal attempts",
+                            restore.item,
+                            restore.remove_attempts
+                        );
+                    } else {
+                        log::warn!("inventory auto image: temporary wear of {} never appeared", restore.item);
+                    }
+                }
+                RestoreStep::Remove => {
+                    self.apply_appearance_action(crate::world::appearance::Action::Remove(restore.item));
+                    restore.remove = self.appearance_ui.pending.map(|(request, _)| request);
+                    restore.remove_at = Some(now);
+                    restore.remove_attempts = restore.remove_attempts.saturating_add(1);
+                    pending = self.appearance_ui.pending.map(|(request, _)| request);
+                    self.inventory_auto_image_restores.push(restore);
+                }
+            }
+        }
     }
 
     pub(super) fn close_inventory_auto_image(&mut self) {
         self.end_inventory_auto_image_photo();
         if self.inventory_auto_image.take().is_some() {
             log::info!("inventory auto image: closed");
+        }
+    }
+
+    /// The session's chosen shot moved from the crop request to the
+    /// encode and upload request: its confirmation and logout cancellation
+    /// follow the new id.
+    pub(super) fn inventory_auto_image_upload_moved(&mut self, from: Uuid, to: Uuid) {
+        if let Some(s) = &mut self.inventory_auto_image
+            && s.upload == Some(from)
+        {
+            s.upload = Some(to);
+        }
+    }
+
+    /// Cancel an auto image upload still pending at logout: its request and
+    /// shared picture slot belong to the session that leaves.
+    pub(super) fn cancel_inventory_auto_image_upload(&mut self) {
+        if let Some(request) = self.inventory_images.cancel_auto_image_upload() {
+            log::info!("inventory auto image: pending upload {request} cancelled at logout");
+            if let Some(s) = &mut self.inventory_auto_image
+                && s.upload == Some(request)
+            {
+                s.upload = None;
+            }
         }
     }
 
@@ -552,8 +772,13 @@ impl App {
             return;
         };
         if preview {
+            // Keep the cut-out for the pan centroid, and show the chosen
+            // background in the live preview just as in the final shot.
             s.preview_pixels = Some((pixels.clone(), size.0, size.1));
             s.pan_dirty = true;
+            if cutout {
+                apply_auto_image_background(&mut pixels, background);
+            }
             let image = egui::ColorImage::from_rgba_unmultiplied([size.0 as usize, size.1 as usize], &pixels);
             s.preview = Some(
                 self.egui_ctx
@@ -561,14 +786,8 @@ impl App {
             );
             return;
         }
-        if cutout && background != crate::settings::AutoImageBackground::Transparent {
-            let rgb = match background {
-                crate::settings::AutoImageBackground::White => [255, 255, 255],
-                crate::settings::AutoImageBackground::Grey | crate::settings::AutoImageBackground::Transparent => {
-                    portrait::backdrop_rgb(portrait::Backdrop::Grey).unwrap_or([64, 64, 64])
-                }
-            };
-            portrait::flatten(&mut pixels, rgb);
+        if cutout {
+            apply_auto_image_background(&mut pixels, background);
         }
         s.blank = looks_blank(&pixels);
         s.stage = Stage::Ready;
@@ -581,15 +800,21 @@ impl App {
         s.shooting = false;
     }
 
-    /// The upload has answered: the window says whether it worked. A failed
-    /// picture is not left with the item worn and the scene isolated.
-    pub(super) fn inventory_auto_image_upload_done(&mut self, error: Option<String>) {
+    /// The upload has answered: the window says whether it worked. Only the
+    /// session that sent that request is told. A failed picture is not left
+    /// with the item worn and the scene isolated.
+    pub(super) fn inventory_auto_image_upload_done(&mut self, request: Uuid, error: Option<String>) {
         let error = error.unwrap_or_default();
-        if let Some(s) = &mut self.inventory_auto_image {
+        {
+            let Some(s) = self.inventory_auto_image.as_mut() else {
+                return;
+            };
+            if s.upload != Some(request) {
+                return;
+            }
+            s.upload = None;
             s.saved = error.is_empty();
             s.error = error;
-        } else {
-            return;
         }
         self.end_inventory_auto_image_photo();
     }
@@ -612,6 +837,11 @@ impl App {
     /// answers with the ordinary permission check.
     fn start_wearable_photo(&mut self, record: aurora_net::inventory::InvItem) {
         let item = record.id;
+        let asset = record.asset_id;
+        if let Some(s) = &mut self.inventory_auto_image {
+            s.wearable_asset = Some(asset);
+            s.wait = Some(Instant::now());
+        }
         if self.demo {
             let kind = 4; // a system shirt, as the demo wearable editor uses
             let bytes = crate::world::inventory::wearable::create(kind, "Demo wearable", record.owner).unwrap_or_default();
@@ -621,23 +851,25 @@ impl App {
         }
     }
 
-    /// Whether this preview reply belongs to a wearable picture in progress.
-    pub(super) fn wearable_photo_pending(&self, item: Uuid) -> bool {
+    /// Whether this preview reply belongs to a wearable picture in progress:
+    /// the session requested that item's asset and has not claimed a reply.
+    pub(super) fn wearable_photo_pending(&self, item: Uuid, asset: Uuid) -> bool {
         self.inventory_auto_image
             .as_ref()
-            .is_some_and(|s| s.item == item && !s.restored && s.wearable.is_none())
+            .is_some_and(|s| s.item == item && s.wearable_asset == Some(asset) && s.wearable.is_none() && !s.confirming && !s.restored)
     }
 
     /// The wearable's text and its texture slots are here: prepare the white
     /// bakes once all referenced textures are decoded.
     pub(super) fn wearable_loaded(&mut self, item: Uuid, result: Result<Vec<u8>, String>) {
-        if self
-            .inventory_auto_image
-            .as_ref()
-            .is_none_or(|s| s.item != item || s.wearable.is_none() && s.confirming)
-        {
+        let Some(s) = &mut self.inventory_auto_image else {
+            return;
+        };
+        if s.item != item || s.wearable_asset.is_none() || s.wearable.is_some() || s.confirming || s.restored {
             return;
         }
+        s.wearable_asset = None;
+        s.wait = None;
         let bytes = match result {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -688,6 +920,8 @@ impl App {
                 sources: ids,
                 acquired: false,
                 rx: None,
+                replies_done: false,
+                waiting: Vec::new(),
                 prepared: HashMap::new(),
                 started: Instant::now(),
                 done: false,
@@ -697,6 +931,14 @@ impl App {
 
     /// Drive the bake job and apply its textures to our own avatar.
     fn wearable_frame(&mut self, renderer: &mut Renderer) {
+        if self
+            .inventory_auto_image
+            .as_ref()
+            .and_then(|s| s.wearable.as_ref())
+            .is_some_and(|w| w.done)
+        {
+            return;
+        }
         let (rx, ids, kind, value, acquired) = {
             let Some(s) = self.inventory_auto_image.as_ref() else {
                 return;
@@ -782,32 +1024,59 @@ impl App {
         let Some(rx) = rx.as_ref() else {
             return;
         };
-        let mut done = false;
         let mut failed = None;
-        while let Ok(reply) = rx.try_recv() {
-            match reply {
-                BakeReply::Texture(upload) => {
-                    let Some(slot) = renderer.textures.create_placeholder() else {
-                        failed = Some("out of texture slots".to_owned());
-                        break;
-                    };
-                    if upload.texture.texels.upload(renderer, slot) {
-                        self.scene
-                            .textures
-                            .register_local_image(upload.id, slot, upload.texture.alpha, upload.texture.has_alpha);
-                        if let Some(s) = &mut self.inventory_auto_image
-                            && let Some(w) = &mut s.wearable
-                        {
-                            w.prepared.insert(upload.te, (upload.id, slot));
-                        }
-                    } else {
-                        renderer.free_texture(slot);
-                        failed = Some("could not upload a bake".to_owned());
+        // Collect this frame's replies. A staged chain can still be copying
+        // into the staging pool when its reply arrives: keep it in `waiting`
+        // and upload it only once `ready()` holds, never copy unmapped or
+        // incomplete texels (`replace_texture_staged` requires ready).
+        if let Some(w) = self.inventory_auto_image.as_mut().and_then(|s| s.wearable.as_mut()) {
+            while let Ok(reply) = rx.try_recv() {
+                match reply {
+                    BakeReply::Texture(upload) => w.waiting.push(upload),
+                    BakeReply::Done(_) => w.replies_done = true,
+                    BakeReply::Failed(_, error) => {
+                        failed = Some(error);
                         break;
                     }
                 }
-                BakeReply::Done(_) => done = true,
-                BakeReply::Failed(_, error) => failed = Some(error),
+            }
+        }
+        if failed.is_none() {
+            let waiting = self
+                .inventory_auto_image
+                .as_mut()
+                .and_then(|s| s.wearable.as_mut())
+                .map(|w| std::mem::take(&mut w.waiting))
+                .unwrap_or_default();
+            let mut pending = Vec::with_capacity(waiting.len());
+            for upload in waiting {
+                if !upload.texture.texels.ready() {
+                    pending.push(upload);
+                    continue;
+                }
+                let Some(slot) = renderer.textures.create_placeholder() else {
+                    failed = Some("out of texture slots".to_owned());
+                    break;
+                };
+                if upload.texture.texels.upload(renderer, slot) {
+                    self.scene
+                        .textures
+                        .register_local_image(upload.id, slot, upload.texture.alpha, upload.texture.has_alpha);
+                    if let Some(w) = self.inventory_auto_image.as_mut().and_then(|s| s.wearable.as_mut()) {
+                        w.prepared.insert(upload.te, (upload.id, slot));
+                    }
+                } else {
+                    renderer.free_texture(slot);
+                    failed = Some("could not upload a bake".to_owned());
+                    break;
+                }
+            }
+            // On a failure the session ends and drops the remaining staged
+            // uploads; the uploaded ones are retired with the photo.
+            if failed.is_none()
+                && let Some(w) = self.inventory_auto_image.as_mut().and_then(|s| s.wearable.as_mut())
+            {
+                w.waiting = pending;
             }
         }
         if let Some(error) = failed {
@@ -817,23 +1086,24 @@ impl App {
             self.end_inventory_auto_image_photo();
             return;
         }
-        if !done {
+        let (replies_done, expected, prepared, waiting) = self
+            .inventory_auto_image
+            .as_ref()
+            .and_then(|s| s.wearable.as_ref())
+            .map(|w| {
+                (
+                    w.replies_done,
+                    crate::wearable_editor::affected_bakes(w.value.kind).len(),
+                    w.prepared.len(),
+                    w.waiting.len(),
+                )
+            })
+            .unwrap_or((false, 0, 0, 0));
+        if !replies_done {
             return;
         }
-        let expected = self
-            .inventory_auto_image
-            .as_ref()
-            .and_then(|s| s.wearable.as_ref())
-            .map(|w| crate::wearable_editor::affected_bakes(w.value.kind).len())
-            .unwrap_or(0);
-        let prepared = self
-            .inventory_auto_image
-            .as_ref()
-            .and_then(|s| s.wearable.as_ref())
-            .map(|w| w.prepared.len())
-            .unwrap_or(0);
         log::info!("inventory auto image: wearable bake done, {prepared} of {expected} bake(s) ready");
-        if prepared != expected {
+        if prepared != expected || waiting > 0 {
             return;
         }
         let mut bakes: HashMap<usize, Uuid> = self
@@ -884,7 +1154,10 @@ impl App {
         if s.shot_wanted {
             s.shot_wanted = false;
             s.shooting = true;
-            self.photo_job(Purpose::InventoryImage { preview: false }, renderer);
+            if !self.photo_job(Purpose::InventoryImage { preview: false }, renderer) {
+                let why = self.snapshots.failure_message(&Purpose::InventoryImage { preview: false });
+                self.inventory_auto_image_photo_failed(&why);
+            }
             return;
         }
         let due = s.preview_at.is_none_or(|at| at.elapsed() >= PREVIEW_EVERY);
@@ -895,10 +1168,33 @@ impl App {
     }
 
     pub(super) fn inventory_auto_image_frame(&mut self, renderer: &mut Renderer) {
+        // Give back the renderer slots and local registrations of every bake
+        // texture a finished, failed or timed-out wearable photo uploaded.
+        for (id, slot) in std::mem::take(&mut self.inventory_images.retired_bakes) {
+            self.scene.textures.unregister_local(&id);
+            renderer.free_texture(slot);
+        }
+        self.inventory_auto_image_restore_frame(Instant::now());
         let Some(s) = &self.inventory_auto_image else {
             return;
         };
         if s.confirming || s.saved || s.restored {
+            return;
+        }
+        // The wearable's text asset is on its way: the preview reply is
+        // matched by the asset id the session asked for, and no reply at all
+        // ends here after the wait.
+        if s.wearable.is_none() && s.wearable_asset.is_some() {
+            let timed_out = s.wait.is_some_and(|at| at.elapsed() > WEARABLE_WAIT);
+            if timed_out {
+                log::warn!("inventory auto image: wearable asset timed out after {WEARABLE_WAIT:?}");
+                if let Some(s) = &mut self.inventory_auto_image {
+                    s.wearable_asset = None;
+                    s.wait = None;
+                    s.error = aurora_i18n::tr!("ui-inventory-auto-image-asset-timeout").to_owned();
+                }
+                self.end_inventory_auto_image_photo();
+            }
             return;
         }
         let wearable = s.wearable.is_some();
@@ -1157,16 +1453,20 @@ impl App {
         let Some(s) = self.inventory_auto_image.as_ref() else {
             return;
         };
+        if s.upload.is_some() || s.saved {
+            return;
+        }
         let Some(shot) = s.shot.as_ref() else {
             return;
         };
         // Keep the shot in the session: it is the flattened, opaque picture
         // the window keeps showing after the photo part is over.
         let (item, size, pixels) = (s.item, shot.size, shot.pixels.clone());
-        let saved = self.item_photo_pixels(item, size, pixels).is_some();
+        let upload = self.item_photo_pixels(item, size, pixels);
         if let Some(s) = &mut self.inventory_auto_image {
-            s.saved = saved;
-            if !saved {
+            s.error.clear();
+            s.upload = upload;
+            if upload.is_none() {
                 s.error = aurora_i18n::tr!("app-inventory-thumbnail-an-edit-is-already-in-progress-or-the-item").to_owned();
             }
         }
@@ -1183,6 +1483,7 @@ impl App {
         let item = s.item;
         let confirming = s.confirming;
         let saved = s.saved;
+        let saving = s.upload.is_some();
         let error = s.error.clone();
         let has_shot = s.shot.is_some();
         let blank = s.blank;
@@ -1211,7 +1512,7 @@ impl App {
         let mut cancel = false;
         let position = ctx.content_rect().center() - egui::vec2(180.0, 295.0);
         Floater::new(
-            &format!("inventory_auto_image_{item}"),
+            WINDOW,
             aurora_i18n::tr!("ui-inventory-auto-image-title"),
             position,
             Vec2::new(360.0, 620.0),
@@ -1241,7 +1542,7 @@ impl App {
                 }
             });
             ui.add_space(4.0);
-            let adjustable = !confirming && !saved && !restored;
+            let adjustable = !confirming && !saved && !saving && !restored;
             ui.add_enabled_ui(adjustable, |ui| {
                 ui.add_space(4.0);
                 ui.label(
@@ -1308,22 +1609,27 @@ impl App {
                 ui.add_space(2.0);
                 crate::ui::widgets::switch_labeled(ui, p, &mut centre, aurora_i18n::tr!("ui-inventory-auto-image-centre"));
             }
-            crate::ui::appearance::portrait::choice(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-inventory-auto-image-background"),
-                &mut background,
-                &[
-                    crate::settings::AutoImageBackground::Grey,
-                    crate::settings::AutoImageBackground::White,
-                    crate::settings::AutoImageBackground::Transparent,
-                ],
-                &[
-                    aurora_i18n::tr!("ui-inventory-auto-image-background-grey"),
-                    aurora_i18n::tr!("ui-inventory-auto-image-background-white"),
-                    aurora_i18n::tr!("ui-inventory-auto-image-background-transparent"),
-                ],
-            );
+            // The shot bakes its background: once one exists, the choice stays
+            // off until Retake so it cannot promise a change the shown and
+            // saved picture would not get.
+            ui.add_enabled_ui(!has_shot, |ui| {
+                crate::ui::appearance::portrait::choice(
+                    ui,
+                    p,
+                    aurora_i18n::tr!("ui-inventory-auto-image-background"),
+                    &mut background,
+                    &[
+                        crate::settings::AutoImageBackground::Grey,
+                        crate::settings::AutoImageBackground::White,
+                        crate::settings::AutoImageBackground::Transparent,
+                    ],
+                    &[
+                        aurora_i18n::tr!("ui-inventory-auto-image-background-grey"),
+                        aurora_i18n::tr!("ui-inventory-auto-image-background-white"),
+                        aurora_i18n::tr!("ui-inventory-auto-image-background-transparent"),
+                    ],
+                );
+            });
             ui.add_space(4.0);
             if has_shot && blank {
                 status_row(
@@ -1360,6 +1666,10 @@ impl App {
                     Some(1) => start = true,
                     _ => {}
                 }
+            } else if saving {
+                ui.add_sized(Vec2::new(ui.available_width(), 32.0), |ui: &mut egui::Ui| {
+                    crate::ui::widgets::busy_button(ui, p, aurora_i18n::tr!("ui-inventory-auto-image-saving"))
+                });
             } else if has_shot && !saved {
                 let buttons = [
                     DialogButton {
@@ -1452,6 +1762,10 @@ impl App {
         if background != self.settings.auto_image_background {
             self.settings.auto_image_background = background;
             self.settings.save();
+            if let Some(s) = &mut self.inventory_auto_image {
+                // The next live preview shows the chosen background at once.
+                s.preview_at = None;
+            }
         }
         if !open {
             self.close_inventory_auto_image();
@@ -1466,9 +1780,15 @@ impl App {
         if use_shot {
             self.inventory_auto_image_use();
         }
-        if retake && let Some(s) = &mut self.inventory_auto_image {
-            s.shot = None;
-            s.blank = false;
+        if retake {
+            if self.inventory_auto_image.as_ref().is_some_and(|s| s.restored) {
+                // After Use the photo part is back as it was: Retake starts
+                // a new session instead of only clearing the shot.
+                self.retry_inventory_auto_image();
+            } else if let Some(s) = &mut self.inventory_auto_image {
+                s.shot = None;
+                s.blank = false;
+            }
         }
         if reset {
             self.reset_inventory_auto_image_view();
@@ -1482,6 +1802,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chosen_background_flattens_a_preview_cut_out() {
+        let grey_rgb = portrait::backdrop_rgb(portrait::Backdrop::Grey).unwrap_or([64, 64, 64]);
+        let mut grey = vec![0, 0, 0, 0];
+        apply_auto_image_background(&mut grey, crate::settings::AutoImageBackground::Grey);
+        assert_eq!(grey, [grey_rgb[0], grey_rgb[1], grey_rgb[2], 255]);
+        let mut white = vec![0, 0, 0, 0];
+        apply_auto_image_background(&mut white, crate::settings::AutoImageBackground::White);
+        assert_eq!(white, [255, 255, 255, 255]);
+        let mut clear = vec![0, 0, 0, 0];
+        apply_auto_image_background(&mut clear, crate::settings::AutoImageBackground::Transparent);
+        assert_eq!(clear, [0, 0, 0, 0]);
+    }
 
     #[test]
     fn a_flat_picture_is_detected_as_blank() {
@@ -1672,5 +2006,44 @@ mod tests {
         let point = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
         let front = subject_front(true, Some(Quat::IDENTITY), Some(point), None);
         assert!((front - Vec3::X).length() < 1e-5, "{front:?}");
+    }
+
+    #[test]
+    fn a_refused_temporary_wear_needs_no_removal() {
+        let (item, wear) = (Uuid::from_u128(801), Uuid::from_u128(802));
+        let now = Instant::now();
+        let mut restore = Restore::wearing(item, wear);
+        assert!(!restore.answered(wear, false, now));
+        let mut ok = Restore::wearing(item, wear);
+        assert!(ok.answered(wear, true, now));
+    }
+
+    #[test]
+    fn a_temporary_wear_is_taken_off_only_after_it_settles() {
+        let (item, wear, remove) = (Uuid::from_u128(811), Uuid::from_u128(812), Uuid::from_u128(813));
+        let now = Instant::now();
+        let mut restore = Restore::wearing(item, wear);
+        // The wear is still in flight: cleanup waits, even with the window closed.
+        assert_eq!(restore.step(Some(wear), false, false, now), RestoreStep::Wait);
+        assert!(restore.answered(wear, true, now));
+        // The outfit write answered; the attachment has not arrived yet.
+        assert_eq!(restore.step(None, false, false, now), RestoreStep::Wait);
+        // The attachment arrived worn: ask to take it off.
+        assert_eq!(restore.step(None, true, false, now), RestoreStep::Remove);
+        restore.remove = Some(remove);
+        restore.remove_at = Some(now);
+        restore.remove_attempts = 1;
+        // The removal write is in flight: wait for its answer.
+        assert_eq!(restore.step(Some(remove), false, false, now), RestoreStep::Wait);
+        // The link is gone but the object is still worn: wait for its detach.
+        assert_eq!(restore.step(None, true, false, now), RestoreStep::Wait);
+        // Still worn after the retry gap: ask again.
+        let later = now + REMOVE_RETRY;
+        assert_eq!(restore.step(None, true, false, later), RestoreStep::Remove);
+        restore.remove = Some(remove);
+        restore.remove_at = Some(later);
+        restore.remove_attempts = 2;
+        // Both the link and the object are gone: the cleanup is done.
+        assert_eq!(restore.step(None, false, false, later), RestoreStep::Done);
     }
 }

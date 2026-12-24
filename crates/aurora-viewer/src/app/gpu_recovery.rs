@@ -341,6 +341,12 @@ impl App {
             held.drawn = None;
         }
         self.snapshots.gpu_lost();
+        // the auto image shot under way was given up with the lost job:
+        // clear its pending shot instead of leaving it waiting with no answer
+        let why = self
+            .snapshots
+            .failure_message(&super::snapshot::Purpose::InventoryImage { preview: false });
+        self.inventory_auto_image_photo_failed(&why);
         // an item's picture under way: failed, or the world would stay drawn
         // bare (`photo_pending`) with no answer to come
         if let Some(request) = self.inventory_images.capturing.take() {

@@ -1630,6 +1630,9 @@ pub struct App {
     outfit_portrait: Option<outfit_portrait::Session>,
     /// An attachable inventory item's automatic picture under way.
     inventory_auto_image: Option<inventory_auto_image::Session>,
+    /// Temporary wears made for automatic pictures that still have to be
+    /// taken off after their session ended before the wear settled.
+    inventory_auto_image_restores: Vec<inventory_auto_image::Restore>,
     /// The outfits' batch portraits, from their window's opening.
     outfit_batch: Option<outfit_batch::Batch>,
     appearance_ui: ui::appearance::AppearanceUi,
@@ -3044,6 +3047,7 @@ impl App {
             inventory_images: Default::default(),
             outfit_portrait: None,
             inventory_auto_image: None,
+            inventory_auto_image_restores: Vec::new(),
             outfit_batch: None,
             appearance_ui,
             shape_ui: Default::default(),
@@ -4358,6 +4362,31 @@ impl App {
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
         self.panels.pose_stand = false;
+        // The auto image session and any folder picture belong to the account
+        // that leaves: restore the scene now and give the bake texture slots
+        // back before the world is cleared.
+        self.cancel_inventory_auto_image_upload();
+        self.close_inventory_auto_image();
+        if !self.inventory_auto_image_restores.is_empty() {
+            log::warn!(
+                "inventory auto image: {} temporary wear restoration(s) abandoned at logout",
+                self.inventory_auto_image_restores.len()
+            );
+            self.inventory_auto_image_restores.clear();
+        }
+        self.cancel_folder_auto_image();
+        debug_assert!(
+            self.inventory_images.auto_image.is_none() && self.inventory_images.folder_upload.is_none(),
+            "a cancelled upload still holds the shared picture slot"
+        );
+        if let Some(gfx) = &mut self.gfx {
+            for (id, slot) in std::mem::take(&mut self.inventory_images.retired_bakes) {
+                self.scene.textures.unregister_local(&id);
+                gfx.renderer.free_texture(slot);
+            }
+        } else {
+            self.inventory_images.retired_bakes.clear();
+        }
         self.legacy_lists_reset();
         self.parcel_music.enter(false);
         self.stream_url.clear();
@@ -4986,7 +5015,7 @@ impl App {
             // This block always returns below, so the auto-image wearable
             // reply has to be claimed here, before the editors and the
             // generic preview handler consume it.
-            if self.wearable_photo_pending(*item) {
+            if self.wearable_photo_pending(*item, *asset) {
                 self.wearable_loaded(*item, result.clone());
                 return;
             }
@@ -5113,6 +5142,7 @@ impl App {
             return;
         }
         if let NetEvent::OutfitUpdated { request, result } = ev {
+            let ok = result.is_ok();
             if self.appearance_ui.pending.is_some_and(|(id, _)| id == request) {
                 let sync = self.appearance_ui.pending.take().is_some_and(|(_, sync)| sync);
                 let actor = std::mem::take(&mut self.appearance_ui.pending_actor);
@@ -5148,6 +5178,8 @@ impl App {
                     }
                 }
             }
+            self.inventory_auto_image_restores
+                .retain_mut(|restore| restore.answered(request, ok, Instant::now()));
             return;
         }
         match ev {

@@ -1571,7 +1571,7 @@ impl App {
     }
 
     /// Start a photo of the destination's size.
-    pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) {
+    pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) -> bool {
         // a 360° capture owns the renderer's snapshot slot and the frozen
         // world until its panorama is made: a photo would be taken for a face
         let capturing = self.capture_360.capturing();
@@ -1580,7 +1580,7 @@ impl App {
         if capturing {
             self.snapshots.draw_failures.set(purpose, DrawFailure::Busy);
             log::info!("photo: not started, a 360° capture is under way");
-            return;
+            return false;
         }
         let window = renderer.size();
         let outfit = purpose.outfit();
@@ -1684,7 +1684,7 @@ impl App {
             paused: Default::default(),
         });
         if !looks {
-            return;
+            return true;
         }
         let stack = self.settings.snapshot.looks.clone();
         let settings = self.settings.snapshot.look_settings.clone();
@@ -1692,6 +1692,7 @@ impl App {
         if let Some(job) = &mut self.snapshots.job {
             job.looks = resolved;
         }
+        true
     }
 
     /// What costs most in a photo, as the crash report's effect words, with

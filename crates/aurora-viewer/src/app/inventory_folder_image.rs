@@ -27,7 +27,13 @@ impl App {
         if !crate::world::inventory::actions::mutable(&self.world.inventory, folder) {
             return;
         }
-        if self.inventory_images.folder.is_some() || self.inventory_images.auto_image.is_some() {
+        if self.inventory_images.picture_busy() {
+            return;
+        }
+        // A folder picture is an inventory edit like any other: wait for the
+        // mutation under way (and the undo history's flights) to end.
+        if self.inventory_ui.pending.is_some() || self.world.inventory.undo.busy() {
+            self.inventory_ui.message = aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish").to_owned();
             return;
         }
         let assets = folder_pictures(&self.world.inventory, folder);
@@ -42,6 +48,15 @@ impl App {
             images: HashMap::new(),
             at: Instant::now(),
         });
+    }
+
+    /// Drop a folder picture being composed or uploaded, at logout: its
+    /// collected pictures and its pending upload belong to that session.
+    pub(super) fn cancel_folder_auto_image(&mut self) {
+        if self.inventory_images.folder.is_some() || self.inventory_images.folder_upload.is_some() {
+            log::info!("inventory folder image: cancelled");
+        }
+        self.inventory_images.cancel_folder();
     }
 
     /// Take the child images the texture streamer has decoded, if any, and
@@ -75,10 +90,21 @@ impl App {
         if !ready {
             return;
         }
+        // Keep the collected pictures while a mutation or another picture
+        // job is under way, or the request table is full.
+        if self.inventory_ui.pending.is_some() || self.world.inventory.undo.busy() || self.inventory_images.other_picture_busy() {
+            return;
+        }
         let Some(job) = self.inventory_images.folder.take() else {
             return;
         };
         let order = job.assets.iter().filter_map(|id| job.images.get(id)).cloned().collect::<Vec<_>>();
+        if order.is_empty() {
+            // No child picture arrived before the wait ended: a solid field
+            // would be a blank thumbnail, so say why nothing was uploaded.
+            self.inventory_ui.message = aurora_i18n::tr!("ui-inventory-auto-image-folder-timeout").to_owned();
+            return;
+        }
         let pixels = collage(&order);
         let folder = job.folder;
         if let Some(request) = self.item_photo_pixels(folder, (SIDE, SIDE), pixels) {
@@ -89,9 +115,10 @@ impl App {
     }
 }
 
-/// A folder's own entries' pictures, then their textures, in folder order.
-/// Never walks a subfolder. These pictures are already visible in gallery
-/// tiles, so composing them needs no extra source-item permission.
+/// A folder's own entries' thumbnails first, then texture fallbacks, in
+/// folder order. Never walks a subfolder. These pictures are already
+/// visible in gallery tiles, so composing them needs no extra source-item
+/// permission.
 pub(super) fn folder_pictures(inv: &crate::world::inventory::Inventory, folder: Uuid) -> Vec<Uuid> {
     let Some(entry) = inv.folders.get(&folder) else {
         return Vec::new();
@@ -102,23 +129,32 @@ pub(super) fn folder_pictures(inv: &crate::world::inventory::Inventory, folder: 
     if !inv.can_preview(0) {
         return Vec::new();
     }
-    let mut out = Vec::new();
+    let mut thumbnails = Vec::new();
+    let mut textures = Vec::new();
     for id in entry.items.iter().take(256) {
-        let item = crate::world::inventory::actions::original(inv, *id).and_then(|original| inv.items.get(&original));
-        let picture = item
-            .map(|it| it.thumbnail)
-            .filter(|id| !id.is_nil())
-            .or_else(|| item.filter(|it| it.asset_type == 0 && !it.asset_id.is_nil()).map(|it| it.asset_id));
-        if let Some(picture) = picture
-            && !out.contains(&picture)
-        {
-            out.push(picture);
-        }
-        if out.len() == 4 {
-            break;
+        let Some(item) = crate::world::inventory::actions::original(inv, *id).and_then(|original| inv.items.get(&original)) else {
+            continue;
+        };
+        if !item.thumbnail.is_nil() {
+            if !thumbnails.contains(&item.thumbnail) {
+                thumbnails.push(item.thumbnail);
+                if thumbnails.len() == 4 {
+                    break;
+                }
+            }
+        } else if item.asset_type == 0 && !item.asset_id.is_nil() && !textures.contains(&item.asset_id) {
+            textures.push(item.asset_id);
         }
     }
-    out
+    for picture in textures {
+        if thumbnails.len() == 4 {
+            break;
+        }
+        if !thumbnails.contains(&picture) {
+            thumbnails.push(picture);
+        }
+    }
+    thumbnails
 }
 
 /// The pictures in a square, two by two, over a dark field. Each child is
@@ -210,5 +246,54 @@ mod tests {
             );
         }
         assert_eq!(folder_pictures(&inv, folder), vec![Uuid::from_u128(16), Uuid::from_u128(17)]);
+    }
+
+    #[test]
+    fn a_real_thumbnail_is_not_pushed_out_by_earlier_textures() {
+        use crate::world::inventory::{FetchState, Folder, Inventory};
+
+        let [agent, root, folder] = [1, 2, 3].map(Uuid::from_u128);
+        let mut inv = Inventory {
+            owner: agent,
+            root,
+            ..Default::default()
+        };
+        let items: Vec<Uuid> = (30..36).map(Uuid::from_u128).collect();
+        inv.folders.insert(
+            folder,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: folder,
+                    parent: root,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: items.clone(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        let rights = crate::world::inventory::actions::COPY | crate::world::inventory::actions::TRANSFER;
+        for (index, id) in items.iter().enumerate() {
+            let (asset_type, thumbnail) = if index < 5 { (0, Uuid::nil()) } else { (6, Uuid::from_u128(21)) };
+            inv.items.insert(
+                *id,
+                aurora_net::inventory::InvItem {
+                    id: *id,
+                    parent: folder,
+                    asset_type,
+                    asset_id: Uuid::from_u128(100 + index as u128),
+                    thumbnail,
+                    owner: agent,
+                    owner_mask: rights,
+                    ..Default::default()
+                },
+            );
+        }
+        let textures: Vec<Uuid> = (100..105).map(Uuid::from_u128).collect();
+        assert_eq!(
+            folder_pictures(&inv, folder),
+            vec![Uuid::from_u128(21), textures[0], textures[1], textures[2]]
+        );
     }
 }
