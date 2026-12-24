@@ -594,14 +594,13 @@ fn footer(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Worl
     let water = sel
         .iter()
         .all(|x| is_hide_water(&x.te, tool.face_legacy(env, world, x.idx, x.face, &x.te).as_ref()));
-    let has_pbr = sel.iter().any(|x| BuildTool::gltf_asset(world, x.idx, x.face).is_some());
     if let Some(value) = check(
         &mut right,
         p,
         water,
         false,
         aurora_i18n::tr!("build-ui-texture-occlude-water"),
-        !has_pbr && tool.ui.tex_tab != 2,
+        !any_pbr(world, sel) && tool.ui.tex_tab != 2,
     ) {
         if value {
             tool.ui.confirm = Some(Confirm::HideWater);

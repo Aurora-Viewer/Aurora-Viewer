@@ -2197,6 +2197,58 @@ fn a_texture_dropped_on_a_texture_slot_applies_to_the_selected_faces() {
     assert!(!inspector.tool.ui.picker.open, "a drop does not open the picker");
 }
 
+/// "Occlude water" is off as soon as one selected face has a PBR material, in
+/// both looks and on both material tabs (LLPanelFace::updateUI).
+#[test]
+fn occlude_water_is_off_when_a_selected_face_has_a_pbr_material() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let asset = uuid::Uuid::from_u128(0x7171);
+    for legacy in [false, true] {
+        for tab in [0, 1] {
+            // the faces with a PBR material, the faces selected
+            for (pbr, faces, allowed) in [
+                (vec![], vec![0, 1], true),
+                (vec![1], vec![0], true),
+                (vec![1], vec![1], false),
+                (vec![1], vec![0, 1], false),
+                (vec![u8::MAX], vec![0], false),
+            ] {
+                let mut inspector = material_inspector();
+                inspector.settings.legacy_window = legacy;
+                inspector.tool.tab = 3;
+                inspector.tool.ui.tex_tab = tab;
+                inspector.tool.edit_mode = EditMode::Face;
+                let key = inspector.tool.selection[0];
+                inspector.tool.faces.insert(key, faces.clone());
+                let idx = inspector.world.objects.index_of(&key).unwrap();
+                inspector.world.objects.get_mut(idx).unwrap().extra.render_materials = pbr.iter().map(|f| (*f, asset)).collect();
+                inspector.scene.materials.insert(asset, Default::default());
+                for _ in 0..5 {
+                    inspector.show(vec![]);
+                }
+                let (_, texts) = inspector.show(vec![]);
+                let point = texts
+                    .iter()
+                    .find(|(text, _)| text == aurora_i18n::tr!("build-ui-texture-occlude-water"))
+                    .unwrap()
+                    .1
+                    .center();
+                inspector.show(vec![egui::Event::PointerMoved(point)]);
+                for pressed in [true, false] {
+                    inspector.show(vec![egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }]);
+                }
+                let asked = matches!(inspector.tool.ui.confirm, Some(super::super::Confirm::HideWater));
+                assert_eq!(asked, allowed, "legacy {legacy}, tab {tab}, PBR on {pbr:?}, selected {faces:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn material_previews_are_larger_above_their_options_and_open_the_correct_picker() {
     let _inline = crate::scene::jobs::execute_inline_on_this_thread();

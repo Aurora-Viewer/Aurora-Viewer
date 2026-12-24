@@ -1758,6 +1758,13 @@ fn is_hide_water(te: &TextureFace, m: Option<&LegacyMaterial>) -> bool {
     te.texture == IMG_ALPHA_GRAD && te.color[3] >= 1.0 && m.is_none_or(|m| m.normal_map.is_nil() && m.specular_map.is_nil())
 }
 
+/// Whether a selected face has a PBR material. "Occlude water" is off then
+/// (LLPanelFace::updateUI, has_pbr_material): it rewrites the Blinn-Phong
+/// textures, which the PBR material hides.
+fn any_pbr(world: &World, sel: &[Sel]) -> bool {
+    sel.iter().any(|x| BuildTool::gltf_asset(world, x.idx, x.face).is_some())
+}
+
 #[cfg(test)]
 mod empty_map_tests {
     use super::*;
@@ -1962,7 +1969,8 @@ fn face_options(
         });
         let legacy0 = tool.face_legacy(env, world, sel[0].idx, sel[0].face, &sel[0].te);
         let water = sel.iter().all(|x| is_hide_water(&x.te, legacy0.as_ref()));
-        if let Some(v) = check(ui, p, water, false, aurora_i18n::tr!("build-ui-texture-occlude-water"), true) {
+        let enabled = !any_pbr(world, sel);
+        if let Some(v) = check(ui, p, water, false, aurora_i18n::tr!("build-ui-texture-occlude-water"), enabled) {
             if v {
                 tool.ui.confirm = Some(Confirm::HideWater);
             } else {
