@@ -144,7 +144,9 @@ pub mod flags {
     /// Procedural Aurora portal surface; uses the ordinary sorted blend/glow.
     pub const PORTAL_EFFECT: u32 = 32768;
     /// Bit of flags[3], above texture animation: world and worn object
-    /// geometry, excluding HUDs and the system avatar's masked body.
+    /// geometry, excluding HUDs and the system avatar's masked body. The
+    /// shadow maps also tell a rigged mesh from that body by it
+    /// (object.wgsl `blend_casts`).
     pub const OBJECT_MASK_PICK: u32 = 1 << 30;
     /// Bit of flags[3], above the texture animation's 24 packed bits.
     /// World faces whose material permits Blend texture alpha only.
@@ -3097,8 +3099,8 @@ pub struct RenderStats {
     /// The window's image is kept, not presented: the compositor has not
     /// shown the last frame it was given (present_gate.rs, Wayland).
     pub unshown: bool,
-    /// Presentation mode the swapchain is configured with (present.rs);
-    /// None until the backend has answered a frame.
+    /// Presentation mode of the swapchain the window is shown by (present.rs
+    /// `presented`); None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,
     /// The settings the frame was drawn with: the MSAA samples and SSR of
     /// the previous ones while the pipelines for new ones compile (#1746).

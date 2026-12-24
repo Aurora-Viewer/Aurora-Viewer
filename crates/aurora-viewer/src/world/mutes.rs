@@ -90,8 +90,25 @@ pub enum LoadState {
     Degraded,
 }
 
-/// MuteListLimit.
-pub const MUTE_LIMIT: usize = 1000;
+/// MuteListLimit's default, the same in the Second Life viewer, Firestorm and
+/// Alchemy (Firestorm's LLMuteList::add, llmutelist.cpp; the other two have
+/// the same). Also Aurora's floor: a lower limit
+/// would refuse blocks the reference viewers accept.
+pub const MUTE_LIMIT_DEFAULT: usize = 1000;
+/// Aurora's ceiling for MuteListLimit (#6780). The reference viewers take any
+/// value; this one covers the largest lists reported on the grid (about 2000)
+/// with room, and fits the mute list file download even at the longest avatar,
+/// object and group names (`aurora_net::social::MAX_MUTE_FILE`, tested below).
+/// By-name entries can be longer (254 bytes): `add` also refuses a new entry
+/// that would take the file past that size. Only adding checks the limit: a
+/// longer list from the server still loads in full, as in the reference
+/// viewers.
+pub const MUTE_LIMIT_MAX: usize = 5000;
+
+/// MuteListLimit within Aurora's bounds.
+pub fn clamp_limit(limit: usize) -> usize {
+    limit.clamp(MUTE_LIMIT_DEFAULT, MUTE_LIMIT_MAX)
+}
 /// LLMuteList::updateLoadState: wait this long for the server.
 const REQUEST_TIMEOUT_SECS: u64 = 30;
 
@@ -109,6 +126,8 @@ pub struct MuteList {
     /// is only loaded because the user changed it first (updateAdd keeps
     /// MLS_NONE).
     from_server: bool,
+    /// MuteListLimit: adding an entry past it is refused (`set_limit`).
+    limit: usize,
 }
 
 impl Default for MuteList {
@@ -120,6 +139,7 @@ impl Default for MuteList {
             version: 0,
             agent: Uuid::nil(),
             from_server: false,
+            limit: MUTE_LIMIT_DEFAULT,
         }
     }
 }
@@ -129,7 +149,9 @@ impl Default for MuteList {
 pub enum AddError {
     Linden,
     Myself,
-    Limit,
+    /// The list is full with this many entries: its limit (MuteLimitReached),
+    /// or fewer when one more would not fit the mute list file.
+    Limit(usize),
     Empty,
     Duplicate,
 }
@@ -139,11 +161,24 @@ impl AddError {
         match self {
             AddError::Linden => aurora_i18n::tr!("world-mutes-cannot-block-a-linden-s-chat").into(),
             AddError::Myself => aurora_i18n::tr!("world-mutes-you-cannot-block-yourself").into(),
-            AddError::Limit => aurora_i18n::tr!("world-mutes-block-list-full-entries", MUTE_LIMIT = format!("{}", MUTE_LIMIT)),
+            AddError::Limit(limit) => aurora_i18n::tr!("world-mutes-block-list-full-entries", MUTE_LIMIT = format!("{limit}")),
             AddError::Empty => aurora_i18n::tr!("world-mutes-empty-name").into(),
             AddError::Duplicate => aurora_i18n::tr!("world-mutes-already-on-the-block-list").into(),
         }
     }
+}
+
+/// Bytes of a by-name entry's line in `MuteList::to_text`: "0 ", the nil id
+/// (36), a space, the name, "|" and the line end.
+fn by_name_line_len(name: &str) -> usize {
+    2 + 36 + 1 + name.len() + 2
+}
+
+/// Bytes of an avatar, object or group entry's line in `MuteList::to_text`:
+/// as a by-name one, with the flags' digits after the "|".
+fn entry_line_len(kind: MuteType, name: &str, flags: u32) -> usize {
+    let digits = |n: u32| n.checked_ilog10().map_or(1, |d| d as usize + 1);
+    digits(kind as i32 as u32) + 1 + 36 + 1 + name.len() + 1 + digits(flags) + 1
 }
 
 /// Group chat blocks are legacy by-name entries (exoGroupMuteList).
@@ -161,8 +196,10 @@ pub fn is_linden(name: &str) -> bool {
 
 impl MuteList {
     pub fn reset(&mut self, agent: Uuid) {
+        // the limit is a setting, not the account's
         *self = MuteList {
             agent,
+            limit: self.limit,
             ..Default::default()
         };
     }
@@ -320,6 +357,21 @@ impl MuteList {
         s
     }
 
+    /// The longest `to_text` can get without a new entry, without writing it.
+    /// Each entry is priced at its widest flags: `remove` sets bits of
+    /// `flag::ALL` with no size check (0 to 10 takes one more digit) and
+    /// `add` only clears bits, so its flags never pass `flags | ALL`.
+    fn text_len(&self) -> usize {
+        let legacy: usize = self.legacy.iter().map(|n| by_name_line_len(n)).sum();
+        let mutes: usize = self
+            .mutes
+            .values()
+            .filter(|m| m.kind != MuteType::External)
+            .map(|m| entry_line_len(m.kind, &m.name, m.flags | flag::ALL))
+            .sum();
+        legacy + mutes
+    }
+
     /// LLMuteList::isMuted(id, name, flags): `flags` = the properties the
     /// caller cares about (0 = any). Legacy entries match by name.
     pub fn is_muted(&self, id: &Uuid, name: &str, flags: u32) -> bool {
@@ -378,6 +430,11 @@ impl MuteList {
         v
     }
 
+    /// The MuteListLimit setting, kept within `clamp_limit`.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = clamp_limit(limit);
+    }
+
     /// LLMuteList::add: `flags` = properties to mute (0 = all). Returns the
     /// message for the server.
     pub fn add(&mut self, mute: Mute, flags: u32) -> Result<NetCommand, AddError> {
@@ -387,8 +444,33 @@ impl MuteList {
         if mute.kind == MuteType::Agent && mute.id == self.agent {
             return Err(AddError::Myself);
         }
-        if self.len() >= MUTE_LIMIT {
-            return Err(AddError::Limit);
+        // A difference from LLMuteList::add, which checks the size before
+        // anything else: on a full list an existing entry can still block one
+        // more property (People › Blocked's checkboxes), as that adds no entry.
+        // For the same reason a by-name entry already on the list is a
+        // duplicate, not "list full".
+        if mute.kind == MuteType::ByName && self.legacy.contains(&mute.name) {
+            return Err(AddError::Duplicate);
+        }
+        let existing = mute.kind != MuteType::ByName && self.mutes.contains_key(&mute.id);
+        if !existing && self.len() >= self.limit {
+            return Err(AddError::Limit(self.limit));
+        }
+        // Aurora's own check, the reference viewers have none: a new entry
+        // that would take the list's file past the largest one the viewer
+        // downloads is refused too. Past that size the next login would drop
+        // the server's file and, with no cached copy, unblock everyone. Only
+        // by-name entries (names up to 254 bytes) can get there under the
+        // 5000 ceiling. An entry already on the list stays editable.
+        if !existing {
+            let line = match mute.kind {
+                MuteType::ByName => by_name_line_len(&mute.name),
+                MuteType::External => 0,
+                kind => entry_line_len(kind, &mute.name, flag::ALL),
+            };
+            if self.text_len() + line > aurora_net::social::MAX_MUTE_FILE {
+                return Err(AddError::Limit(self.len()));
+            }
         }
         if mute.kind == MuteType::ByName {
             if mute.name.is_empty() {
@@ -408,8 +490,38 @@ impl MuteList {
         // an existing entry keeps its flags, a new one starts "nothing muted"
         let mut m = mute;
         m.flags = self.mutes.get(&m.id).map(|e| e.flags).unwrap_or(flag::ALL);
-        if let (true, Some(e)) = (m.name.is_empty(), self.mutes.get(&m.id)) {
-            m.name = e.name.clone();
+        // LLMuteList::add (Second Life viewer and Firestorm, llmutelist.cpp)
+        // re-adds an existing entry under the caller's name, so a renamed
+        // object or resident takes its new name. Aurora keeps the stored name
+        // when the caller has none, and when the longer name would take the
+        // file past the download size (the check above prices new entries
+        // only): the flag change still applies, as for any existing entry.
+        // Lines are priced as `text_len` prices them (an External entry has
+        // none in the file, so one re-added as an avatar, a voice block,
+        // adds a whole line). A change that does not lengthen its line is
+        // always taken, even when a loaded file is already at the size (the
+        // estimate prices every entry at its widest flags); one that still
+        // passes the size under the stored name is refused, as a new entry.
+        if let Some(e) = self.mutes.get(&m.id) {
+            let line = |kind: MuteType, name: &str| match kind {
+                MuteType::External => 0,
+                kind => entry_line_len(kind, name, e.flags | flag::ALL),
+            };
+            let old = line(e.kind, &e.name);
+            // `text_len` counts `old`: no underflow
+            let fits = |name: &str| {
+                let new = line(m.kind, name);
+                new <= old || self.text_len() - old + new <= aurora_net::social::MAX_MUTE_FILE
+            };
+            let name = if m.name.is_empty() || !fits(&m.name) {
+                e.name.clone()
+            } else {
+                m.name.clone()
+            };
+            if !fits(&name) {
+                return Err(AddError::Limit(self.len()));
+            }
+            m.name = name;
         }
         m.flags = if flags != 0 { m.flags & !flags } else { 0 };
         let cmd = NetCommand::UpdateMute {
@@ -795,5 +907,306 @@ mod tests {
         )
         .unwrap();
         assert!(!m.sounds_muted(&b));
+    }
+
+    fn agent(n: u128) -> Mute {
+        Mute {
+            id: Uuid::from_u128(n),
+            name: format!("Resident {n}"),
+            kind: MuteType::Agent,
+            flags: 0,
+        }
+    }
+
+    fn fill(m: &mut MuteList, from: u128, count: usize) {
+        for n in from..from + count as u128 {
+            m.add(agent(n), 0).expect("room on the list");
+        }
+    }
+
+    /// MuteListLimit (#6780): the reference viewers' default of 1000, never
+    /// lower; up to Aurora's 5000, never higher.
+    #[test]
+    fn the_limit_stays_between_the_default_and_aurora_s_ceiling() {
+        assert_eq!(clamp_limit(0), MUTE_LIMIT_DEFAULT);
+        assert_eq!(clamp_limit(999), MUTE_LIMIT_DEFAULT);
+        assert_eq!(clamp_limit(1000), 1000);
+        assert_eq!(clamp_limit(2000), 2000);
+        assert_eq!(clamp_limit(5000), MUTE_LIMIT_MAX);
+        assert_eq!(clamp_limit(usize::MAX), MUTE_LIMIT_MAX);
+        let mut m = list();
+        m.set_limit(10);
+        assert_eq!(m.limit, MUTE_LIMIT_DEFAULT);
+        m.set_limit(1_000_000);
+        assert_eq!(m.limit, MUTE_LIMIT_MAX);
+    }
+
+    /// LLMuteList::add: a full list refuses the next entry and names its
+    /// limit; a raised limit lets it in.
+    #[test]
+    fn a_full_list_refuses_until_the_limit_is_raised() {
+        let mut m = list();
+        fill(&mut m, 1000, MUTE_LIMIT_DEFAULT);
+        assert!(matches!(m.add(agent(5000), 0), Err(AddError::Limit(1000))));
+        assert!(AddError::Limit(1000).message().contains("1000"));
+        // an entry already on the full list can still block one more property
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        assert!(!m.sounds_muted(&Uuid::from_u128(1000)));
+        assert!(m.add(agent(1000), flag::OBJECT_SOUNDS).is_ok());
+        assert!(m.sounds_muted(&Uuid::from_u128(1000)));
+        assert_eq!(m.len(), MUTE_LIMIT_DEFAULT);
+        m.set_limit(1500);
+        assert!(m.add(agent(5000), 0).is_ok());
+        assert_eq!(m.len(), MUTE_LIMIT_DEFAULT + 1);
+        // the setting outlives a new login
+        m.reset(Uuid::from_u128(98));
+        assert_eq!(m.limit, 1500);
+    }
+
+    /// A full list at the ceiling, every avatar name as long as the grid
+    /// allows (63 bytes, 31-character first and last names), still fits the
+    /// file download: otherwise the next login would drop the list.
+    #[test]
+    fn a_full_list_of_the_longest_avatar_names_fits_the_download() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        for n in 0..MUTE_LIMIT_MAX {
+            let name = format!("{n:04}{} {}", "x".repeat(27), "y".repeat(31));
+            assert_eq!(name.len(), 63);
+            let mute = Mute {
+                id: Uuid::from_u128(1_000_000 + n as u128),
+                name,
+                kind: MuteType::Agent,
+                flags: 0,
+            };
+            m.add(mute, 0).expect("room on the list");
+        }
+        assert_eq!(m.len(), MUTE_LIMIT_MAX);
+        let file = m.to_text();
+        assert!(file.len() <= aurora_net::social::MAX_MUTE_FILE, "{} bytes", file.len());
+    }
+
+    /// By-name entries can have 254-byte names: a list of those reaches the
+    /// file download's size before the ceiling, and the entry that would pass
+    /// it is refused, so the list always loads again at the next login. An
+    /// entry already on the list can still change, and room freed lets a new
+    /// one in.
+    #[test]
+    fn by_name_entries_stop_at_the_download_size() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        fill(&mut m, 1, 1);
+        let name = |n: usize| format!("{n:04}{}", "z".repeat(250));
+        let by_name = |n: usize| Mute {
+            id: Uuid::nil(),
+            name: name(n),
+            kind: MuteType::ByName,
+            flags: 0,
+        };
+        assert_eq!(name(0).len(), 254);
+        let mut added = 0;
+        let full = loop {
+            match m.add(by_name(added), 0) {
+                Ok(_) => added += 1,
+                Err(e) => break e,
+            }
+        };
+        assert!(added > 3000 && added < MUTE_LIMIT_MAX - 1, "{added} entries");
+        assert_eq!(full, AddError::Limit(added + 1));
+        assert!(m.to_text().len() <= m.text_len());
+        assert!(m.text_len() <= aurora_net::social::MAX_MUTE_FILE);
+        // a name already on the list is a duplicate, not "list full"
+        assert!(matches!(m.add(by_name(0), 0), Err(AddError::Duplicate)));
+        // an entry already on the list can still block one more property
+        m.remove(&Uuid::from_u128(1), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        assert!(m.add(agent(1), flag::OBJECT_SOUNDS).is_ok());
+        assert!(m.to_text().len() <= m.text_len());
+        // room freed lets the refused entry in
+        m.remove(&Uuid::nil(), &name(0), 0).expect("removed");
+        assert!(m.add(by_name(added), 0).is_ok());
+        assert!(m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE);
+    }
+
+    /// LLMuteList::add re-adds an existing entry under the caller's name: a
+    /// rename that fits is taken, one that would take the file past the
+    /// download size keeps the stored name, and the flag change applies
+    /// either way.
+    #[test]
+    fn a_renamed_entry_never_takes_the_file_past_the_download_size() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        fill(&mut m, 1000, 1);
+        let renamed = |name: String, flags: u32| Mute {
+            id: Uuid::from_u128(1000),
+            name,
+            kind: MuteType::Agent,
+            flags,
+        };
+        // a rename with room to spare is taken, like the reference viewers
+        m.remove(&Uuid::from_u128(1000), "", flag::TEXT_CHAT).expect("chat unblocked");
+        m.add(renamed("Resident Renamed".into(), 0), flag::TEXT_CHAT).expect("renamed");
+        assert_eq!(m.get(&Uuid::from_u128(1000)).map(|e| e.name.as_str()), Some("Resident Renamed"));
+        // fill the file with by-name entries up to the download size
+        let mut n = 0;
+        while m
+            .add(
+                Mute {
+                    id: Uuid::nil(),
+                    name: format!("{n:04}{}", "z".repeat(250)),
+                    kind: MuteType::ByName,
+                    flags: 0,
+                },
+                0,
+            )
+            .is_ok()
+        {
+            n += 1;
+        }
+        // a much longer name near the cap keeps the stored one, flags change
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        let cmd = m.add(renamed("x".repeat(4000), 0), flag::OBJECT_SOUNDS).expect("flags changed");
+        let e = m.get(&Uuid::from_u128(1000)).expect("entry");
+        assert_eq!(e.name, "Resident Renamed");
+        assert!(m.sounds_muted(&Uuid::from_u128(1000)));
+        assert!(matches!(cmd, NetCommand::UpdateMute { ref name, .. } if name == "Resident Renamed"));
+        assert!(
+            m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE,
+            "{} bytes",
+            m.to_text().len()
+        );
+        // a loaded file can already sit past the estimate (loading has no
+        // size check): a name no longer than the stored one is still taken
+        let past = (aurora_net::social::MAX_MUTE_FILE + 1).saturating_sub(m.text_len());
+        m.legacy.insert("p".repeat(past.max(1)));
+        assert!(m.text_len() > aurora_net::social::MAX_MUTE_FILE);
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        m.add(renamed("Resident Shorter".into(), 0), flag::OBJECT_SOUNDS)
+            .expect("same length");
+        assert_eq!(m.get(&Uuid::from_u128(1000)).map(|e| e.name.as_str()), Some("Resident Shorter"));
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        let cmd = m.add(renamed("Resident Short".into(), 0), flag::OBJECT_SOUNDS).expect("shorter");
+        assert!(matches!(cmd, NetCommand::UpdateMute { ref name, .. } if name == "Resident Short"));
+    }
+
+    /// An External entry has no line in the file: re-added as an avatar (a
+    /// voice block) it adds a whole one. On a short list that is no
+    /// underflow; at the download size it is refused, and the entry stays.
+    #[test]
+    fn an_external_entry_blocked_as_an_avatar_is_priced_as_a_new_line() {
+        let id = Uuid::from_u128(7);
+        let external = |name: String| Mute {
+            id,
+            name,
+            kind: MuteType::External,
+            flags: 0,
+        };
+        let as_agent = |name: String| Mute {
+            id,
+            name,
+            kind: MuteType::Agent,
+            flags: 0,
+        };
+        let mut m = list();
+        m.add(external("e".repeat(300)), 0).expect("external");
+        m.add(as_agent("e".repeat(300)), 0).expect("room for the line");
+        assert_eq!(m.get(&id).map(|e| e.kind), Some(MuteType::Agent));
+
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        m.add(external("e".repeat(254)), 0).expect("external");
+        let mut n = 0;
+        while m
+            .add(
+                Mute {
+                    id: Uuid::nil(),
+                    name: format!("{n:04}{}", "z".repeat(250)),
+                    kind: MuteType::ByName,
+                    flags: 0,
+                },
+                0,
+            )
+            .is_ok()
+        {
+            n += 1;
+        }
+        assert!(matches!(m.add(as_agent("e".repeat(254)), 0), Err(AddError::Limit(_))));
+        assert_eq!(m.get(&id).map(|e| e.kind), Some(MuteType::External));
+        assert!(m.text_len() <= aurora_net::social::MAX_MUTE_FILE);
+    }
+
+    /// `remove` widens an entry's flags with no size check (0 to 10 takes
+    /// one more digit): the size check prices every entry at its widest
+    /// flags, so a list filled to the download size stays under it however
+    /// its entries' flags change afterwards.
+    #[test]
+    fn widened_flags_stay_under_the_download_size() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        fill(&mut m, 1000, 1000);
+        let mut n = 0;
+        while m
+            .add(
+                Mute {
+                    id: Uuid::nil(),
+                    name: format!("{n:04}{}", "z".repeat(250)),
+                    kind: MuteType::ByName,
+                    flags: 0,
+                },
+                0,
+            )
+            .is_ok()
+        {
+            n += 1;
+        }
+        let priced = m.text_len();
+        for id in 1000..2000u128 {
+            m.remove(&Uuid::from_u128(id), "", flag::VOICE_CHAT).expect("voice unblocked");
+            m.remove(&Uuid::from_u128(id), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+            assert_eq!(m.get(&Uuid::from_u128(id)).map(|e| e.flags), Some(10));
+        }
+        assert_eq!(m.text_len(), priced);
+        assert!(
+            m.to_text().len() <= aurora_net::social::MAX_MUTE_FILE,
+            "{} bytes",
+            m.to_text().len()
+        );
+        // every entry at its widest flags is exactly the priced length
+        for id in 1000..2000u128 {
+            m.remove(&Uuid::from_u128(id), "", flag::TEXT_CHAT).expect("text unblocked");
+        }
+        assert_eq!(m.to_text().len(), priced);
+    }
+
+    /// LLMuteList::add's duplicate: a by-name entry already on the list is
+    /// refused as one, on a full list too, and nothing changes.
+    #[test]
+    fn a_by_name_duplicate_on_a_full_list_is_a_duplicate() {
+        let mut m = list();
+        fill(&mut m, 1000, MUTE_LIMIT_DEFAULT - 1);
+        let by_name = Mute {
+            id: Uuid::nil(),
+            name: "Spammer".into(),
+            kind: MuteType::ByName,
+            flags: 0,
+        };
+        assert!(m.add(by_name.clone(), 0).is_ok());
+        assert_eq!(m.len(), MUTE_LIMIT_DEFAULT);
+        let version = m.version;
+        assert!(matches!(m.add(by_name, 0), Err(AddError::Duplicate)));
+        assert_eq!(m.version, version);
+        assert!(matches!(m.add(agent(9000), 0), Err(AddError::Limit(_))));
+    }
+
+    /// Only adding checks the limit: a list from the server longer than it
+    /// loads in full (LLMuteList::loadFromFile has no limit).
+    #[test]
+    fn a_list_longer_than_the_limit_still_loads() {
+        let text: String = (1..=1200u128)
+            .map(|n| format!("1 {} Resident {n}|0\n", Uuid::from_u128(n)))
+            .collect();
+        let mut m = list();
+        m.load_text(&text);
+        assert_eq!(m.len(), 1200);
+        assert!(matches!(m.add(agent(5000), 0), Err(AddError::Limit(1000))));
     }
 }

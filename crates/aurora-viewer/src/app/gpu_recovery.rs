@@ -57,7 +57,8 @@ impl App {
         // the cache folder (aurora-render's pipeline_cache.rs)
         aurora_render::pipeline_cache::configure(crate::settings::cache_dir().join("pipelines"), aurora_version::version());
         // AURORA_GPU_START_FAIL=1: as if no card could draw, to see the
-        // message the user gets then (graphics_start.rs); `lacks`, `dozen`
+        // message the user gets then (graphics_start.rs); `unlisted`: as if
+        // Vulkan listed none while Windows shows one; `lacks`, `dozen`
         // and `dozen-beside`: as if the card lacked a feature Aurora needs,
         // with its own driver, only through Dozen, or through Dozen beside
         // another driver; `lost` is read by the renderer, which gets as far
@@ -79,10 +80,10 @@ impl App {
         // (the device takes a second queue for frame generation's presents
         // only while it is on)
         aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
-        let (vsync, vr) = (self.settings.vsync, self.vr_set_up);
+        let (presentation, vr) = (self.settings.presentation(), self.vr_set_up);
         // AURORA_DEMO_CRASH=start-hang: a start that never shows its window
         crate::crash::demo_start_hang();
-        let renderer = Renderer::new(window.clone(), size.width, size.height, vsync, &gpu, vr, |info| {
+        let renderer = Renderer::new(window.clone(), size.width, size.height, presentation, &gpu, vr, |info| {
             self.first_graphics_level(info);
             self.photo_render_settings()
         })?;
@@ -155,6 +156,7 @@ impl App {
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
         self.options_ui.metalfx = renderer.info.metalfx;
         self.options_ui.metalfx_fg = renderer.info.metalfx_fg;
+        self.options_ui.direct_present = renderer.info.direct_present;
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {
