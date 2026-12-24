@@ -6638,10 +6638,6 @@ appearance-xml-export-failed = Utseendefilen kunne ikke lagres.
 appearance-xml-export-refused = Eksport krever endringstillatelse for denne gjenstanden.
 appearance-xml-export-mine = Eksporter min utseende-XML…
 appearance-xml-saved = Utseendet er lagret i { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 gjenstand du har på deg ble utelatt: eksport krever endringstillatelse for den.
-   *[other] { $count } gjenstander du har på deg ble utelatt: eksport krever endringstillatelse for dem.
-    }
 common-unmute = Opphev demping
 ui-options-restore-default-shortcuts = Gjenopprett standardsnarveiene
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Gjenopprett de lokale omgivelsene (valgt himmel, vann og døgnsyklus) ved neste pålogging

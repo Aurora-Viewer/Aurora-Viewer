@@ -5158,7 +5158,7 @@ impl App {
                 // before the Area Search filter, which can drop the answer
                 self.ik_editor.update_poser_subject_names(&props);
                 let props = self.area_search_build_properties(props, &area_reads);
-                self.build.on_properties(&self.world, props);
+                self.build.on_properties(&self.world, props, self.object_menu.take_property_ids());
             }
             NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
@@ -10454,6 +10454,11 @@ impl App {
             release.mods,
         );
         self.flush_build();
+        // the press behind this release has run by here (a queued
+        // release arrives only once it has), so a slots restore the
+        // demo script asked for takes effect now; the press runs
+        // themselves are logged in `run_click`
+        self.scene.restore_pick_slots_if_pending();
     }
 
     fn apply_left_release(&mut self, release: click_pick::MouseRelease) {
@@ -15680,7 +15685,7 @@ impl App {
             self.gesture_demo_input(&mut raw);
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
-            raw.events.extend(ui::menu::search_demo_events(self.frame_count));
+            raw.events.extend(ui::menu::search_demo_events(&ctx, self.frame_count));
             raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
             raw.events.extend(ui::widgets::demo::worn_events(&ctx, self.frame_count));
@@ -18531,6 +18536,9 @@ impl App {
                         crate::build::demo::shared_rights(&mut self.world, idx, granted);
                     }
                     crate::build::demo::Step::Press => self.click(click_pick::Click::Build),
+                    // (the release's benchmark log, and a requested slots
+                    // restore, run in `finish_build_release`, once a
+                    // queued release has completed)
                     crate::build::demo::Step::Release => self.build_release(),
                     crate::build::demo::Step::Shift(on) => self.shift = on,
                     crate::build::demo::Step::NoCopy(idx) => crate::build::demo::no_copy(&mut self.world, idx),
@@ -18632,13 +18640,38 @@ impl App {
                         let ctrl = self.ctrl;
                         self.ctrl = true;
                         let before = (self.camera.position, self.world.hud_zoom);
+                        // the select-traces benchmark logs the counters of each notch
+                        let traced = std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some();
+                        if traced {
+                            self.scene.take_exact_tests();
+                        }
+                        let at = Instant::now();
                         let handled = self.on_build_scroll(delta);
+                        let took = at.elapsed().as_secs_f64() * 1000.0;
                         self.ctrl = ctrl;
-                        log::info!(
-                            "demo build cycle: delta {delta}, handled {handled}, selected {:?}, camera unchanged {}",
-                            self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
-                            before == (self.camera.position, self.world.hud_zoom)
-                        );
+                        if traced {
+                            let counts = self.scene.take_exact_tests();
+                            log::info!(
+                                "demo select-traces wheel: delta {delta}, handled {handled}, took {took:.3} ms, triangles {}, hierarchies {}, selected {:?}",
+                                counts[2],
+                                counts[3],
+                                self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                            );
+                        } else {
+                            log::info!(
+                                "demo build cycle: delta {delta}, handled {handled}, took {took:.3} ms, selected {:?}, camera unchanged {}",
+                                self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                                before == (self.camera.position, self.world.hud_zoom)
+                            );
+                        }
+                    }
+                    crate::build::demo::Step::HoldSlots => self.scene.hold_pick_slots(),
+                    crate::build::demo::Step::RestoreSlots => {
+                        // tied to the release queued after any already
+                        // waiting: those complete (and run their presses)
+                        // first, under the pause
+                        let skipping = self.queued_releases();
+                        self.scene.request_restore_pick_slots(skipping);
                     }
                 }
             }
@@ -25553,7 +25586,8 @@ impl ApplicationHandler for App {
                 // the window is still hidden: without this the viewer just
                 // vanished (#894)
                 let words = e.to_string();
-                graphics_start::report(&graphics_start::Failure::of(&e, &words), capture);
+                let cards = graphics_start::unlisted_cards(&e);
+                graphics_start::report(&graphics_start::Failure::of(&e, &words, &cards), capture);
                 event_loop.exit();
                 return;
             }

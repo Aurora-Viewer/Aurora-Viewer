@@ -2868,6 +2868,21 @@ app-graphics-start-failed-advice =
     • redémarrer le PC.
 
     Détails : { $e }
+app-graphics-start-unlisted =
+    { $count ->
+        [one] Windows voit une carte graphique ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Le pilote Vulkan de la carte est probablement absent ou endommagé.
+       *[other] Windows voit des cartes graphiques ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Leurs pilotes Vulkan sont probablement absents ou endommagés.
+    }
+
+    À essayer :
+    { $count ->
+        [one] • installer le pilote le plus récent depuis le site du fabricant de la carte ({ $site }), avec son option d'installation propre s'il en a une : le pilote du fabricant de l'ordinateur ou de Windows Update peut être fourni sans Vulkan ;
+       *[other] • installer le pilote le plus récent de chaque carte depuis le site de son fabricant ({ $site }), avec son option d'installation propre s'il en a une : les pilotes du fabricant de l'ordinateur ou de Windows Update peuvent être fournis sans Vulkan ;
+    }
+    • redémarrer le PC ;
+    • si cela échoue encore, désactiver les programmes qui ajoutent un écran virtuel ou dessinent par-dessus les jeux, puis relancer Aurora Viewer.
+
+    Détails : { $e }
 app-graphics-start-log = Le journal de ce démarrage : { $log }
 app-graphics-start-log-session = Aurora Viewer n'a pas pu écrire son journal. Les lignes de ce démarrage sont dans une copie qui peut être supprimée dès la fermeture de ce message : { $log }
 app-graphics-start-no-log = Aurora Viewer n'a pas pu écrire de journal pour ce démarrage : son dossier des journaux est peut-être en lecture seule, ou le disque plein.
@@ -5317,6 +5332,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = Impossible de
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = Impossible de désactiver les scripts. Les dégâts sont autorisés dans toute la région. Pour que les armes fonctionnent, les scripts doivent être autorisés.
 ui-land-files-could-not-read-the-file = Impossible de lire le fichier.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Impossible de prendre des objets de plusieurs régions à la fois
+build-take-no-permitted-objects = Impossible de prendre les objets de cette sélection
+build-take-properties-unavailable = Impossible de prendre les objets : les permissions des objets n’ont pas été reçues. Réessayez.
+build-take-region-changed = Impossible de prendre les objets : la région a changé
+build-take-objects-changed = Impossible de prendre les objets : un objet n’est plus disponible ou ses permissions ou restrictions ont changé
+build-take-folder-changed = Impossible de prendre les objets : le dossier de destination n’est plus disponible
 build-copy-no-permission = La copie a échoué car vous ne disposez pas de l'autorisation nécessaire pour copier l'objet '{ $name }'.
 build-copy-no-permission-unnamed = La copie a échoué car vous ne disposez pas de l'autorisation nécessaire pour copier l'objet.
 world-groups-could-not-join-the-session-it-no-longer-exists = Impossible de rejoindre la session (elle n'existe plus).
@@ -6831,6 +6851,9 @@ world-profiles-lifetime-premium = Premium à vie
 world-profiles-premium = Premium
 world-profiles-premium-plus = Premium Plus
 ui-context-take = Prendre
+ui-context-take-not-owned = Vous ne possédez pas tous les objets que vous allez prendre.
+ui-context-take-permissions-warning = Si vous continuez, les permissions du prochain propriétaire seront appliquées et pourront limiter votre capacité à modifier ou à copier ces objets.
+ui-context-take-question = Voulez-vous vraiment prendre ces objets ?
 world-notifications-take-l-from-your-account = Prendre des L$ de votre compte
 world-notifications-take-control-of-your-keys = Prendre le contrôle de vos touches
 ui-context-take-copy = Prendre une copie
@@ -7531,10 +7554,6 @@ appearance-xml-export-failed = Impossible d’enregistrer le fichier d’apparen
 appearance-xml-export-refused = L’export demande les droits de modification sur cet élément.
 appearance-xml-export-mine = Exporter mon apparence en XML…
 appearance-xml-saved = Apparence enregistrée dans { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 élément porté a été laissé de côté : l’export demande les droits de modification.
-   *[other] { $count } éléments portés ont été laissés de côté : l’export demande les droits de modification.
-    }
 common-unmute = Rétablir le son
 ui-options-restore-default-shortcuts = Rétablir les raccourcis par défaut
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Rétablit l'environnement local (ciel, eau, cycle du jour choisis) à la prochaine connexion
@@ -18211,6 +18230,8 @@ import-checks-open = { $count ->
    *[other] { $count } points à voir
     }
 import-checks-nothing = Rien à corriger. Il peut partir tel quel.
+import-checks-nothing-unsure = Rien à corriger dans le fichier, mais il est peut-être déjà dans votre inventaire.
+import-checks-unsure = inventaire à vérifier
 import-check-leave = Ignorer
 import-check-undo = Annuler
 import-check-left = Ignoré : { $head }
