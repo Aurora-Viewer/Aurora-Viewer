@@ -1444,7 +1444,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     };
     heading_caption(ui, p, &caption);
     // deeding: our land with a group we are in; doing it needs GP_LAND_DEED
-    let enable_deed = !e.preview && v.can_allow_deed();
+    let enable_deed = !e.preview && v.can_allow_deed() && !v.purchase_pending();
     let allow_deed = parcel.flags & pf::ALLOW_DEED_TO_GROUP != 0;
     group(ui, p, |rows| {
         rows.row(

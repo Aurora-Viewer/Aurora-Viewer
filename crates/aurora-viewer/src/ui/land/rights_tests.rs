@@ -182,7 +182,16 @@ fn an_undo_needs_its_right_and_its_own_sale() {
     let for_sale = |h: &mut Harness| h.parcel().flags & pf::FOR_SALE != 0;
     let mut h = just_sold();
     h.click(undo);
-    assert!(!for_sale(&mut h) && h.land.undo.is_none());
+    assert!(!for_sale(&mut h));
+    h.world.land.take_commands();
+    h.click(undo);
+    assert!(h.world.land.take_commands().is_empty(), "sent once");
+    // the region did not take it: its next answer still has the sale, and
+    // Undo is there again
+    h.parcel().flags |= pf::FOR_SALE;
+    h.parcel().sale_price = 100;
+    h.click(undo);
+    assert!(!for_sale(&mut h), "sent again");
 
     let mut h = just_sold();
     h.parcel().sale_price = 250;
@@ -246,6 +255,49 @@ fn a_lost_right_closes_its_question() {
         no_longer_manager(&mut h);
         h.frame(vec![]);
         assert!(h.land.dialog.is_none(), "classic {classic}");
+    }
+}
+
+/// A question is about the parcel it was opened on: another one coming in
+/// closes it, and so does a new owner or group of the land to give away.
+#[test]
+fn a_question_does_not_pass_to_another_parcel() {
+    let changes: [(&str, fn(&mut ParcelInfo), bool); 4] = [
+        ("the same parcel, renamed", |p| p.name = "Other".into(), true),
+        ("another parcel", |p| p.local_id += 1, false),
+        ("another owner", |p| p.owner_id = ME, false),
+        ("another group", |p| p.group_id = GROUP, false),
+    ];
+    for classic in [true, false] {
+        for (what, change, stays) in changes {
+            let mut h = sale(classic, TENANT, ESTATE, true, 0);
+            assert!(abandons(&mut h));
+            change(h.parcel());
+            h.world.land.take_commands();
+            h.frame(vec![]);
+            assert_eq!(h.land.dialog.is_some(), stays, "{what}, classic {classic}");
+        }
+        let mut h = sale(classic, ESTATE, ESTATE, true, 0);
+        assert!(sells(&mut h, classic));
+        h.parcel().local_id += 1;
+        h.frame(vec![]);
+        assert!(h.land.dialog.is_none(), "the sale form, classic {classic}");
+    }
+}
+
+/// A purchase waiting for approval: Manage changes neither the deed's
+/// settings nor the rest.
+#[test]
+fn a_pending_purchase_saves_no_deed_setting() {
+    for (status, opens) in [(aurora_net::land::OS_LEASED, true), (aurora_net::land::OS_LEASE_PENDING, false)] {
+        let mut h = sale(false, ME, ESTATE, false, 0);
+        h.parcel().status = status;
+        h.parcel().group_id = GROUP;
+        member(&mut h, 0);
+        let real = h.parcel().clone();
+        h.land.stage.update(&real, |u| u.flags |= pf::ALLOW_DEED_TO_GROUP);
+        h.click(aurora_i18n::tr!("common-save"));
+        assert_eq!(h.land.review, opens);
     }
 }
 

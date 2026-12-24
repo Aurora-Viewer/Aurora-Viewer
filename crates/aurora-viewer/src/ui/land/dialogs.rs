@@ -376,8 +376,26 @@ fn buttons(ui: &mut egui::Ui, p: &Palette, ok: &str, cancel: &str, ok_enabled: b
 
 pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, world: &mut World) {
     let Some(dialog) = s.dialog.take() else {
+        s.dialog_for = None;
         return;
     };
+    // another parcel came in meanwhile (an answer of the region, a selection
+    // in the world), or the land to give away changed hands or group: the
+    // question was not about that, and closes unanswered, as the build
+    // tool's Abandon does. A message or a text to read asks nothing.
+    if let Some(now) = v.asked() {
+        let was = *s.dialog_for.get_or_insert(now);
+        let gives_away = |c: &Confirm| matches!(c, Confirm::Release | Confirm::Deed);
+        let same = match &dialog {
+            Dialog::Message(_) | Dialog::Read(_) => true,
+            Dialog::Confirm(c) | Dialog::Typed { action: c, .. } if gives_away(c) => was == now,
+            _ => (was.handle, was.local_id) == (now.handle, now.local_id),
+        };
+        if !same {
+            s.dialog_for = None;
+            return;
+        }
+    }
     // the right the question was opened with may be gone meanwhile: it closes
     let allowed = match &dialog {
         Dialog::Sell(_) => v.can_sell(),

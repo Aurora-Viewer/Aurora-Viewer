@@ -42,7 +42,7 @@ use crate::world::World;
 use crate::world::land::{EnvState, powers};
 use crate::world::land_stage::Stage;
 use aurora_net::ParcelInfo;
-use aurora_net::land::{OS_LEASED, ParcelUpdate};
+use aurora_net::land::ParcelUpdate;
 use aurora_net::parcel_flags as pf;
 use egui::{Color32, CornerRadius, Rect, Sense, Shape, Vec2, pos2, vec2};
 use glam::Vec3;
@@ -53,6 +53,10 @@ pub(super) use crate::ui::sheet::{card_begin, card_end, lock_bar};
 
 /// How long "Undo" stays offered after a save (s).
 const UNDO_FOR: f64 = 10.0;
+/// How long an undo that was sent is kept, to be offered again should the
+/// region not have taken it (s): its answer comes with the parcel's next
+/// refresh, 5 s later at the soonest (`world::land`).
+const UNDO_SENT_FOR: f64 = 30.0;
 /// How long a setting a "Worth a look" fix changed glows (s).
 const FLASH_FOR: f64 = 1.6;
 
@@ -190,7 +194,7 @@ pub(super) fn lock_banner(v: &View, preview: Option<Preview>, group: &str) -> Op
         }
         None => {}
     }
-    if parcel.owner_id == v.agent && parcel.status != OS_LEASED {
+    if v.purchase_pending() {
         return Some(aurora_i18n::tr!("ui-land-general-you-must-approve-your-purchase-before-editing-this-land").to_owned());
     }
     if EDIT_POWERS.iter().any(|p| v.can(*p)) {
@@ -222,13 +226,18 @@ pub(super) fn missing_powers(v: &View) -> Vec<&'static str> {
 /// parcel: its sale or its abandonment for the estate's managers, its
 /// return for the region's owner, the deed for an officer of its group. `real`: the parcel the simulator has.
 pub(super) fn ownership_open(v: &View, real: &ParcelInfo, preview: Option<Preview>) -> bool {
-    preview.is_none() && (v.can_sell() || v.can_release() || v.can_reclaim() || v.can_allow_deed() || v.can_deed(real))
+    preview.is_none()
+        && (v.can_sell() || v.can_release() || v.can_reclaim() || (v.can_allow_deed() && !v.purchase_pending()) || v.can_deed(real))
 }
 
 /// Whether every change of `changed` is still the agent's to send: the
 /// sale and the deed by their own rules, which need no power on the
-/// parcel, the other settings while the page is not locked.
+/// parcel, the other settings while the page is not locked. None of them
+/// while the agent's purchase waits for approval.
 fn can_save<'a>(v: &View, changed: impl IntoIterator<Item = &'a Setting>) -> bool {
+    if v.purchase_pending() {
+        return false;
+    }
     let open = lock_banner(v, None, "").is_none();
     changed.into_iter().all(|s| match s {
         Setting::Sale => v.can_sell(),
@@ -1240,10 +1249,14 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
     let count = e.changed.len();
     // a day change waits for the region's answer: not "Saved" before it
     let waiting = s.day_wait.is_some();
-    let saved = !waiting && s.undo.as_ref().is_some_and(|(_, at)| time - at < UNDO_FOR);
-    if s.undo.is_some() && !saved && !waiting {
+    let lasts = if s.undo_sent { UNDO_SENT_FOR } else { UNDO_FOR };
+    if !waiting && s.undo.as_ref().is_some_and(|(_, at)| time - at >= lasts) {
         s.undo = None;
     }
+    let saved = !waiting
+        && s.undo
+            .as_ref()
+            .is_some_and(|(undo, _)| !s.undo_sent || undo.undoes(e.v.handle, e.was));
     let words = |ui: &mut egui::Ui, text: &str, ink: Color32| {
         ui.label(egui::RichText::new(text).size(12.5).color(ink));
     };
@@ -1431,6 +1444,7 @@ mod tests {
     use super::*;
     use aurora_net::GroupMembership;
     use aurora_net::land::OS_LEASE_PENDING;
+    use aurora_net::land::OS_LEASED;
     use uuid::Uuid;
 
     #[test]

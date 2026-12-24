@@ -330,6 +330,23 @@ impl Stage {
         undo
     }
 
+    /// An undo that was sent, to offer again if the region did not take it:
+    /// only what goes in the parcel's update, which its next answer shows.
+    pub fn keep_update_only(&mut self) {
+        self.clean_time = None;
+        self.day = None;
+        self.lists = 0;
+        self.experiences = None;
+        self.restore_lists = false;
+    }
+
+    /// Whether the undo's update would still change the parcel `real`.
+    pub fn undoes(&self, handle: aurora_net::RegionHandle, real: &ParcelInfo) -> bool {
+        let now = ParcelUpdate::from_parcel(real);
+        let back = self.apply(&now);
+        self.target == Some((handle, real.local_id)) && (diff(&back, &now) != 0 || back.flags != now.flags)
+    }
+
     /// The changes of the stage as an undo: the same fields and bits back
     /// to the values the save replaces, `real` (the parcel as it is just
     /// before the save, a change another manager made meanwhile included),

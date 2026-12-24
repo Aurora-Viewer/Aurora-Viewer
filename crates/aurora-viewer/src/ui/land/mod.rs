@@ -295,6 +295,24 @@ impl View {
         !self.region_owner() && (self.owns(crate::world::land::powers::LAND_RELEASE) || estate)
     }
 
+    /// The agent's own purchase waits for approval: nothing of the parcel is
+    /// changed before that, whatever the right (Manage, `lock_banner`).
+    fn purchase_pending(&self) -> bool {
+        self.parcel
+            .as_ref()
+            .is_some_and(|p| p.owner_id == self.agent && p.status != aurora_net::land::OS_LEASED)
+    }
+
+    /// The parcel a question is about, as it is now.
+    fn asked(&self) -> Option<Asked> {
+        self.parcel.as_ref().map(|p| Asked {
+            handle: self.handle,
+            local_id: p.local_id,
+            owner: p.owner_id,
+            group: p.group_id,
+        })
+    }
+
     /// Who may allow the deed (LLPanelLandGeneral::refresh, enable_deed):
     /// the owner, in the parcel's group.
     fn can_allow_deed(&self) -> bool {
@@ -316,6 +334,16 @@ impl View {
     fn region_flag(&self, flag: u32) -> bool {
         self.region.as_ref().is_some_and(|r| r.flags & flag != 0)
     }
+}
+
+/// The parcel a dialog was opened for, and who held it: its answer goes to
+/// no other one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Asked {
+    handle: RegionHandle,
+    local_id: i32,
+    owner: Uuid,
+    group: Uuid,
 }
 
 /// Modal questions of the floater (LLNotificationsUtil confirmations and
@@ -409,6 +437,10 @@ pub struct LandUi {
     discard_now: bool,
     /// The last save's undo and when it was saved; "Undo" was clicked.
     undo: Option<(crate::world::land_stage::Stage, f64)>,
+    /// That undo was sent. It is kept a while: should the region refuse it,
+    /// the parcel's next answer shows the save still there, and it is
+    /// offered again.
+    undo_sent: bool,
     undo_now: bool,
     /// Auto return typed in hours rather than minutes.
     clean_hours: bool,
@@ -440,6 +472,8 @@ pub struct LandUi {
     media_desc: Draft,
     music_url: Draft,
     dialog: Option<Dialog>,
+    /// The parcel the open dialog is about.
+    dialog_for: Option<Asked>,
     picker: AvatarPicker,
     pick_for: Option<PickFor>,
     /// Demo captures: the resident picker of People's allowed list, once
@@ -1182,6 +1216,7 @@ impl LandUi {
             } else if let Some(undo) = saved {
                 self.day_wait = stage.target.zip(stage.day);
                 self.undo = (!undo.is_empty()).then_some((undo, time));
+                self.undo_sent = false;
                 // FIRE-29157: a stream the region answers with another URL
                 // leaves the saved streams; only once it was really sent
                 if let (Some(url), Some((_, local_id))) = (stage.music_url(), stage.target) {
@@ -1191,7 +1226,7 @@ impl LandUi {
             }
         }
         if std::mem::take(&mut self.undo_now)
-            && let Some((undo, at)) = self.undo.take()
+            && let Some((mut undo, at)) = self.undo.take()
         {
             // refused (a day change for a parcel outside the agent's
             // region): kept, with the reason, until it expires
@@ -1200,6 +1235,10 @@ impl LandUi {
             if world.land.save_stage(&now, world.main_region, None).is_none() {
                 self.undo = Some((undo, at));
                 self.save_refused = true;
+            } else {
+                undo.keep_update_only();
+                self.undo = (!undo.is_empty()).then_some((undo, time));
+                self.undo_sent = true;
             }
         }
     }
