@@ -341,7 +341,10 @@ at any time, and the same text comes to them in an IM, which stays in their
 history: the dialog's **Stop** button, or `/2525 stop` in nearby chat (the stop
 channel, `POSE_STOP_CHANNEL`; not 99, which many HUDs use). Chat is heard
 within 20 m, hence the button. Stopping says a short line to them alone
-(`llRegionSayTo`) and ends our pose at once, with a notice.
+(`llRegionSayTo`) and ends our pose at once, with a notice. Viewers title a
+script dialog with its owner's name, but an object's IM with the object's name
+alone: the IM starts with our account name, so that their history shows who
+they said yes to.
 
 Nothing goes from our viewer to theirs: no message between viewers, no
 probe (Second Life's shared experience policy; AGENTS.md, "No data of our
@@ -379,6 +382,26 @@ are Aurora's own.
   chat command.
 - **The poser's list**: **Always allowed**, at the bottom of the subject menu,
   names everyone who said so, here or away, with a button that removes them.
+
+### Who may pose me: `/2525 who`
+
+A resident who accepted, with a plain Yes or "Yes, always", types `/2525 who`
+in nearby chat, on any viewer. Each poser within 20 m whose bridge holds their
+consent answers with a dialog: who they are, how long the consent lasts (this
+region, or every meeting), and a **Stop** button that takes it back from them
+alone. `/2525 stop` takes it back from everyone within 20 m. The words said
+after "Yes, always" name the command.
+
+- No answer means that nobody near them has their consent. The bridge listens
+  on the channel only while it holds one, and answers no one else.
+- A poser who is away, or whose bridge is off, does not answer. They cannot
+  pose them either: they have to be within 50 m, with a bridge that hears Stop.
+  A list of everyone would need data of our own on the grid, or messages
+  between viewers.
+- The bridge only relays the question to our viewer, which writes the answer
+  (`PoseKind::Who`, then the `hold` query with its notice), at most once every
+  5 seconds. It gives our real display name and user name, whatever alias or
+  name option this viewer uses.
 
 A bridge that restarts in the middle of a session (taken off and worn again,
 repaired) is handed every consent in force the same way, a plain Yes included.
@@ -435,6 +458,6 @@ Human checks: edit each tab and channel, use presets and undo, save/reload
 each load mode, enable BVH and inspect its import, confirm overwrite, prepare
 an animation import, switch subjects, and test both close behaviours. On a
 grid, use two accounts (the posed one on any viewer) to verify bridge
-reprovisioning, the dialog's Yes / No, Stop and `/2525 stop`, mute, timeout,
+reprovisioning, the dialog's Yes / No, Stop, `/2525 stop` and `/2525 who`, mute, timeout,
 region departure and logout. Also validate owned and unowned ground/worn animesh and mesh/shape
 overrides. The agent never logs into a grid or performs an upload.

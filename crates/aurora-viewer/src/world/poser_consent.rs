@@ -17,7 +17,13 @@
 //! - the first time it is used at a meeting, the bridge tells them so, with a
 //!   Stop button (`in_use`); a meeting ends after [`MEETING`] apart;
 //! - their Stop deletes it for good, posed or not.
-use super::World;
+//!
+//! Whoever accepted may ask who can pose them: `who` on the same channel is
+//! heard by the bridge of each poser near them, and each viewer has its own
+//! answer with a notice that names it ([`who`]). A poser who is away is not
+//! told of, and cannot pose them either: a list of everyone would need data
+//! of our own on the grid.
+use super::{World, names::NameOptions};
 use aurora_net::{
     NetCommand,
     bridge::{
@@ -40,6 +46,11 @@ const LIMIT: usize = 64;
 const MEETING: Duration = Duration::from_secs(600);
 /// Before a consent our bridge did not take is handed to it again.
 const HOLD_RETRY: Duration = Duration::from_secs(5);
+/// A resident who types `who` again sooner than this has their answer.
+const WHO_PAUSE: Duration = Duration::from_secs(5);
+/// Our name in that answer, in bytes: a longer one is given as the user name
+/// alone, 63 bytes at most.
+const NAME_BYTES: usize = 128;
 /// The consents handed to the bridge at once: its script answers one query
 /// after the other.
 const HOLDS: usize = 4;
@@ -71,12 +82,13 @@ impl Status {
     }
 }
 /// What our bridge is told to do: show a resident the dialog, tell them that
-/// their saved permission is in use, or forget what it asked them
-/// (cancelled, timed out, ended).
+/// their saved permission is in use, or that we may pose them when they ask
+/// who does, or forget what it asked them (cancelled, timed out, ended).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Out {
     Ask { request: Uuid, peer: Uuid },
     Tell { request: Uuid, peer: Uuid },
+    Who { request: Uuid, peer: Uuid },
     Forget { request: Uuid, peer: Uuid },
 }
 /// A consent in force in this region.
@@ -118,6 +130,8 @@ pub struct State {
     /// Who knows that their saved permission serves at this meeting, and when
     /// they were last here.
     told: HashMap<Uuid, Instant>,
+    /// Who asked who may pose them, and when.
+    who: HashMap<Uuid, Instant>,
     pub notice: Option<&'static str>,
 }
 #[cfg(test)]
@@ -177,16 +191,48 @@ pub fn dialog() -> PoseDialog {
     }
     .clipped()
 }
-/// The texts of a consent our bridge holds again; `tells`: with the notice
-/// that their saved permission is in use.
-fn hold(tells: bool) -> PoseHold {
+/// Our own name as anyone reads it: the display name and the user name,
+/// whatever this viewer shows and whatever we call ourselves in it (hence the
+/// name without its alias: it is for the resident's screen, not ours).
+fn own_name(world: &World) -> String {
+    let full = match world.social.avatar_names.raw(&world.agent_id) {
+        Some(n) => {
+            let full = n.complete(&NameOptions {
+                legacy_format: false,
+                ..Default::default()
+            });
+            if full.len() > NAME_BYTES { n.user_name() } else { full }
+        }
+        None => world.own_name(),
+    };
+    if full.is_empty() || full.len() > NAME_BYTES {
+        aurora_i18n::tr!("poser-resident").to_string()
+    } else {
+        full
+    }
+}
+/// The notice that a saved permission is in use.
+fn again() -> String {
+    aurora_i18n::tr!("poser-consent-dialog-again", channel = POSE_STOP_CHANNEL.to_string()).to_string()
+}
+/// The answer to a resident who asks who may pose them: we do, until one of
+/// us leaves the region or, after "Yes, always", at every meeting.
+fn who(name: String, always: bool) -> String {
+    use aurora_i18n::tr;
+    let channel = POSE_STOP_CHANNEL.to_string();
+    if always {
+        let answer = tr!("poser-consent-dialog-always").to_string();
+        tr!("poser-consent-dialog-who-always", name = name, always = answer, channel = channel).to_string()
+    } else {
+        tr!("poser-consent-dialog-who", name = name, channel = channel).to_string()
+    }
+}
+/// The texts of a consent our bridge holds again, with what it tells the
+/// resident (empty: nothing).
+fn hold(notice: String) -> PoseHold {
     use aurora_i18n::tr;
     PoseHold {
-        notice: if tells {
-            tr!("poser-consent-dialog-again", channel = POSE_STOP_CHANNEL.to_string()).to_string()
-        } else {
-            String::new()
-        },
+        notice,
         stop: tr!("poser-consent-dialog-stop").to_string(),
         stopped: tr!("poser-consent-dialog-stopped").to_string(),
     }
@@ -229,6 +275,7 @@ impl State {
             }
             now.duration_since(*seen) < MEETING
         });
+        self.who.retain(|_, at| now.duration_since(*at) < WHO_PAUSE);
         let expired: Vec<_> = self
             .outgoing
             .values()
@@ -299,7 +346,8 @@ impl State {
         self.holding.retain(|_, h| h.peer != peer);
         self.held.remove(&peer);
         self.retry.remove(&peer);
-        self.out.retain(|o| !matches!(o, Out::Tell { peer: told, .. } if *told == peer));
+        self.out
+            .retain(|o| !matches!(o, Out::Tell { peer: told, .. } | Out::Who { peer: told, .. } if *told == peer));
         if let Some(id) = granted.or(on_its_way) {
             self.send(Out::Forget { request: id, peer });
         }
@@ -392,9 +440,23 @@ impl State {
                 if saved || self.accepted.get(&peer).is_some_and(|grant| grant.id == id) {
                     self.accepted.remove(&peer);
                     self.held.remove(&peer);
+                    // a consent on its way crossed their Stop (they typed
+                    // `who`, then `stop`): the bridge must not keep it
+                    let on_its_way = self.holding.values().find(|h| h.peer == peer).map(|h| h.id);
                     self.holding.retain(|_, h| h.peer != peer);
+                    if let Some(id) = on_its_way {
+                        self.send(Out::Forget { request: id, peer });
+                    }
                     self.told.remove(&peer);
                     self.notice = Some("poser-consent-ended");
+                }
+            }
+            PoseKind::Who => {
+                // The bridge hears whoever's consent it holds.
+                let held = self.accepted.get(&peer).is_some_and(|grant| grant.id == id);
+                if held && self.who.get(&peer).is_none_or(|at| now.duration_since(*at) >= WHO_PAUSE) {
+                    self.who.insert(peer, now);
+                    self.send(Out::Who { request: id, peer });
                 }
             }
         }
@@ -454,7 +516,7 @@ impl State {
                     query(request, peer, PoseAction::Forget);
                 }
                 Out::Tell { request, peer } => {
-                    let sent = query(request, peer, PoseAction::Hold(hold(true)));
+                    let sent = query(request, peer, PoseAction::Hold(hold(again())));
                     let tells = Holding {
                         peer,
                         id: request,
@@ -462,10 +524,21 @@ impl State {
                     };
                     self.holding.insert(sent, tells);
                 }
+                Out::Who { request, peer } => {
+                    let Some(grant) = self.accepted.get(&peer) else { continue };
+                    let notice = who(own_name(world), grant.always);
+                    let sent = query(request, peer, PoseAction::Hold(hold(notice)));
+                    let answers = Holding {
+                        peer,
+                        id: request,
+                        tells: false,
+                    };
+                    self.holding.insert(sent, answers);
+                }
             }
         }
         for (peer, id) in self.missing(world, now) {
-            let sent = query(id, peer, PoseAction::Hold(hold(false)));
+            let sent = query(id, peer, PoseAction::Hold(hold(String::new())));
             self.holding.insert(sent, Holding { peer, id, tells: false });
         }
         commands
@@ -571,12 +644,17 @@ impl State {
                 self.receive(world, &format!("<auroraPose>{id}|{kind}|{peer}</auroraPose>"), now);
             }
         }
-        // consent-withdraw: she presses Stop, or types stop in nearby chat
+        // consent-withdraw: she presses Stop, or types stop in nearby chat;
+        // consent-always: she types who there
         if frame == 560
-            && mode == "consent-withdraw"
             && let Some(id) = self.accepted.get(&peer).map(|grant| grant.id)
+            && let Some(kind) = match mode {
+                "consent-withdraw" => Some("withdraw"),
+                "consent-always" => Some("who"),
+                _ => None,
+            }
         {
-            self.receive(world, &format!("<auroraPose>{id}|withdraw|{peer}</auroraPose>"), now);
+            self.receive(world, &format!("<auroraPose>{id}|{kind}|{peer}</auroraPose>"), now);
         }
     }
 }

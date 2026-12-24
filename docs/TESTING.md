@@ -4841,7 +4841,8 @@ That ignored test creates and removes its own isolated profile.
   notice over the full-frame photo mode, above the poser window.
   `consent-always` has the peer answer "Yes, always" at 480: with
   the subject menu open, her row reads Always and "Always allowed (1)" shows
-  under the list. `consent-saved` has her permission from an earlier meeting,
+  under the list. At 560 she types `/2525 who`, and the log gives the answer
+  she would read. `consent-saved` has her permission from an earlier meeting,
   and those of two residents who are away: nothing is asked, her row reads
   Always, the "Always allowed (3)" list opens at 470 (capture 485, before she is
   posed at 490), and the log gives the notice she would read, once

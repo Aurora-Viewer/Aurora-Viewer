@@ -2065,7 +2065,8 @@ restarted, and lets nobody be posed before the bridge confirmed it.
 dialog itself is shown by our bridge (`world/bridge/query.lsl`, through the
 private HTTPS query service): a standard `llDialog` to the resident, answered
 with its buttons or `stop` in nearby chat, whatever viewer they use (bridge
-1.46 adds the "Yes, always" button and the `hold` query). No
+1.47 adds the "Yes, always" button, the `hold` query, and `who` in nearby
+chat, which our viewer answers through that query). No
 message goes to another viewer (AGENTS.md, "No data of our own in shared
 places").
 See [the local trial and validation](docs/POSER.md).

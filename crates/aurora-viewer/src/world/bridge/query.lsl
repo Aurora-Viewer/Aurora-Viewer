@@ -1,10 +1,10 @@
-// Aurora LSL Bridge query and posing-consent services v1.46: the Legacy Viewer's getZOffsets
+// Aurora LSL Bridge query and posing-consent services v1.47: the Legacy Viewer's getZOffsets
 // and getScriptInfo equivalents (fsradar.cpp, fs_resources/EBEDD1D2-*.lsltxt,
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.46";
+string VERSION = "1.47";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -15,6 +15,8 @@ integer gPoseListener;
 // Posing consent is asked as any posing HUD asks it: a dialog to the resident,
 // answered with its buttons or with "stop" in local chat, whatever viewer they
 // use. Nothing goes to another viewer (Second Life's shared experience policy).
+// "who" in local chat asks each poser near them whether they may pose them: our
+// viewer answers with a notice (hold).
 // "Yes, always" is kept by the poser's viewer, on their computer: at the next
 // meeting it has us hold the permission again, so that "stop" is heard.
 integer POSE_DIALOG_CHANNEL;
@@ -222,17 +224,24 @@ default {
                     // How to stop, with a Stop button for when chat is out of
                     // range, and the same in an IM, kept in their history.
                     // llInstantMessage sleeps the script 2 s: last, after the
-                    // viewer has its answer.
+                    // viewer has its answer. Viewers title a dialog with our
+                    // owner's name, but an IM with this object's: it names them
+                    // (llGetDisplayName may be empty until the region has it).
                     llDialog(sender, how, [gStop], POSE_DIALOG_CHANNEL);
-                    llInstantMessage(sender, how);
+                    llInstantMessage(sender, llKey2Name(gOwner) + "\n" + how);
                 }
                 return;
             }
             at = llListFindList(gGranted, [sender]);
             if (at < 0) return;
-            if (channel == POSE_DIALOG_CHANNEL && message != gStop) return;
-            if (channel == STOP_CHANNEL && llToLower(llStringTrim(message, STRING_TRIM)) != "stop") return;
             key granted = llList2Key(gGranted, at + 1);
+            string word = llToLower(llStringTrim(message, STRING_TRIM));
+            if (channel == STOP_CHANNEL && word == "who") {
+                llOwnerSay("<auroraPose>" + (string)granted + "|who|" + (string)sender + "</auroraPose>");
+                return;
+            }
+            if (channel == POSE_DIALOG_CHANNEL && message != gStop) return;
+            if (channel == STOP_CHANNEL && word != "stop") return;
             gGranted = llDeleteSubList(gGranted, at, at + 1);
             poseListeners();
             if (gStopped != "") llRegionSayTo(sender, 0, gStopped);
