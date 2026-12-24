@@ -57,7 +57,8 @@ impl App {
         // the cache folder (aurora-render's pipeline_cache.rs)
         aurora_render::pipeline_cache::configure(crate::settings::cache_dir().join("pipelines"), aurora_version::version());
         // AURORA_GPU_START_FAIL=1: as if no card could draw, to see the
-        // message the user gets then (graphics_start.rs); `lacks`, `dozen`
+        // message the user gets then (graphics_start.rs); `unlisted`: as if
+        // Vulkan listed none while Windows shows one; `lacks`, `dozen`
         // and `dozen-beside`: as if the card lacked a feature Aurora needs,
         // with its own driver, only through Dozen, or through Dozen beside
         // another driver; `lost` is read by the renderer, which gets as far
