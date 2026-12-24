@@ -17581,6 +17581,7 @@ ui-options-proxy-extra-ca-outside = { $count ->
    *[other] { $count } authorities are outside their dates and not listed: they are trusted only while their dates hold
     }
 ui-options-proxy-extra-ca-in-use-earlier = A connection that such an authority secured earlier can stay in use until the viewer closes.
+ui-options-proxy-extra-ca-replaced = The settings hold another list now (above): the next start installs what the settings file holds then.
 ui-options-proxy-extra-ca-gone = No longer in the settings file: the next start does not install them, unless another viewer running with them saves its settings before then.
 ui-options-proxy-extra-ca-unsaved = Removed here, but not written to the settings file yet (it is saved when Preferences close): until it is, the next start installs them again.
 ui-options-proxy-extra-ca-not-saving = This session saves no settings (the settings file could not be read at startup): if the file still holds them, the next start installs them again.

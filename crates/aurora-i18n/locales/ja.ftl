@@ -17322,6 +17322,7 @@ ui-options-proxy-extra-ca-remove = すべて削除
 ui-options-proxy-extra-ca-in-use = ビューアの起動時にインストールされ、ビューアを閉じるまで使用されます：
 ui-options-proxy-extra-ca-outside = { $count }件の認証局は有効期間外のため一覧に表示されません。有効期間内にのみ信頼されます
 ui-options-proxy-extra-ca-in-use-earlier = そのような認証局が以前に確立した接続は、ビューアを閉じるまで使用され続けることがあります。
+ui-options-proxy-extra-ca-replaced = 現在の設定には別の一覧（上記）が含まれています。次回の起動時には、その時点で設定ファイルに含まれているものがインストールされます。
 ui-options-proxy-extra-ca-gone = 設定ファイルからは削除されています。次回の起動時にはインストールされません。ただし、これらを保持したまま実行中の別のビューアがそれまでに設定を保存した場合は、再びインストールされます。
 ui-options-proxy-extra-ca-unsaved = ここで削除しましたが、設定ファイルにはまだ書き込まれていません（環境設定を閉じると保存されます）。書き込まれるまでは、次回の起動時に再びインストールされます。
 ui-options-proxy-extra-ca-not-saving = このセッションでは設定を保存しません（起動時に設定ファイルを読み込めませんでした）。ファイルにまだ残っている場合は、次回の起動時に再びインストールされます。

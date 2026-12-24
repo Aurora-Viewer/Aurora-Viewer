@@ -330,7 +330,12 @@ fn extra_anchors(cx: &mut Cx) {
                     anchor_lines(ui, &p, found);
                     // the lines list the anchors within their dates only
                     outside_lines(ui, &p, found.outside_dates(), true);
-                    let next = NextStart::of(s.save_blocked, s.extra_ca_saved());
+                    // the setting may hold other anchors, or some of these (it
+                    // is read again after the install, and the file may have
+                    // changed in between): then nothing was removed
+                    let other = described(&mut st.proxy.extra_ca, &s.proxy.extra_ca_pem);
+                    let replaced = kept(other.anchors.len(), other.outside_dates());
+                    let next = NextStart::of(replaced, s.save_blocked, s.extra_ca_saved());
                     let color = if next == NextStart::Gone { p.muted } else { p.warn };
                     ui.add(egui::Label::new(RichText::new(next.text()).size(11.5).color(color)).wrap());
                 }
@@ -425,6 +430,10 @@ fn outside_notice(of_installed: bool, outside: usize) -> bool {
 /// Whether the next start installs again the anchors still in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NextStart {
+    /// The setting holds anchors of its own, which may be some of those in
+    /// use: nothing says they are gone. The next start installs what the
+    /// file holds then, whichever they are.
+    Replaced,
     /// settings.json holds the setting as it is here, without them
     /// (`Settings::extra_ca_saved`). The file is shared and written whole:
     /// the text says that another viewer running with them writes them back
@@ -439,8 +448,10 @@ enum NextStart {
 }
 
 impl NextStart {
-    fn of(save_blocked: bool, saved: bool) -> NextStart {
-        if save_blocked {
+    fn of(replaced: bool, save_blocked: bool, saved: bool) -> NextStart {
+        if replaced {
+            NextStart::Replaced
+        } else if save_blocked {
             NextStart::NotSaving
         } else if saved {
             NextStart::Gone
@@ -452,6 +463,7 @@ impl NextStart {
     fn text(self) -> &'static str {
         use aurora_i18n::tr;
         match self {
+            NextStart::Replaced => tr!("ui-options-proxy-extra-ca-replaced"),
             NextStart::Gone => tr!("ui-options-proxy-extra-ca-gone"),
             NextStart::Unsaved => tr!("ui-options-proxy-extra-ca-unsaved"),
             NextStart::NotSaving => tr!("ui-options-proxy-extra-ca-not-saving"),
@@ -774,16 +786,22 @@ AAAA
     #[test]
     fn extra_ca_row_says_whether_the_next_start_installs_them_again() {
         // the file holds the setting without them: gone at the next start
-        assert_eq!(NextStart::of(false, true), NextStart::Gone);
+        assert_eq!(NextStart::of(false, false, true), NextStart::Gone);
         // not in the file yet (Preferences still open, a write refused or
         // under way): the file still holds them
-        assert_eq!(NextStart::of(false, false), NextStart::Unsaved);
+        assert_eq!(NextStart::of(false, false, false), NextStart::Unsaved);
         // a session that writes no settings
-        assert_eq!(NextStart::of(true, false), NextStart::NotSaving);
-        assert_eq!(NextStart::of(true, true), NextStart::NotSaving);
-        let texts = [NextStart::Gone, NextStart::Unsaved, NextStart::NotSaving].map(NextStart::text);
+        assert_eq!(NextStart::of(false, true, false), NextStart::NotSaving);
+        assert_eq!(NextStart::of(false, true, true), NextStart::NotSaving);
+        // the setting holds anchors of its own, perhaps some of those in
+        // use: never "removed" nor "gone", whatever was saved
+        for (save_blocked, saved) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(NextStart::of(true, save_blocked, saved), NextStart::Replaced);
+        }
+        let texts = [NextStart::Replaced, NextStart::Gone, NextStart::Unsaved, NextStart::NotSaving].map(NextStart::text);
         assert!(texts.iter().all(|text| !text.is_empty() && !text.starts_with("ui-options")));
-        assert!(texts[0] != texts[1] && texts[1] != texts[2] && texts[0] != texts[2]);
+        let distinct: std::collections::HashSet<_> = texts.iter().collect();
+        assert_eq!(distinct.len(), texts.len());
     }
 
     #[test]

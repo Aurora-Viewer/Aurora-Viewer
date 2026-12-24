@@ -10540,7 +10540,10 @@ Viewer's upload window.
     not among the entries that are ignored), and says whether they
     come back at the next start: removed and saved, a removal the settings
     file does not hold yet (Preferences save when they close; a refused
-    write is tried again), or a session that saves no settings. A saved
+    write is tried again), or a session that saves no settings; or, when
+    the setting holds a list of its own (the file changed between the
+    install and the settings' own reading), that the next start installs
+    what the file holds then. A saved
     removal is undone by another viewer still running with them: the
     settings file is shared and written whole. The anchors serve the simulator's
     capability traffic only (capabilities, voice provisioning and
