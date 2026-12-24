@@ -319,7 +319,7 @@ impl UiSoft {
                 continue;
             }
             let (middle, half) = (rect.center(), rect.size() * 0.5);
-            let widest = (WIDEST + scale.log2()).clamp(1.0, pyramid.views.len() as f32 - 1.01);
+            let widest = (WIDEST + scale.log2()).clamp(1.0, (pyramid.views.len() as f32 - 1.01).max(1.0));
             let locals = Locals {
                 ellipse: [middle.x * scale, middle.y * scale, half.x * scale, half.y * scale],
                 // `amount` of the width, as the shader counts it

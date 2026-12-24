@@ -128,6 +128,8 @@ pub struct FriendMomentUi {
     flight: Option<Flight>,
     glow: Option<(Uuid, f64)>,
     pulses: Vec<f64>,
+    /// How far under the line the answers end.
+    deep: f32,
     settled: f64,
     unseen: Unseen,
     glint: Glint,
@@ -179,7 +181,7 @@ impl FriendMomentUi {
     }
 
     pub fn active(&self) -> bool {
-        self.stage.is_some() || self.flight.is_some() || !self.pulses.is_empty()
+        self.stage.is_some() || self.flight.is_some() || !self.pulses.is_empty() || glows(self.glow, self.now)
     }
 
     /// Where those who ask stand on the screen this frame.
@@ -205,7 +207,7 @@ impl FriendMomentUi {
             }
         }
         if let Some((who, at)) = self.glow {
-            let t = ((self.now - at) / 1.1) as f32;
+            let t = ((self.now - at) / GLOW) as f32;
             if (0.0..1.0).contains(&t) {
                 out.push(super::gift_moment::WorldLight {
                     around: Some(who),
@@ -252,8 +254,10 @@ impl FriendMomentUi {
         if let Some(close) = self.stage.and_then(|s| s.close)
             && now >= close + if motion { LEAVE } else { 0.0 }
         {
+            // (the next line opens in its turn: `Turns`)
             self.stage = None;
             self.gone = None;
+            return;
         }
         if self.flight.is_some_and(|f| f.at(now).is_none() && now > f.start) {
             self.flight = None;
@@ -417,14 +421,14 @@ impl FriendMomentUi {
             return Vec::new();
         }
         let screen = ctx.content_rect();
-        let line = pos2(screen.center().x, (screen.center().y - 26.0).max(screen.top() + PIC + 70.0)).round();
+        let line = super::moment::line_of(screen, self.deep);
         self.follow(&requests[..ready], line, screen, env.motion);
         let mut out = Vec::new();
         if !self.active() {
             return out;
         }
         if let Some(middle) = self.middle.filter(|_| now >= self.settled) {
-            let kept = self.look || self.asking.about(middle.id) || pointed_at(ctx, line);
+            let kept = self.look || attended(ctx, line, self.asking.about(middle.id));
             if self.unseen.passes(kept, dt) {
                 // nobody answers: the whole line goes to the bell
                 self.later.extend(self.beside.drain(..).chain(self.coming.take()).map(|r| r.id));
@@ -773,6 +777,7 @@ impl FriendMomentUi {
             wide,
         );
         let a = appear(0.75);
+        self.deep = depth(line, y + 16.0);
         let press = self.press.take().filter(|_| bonded.is_none()).map(|press| match press {
             // (once asked about, the first button declines)
             Press::Decline if !self.asking.about(request.id) => 2,
@@ -1095,6 +1100,9 @@ mod tests {
         time: f64,
         motion: bool,
         pointer: Option<Pos2>,
+        /// The pointer is left where it is.
+        rests: bool,
+        view: Vec2,
     }
 
     impl Stage {
@@ -1107,6 +1115,8 @@ mod tests {
                 time: 0.0,
                 motion,
                 pointer: None,
+                rests: false,
+                view: vec2(1280.0, 800.0),
             }
         }
 
@@ -1122,12 +1132,18 @@ mod tests {
                 bell: None,
             };
             let mut out = Vec::new();
-            for _ in 0..(seconds / 0.05).ceil() as usize {
+            for step in 0..(seconds / 0.05).ceil() as usize {
                 self.time += 0.05;
                 let input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.view)),
                     time: Some(self.time),
-                    events: self.pointer.map(egui::Event::PointerMoved).into_iter().collect(),
+                    // (a pointer at rest sends nothing)
+                    events: self
+                        .pointer
+                        .filter(|_| !self.rests)
+                        .map(|at| egui::Event::PointerMoved(at + vec2((step % 2) as f32 * 3.0, 0.0)))
+                        .into_iter()
+                        .collect(),
                     ..Default::default()
                 };
                 let mut output = self.ctx.run_ui(input, |ui| {
@@ -1274,6 +1290,65 @@ mod tests {
             stage.run(2.0, &[], true);
             assert!(!stage.ui.staged());
         }
+    }
+
+    /// Left with the pointer on it, or on its question, it does not keep the
+    /// middle of the view for ever.
+    #[test]
+    fn a_pointer_left_on_it_does_not_keep_it() {
+        for asks in [false, true] {
+            let mut stage = Stage::new(true);
+            let one = [request(1, NOVA)];
+            stage.pointer = Some(pos2(640.0, 400.0));
+            stage.run(4.0, &one, true);
+            if asks {
+                stage.ui.press(Press::Decline);
+            }
+            stage.rests = true;
+            assert!(stage.run(25.0, &one, true).is_empty());
+            assert!(stage.ui.staged());
+            assert!(stage.run(45.0, &one, true).is_empty());
+            assert_eq!(stage.ui.later, HashSet::from([1]));
+        }
+    }
+
+    /// The light on a new friend goes out, as long as the moment is drawn
+    /// while it says it is active.
+    #[test]
+    fn the_light_on_a_new_friend_goes_out() {
+        let mut stage = Stage::new(true);
+        stage.ui.places.insert(NOVA, pos2(300.0, 500.0));
+        let one = [request(1, NOVA)];
+        stage.run(4.0, &one, true);
+        stage.ui.press(Press::Accept);
+        stage.run(0.05, &one, true);
+        let mut lit = false;
+        for _ in 0..400 {
+            if !stage.ui.active() {
+                break;
+            }
+            stage.run(0.05, &[], true);
+            lit |= stage.ui.stage.is_none() && !stage.ui.world_lights().is_empty();
+        }
+        assert!(lit && !stage.ui.active());
+        assert!(stage.ui.world_lights().is_empty());
+    }
+
+    /// The smallest window at the largest interface size, and all that can
+    /// be said: the answers are still in it.
+    #[test]
+    fn the_answers_are_in_a_small_view() {
+        let mut stage = Stage::new(false);
+        stage.view = vec2(400.0, 280.0);
+        let long = Request {
+            name: "A resident with a very long display name".into(),
+            message: "We met at the opening last week and talked about the garden. ".repeat(6),
+            ..request(1, NOVA)
+        };
+        stage.run(3.0, std::slice::from_ref(&long), true);
+        let screen = Rect::from_min_size(Pos2::ZERO, stage.view);
+        assert!(stage.ui.deep > 150.0, "{}", stage.ui.deep);
+        assert!(line_of(screen, stage.ui.deep).y + stage.ui.deep <= screen.bottom());
     }
 
     /// Mouselook or do not disturb: all of it leaves at once.

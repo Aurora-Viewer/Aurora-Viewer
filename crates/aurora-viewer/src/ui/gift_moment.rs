@@ -142,6 +142,8 @@ pub struct GiftMomentUi {
     /// Our own gifts to show: to whom, and whether they kept it. One
     /// spark at a time, once both of us were looked for.
     given: Vec<(Uuid, bool)>,
+    /// How far under the line the answers end.
+    deep: f32,
     /// The giver the spark leaves or comes back to, and when.
     glow: Option<(Uuid, f64)>,
     /// The pulse of each gift over the world: when it leaves, and the
@@ -206,7 +208,10 @@ impl GiftMomentUi {
     /// A gift of ours left for `with`, or came to them (`kept`): a spark
     /// goes from us to them, or back.
     pub fn given(&mut self, with: Uuid, kept: bool) {
-        self.given.push((with, kept));
+        // (one light for several at once, and never a long row of them)
+        if self.given.len() < 8 && !self.given.contains(&(with, kept)) {
+            self.given.push((with, kept));
+        }
     }
 
     /// The next spark of our own gifts, once nothing else is on screen.
@@ -250,7 +255,12 @@ impl GiftMomentUi {
 
     /// Whether anything of it is on screen.
     pub fn active(&self) -> bool {
-        self.stage.is_some() || self.flight.is_some() || self.kept.is_some() || !self.pulses.is_empty() || !self.given.is_empty()
+        self.stage.is_some()
+            || self.flight.is_some()
+            || self.kept.is_some()
+            || !self.pulses.is_empty()
+            || !self.given.is_empty()
+            || glows(self.glow, self.now)
     }
 
     /// Where the givers stand on the screen this frame; `find` answers for
@@ -283,7 +293,7 @@ impl GiftMomentUi {
             }
         }
         if let Some((giver, at)) = self.glow {
-            let t = ((self.now - at) / 1.1) as f32;
+            let t = ((self.now - at) / GLOW) as f32;
             if (0.0..1.0).contains(&t) {
                 out.push(WorldLight {
                     around: Some(giver),
@@ -338,8 +348,10 @@ impl GiftMomentUi {
             && let Some(close) = stage.close
             && now >= close + if motion { LEAVE } else { 0.0 }
         {
+            // (the next line opens in its turn: `Turns`)
             self.stage = None;
             self.gone = None;
+            return;
         }
         if self.flight.is_some_and(|f| f.at(now).is_none() && now > f.start) {
             self.flight = None;
@@ -476,8 +488,14 @@ impl GiftMomentUi {
         // a gift starts once its giver was looked for (`see`, a frame later):
         // the spark leaves them, not the edge of the screen
         let looked = std::mem::replace(&mut self.sought, gifts.iter().filter(|g| g.named).map(|g| g.from).collect());
-        let ready = gifts.iter().take_while(|g| !g.named || looked.contains(&g.from)).count();
-        if ready < gifts.len() {
+        // (one already on the line stays there, whatever comes before it)
+        let on_line = |id: u64| self.middle.iter().chain(&self.beside).chain(&self.coming).any(|g| g.id == id);
+        let ready: Vec<Gift> = gifts
+            .iter()
+            .filter(|g| !g.named || looked.contains(&g.from) || on_line(g.id))
+            .cloned()
+            .collect();
+        if ready.len() < gifts.len() {
             ctx.request_repaint();
         }
         if !allowed || !env.motion {
@@ -493,15 +511,15 @@ impl GiftMomentUi {
             return Vec::new();
         }
         let screen = ctx.content_rect();
-        let line = pos2(screen.center().x, (screen.center().y - 26.0).max(screen.top() + PIC + 70.0)).round();
-        self.follow(now, &gifts[..ready], line, screen, env.motion);
+        let line = super::moment::line_of(screen, self.deep);
+        self.follow(now, &ready, line, screen, env.motion);
         self.give(env.me, now, screen, &looked);
         let mut out = Vec::new();
         if !self.active() {
             return out;
         }
         if let Some(middle) = self.middle.filter(|_| now >= self.settled) {
-            let kept = self.look || self.asking.about(middle.id) || pointed_at(ctx, line);
+            let kept = self.look || attended(ctx, line, self.asking.about(middle.id));
             if self.unseen.passes(kept, dt) {
                 // nobody answers: the whole line goes to the bell
                 self.later.extend(self.beside.drain(..).chain(self.coming.take()).map(|g| g.id));
@@ -838,6 +856,7 @@ impl GiftMomentUi {
         // the answers
         let a = appear(0.7);
         let row = bottom + 16.0 + (1.0 - a) * 10.0;
+        self.deep = depth(line, bottom + 16.0) + if self.beside.is_empty() { 0.0 } else { 12.0 };
         let accept = ("check", aurora_i18n::tr!("ui-notifications-accept"));
         let (mut every, mut press) = (false, None);
         match self.press.take() {
@@ -1001,7 +1020,7 @@ pub fn gifts(world: &World, ids: &[u64]) -> Vec<Gift> {
                     world.social.avatar_names.want(&it.creator);
                     return None;
                 }
-                Some(name)
+                Some(crate::world::dialog_names::shown(&name).into_owned())
             });
             let can = item.map(|it| {
                 let mask = crate::world::inventory::actions::agent_mask(it, world.agent_id);
@@ -1179,6 +1198,103 @@ mod tests {
         ui.give(me, 4.0, screen(), &looked);
         let back = ui.flight.expect("a spark");
         assert_eq!((back.from, back.to, ui.glow.map(|g| g.0)), (out.to, out.from, Some(me)));
+    }
+
+    /// The app draws it only while it is active: the light must be out by
+    /// then, or it stays on the resident.
+    #[test]
+    fn the_light_of_our_gift_goes_out() {
+        let me = Uuid::from_u128(1);
+        let looked = HashSet::from([me, NOVA]);
+        for kept in [false, true] {
+            let mut ui = GiftMomentUi::default();
+            ui.givers.extend([(me, pos2(800.0, 700.0)), (NOVA, pos2(300.0, 500.0))]);
+            ui.given(NOVA, kept);
+            let mut lit = false;
+            for step in 0..200 {
+                if !ui.active() {
+                    break;
+                }
+                ui.now = 1.0 + f64::from(step) * 0.05;
+                ui.follow(ui.now, &[], LINE, screen(), true);
+                ui.give(me, ui.now, screen(), &looked);
+                lit |= !ui.world_lights().is_empty();
+            }
+            assert!(lit && !ui.active());
+            assert!(ui.world_lights().is_empty());
+        }
+    }
+
+    #[test]
+    fn sparks_never_make_a_long_row() {
+        let mut ui = GiftMomentUi::default();
+        for n in 0..100 {
+            ui.given(Uuid::from_u128(n), true);
+            ui.given(NOVA, true);
+        }
+        assert_eq!(ui.given.len(), 8);
+        assert_eq!(ui.given.iter().filter(|g| **g == (NOVA, true)).count(), 1);
+    }
+
+    /// One frame of the moment.
+    fn frame(ctx: &egui::Context, ui: &mut GiftMomentUi, time: f64, gifts: &[Gift]) {
+        let theme = crate::theme::Theme::default();
+        let (icons, none) = (Icons::default(), HashMap::new());
+        let env = Env {
+            pics: &none,
+            images: &none,
+            motion: true,
+            me: Uuid::from_u128(1),
+            colours: true,
+            bell: None,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(screen()),
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |root| {
+            ui.show(root.ctx(), &theme.palette(), &icons, gifts, true, &env);
+        });
+        output.textures_delta.clear();
+    }
+
+    /// One that waited longer, and is only now for the middle of the view,
+    /// joins the line: the one being read stays.
+    #[test]
+    fn an_older_gift_does_not_push_the_one_being_read() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut ui = GiftMomentUi::default();
+        let open = [gift(2)];
+        for n in 0..80 {
+            frame(&ctx, &mut ui, f64::from(n) * 0.05, &open);
+        }
+        assert_eq!(ui.middle.map(|m| m.id), Some(2));
+        let stranger = Gift {
+            from: Uuid::from_u128(77),
+            ..gift(1)
+        };
+        let both = [stranger, gift(2)];
+        for n in 80..160 {
+            frame(&ctx, &mut ui, f64::from(n) * 0.05, &both);
+            assert_eq!(ui.middle.map(|m| m.id), Some(2));
+            assert!(ui.stage.is_some_and(|s| s.close.is_none()));
+        }
+        assert_eq!(ui.beside.iter().map(|b| b.id).collect::<Vec<_>>(), [1]);
+    }
+
+    /// A line that closes ends there: what comes next opens in its turn,
+    /// after an invitation that waits.
+    #[test]
+    fn a_line_that_closed_lets_the_others_go_first() {
+        let mut ui = GiftMomentUi::default();
+        ui.follow(10.0, &[gift(1)], LINE, screen(), false);
+        ui.follow(12.0, &[], LINE, screen(), false);
+        ui.follow(13.0, &[gift(2)], LINE, screen(), false);
+        assert!(!ui.staged());
+        ui.follow(13.1, &[gift(2)], LINE, screen(), false);
+        assert_eq!(ui.middle.map(|m| m.id), Some(2));
     }
 
     #[test]

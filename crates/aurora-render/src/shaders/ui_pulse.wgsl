@@ -141,7 +141,9 @@ fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
     let small = max(lines(s, 0.2), 0.3 * scan(s, 0.1)) * 0.75;
     let large = max(lines(s, 0.5), 0.1 * lines(s, 0.125));
     let grid = select(large, small, body > 0.5) * mix(0.15, 1.0, m.bare);
-    let climb = exp(-pow((behind - 0.5) * 2.0, 2.0));
+    // (squared by hand: pow of a negative base is undefined)
+    let above = (behind - 0.5) * 2.0;
+    let climb = exp(-above * above);
     let edge = select(exp(behind / 0.05), exp(-inside / mix(0.04, mix(0.12, 0.3, ground), m.fine + 0.5)), behind > 0.0);
     let front = edge * mix(0.15, 0.75, m.bare) * faint * mix(0.6, 1.0, ground);
     let wisps = m.wisps * smoothstep(-0.05, 0.12, behind) * exp(-inside / mix(0.45, 0.8, ground)) * faint * mix(0.45, 1.0, ground);

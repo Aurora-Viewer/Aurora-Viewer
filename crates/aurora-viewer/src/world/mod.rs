@@ -6517,7 +6517,8 @@ impl World {
                 self.notifications.link_name(last, im.from_name.clone(), target);
             }
         }
-        if last != before && im.dialog == d::INVENTORY_ACCEPTED {
+        // (not for one accepted while we were away)
+        if last != before && im.dialog == d::INVENTORY_ACCEPTED && !im.offline {
             self.note_given(im.from_agent_id, true);
         }
         let notice = if told && last != before {

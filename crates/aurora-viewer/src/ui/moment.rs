@@ -46,11 +46,37 @@ impl Unseen {
     }
 }
 
-/// Whether the pointer is on the offer that stands on `line`, its words and
-/// its buttons.
-pub(crate) fn pointed_at(ctx: &egui::Context, line: Pos2) -> bool {
+/// Whether someone is at the offer that stands on `line`: it asks something
+/// (`asking`), or the pointer is on it, its words and its buttons. A pointer
+/// that rests is no one's: an offer left like that would keep the middle of
+/// the view, and every later one, for ever.
+pub(crate) fn attended(ctx: &egui::Context, line: Pos2, asking: bool) -> bool {
     let around = Rect::from_min_max(line - vec2(HALF_LINE, PICTURE + GAP), line + vec2(HALF_LINE, 250.0));
-    ctx.pointer_hover_pos().is_some_and(|at| around.contains(at))
+    let (at, rests) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.time_since_last_movement()));
+    rests < ASIDE && (asking || at.is_some_and(|at| around.contains(at)))
+}
+
+/// Seconds a resident stays lit where a spark leaves or lands.
+pub(crate) const GLOW: f64 = 1.1;
+
+/// Whether that light is still to come or on: what draws it must go on until
+/// it is out, or the world would keep it as it is.
+pub(crate) fn glows(glow: Option<(Uuid, f64)>, now: f64) -> bool {
+    glow.is_some_and(|(_, at)| now < at + GLOW)
+}
+
+/// Where the line stands: a little over the middle, higher when the answers,
+/// `deep` under it, would be past the foot of a small view. They come before
+/// the picture, which then goes over its top.
+pub(crate) fn line_of(screen: Rect, deep: f32) -> Pos2 {
+    let y = (screen.center().y - 26.0).max(screen.top() + PICTURE + 70.0);
+    pos2(screen.center().x, y.min(screen.bottom() - 12.0 - deep)).round()
+}
+
+/// How far under the line `line` the answers of `row` end, the question
+/// before a refusal included, so that nothing moves when it is asked.
+pub(crate) fn depth(line: Pos2, row: f32) -> f32 {
+    row - line.y + BUTTON.y + 30.0
 }
 
 /// The moments that share the middle of the view.
@@ -574,12 +600,13 @@ impl Note<'_> {
 
 /// The name of who gives or invites; it is asked for until it is known.
 pub(crate) fn known_name(world: &World, id: &Uuid) -> String {
-    let shown = world.social.display_name_in(NameScope::Roster, id);
-    if shown != "…" {
-        return shown;
+    let mut shown = world.social.display_name_in(NameScope::Roster, id);
+    if shown == "…" {
+        world.social.avatar_names.want(id);
+        shown = world.person_name_in(NameScope::Roster, id).unwrap_or(shown);
     }
-    world.social.avatar_names.want(id);
-    world.person_name_in(NameScope::Roster, id).unwrap_or(shown)
+    // (on one line, and never turning the words around it)
+    crate::world::dialog_names::shown(&shown).into_owned()
 }
 
 pub(crate) fn semibold(ui: &egui::Ui, size: f32) -> FontId {
@@ -811,6 +838,24 @@ mod tests {
         assert!(!run(0.1, true));
         assert!(!run(ASIDE - 1.0, false));
         assert!(run(2.0, false));
+    }
+
+    #[test]
+    fn the_answers_stay_in_a_small_view() {
+        let view = |w: f32, h: f32| Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+        // room enough: a little over the middle, however deep the words go
+        assert_eq!(line_of(view(1600.0, 900.0), 0.0), line_of(view(1600.0, 900.0), 260.0));
+        // the smallest window at the largest interface size
+        let small = view(400.0, 280.0);
+        assert!(line_of(small, 0.0).y + 200.0 > 280.0);
+        assert!(line_of(small, 200.0).y + 200.0 <= 280.0);
+    }
+
+    #[test]
+    fn a_light_on_a_resident_goes_on_until_it_is_out() {
+        let glow = Some((Uuid::from_u128(3), 10.0));
+        assert!(glows(glow, 9.0) && glows(glow, 10.0 + GLOW - 0.01));
+        assert!(!glows(glow, 10.0 + GLOW) && !glows(None, 0.0));
     }
 
     fn square() -> Rect {

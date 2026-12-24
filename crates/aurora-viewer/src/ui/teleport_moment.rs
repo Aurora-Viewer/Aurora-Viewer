@@ -6,7 +6,8 @@
 //!
 //! The offer stays the notification centre's: answering here answers it
 //! there with the same reply, "Later" leaves it under the bell. We can go to
-//! one place only: the newest offer shows, the others wait under the bell.
+//! one place only: the offer being read stays, then the newest of those that
+//! wait, and the others stay under the bell.
 //! An offer that asks to change the content rating keeps its toast, which
 //! explains it (`teleport_invites::Rating`).
 //!
@@ -71,6 +72,8 @@ pub struct Offer {
     pub place: String,
     /// Nothing more is to come about the place's name.
     pub known: bool,
+    /// `@showloc` hides where it is.
+    pub hidden: bool,
     pub message: String,
     pub region: Option<String>,
     pub there: Option<String>,
@@ -156,7 +159,7 @@ struct Welcome {
 pub struct TeleportMomentUi {
     /// Offers that wait under the bell only.
     later: HashSet<u64>,
-    /// When the newest offer was first seen.
+    /// When the offer to show was first seen.
     first: Option<(u64, f64)>,
     stage: Option<Stage>,
     shown: Option<(Offer, f64)>,
@@ -167,6 +170,8 @@ pub struct TeleportMomentUi {
     /// Who has come after our invitation, since.
     come: Option<(Uuid, f64)>,
     pulse: Option<f64>,
+    /// How far under the line the answers end.
+    deep: f32,
     settled: f64,
     unseen: Unseen,
     going: Option<Going>,
@@ -196,13 +201,18 @@ impl TeleportMomentUi {
         *self = Self::default();
     }
 
-    /// The offer to show, the newest the user wants here (`wanted`). It gets
-    /// no toast (it is `quiet`: listed under the bell only), and the older
-    /// ones stay there; while nothing may cover the view, or something else
-    /// has its middle (`allowed` false), it waits.
+    /// The offer to show, of those the user wants here (`wanted`): the one
+    /// being read stays, then the others in the order they came. Each gets no
+    /// toast (it is `quiet`: listed under the bell only). We go to one place
+    /// only: of the invitations that wait, only the newest does, the older
+    /// ones stay under the bell. Everyone who asks to join us has their turn.
+    /// While nothing may cover the view, or something else has its middle
+    /// (`allowed` false), they wait.
     pub fn next(&mut self, list: &mut Notifications, wanted: &HashSet<u64>, allowed: bool) -> Option<u64> {
         self.later.retain(|id| list.list.iter().any(|n| n.id == *id));
-        let mut newest: Option<u64> = None;
+        let open = self.shown.as_ref().map(|(offer, _)| offer.id);
+        let mut waiting = Vec::new();
+        let mut invitation: Option<u64> = None;
         for n in list.list.iter_mut() {
             if !matches!(n.data, Data::Lure { change_rating: false, .. } | Data::TeleportRequest { .. })
                 || !wanted.contains(&n.id)
@@ -211,11 +221,17 @@ impl TeleportMomentUi {
                 continue;
             }
             n.quiet = true;
-            if let Some(older) = newest.replace(n.id) {
+            waiting.push(n.id);
+            if matches!(n.data, Data::Lure { .. })
+                && open != Some(n.id)
+                && let Some(older) = invitation.replace(n.id)
+            {
                 self.later.insert(older);
+                waiting.retain(|id| *id != older);
             }
         }
-        newest.filter(|_| allowed)
+        let next = open.filter(|id| waiting.contains(id)).or(waiting.first().copied());
+        next.filter(|_| allowed)
     }
 
     pub fn press(&mut self, button: Press) {
@@ -332,7 +348,7 @@ impl TeleportMomentUi {
             }
         }
         if let Some((who, at)) = self.glow {
-            let t = ((self.now - at) / 1.1) as f32;
+            let t = ((self.now - at) / GLOW) as f32;
             if (0.0..1.0).contains(&t) {
                 out.push(super::gift_moment::WorldLight {
                     around: Some(who),
@@ -380,33 +396,30 @@ impl TeleportMomentUi {
         self.welcome = None;
     }
 
-    /// Open the line for `offer`, change to a newer one, or close it.
+    /// Open the line for `offer`, change to the next one, or close it.
     fn follow(&mut self, offer: Option<&Offer>, line: Pos2, screen: Rect, motion: bool) {
         let now = self.now;
         if let Some(close) = self.stage.and_then(|s| s.close)
             && now >= close + if motion { LEAVE } else { 0.0 }
         {
+            // (the next line opens in its turn: `Turns`)
             self.stage = None;
             self.gone = None;
             self.welcome = None;
+            return;
         }
         if self.flight.is_some_and(|f| f.at(now).is_none() && now > f.start) {
             self.flight = None;
         }
-        if self.welcome.is_some()
-            && offer.is_some()
-            && let Some(stage) = &mut self.stage
-        {
-            // the next invitation has the view
-            stage.close = Some(stage.close.unwrap_or(now).min(now));
-        }
         if let Some((shown, _)) = &mut self.shown {
             if let Some(offer) = offer.filter(|o| o.id == shown.id) {
                 // (the title being read stays: only a name still to come changes it)
-                let place = if shown.known { shown.place.clone() } else { offer.place.clone() };
+                // (nor one RLVa hides or shows again)
+                let read = shown.known && shown.hidden == offer.hidden;
+                let place = if read { shown.place.clone() } else { offer.place.clone() };
                 *shown = Offer {
                     place,
-                    known: shown.known,
+                    known: if read { shown.known } else { offer.known },
                     ..offer.clone()
                 };
                 return;
@@ -493,14 +506,14 @@ impl TeleportMomentUi {
             return Vec::new();
         }
         let screen = ctx.content_rect();
-        let line = pos2(screen.center().x, (screen.center().y - 26.0).max(screen.top() + HEIGHT + 70.0)).round();
+        let line = super::moment::line_of(screen, self.deep);
         self.follow(ready, line, screen, env.motion);
         let mut out = Vec::new();
         if !self.active() {
             return out;
         }
         if let Some((offer, _)) = self.shown.as_ref().filter(|_| now >= self.settled) {
-            let kept = self.look || self.asking.about(offer.id) || pointed_at(ctx, line);
+            let kept = self.look || attended(ctx, line, self.asking.about(offer.id));
             if self.unseen.passes(kept, dt) {
                 // nobody answers: it goes to the bell
                 self.press = Some(Press::Later);
@@ -732,7 +745,13 @@ impl TeleportMomentUi {
             let a = appear(0.6);
             let wide = (screen.width() - 80.0).min(480.0);
             let top = pos2(line.x, y + 6.0 + (1.0 - a) * 10.0);
-            (y, _) = super::moment::said(ui, &faded(a), p, format!("“{}”", offer.message), 14.0, 1.0, top, wide);
+            let (bottom, cut) = super::moment::said(ui, &faded(a), p, format!("“{}”", offer.message), 14.0, 1.0, top, wide);
+            if cut {
+                let words = Rect::from_min_max(pos2(line.x - wide * 0.5, top.y), pos2(line.x + wide * 0.5, bottom));
+                ui.interact(words, ui.scope_id().with("message"), egui::Sense::hover())
+                    .on_hover_text(&offer.message);
+            }
+            y = bottom;
         }
         let a = appear(0.75);
         let accept = if offer.request {
@@ -741,6 +760,7 @@ impl TeleportMomentUi {
             ("plane-departure-filled", aurora_i18n::tr!("common-teleport-3"))
         };
         let top = pos2(line.x, y + 16.0 + (1.0 - a) * 10.0);
+        self.deep = depth(line, y + 16.0);
         let press = self.press.take().map(|press| match press {
             // (once asked about, the first button declines)
             Press::Decline if !self.asking.about(offer.id) => 2,
@@ -961,6 +981,7 @@ pub fn offer(world: &mut World, id: u64) -> Option<Offer> {
         pointed: world.rlva_shows_name(NameScope::World, from),
         place: aurora_i18n::tr!("rlva-hidden-generic").to_owned(),
         known: true,
+        hidden: true,
         message: String::new(),
         region: None,
         there: None,
@@ -973,6 +994,7 @@ pub fn offer(world: &mut World, id: u64) -> Option<Offer> {
     if world.rlva.has("showloc") {
         return Some(offer);
     }
+    offer.hidden = false;
     offer.message = crate::world::dialog_names::shown(&message).to_string();
     let unnamed = || aurora_i18n::tr!("ui-teleport-moment-place").to_owned();
     let Some(place) = place else {
@@ -1022,6 +1044,7 @@ fn request(world: &World, id: u64, from: Uuid, invite: u64) -> Option<Offer> {
         name,
         pointed: world.rlva_shows_name(NameScope::World, from),
         known: true,
+        hidden: !shown,
         message: crate::world::dialog_names::shown(&message).to_string(),
         region: Some(place).filter(|place| shown && !place.is_empty()),
         there: counted.then(|| aurora_i18n::tr!("ui-teleport-moment-people", count = around as i64).to_string()),
@@ -1099,6 +1122,7 @@ mod tests {
             pointed: true,
             place: "Bay".into(),
             known: true,
+            hidden: false,
             message: String::new(),
             region: None,
             there: None,
@@ -1132,19 +1156,73 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_offer_shows_and_the_others_wait_under_the_bell() {
+    fn the_offer_being_read_stays_and_the_newest_of_the_others_comes_next() {
         let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
         let first = lure(&mut list, false);
         // kept back while the view must stay clear, without a toast
         assert_eq!(next(&mut ui, &mut list, false), None);
         assert!(quiet(&list, first));
         assert_eq!(next(&mut ui, &mut list, true), Some(first));
+        ui.follow(Some(&to(first)), LINE, screen(), false);
         let second = lure(&mut list, false);
-        assert_eq!(next(&mut ui, &mut list, true), Some(second));
-        // answered, the older one does not come back by itself
-        list.list.retain(|n| n.id != second);
+        assert_eq!(next(&mut ui, &mut list, true), Some(first));
+        let third = lure(&mut list, false);
+        assert_eq!(next(&mut ui, &mut list, true), Some(first));
+        assert!(quiet(&list, second) && quiet(&list, third));
+        // answered: we go to one place only, the newest; the other one waits
+        // under the bell and does not come back by itself
+        list.list.retain(|n| n.id != first);
+        ui.shown = None;
+        assert_eq!(next(&mut ui, &mut list, true), Some(third));
+        list.list.retain(|n| n.id != third);
         assert_eq!(next(&mut ui, &mut list, true), None);
-        assert!(quiet(&list, first));
+        assert!(quiet(&list, second));
+    }
+
+    #[test]
+    fn everyone_who_asks_to_join_us_has_their_turn() {
+        let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
+        let ask = |list: &mut Notifications| list.push(Kind::Teleport, "Nova", "", Data::TeleportRequest { from: NOVA, invite: 2 });
+        let (first, second) = (ask(&mut list), ask(&mut list));
+        // (both came while the view had to stay clear)
+        assert_eq!(next(&mut ui, &mut list, false), None);
+        assert_eq!(next(&mut ui, &mut list, true), Some(first));
+        list.list.retain(|n| n.id != first);
+        assert_eq!(next(&mut ui, &mut list, true), Some(second));
+    }
+
+    #[test]
+    fn a_place_hidden_meanwhile_is_no_longer_named() {
+        let mut ui = TeleportMomentUi::default();
+        ui.follow(Some(&to(1)), LINE, screen(), false);
+        let hidden = Offer {
+            place: "(hidden)".into(),
+            hidden: true,
+            ..to(1)
+        };
+        ui.follow(Some(&hidden), LINE, screen(), false);
+        assert_eq!(ui.shown.as_ref().unwrap().0.place, "(hidden)");
+        ui.follow(Some(&to(1)), LINE, screen(), false);
+        assert_eq!(ui.shown.as_ref().unwrap().0.place, "Bay");
+    }
+
+    #[test]
+    fn an_offer_that_waits_does_not_cut_the_welcome() {
+        let mut ui = TeleportMomentUi {
+            now: 10.0,
+            ..Default::default()
+        };
+        ui.welcome(NOVA, "Bay".into(), false);
+        ui.now = 11.0;
+        ui.follow(Some(&to(2)), LINE, screen(), false);
+        assert!(ui.welcome.is_some() && ui.shown.is_none());
+        assert_eq!(ui.stage.unwrap().close, Some(10.0 + WELCOME));
+        ui.now = 10.0 + WELCOME;
+        ui.follow(Some(&to(2)), LINE, screen(), false);
+        assert!(!ui.staged());
+        ui.now += 1.0;
+        ui.follow(Some(&to(2)), LINE, screen(), false);
+        assert!(ui.shown.is_some());
     }
 
     #[test]
@@ -1166,8 +1244,10 @@ mod tests {
         let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
         let offered = lure(&mut list, false);
         let asked = list.push(Kind::Teleport, "Nova", "", Data::TeleportRequest { from: NOVA, invite: 2 });
-        assert_eq!(next(&mut ui, &mut list, true), Some(asked));
+        assert_eq!(next(&mut ui, &mut list, true), Some(offered));
         assert!(quiet(&list, offered) && quiet(&list, asked));
+        list.list.retain(|n| n.id != offered);
+        assert_eq!(next(&mut ui, &mut list, true), Some(asked));
         // its option off, it is a toast
         let (mut list, mut ui) = (Notifications::default(), TeleportMomentUi::default());
         let asked = list.push(Kind::Teleport, "Nova", "", Data::TeleportRequest { from: NOVA, invite: 2 });
@@ -1241,7 +1321,7 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_offer_takes_the_place_and_nothing_is_answered_meanwhile() {
+    fn the_next_offer_takes_the_place_and_nothing_is_answered_meanwhile() {
         let mut ui = TeleportMomentUi {
             now: 10.0,
             ..Default::default()

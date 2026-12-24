@@ -183,7 +183,9 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
         let along = clamp(1.0 - abs(u.x) / max(reach, 0.0001), 0.0, 1.0);
         // (one pixel of the surface, whichever row it falls on)
         let row = (floor(l.centre.y * l.scale.x) + 0.5) / l.scale.x;
-        let thin = exp(-pow((px.y - row) / 0.55, 2.0));
+        // (squared by hand: pow of a negative base is undefined)
+        let off = (px.y - row) / 0.55;
+        let thin = exp(-off * off);
         light += mix(aurora(0.5 + u.x / half_line * 0.46), vec3<f32>(1.0), smoothstep(0.35, 1.0, along) * 0.75) * thin * smoothstep(0.0, 0.5, along) * 0.95;
         if split < 1.0 {
             // the spark splits and runs both ways along it

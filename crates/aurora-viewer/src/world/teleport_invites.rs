@@ -444,7 +444,7 @@ impl World {
         if !reason.is_empty() {
             text = format!("{text} : {reason}");
         }
-        if accepted {
+        if accepted && !im.offline {
             self.note_given(im.from_agent_id, true);
         }
         self.note_with(im.from_agent_id, text);
@@ -997,6 +997,14 @@ mod tests {
         assert!(w.inventory_offers.given.is_empty());
         w.on_im(im(im::LURE_ACCEPTED, "", b""));
         assert_eq!(w.inventory_offers.given, [(JANE, true)]);
+        // accepted while we were away: no light at login
+        w.inventory_offers.given.clear();
+        for dialog in [im::LURE_ACCEPTED, im::INVENTORY_ACCEPTED] {
+            let mut late = im(dialog, "", b"");
+            late.offline = true;
+            w.on_im(late);
+        }
+        assert!(w.inventory_offers.given.is_empty());
         clean(&w, &root);
     }
 
