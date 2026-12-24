@@ -7,10 +7,10 @@
 //     with changes by Beq Janus (FS:Beq, focus lock and focus point), NiranV
 //     Dean (the focus lock feature Beq's follows) and Hecklezz (crosshair
 //     hidden without depth of field)
-//   [Black Dragon] newview/skins/default/xui/en/panel_machinima.xml
-//     no copyright line in the file; by NiranV Dean (its history), the range
-//     of the photo's aperture
-//     originally the sources' LICENSE (LGPL 2.1)
+//   [Black Dragon] newview/skins/default/xui/en/panel_machinima.xml (its
+//   release 5.6.4), the range of the photo's aperture
+//     no copyright line in its header: by NiranV Dean, after its history
+//     no licence in its header: originally Black Dragon's LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
