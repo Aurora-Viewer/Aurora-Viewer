@@ -1758,11 +1758,19 @@ fn is_hide_water(te: &TextureFace, m: Option<&LegacyMaterial>) -> bool {
     te.texture == IMG_ALPHA_GRAD && te.color[3] >= 1.0 && m.is_none_or(|m| m.normal_map.is_nil() && m.specular_map.is_nil())
 }
 
-/// Whether a selected face has a PBR material. "Occlude water" is off then
-/// (LLPanelFace::updateUI, has_pbr_material): it rewrites the Blinn-Phong
-/// textures, which the PBR material hides.
+/// Whether a selected face has a PBR material, a local one included.
+/// "Occlude water" is off then (has_pbr_material of LLPanelFace::updateUI,
+/// Second Life viewer, indra/newview/llpanelface.cpp): it rewrites the
+/// Blinn-Phong textures, which the PBR material hides.
 fn any_pbr(world: &World, sel: &[Sel]) -> bool {
-    sel.iter().any(|x| BuildTool::gltf_asset(world, x.idx, x.face).is_some())
+    sel.iter().any(|x| {
+        BuildTool::gltf_asset(world, x.idx, x.face).is_some()
+            || world.objects.get(x.idx).is_some_and(|object| {
+                object
+                    .local_texture(x.face as usize, crate::world::objects::LocalTextureSlot::Material)
+                    .is_some()
+            })
+    })
 }
 
 #[cfg(test)]

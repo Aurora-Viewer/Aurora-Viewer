@@ -2198,20 +2198,25 @@ fn a_texture_dropped_on_a_texture_slot_applies_to_the_selected_faces() {
 }
 
 /// "Occlude water" is off as soon as one selected face has a PBR material, in
-/// both looks and on both material tabs (LLPanelFace::updateUI).
+/// both looks and on both material tabs (LLPanelFace::updateUI, Second Life
+/// viewer, indra/newview/llpanelface.cpp). A local material counts as well.
 #[test]
 fn occlude_water_is_off_when_a_selected_face_has_a_pbr_material() {
     let _inline = crate::scene::jobs::execute_inline_on_this_thread();
     let asset = uuid::Uuid::from_u128(0x7171);
     for legacy in [false, true] {
         for tab in [0, 1] {
-            // the faces with a PBR material, the faces selected
-            for (pbr, faces, allowed) in [
-                (vec![], vec![0, 1], true),
-                (vec![1], vec![0], true),
-                (vec![1], vec![1], false),
-                (vec![1], vec![0, 1], false),
-                (vec![u8::MAX], vec![0], false),
+            // the faces with a PBR material, the face with a local one, the
+            // faces selected
+            for (pbr, local, faces, allowed) in [
+                (vec![], None, vec![0, 1], true),
+                (vec![1], None, vec![0], true),
+                (vec![1], None, vec![1], false),
+                (vec![1], None, vec![0, 1], false),
+                (vec![u8::MAX], None, vec![0], false),
+                (vec![], Some(1), vec![0], true),
+                (vec![], Some(1), vec![1], false),
+                (vec![], Some(1), vec![0, 1], false),
             ] {
                 let mut inspector = material_inspector();
                 inspector.settings.legacy_window = legacy;
@@ -2221,7 +2226,15 @@ fn occlude_water_is_off_when_a_selected_face_has_a_pbr_material() {
                 let key = inspector.tool.selection[0];
                 inspector.tool.faces.insert(key, faces.clone());
                 let idx = inspector.world.objects.index_of(&key).unwrap();
-                inspector.world.objects.get_mut(idx).unwrap().extra.render_materials = pbr.iter().map(|f| (*f, asset)).collect();
+                let object = inspector.world.objects.get_mut(idx).unwrap();
+                object.extra.render_materials = pbr.iter().map(|f| (*f, asset)).collect();
+                if let Some(face) = local {
+                    object
+                        .render
+                        .local_appearance
+                        .insert(Some(face), crate::world::objects::LocalAppearance::Material(asset));
+                    inspector.world.local_assets.insert(asset, ("local".into(), false));
+                }
                 inspector.scene.materials.insert(asset, Default::default());
                 for _ in 0..5 {
                     inspector.show(vec![]);
@@ -2243,7 +2256,10 @@ fn occlude_water_is_off_when_a_selected_face_has_a_pbr_material() {
                     }]);
                 }
                 let asked = matches!(inspector.tool.ui.confirm, Some(super::super::Confirm::HideWater));
-                assert_eq!(asked, allowed, "legacy {legacy}, tab {tab}, PBR on {pbr:?}, selected {faces:?}");
+                assert_eq!(
+                    asked, allowed,
+                    "legacy {legacy}, tab {tab}, PBR on {pbr:?}, local on {local:?}, selected {faces:?}"
+                );
             }
         }
     }
