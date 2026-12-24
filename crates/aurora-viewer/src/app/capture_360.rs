@@ -293,11 +293,12 @@ impl App {
         if !open && (self.capture_360.stage.is_some() || self.capture_360.wanted.is_some()) {
             self.capture_360_abandon(renderer, "the 360° format was left");
         }
-        // a limit of RLVa's that came since holds the live camera at the eyes:
-        // the faces left would still be taken from the shoulder
+        // a limit of RLVa's that came since holds the live camera: the faces
+        // left would still be taken from the place the capture started at
         if self.capture_360.shoulder
-            && self.camera.shoulder_refused(&self.world.rlva)
             && matches!(self.capture_360.stage, Some(Stage::Faces { .. }))
+            && let Some(eye) = self.capture_360.plan.as_ref().map(|plan| plan.eye)
+            && self.camera.shoulder_eye_refused(&self.world.rlva, eye)
         {
             self.capture_360_fail(renderer, "RLVa no longer allows the view it started from");
         }
@@ -348,7 +349,8 @@ impl App {
         self.capture_360.epoch += 1;
         self.capture_360.look = self.capture_360_look(plan.face_size);
         self.capture_360.plan = Some(plan.clone());
-        self.capture_360.shoulder = self.camera.at_or_leaving_shoulder();
+        // (a glide from the shoulder that has just ended is at the eyes)
+        self.capture_360.shoulder = self.camera.at_or_leaving_shoulder() && !self.camera.first_person_view();
         let face = (plan.face_size, plan.face_size);
         let mut noted = self.photo_noted(crash_photo::Kind::Pano, face, renderer);
         noted.size = plan.output;

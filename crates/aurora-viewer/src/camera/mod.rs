@@ -820,13 +820,12 @@ impl Camera {
     /// The camera is at the shoulder, or still on its way from there to the
     /// eyes: what starts now starts from that view (the 360° capture).
     pub fn at_or_leaving_shoulder(&self) -> bool {
-        self.mouselook() && (self.shoulder || self.leaving_shoulder)
+        self.mouselook() && (self.shoulder || self.leaving_shoulder && self.anim.is_some())
     }
 
     /// RLVa holds the camera nearer to the avatar than the shoulder view
-    /// can be (`@setcam_avdistmax`): what started from that view may not go
-    /// on from there (the 360° capture).
-    pub fn shoulder_refused(&self, rlva: &crate::world::rlva::Rlva) -> bool {
+    /// can be (`@setcam_avdistmax`): the first person takes its place.
+    fn shoulder_refused(&self, rlva: &crate::world::rlva::Rlva) -> bool {
         rlva.enabled() && rlva.camera_limit("setcam_avdistmax", f32::INFINITY, false) < self.shoulder_reach
     }
 
@@ -1232,7 +1231,10 @@ impl Camera {
         if self.mode != CameraMode::ThirdPerson {
             self.distance_target_pending = self.mode == CameraMode::Mouselook;
             self.lag = Vec3::ZERO;
-            if self.mode == CameraMode::Mouselook {
+            // out of the shoulder view, or of the glide from it to the eyes,
+            // the camera goes back from where it is, over the usual
+            // transition (Megapahit's CAMERA_MODE_OTS is no mouselook here)
+            if self.mode == CameraMode::Mouselook && !self.at_or_leaving_shoulder() {
                 // zooms out of the head
                 self.current_distance = MIN_CAMERA_DISTANCE;
                 self.target_distance = MIN_CAMERA_DISTANCE;
@@ -1954,6 +1956,8 @@ impl Camera {
             f.position += delta;
         }
         // a 360° capture crossing a border goes on from the same place
+        self.rlva_references.0 += delta;
+        self.rlva_references.1 += delta;
         if let Some(fixed) = &mut self.fixed_view {
             fixed.eye += delta;
         }
@@ -2907,6 +2911,7 @@ impl Camera {
             // limits are (LLViewerJoystick::moveFlycam,
             // indra/newview/llviewerjoystick.cpp): none of them reaches it.
             self.update_unrestricted(world, s, s.fov, f);
+            self.read_rlva_references(world, s, f);
             return;
         }
         let settings = world.rlva.camera_settings(s, f.aspect);
@@ -2938,14 +2943,21 @@ impl Camera {
             self.set_focus_on_avatar(true, false, false, &mut world.agent, &settings);
         }
         self.update_unrestricted(world, &settings, s.fov, f);
+        self.read_rlva_references(world, &settings, f);
         // (on its way from the shoulder to the eyes too: a seat may take the
         // avatar further from the camera than the limit)
         if self.mode != CameraMode::Mouselook || self.shoulder_view() || self.leaving_shoulder && self.anim.is_some() {
-            self.limit_rlva_distance(world, &settings, f);
+            self.limit_rlva_distance(world);
         }
         if let Some((min, max)) = world.rlva.camera_fov_limits(f.aspect) {
             self.fov_y = self.fov_y.clamp(min, max);
         }
+    }
+
+    /// What RLVa's distance limits are measured from: the avatar's head, and
+    /// the place its own view gives the camera.
+    fn read_rlva_references(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) {
+        self.rlva_references = (self.posed_head(f), self.view_base(s, f) + self.view_offset(&world.agent, s));
     }
 
     /// The RLVa block of LLAgentCamera::calcCameraPositionTargetGlobal
@@ -2956,18 +2968,37 @@ impl Camera {
     /// gives the camera. One of the two holds the camera, never both: the
     /// avatar's when its two limits are equal (`@camdistmax:0`), else the
     /// origin's when there is one.
-    fn limit_rlva_distance(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) {
+    fn limit_rlva_distance(&mut self, world: &World) {
         let avatar = world.rlva.camera_distance_limits("setcam_avdistmin", "setcam_avdistmax");
         let origin = world.rlva.camera_distance_limits("setcam_origindistmin", "setcam_origindistmax");
         let avatar_locked = avatar.is_some_and(|(min, max)| min == max);
-        let (head, view) = (self.posed_head(f), self.view_base(s, f) + self.view_offset(&world.agent, s));
-        self.rlva_references = (head, view);
+        let (head, view) = self.rlva_references;
         if let Some((min, max)) = origin.filter(|_| !avatar_locked) {
             self.clamp_rlva_distance(view, min, max, false);
         }
         if let Some((min, max)) = avatar.filter(|_| avatar_locked || origin.is_none()) {
             self.clamp_rlva_distance(head, min, max, true);
         }
+    }
+
+    /// Whether RLVa's distance limits now leave out a view kept from the
+    /// shoulder (a 360° capture's eye, which stays where it was): past the
+    /// head's largest distance, or past the origin's where that one holds the
+    /// camera (`limit_rlva_distance`).
+    pub fn shoulder_eye_refused(&self, rlva: &crate::world::rlva::Rlva, eye: Vec3) -> bool {
+        if !rlva.enabled() {
+            return false;
+        }
+        // (a camera held at a limit is at it, give or take the arithmetic)
+        const SLACK: f32 = 0.01;
+        let (head, view) = self.rlva_references;
+        let avatar = rlva.camera_distance_limits("setcam_avdistmin", "setcam_avdistmax");
+        let avatar_locked = avatar.is_some_and(|(min, max)| min == max);
+        let origin = rlva
+            .camera_distance_limits("setcam_origindistmin", "setcam_origindistmax")
+            .filter(|_| !avatar_locked);
+        avatar.is_some_and(|(_, max)| eye.distance(head) > max + SLACK)
+            || origin.is_some_and(|(min, max)| !(min - SLACK..=max + SLACK).contains(&eye.distance(view)))
     }
 
     /// The camera's distance to our head and to its origin, as RLVa's
@@ -8402,6 +8433,70 @@ mod tests {
         assert!(camera.first_person_view(), "the eyes are reached only at the end");
         camera.update(&mut world, &s, &frame(1.0 / 60.0));
         assert!(!camera.at_or_leaving_shoulder());
+    }
+
+    /// M out of the shoulder view: the camera goes back from where it is,
+    /// never through the avatar's head.
+    #[test]
+    fn leaving_the_shoulder_view_starts_from_the_camera_shown() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        let behind = camera.position;
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.shoulder_view());
+        let head = camera.avatar.root + Vec3::Z * HEAD_HEIGHT;
+        let (mut last, nearest) = (camera.position, camera.position.distance(head).min(behind.distance(head)));
+        camera.toggle_mouselook(&mut world.agent, &s);
+        for _ in 0..120 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            assert!(camera.position.distance(last) < 0.5, "{:?} -> {:?}", last, camera.position);
+            assert!(camera.position.distance(head) > nearest - 0.2, "{:?}", camera.position);
+            last = camera.position;
+        }
+        assert!(camera.position.abs_diff_eq(behind, 0.05), "{:?} {behind:?}", camera.position);
+    }
+
+    /// The eye a 360° capture keeps from the shoulder is measured itself:
+    /// neither a shorter shoulder offset nor the origin's limit lets it past.
+    #[test]
+    fn a_view_kept_from_the_shoulder_is_held_to_both_rlva_limits() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        let eye = camera.position;
+        let (head, origin) = camera.rlva_distances();
+        assert!(!camera.shoulder_eye_refused(&world.rlva, eye), "RLVa off");
+        for (name, limit, refused) in [
+            ("setcam_avdistmax", head + 0.5, false),
+            ("setcam_avdistmax", head - 0.5, true),
+            ("setcam_origindistmax", origin + 0.5, false),
+            ("setcam_origindistmax", origin * 0.5, true),
+        ] {
+            let rule = format!("{name}:{limit}");
+            rlva_command(&mut world, &format!("@{rule}=n"));
+            // a shoulder now set closer changes nothing for that eye
+            let closer = CameraSettings {
+                ots_distance: 0.1,
+                ..s.clone()
+            };
+            camera.update(&mut world, &closer, &frame(1.0 / 60.0));
+            assert_eq!(camera.shoulder_eye_refused(&world.rlva, eye), refused, "{rule}");
+            rlva_command(&mut world, &format!("@{rule}=y"));
+        }
     }
 
     /// The simulator's plane holds the shoulder camera as it holds the view
