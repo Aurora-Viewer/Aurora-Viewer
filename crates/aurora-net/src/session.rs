@@ -4372,8 +4372,7 @@ impl Session<'_> {
             let http = self.sh.caps_http.clone();
             let events = self.sh.events.clone();
             tokio::spawn(async move {
-                for chunk in folders.chunks(crate::inventory::ais::FOLDER_READ_BATCH) {
-                    let reads = crate::inventory::ais::read_folders(&http, &cap, owner, chunk).await;
+                crate::inventory::ais::read_folders(&http, &cap, owner, &folders, |reads| {
                     if !reads.contents.is_empty() {
                         let _ = events.send(NetEvent::InventoryContents(reads.contents));
                     }
@@ -4388,7 +4387,8 @@ impl Session<'_> {
                             read_scope: Some(scope.clone()),
                         });
                     }
-                }
+                })
+                .await;
             });
             return;
         }
@@ -11160,6 +11160,72 @@ mod script_dialog_tests {
         tokio::select! {
             next = server.accept() => panic!("the expired AIS capability received another request: {}", next.is_ok()),
             result = outcomes => assert!(result.unwrap(), "both folder outcomes must be delivered"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ais_folder_listing_arrives_while_its_sibling_is_still_being_read() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let mut sim = Sim::new(addr, 10);
+        sim.caps = Arc::new([("InventoryAPIv3".into(), format!("http://{addr}/inventory"))].into());
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let mut session = test_session(&sh, sock, [(addr, sim)].into(), addr);
+        let owner = Uuid::from_u128(1);
+        let quick = Uuid::from_u128(3);
+        let held = Uuid::from_u128(4);
+        session.fetch_inventory(vec![held, quick], owner, false);
+
+        let mut reads = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut reads = HashMap::new();
+            for _ in 0..2 {
+                let (stream, _) = server.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request = String::new();
+                stream.read_line(&mut request).await.unwrap();
+                let id = [quick, held]
+                    .into_iter()
+                    .find(|id| request.starts_with(&format!("GET /inventory/category/{id}/children?depth=0 ")))
+                    .expect("single-folder AIS request");
+                assert!(reads.insert(id, stream.into_inner()).is_none());
+            }
+            reads
+        })
+        .await
+        .expect("both folder reads are open");
+
+        let next_listing = |received: crossbeam_channel::Receiver<(Instant, NetEvent)>| {
+            tokio::task::spawn_blocking(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while let Ok((_, event)) = received.recv_deadline(deadline) {
+                    if let NetEvent::InventoryContents(contents) = event {
+                        return contents.iter().map(|c| c.folder_id).collect::<Vec<_>>();
+                    }
+                }
+                Vec::new()
+            })
+        };
+        // the second read stays open until the first listing has arrived
+        for id in [quick, held] {
+            let body = aurora_llsd::to_xml(&aurora_llsd::llsd_map! {
+                "category_id" => id, "agent_id" => owner, "version" => 3,
+                "_embedded" => aurora_llsd::llsd_map! {
+                    "categories" => Llsd::new_map(), "items" => Llsd::new_map(), "links" => Llsd::new_map()
+                }
+            });
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let mut stream = reads.remove(&id).unwrap();
+            stream.write_all(header.as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
+            crate::test_http::finish(stream);
+            assert_eq!(next_listing(received.clone()).await.unwrap(), [id]);
         }
     }
 

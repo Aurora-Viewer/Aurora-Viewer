@@ -597,27 +597,42 @@ fn spawn_folder_reads(
 /// Bounded parallel reads outside the viewer thread. A failure answers
 /// only its own folder. Keep good listings, including favorites and
 /// thumbnails that the legacy endpoint may omit.
-pub(crate) async fn read_folders(http: &reqwest::Client, cap: &str, owner: Uuid, ids: &[Uuid]) -> FolderReads {
-    let mut reads = FolderReads::default();
+///
+/// Each outcome goes to `deliver` when its own read ends: a listing held
+/// back for a slow sibling would miss what arrived in its folder meanwhile.
+/// Outcomes that are ready together are delivered together.
+pub(crate) async fn read_folders(http: &reqwest::Client, cap: &str, owner: Uuid, ids: &[Uuid], mut deliver: impl FnMut(FolderReads)) {
     for chunk in ids.chunks(FOLDER_READ_BATCH) {
         let mut tasks = spawn_folder_reads(http, cap, owner, chunk);
         let mut answered = HashSet::with_capacity(chunk.len());
-        while let Some(result) = tasks.join_next().await {
-            let Ok((id, result)) = result else { continue };
-            answered.insert(id);
-            match result {
-                Ok(contents) => reads.contents.push(contents),
-                Err(error) => reads.failures.push((id, error)),
+        while let Some(first) = tasks.join_next().await {
+            let mut reads = FolderReads::default();
+            let mut next = Some(first);
+            while let Some(result) = next {
+                if let Ok((id, result)) = result {
+                    answered.insert(id);
+                    match result {
+                        Ok(contents) => reads.contents.push(contents),
+                        Err(error) => reads.failures.push((id, error)),
+                    }
+                }
+                next = tasks.try_join_next();
             }
+            deliver(reads);
         }
-        reads.failures.extend(
-            chunk
-                .iter()
-                .filter(|id| !answered.contains(id))
-                .map(|id| (*id, FetchError::new(FetchFailure::Fatal, None))),
-        );
+        // a panicked read task answers nothing: failed
+        let failures: Vec<_> = chunk
+            .iter()
+            .filter(|id| !answered.contains(id))
+            .map(|id| (*id, FetchError::new(FetchFailure::Fatal, None)))
+            .collect();
+        if !failures.is_empty() {
+            deliver(FolderReads {
+                failures,
+                ..Default::default()
+            });
+        }
     }
-    reads
 }
 
 fn parse_item_reply(doc: &Llsd, id: Uuid, owner: Uuid) -> Result<InvItem, &'static str> {
@@ -1004,9 +1019,16 @@ mod tests {
             crate::test_http::finish(accepted);
         });
         let http = crate::test_http_client();
-        let reads = tokio::time::timeout(std::time::Duration::from_secs(5), read_folders(&http, &cap, id(2), &[id(4), id(1)]))
-            .await
-            .expect("independent folder results");
+        let mut reads = FolderReads::default();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            read_folders(&http, &cap, id(2), &[id(4), id(1)], |ready| {
+                reads.contents.extend(ready.contents);
+                reads.failures.extend(ready.failures);
+            }),
+        )
+        .await
+        .expect("independent folder results");
         assert_eq!(reads.contents.len(), 1);
         assert_eq!(reads.contents[0].folder_id, id(1));
         assert_eq!(reads.failures, [(id(4), FetchError::status_of(403))]);
