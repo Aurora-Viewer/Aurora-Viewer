@@ -194,8 +194,13 @@ sign: some shape sliders mirror a face or pectoral joint on one axis (Head
 Shape at 100 does it to the forehead), and the poser keeps that axis.
 Dragging a joint marker directly rotates or moves that joint, according to
 the selected transform mode. This changes the pose without assigning a target.
-Loaded pose/animation translations also retain the captured shaped offsets;
-non-root displacement is retargeted through joint rotations.
+A saved pose loads as it was saved: a joint moved by position, with Move this
+joint only or not, keeps the offset the pose gives it, and a joint moved by
+hand keeps its own when a load brings no position for it. Only a position the
+file gives whole rather than as a change (`.anim`, `.bvh` and the old pose
+file formats) belongs to the shape the file was made on: there the joint keeps
+its captured shaped offset, and its displacement is retargeted through joint
+rotations.
 
 The joint's header holds its own actions: the world pin (lit while locked),
 Mirror (copies the joint to its counterpart) and Reset joint. The **Whole

@@ -4,10 +4,12 @@
 //! - `icons/*.png` icon overrides (same file names as the built-in icons,
 //!   plus any new icon referenced from layout.json)
 //!
-//! Skins are loaded once into memory and hot-reloaded when a file changes
-//! (checked once per second), so they cost nothing per frame.
+//! Skins are loaded once into memory and hot-reloaded when a file changes.
+//! Another thread looks at the files once per second ([`FileWatch`]), so
+//! they cost nothing per frame.
 
 use super::icons::Icons;
+use crate::file_watch::FileWatch;
 use crate::theme::Theme;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -89,15 +91,18 @@ impl Default for Layout {
 
 pub struct Skin {
     pub name: String,
-    pub dir: Option<PathBuf>,
     pub theme: Theme,
     pub layout: Layout,
     pub icons: Icons,
-    stamp: Vec<FileStamp>,
-    last_check: Instant,
+    /// The folder read, None for the built-in skin, and its files as a look saw
+    /// them just before.
+    seen: Seen,
+    /// None when the system refused its thread: no hot reload then.
+    watch: Option<FileWatch<Seen>>,
 }
 
-fn skin_dirs(name: &str) -> Vec<PathBuf> {
+fn skin_dirs(name: impl AsRef<Path>) -> Vec<PathBuf> {
+    let name = name.as_ref();
     let mut v = vec![crate::settings::config_dir().join("skins").join(name)];
     if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
         v.push(exe.join("skins").join(name));
@@ -185,12 +190,28 @@ pub fn recovery_theme() -> Theme {
         .unwrap_or_default()
 }
 
-/// A file of a skin with its time and size (for hot reload).
+/// A file of a skin with its time and size.
 type FileStamp = (PathBuf, Option<SystemTime>, u64);
 
-/// Every file, not the newest time alone: an icon removed, or one copied in
-/// with its older time, leaves the newest as it was.
-fn stamp(dir: &Path) -> Vec<FileStamp> {
+/// What a look at the skin folders sees: a skin is read again when it changes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Seen {
+    /// The folder to read ([`choose`]).
+    dir: Option<PathBuf>,
+    /// Its files. All of them, not the newest time alone: an icon removed, or
+    /// one copied in with its older time, leaves the newest as it was.
+    files: Vec<FileStamp>,
+}
+
+/// Look at a skin's folders. Waits for the disk.
+fn look(dirs: &[PathBuf]) -> Seen {
+    let dir = choose(dirs);
+    let files = dir.as_deref().map(stamps).unwrap_or_default();
+    Seen { dir, files }
+}
+
+/// The files of the skin in `dir`, in the order of their names.
+fn stamps(dir: &Path) -> Vec<FileStamp> {
     let icons = std::fs::read_dir(dir.join("icons")).into_iter().flatten().flatten();
     let mut files: Vec<FileStamp> = [dir.join("theme.json"), dir.join("layout.json")]
         .into_iter()
@@ -205,12 +226,8 @@ fn stamp(dir: &Path) -> Vec<FileStamp> {
     files
 }
 
-/// Whether the skin read from `dir` (None: the built-in one) when its files
-/// were `seen` is to be read again: a file changed, or another folder of
-/// `dirs` is the one to read now, the first to appear included.
-fn outdated(dir: Option<&Path>, seen: &[FileStamp], dirs: &[PathBuf]) -> bool {
-    choose(dirs).as_deref() != dir || dir.map(stamp).unwrap_or_default() != *seen
-}
+/// Time between two looks at the skin's files.
+const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -226,9 +243,18 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
 
 impl Skin {
     pub fn load(ctx: &egui::Context, name: &str, font_scale: f32) -> Skin {
-        let dir = choose(&skin_dirs(name));
+        let watch = FileWatch::start("aurora-skin", CHECK_EVERY, |name: &Path| look(&skin_dirs(name)));
+        Skin::read(ctx, name, font_scale, watch)
+    }
+
+    /// Read the skin's files. `watch` goes on from one skin to the next, so
+    /// that two looks never overlap.
+    fn read(ctx: &egui::Context, name: &str, font_scale: f32, watch: Option<FileWatch<Seen>>) -> Skin {
+        // Before the files are read: one saved meanwhile differs from what is
+        // seen here, and the next look reloads it.
+        let mut seen = look(&skin_dirs(name));
         // First run: write the default skin as an editable template.
-        let dir = dir.or_else(|| {
+        seen.dir = seen.dir.or_else(|| {
             let d = crate::settings::config_dir().join("skins").join(name);
             std::fs::create_dir_all(d.join("icons")).ok()?;
             let theme = serde_json::to_vec_pretty(&Theme::default()).ok()?;
@@ -242,47 +268,84 @@ impl Skin {
             );
             Some(d)
         });
-        // (before the files are read: one saved meanwhile is read again)
-        let stamp = dir.as_deref().map(stamp).unwrap_or_default();
-        let theme = dir.as_ref().map(|d| read_json::<Theme>(&d.join("theme.json"))).unwrap_or_default();
-        let layout = dir
-            .as_ref()
-            .map(|d| read_json::<Layout>(&d.join("layout.json")))
-            .unwrap_or_default();
+        let dir = seen.dir.as_deref();
+        let theme = dir.map(|d| read_json::<Theme>(&d.join("theme.json"))).unwrap_or_default();
+        let layout = dir.map(|d| read_json::<Layout>(&d.join("layout.json"))).unwrap_or_default();
         theme.apply(ctx, font_scale);
-        let icons = Icons::load(ctx, dir.as_deref().map(|d| d.join("icons")).as_deref());
+        let icons = Icons::load(ctx, dir.map(|d| d.join("icons")).as_deref());
         log::info!(
             "skin '{name}' loaded from {}",
-            dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "(intégré)".into())
+            dir.map(|d| d.display().to_string()).unwrap_or_else(|| "(intégré)".into())
         );
         Skin {
             name: name.to_owned(),
-            stamp,
-            dir,
             theme,
             layout,
             icons,
-            last_check: Instant::now(),
+            seen,
+            watch,
         }
     }
 
-    /// Reload when files changed. Returns true if reloaded.
+    /// Reload when files changed. Returns true if reloaded. Called every
+    /// frame: only a reload reads files here.
     pub fn maybe_reload(&mut self, ctx: &egui::Context, font_scale: f32) -> bool {
-        if self.last_check.elapsed() < Duration::from_secs(1) {
+        let Some(watch) = &mut self.watch else {
             return false;
+        };
+        // (the watch looks at all the folders of this name: another one than
+        // the folder in use may be the one to read now)
+        let changed = watch
+            .poll(Path::new(&self.name), Instant::now())
+            .is_some_and(|seen| seen != self.seen);
+        if changed {
+            let watch = self.watch.take();
+            *self = Skin::read(ctx, &self.name.clone(), font_scale, watch);
         }
-        self.last_check = Instant::now();
-        if outdated(self.dir.as_deref(), &self.stamp, &skin_dirs(&self.name)) {
-            *self = Skin::load(ctx, &self.name.clone(), font_scale);
-            return true;
-        }
-        false
+        changed
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_watch::testing::frames;
+
+    /// The `n`th of a series of dates.
+    fn date(n: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 * n)
+    }
+
+    /// Save a file with the `n`th date: two saves in a row may share the
+    /// clock's.
+    fn save(path: &Path, contents: &str, n: u64) {
+        std::fs::write(path, contents).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(date(n)).unwrap();
+    }
+
+    #[test]
+    fn a_skin_is_reloaded_each_time_one_of_its_files_is_saved() {
+        let name = format!("test-{}", uuid::Uuid::new_v4());
+        let dir = crate::settings::config_dir().join("skins").join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let theme = dir.join("theme.json");
+        save(&theme, r##"{ "violet": "#100000" }"##, 1);
+        let ctx = egui::Context::default();
+        let mut skin = Skin::load(&ctx, &name, 1.0);
+        assert_eq!(skin.theme.violet, "#100000");
+        // nothing changed: a look sees what the skin was read with
+        let watch = skin.watch.as_mut().unwrap();
+        watch.due_now();
+        assert_eq!(frames(|| watch.poll(Path::new(&name), Instant::now())), skin.seen);
+        for (n, violet) in (2..).zip(["#200000", "#300000"]) {
+            save(&theme, &format!(r#"{{ "violet": "{violet}" }}"#), n);
+            skin.watch.as_mut().unwrap().due_now();
+            frames(|| skin.maybe_reload(&ctx, 1.0).then_some(()));
+            assert_eq!(skin.theme.violet, violet);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_theme_value_this_build_cannot_read_costs_only_that_value() {
@@ -376,33 +439,40 @@ mod tests {
     }
 
     #[test]
-    fn a_skin_is_read_again_when_any_of_its_files_changes() {
+    fn a_look_sees_any_change_of_a_skin_s_files() {
         let root = std::env::temp_dir().join(format!("aurora-skin-{}", uuid::Uuid::new_v4()));
         let dirs = [root.join("user"), root.join("shipped")];
         let dir = dirs[0].as_path();
         let icon = |name: &str| dir.join("icons").join(name);
-        let write = |path: &Path, text: &str, seconds: u64| {
-            std::fs::write(path, text).unwrap();
-            let file = std::fs::File::options().write(true).open(path).unwrap();
-            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+        let mut seen = look(&dirs);
+        assert_eq!(seen, Seen::default(), "no folder at all");
+        let mut changed = |what: &str| {
+            let now = look(&dirs);
+            assert_ne!(now, seen, "{what}");
+            assert_eq!(look(&dirs), now, "nothing changed since: {what}");
+            seen = now;
         };
-        // no folder at all, then the first one
-        assert!(!outdated(None, &[], &dirs));
         std::fs::create_dir_all(dir.join("icons")).unwrap();
-        assert!(outdated(None, &[], &dirs));
+        changed("the first folder to appear");
         // the newest file, dated in the future, never hides the others
-        write(&dir.join("theme.json"), "{}", 9_000_000_000);
-        write(&icon("a.png"), "a", 2_000);
-        let seen = stamp(dir);
-        assert!(!outdated(Some(dir), &seen, &dirs));
-        write(&icon("a.png"), "b", 3_000);
-        assert!(outdated(Some(dir), &seen, &dirs), "an icon saved");
-        let seen = stamp(dir);
-        write(&icon("b.png"), "b", 1_000);
-        assert!(outdated(Some(dir), &seen, &dirs), "an older icon copied in");
-        let seen = stamp(dir);
+        save(&dir.join("theme.json"), "{}", 9_000);
+        changed("a theme");
+        save(&dir.join("layout.json"), "{}", 2);
+        changed("a layout");
+        save(&icon("a.png"), "a", 2);
+        changed("an icon");
+        save(&icon("a.png"), "b", 3);
+        changed("an icon saved again");
+        save(&icon("b.png"), "b", 1);
+        changed("an older icon copied in");
         std::fs::remove_file(icon("a.png")).unwrap();
-        assert!(outdated(Some(dir), &seen, &dirs), "an icon removed");
+        changed("an icon removed");
+        std::fs::create_dir_all(&dirs[1]).unwrap();
+        save(&dirs[1].join("theme.json"), "{}", 1);
+        assert_eq!(look(&dirs), seen, "a skin that comes after the one in use");
+        // the user's folder removed: that one is the skin to read now
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(look(&dirs).dir.as_ref(), Some(&dirs[1]));
         std::fs::remove_dir_all(root).unwrap();
     }
 
