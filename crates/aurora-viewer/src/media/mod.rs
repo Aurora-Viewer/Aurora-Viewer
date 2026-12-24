@@ -188,6 +188,11 @@ pub struct MediaImpl {
     pub failed: Option<String>,
     texture: MediaTexture,
     pub interest: f32,
+    /// The same, or its size in the second camera's picture when larger:
+    /// what is drawn, and how finely. `interest` alone starts and ranks
+    /// media: opening the second camera's window neither starts a page nor
+    /// takes the place of another (#6900).
+    pub shown: f32,
     pub distance: f32,
     /// Distance to the ear, camera or avatar (mProximityCamera,
     /// MediaSoundsEarLocation): the volume's rolloff.
@@ -245,6 +250,7 @@ impl MediaImpl {
                 retry_at: None,
             },
             interest: 0.0,
+            shown: 0.0,
             distance: 0.0,
             ear_distance: 0.0,
             priority: Priority::Unloaded,
@@ -1123,7 +1129,7 @@ impl MediaManager {
             && self.find(&MediaKey::Parcel).is_none()
             && !pm.media_id.is_nil()
             && f.agent_speed < AUTOPLAY_SPEED
-            && self.parcel_interest(f.view, world) > AUTOPLAY_SIZE
+            && self.parcel_interest(|c, r| f.view.main_pixel_size(c, r)) > AUTOPLAY_SIZE
         {
             if f.autoplay && f.settings.enabled {
                 self.play_parcel(world, f.settings);
@@ -1132,17 +1138,13 @@ impl MediaManager {
         }
     }
 
-    /// Pixels covered by objects showing the parcel placeholder texture.
-    fn parcel_interest(&self, view: &CullView, world: &World) -> f32 {
-        let _ = world;
-        let mut best = 0.0f32;
-        for &(c, r) in &self.parcel_bounds {
-            if view.sphere_visible(c, r) {
-                let px = view.pixel_size(c, r);
-                best = best.max(px * px);
-            }
-        }
-        best
+    /// Pixels covered by objects showing the parcel placeholder texture,
+    /// `size` giving the diameter of a sphere in view.
+    fn parcel_interest(&self, size: impl Fn(Vec3, f32) -> Option<f32>) -> f32 {
+        self.parcel_bounds
+            .iter()
+            .filter_map(|&(c, r)| size(c, r))
+            .fold(0.0, |best, px| best.max(px * px))
     }
 }
 

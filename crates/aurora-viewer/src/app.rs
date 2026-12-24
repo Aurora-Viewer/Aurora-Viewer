@@ -13722,7 +13722,7 @@ impl App {
         // what the second camera sees is listed too (its terrain, water and
         // blended faces: our avatar's hair seen from the front)
         self.second_camera_frame(now, dt);
-        cull.second = self.second_camera_planes();
+        cull = self.with_second_camera(cull);
         // The experimental XR worker can look in any direction after these
         // CPU lists are prepared; per-eye GPU culling still uses the real frusta.
         if gfx.renderer.vr_engaged() || (self.demo && std::env::var_os("AURORA_DEMO_XR_WORLD").is_some()) {
@@ -14226,7 +14226,7 @@ impl App {
                     texture_aspect,
                     camera_fast,
                 );
-                cull.second = self.second_camera_planes();
+                cull = self.with_second_camera(cull);
                 if self.settings.debug.freeze_culling {
                     cull = *self.frozen_cull.get_or_insert(cull);
                 }
@@ -15022,8 +15022,9 @@ impl App {
             let view = crate::scene::lights::LightView {
                 eye: self.camera.position,
                 forward: self.camera.forward(),
-                // the frame's own view, even when the culling is frozen
-                frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+                // the frame's own view, even when the culling is frozen, and
+                // the second camera's: the lights it sees light its picture
+                frustum: self.with_second_camera(CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y)),
                 range: self.settings.draw_distance,
                 dt,
                 projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,

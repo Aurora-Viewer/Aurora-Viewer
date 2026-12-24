@@ -438,6 +438,16 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             700 => out.push(Step::Log),
             _ => {}
         },
+        // the main camera zoomed far out from our avatar (30 wheel clicks
+        // out: as far as the camera's limits let it, past the draw distance
+        // with AURORA_CAMERA_LIMITS=0), with the second camera's close-up
+        // still near it (AURORA_DEMO_SECOND_CAMERA): its picture keeps the
+        // detail of a close view (#6890)
+        "far" => match frame {
+            500 => out.extend([Step::Wheel(30.0), Step::Log]),
+            560 => out.push(Step::Log),
+            _ => {}
+        },
         "wheel" => match frame {
             600 => out.extend([Step::Wheel(3.0), Step::Log]),
             650 => out.extend([Step::Wheel(-12.0), Step::Log]),
