@@ -93,7 +93,7 @@ impl GiftLight {
         let none = [[0.0; 4]; 2];
         let t = self.time / WAVE_LASTS;
         let clip = view_proj * self.from.extend(1.0);
-        if !(0.0..1.0).contains(&t) || !(clip.w > 0.2) {
+        if !(0.0..1.0).contains(&t) || clip.w <= 0.2 {
             return none;
         }
         // (heights of the image a metre covers there)
@@ -146,8 +146,8 @@ mod tests {
 
     #[test]
     fn the_wave_leaves_where_the_light_touched_and_dies_out() {
-        let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 1.3), Vec3::new(0.0, 3.85, 1.3), Vec3::Z);
-        let vp = Mat4::perspective_infinite_reverse_rh(1.0, 16.0 / 9.0, 0.1) * view;
+        use glam::camera::rh::{proj::directx::perspective_infinite_reverse, view::look_to_mat4};
+        let vp = perspective_infinite_reverse(1.0, 16.0 / 9.0, 0.1) * look_to_mat4(Vec3::Z * 1.3, Vec3::Y, Vec3::Z);
         let at = |time| light(time).ripple(vp, 16.0 / 9.0);
         assert_eq!(at(-0.1), [[0.0; 4]; 2]);
         assert_eq!(at(WAVE_LASTS), [[0.0; 4]; 2]);
@@ -155,7 +155,7 @@ mod tests {
         assert!((early[0][0] - 0.5).abs() < 1e-3 && (early[0][1] - 0.5).abs() < 1e-3);
         assert!(late[0][2] > early[0][2] && late[1][0] < early[1][0] && early[1][0] <= WAVE_MOST);
         // (behind the eye: none)
-        let away = Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1) * Mat4::look_at_rh(Vec3::ZERO, -Vec3::Y, Vec3::Z);
+        let away = perspective_infinite_reverse(1.0, 1.0, 0.1) * look_to_mat4(Vec3::ZERO, -Vec3::Y, Vec3::Z);
         assert_eq!(light(0.3).ripple(away, 1.0), [[0.0; 4]; 2]);
     }
 }
