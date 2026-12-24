@@ -193,7 +193,8 @@ impl FileFormat {
     /// The extensions "Save as" offers. A cut-out photo: PNG alone, the only
     /// format with an alpha, so that the system asks about the file really
     /// written (the reference viewers' picker takes the photo's own format
-    /// alone too, LLViewerWindow::saveImageNumbered).
+    /// alone too, LLViewerWindow::saveImageNumbered,
+    /// indra/newview/llviewerwindow.cpp).
     pub fn save_as_extensions(cutout: bool) -> &'static [&'static str] {
         if cutout { &["png"] } else { &["png", "jpg", "jpeg", "bmp"] }
     }
@@ -1033,7 +1034,8 @@ pub fn free_path(folder: &Path, base: &str, stamp: Option<&str>, format: FileFor
 /// as". The name is kept when its extension suits the photo; otherwise it
 /// takes the one of `format`. The system's overwrite question was then about
 /// another file: a photo already there is never replaced, the new one takes
-/// the next free number (saveImageLocal numbers every photo so).
+/// the next free number, as LLViewerWindow::saveImageLocal gives every photo
+/// (indra/newview/llviewerwindow.cpp).
 pub fn chosen_path(chosen: PathBuf, format: FileFormat, cutout: bool) -> (FileFormat, PathBuf) {
     if let Some(typed) = FileFormat::of_path(&chosen)
         && (typed == format || !cutout)
