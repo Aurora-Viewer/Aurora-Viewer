@@ -566,7 +566,8 @@ impl App {
         let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
         let selected = self.build.select_many(&mut self.world, &self.settings.build, &idxs);
         if selected {
-            self.settings.build.edit_linked = false;
+            // (none left of them: the tools stay as they were)
+            self.settings.build.edit_linked &= self.build.selection.is_empty();
         } else {
             self.world.notifications.push(
                 crate::world::notifications::Kind::Alert,
