@@ -132,7 +132,9 @@ impl Account {
 /// The account logged in: its file, and what settings.json keeps meanwhile.
 #[derive(Debug, Clone)]
 pub(crate) struct Binding {
-    path: PathBuf,
+    /// None when the file is there and could not be read: what the session
+    /// holds without it is not written over it (`tolerant::read_list`).
+    path: Option<PathBuf>,
     shared: Account,
     /// The values last given to the save thread: a settings save that did
     /// not change them does not write the file again. Emptied by a write
@@ -140,20 +142,23 @@ pub(crate) struct Binding {
     written: Arc<Mutex<Option<Account>>>,
 }
 
-/// The saved values of an account; `Ok(None)` when it has none yet. A save
-/// of the file still under way (a logout followed at once by a login) is
-/// waited for, as for the other files read back (saves.rs).
-fn read(path: &Path) -> Result<Option<Account>, String> {
-    crate::saves::wait_for(path, crate::saves::BEFORE_READ);
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+/// The saved values of an account, `Ok(None)` when it has none yet, and the
+/// file to save them to. A save of the file still under way (a logout
+/// followed at once by a login) is waited for, as for the other files read
+/// back (saves.rs).
+fn read(path: PathBuf) -> (Result<Option<Account>, String>, Option<PathBuf>) {
+    crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+    let file = crate::tolerant::read_list(path.clone());
+    let saved = match file.bytes {
+        Some(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
             // the next save replaces it: what it held stays in a copy
-            crate::tolerant::backup(path);
+            crate::tolerant::backup(&path);
             e.to_string()
         }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+        None if file.save_to.is_some() => Ok(None),
+        None => Err("refused".into()),
+    };
+    (saved, file.save_to)
 }
 
 /// Writes the account's file, on the disk before it replaces the older one
@@ -172,6 +177,7 @@ impl Binding {
     /// Hands the account's values to the save thread, when they changed
     /// since the last time.
     fn save(&self, account: Account) {
+        let Some(path) = self.path.clone() else { return };
         {
             let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
             if written.as_ref() == Some(&account) {
@@ -181,7 +187,7 @@ impl Binding {
             // (released before the save is queued: the save takes the lock
             // on a refusal, wherever it runs, saves.rs)
         }
-        let (path, written) = (self.path.clone(), Arc::clone(&self.written));
+        let written = Arc::clone(&self.written);
         crate::saves::replace(path.clone(), move || {
             let Err(e) = write(&path, &account) else {
                 return;
@@ -203,7 +209,9 @@ impl Settings {
     pub(crate) fn select_autoresponse_account(&mut self, file: PathBuf) {
         self.release_autoresponse_account();
         let shared = Account::current(&self.autoresponse);
-        let account = match read(&file) {
+        let name = file.display().to_string();
+        let (saved, save_to) = read(file);
+        let account = match saved {
             Ok(Some(saved)) => saved,
             Ok(None) if !self.autoresponse_imported => {
                 self.autoresponse_imported = true;
@@ -212,15 +220,16 @@ impl Settings {
             Ok(None) => shared.clone().texts_only(),
             Err(e) => {
                 // never turn a reply on from a file that cannot be read
-                log::warn!("autoresponse: {} cannot be read ({e}), its modes start off", file.display());
+                log::warn!("autoresponse: {} cannot be read ({e}), its modes start off", name);
                 shared.clone().texts_only()
             }
         };
-        self.bind_autoresponse(file, shared, account);
+        self.bind_autoresponse(save_to, shared, account);
     }
 
-    /// Binds `account` to `file`, `shared` being what settings.json keeps.
-    pub(super) fn bind_autoresponse(&mut self, file: PathBuf, shared: Account, account: Account) {
+    /// Binds `account` to `file` (none: not saved, `Binding::path`), `shared`
+    /// being what settings.json keeps.
+    pub(super) fn bind_autoresponse(&mut self, file: Option<PathBuf>, shared: Account, account: Account) {
         account.apply(&mut self.autoresponse);
         self.autoresponse_account = Some(Binding {
             path: file,
@@ -241,7 +250,7 @@ impl Settings {
 
     /// The file and values of the account logged in, for a change that
     /// rebuilds the settings (a backup restored, a reset).
-    pub(super) fn autoresponse_binding(&self) -> Option<(PathBuf, Account)> {
+    pub(super) fn autoresponse_binding(&self) -> Option<(Option<PathBuf>, Account)> {
         let b = self.autoresponse_account.as_ref()?;
         Some((b.path.clone(), Account::current(&self.autoresponse)))
     }
@@ -389,6 +398,27 @@ mod tests {
         assert!(!s.autoresponse.autorespond);
         assert_eq!(s.autoresponse.autorespond_text, "kept");
         assert!(!s.autoresponse_imported, "a broken file does not use up the import");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A file there that cannot be read (here a folder in its place) is not
+    /// saved over, nor after a reset, and settings.json takes nothing of it.
+    #[test]
+    fn a_refused_file_is_not_saved_over() {
+        let dir = scratch();
+        let file = dir.join(FILE);
+        std::fs::create_dir_all(file.join("kept")).unwrap();
+        let mut s = Settings::default();
+        s.select_autoresponse_account(file.clone());
+        assert!(s.autoresponse_account.as_ref().is_some_and(|b| b.path.is_none()));
+        s.autoresponse.autorespond = true;
+        s.save_autoresponse_account();
+        assert!(!restart(&s).autoresponse.autorespond);
+        s.reset_keeping_account();
+        assert!(s.autoresponse_account.as_ref().is_some_and(|b| b.path.is_none()));
+        s.release_autoresponse_account();
+        flush();
+        assert!(file.join("kept").is_dir());
         std::fs::remove_dir_all(dir).ok();
     }
 
