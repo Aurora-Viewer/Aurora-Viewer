@@ -186,6 +186,22 @@ impl BuildTool {
         });
     }
 
+    /// The session is over: nothing typed, asked or chosen in it reaches the
+    /// next one, which may be in the same region with the same objects. A
+    /// colour being tried is dropped as it is: putting the old one back
+    /// would send it to the next session.
+    pub fn session_ended(&mut self) {
+        self.ui.color_picker.close();
+        self.ui.color_edit = None;
+        self.discard_color_edit();
+        self.ui.confirm = None;
+        self.ui.edits.clear();
+        self.ui.sale_draft = None;
+        self.land = Default::default();
+        self.out.clear();
+        self.worn_item_edits.clear();
+    }
+
     pub fn cancel_color_picker(&mut self, world: &mut World) {
         self.ui.color_picker.close();
         let Some(session) = self.ui.color_edit.take() else {
@@ -508,6 +524,19 @@ mod tests {
             assert_eq!(te.face(0).color[3], 0.9);
             assert_eq!(te.face(1), original.face(1));
         }
+    }
+
+    /// A colour left being tried at logout sends nothing, then or once the
+    /// next session selects something else.
+    #[test]
+    fn a_color_being_tried_ends_with_the_session() {
+        let (mut world, mut tool, _) = fixture(ColorTarget::Diffuse);
+        tool.color_event(&mut world, Event::Preview([1.0; 3]));
+        tool.session_ended();
+        assert!(tool.ui.color_edit.is_none() && !tool.ui.color_picker.is_open());
+        tool.cancel_color_picker(&mut world);
+        tool.commit_color_edit();
+        assert!(tool.color_preview.is_empty() && tool.out.is_empty());
     }
 
     #[test]

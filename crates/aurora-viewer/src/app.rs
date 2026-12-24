@@ -4370,12 +4370,9 @@ impl App {
         // the region's changes, its messages and the questions asked
         self.region_ui = Default::default();
         self.sim_console_input = Default::default();
-        // a question of the build tools (Abandon land, Divide…), the land it
-        // is about, and what was asked too late to be sent: the next session
-        // may be in the same region
-        self.build.ui.confirm = None;
-        self.build.out.clear();
-        self.build.land = Default::default();
+        // the build tools: a question (Abandon land, Divide…) and its land, a
+        // colour being tried, and what was asked too late to be sent
+        self.build.session_ended();
     }
 
     fn back_to_login(&mut self, error: Option<String>) {
