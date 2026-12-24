@@ -6251,10 +6251,7 @@ impl App {
                     self.world.eep.request_local(asset, kind);
                 }
             }
-            Step::Shared => {
-                self.world.eep.clear_local();
-                self.panels.time_of_day = 0;
-            }
+            Step::Shared => self.env_actions([crate::ui::environment::EnvAction::Shared]),
             Step::EditLighting => {
                 self.world.eep.edit_personal(crate::demo::env::edit_lighting);
             }
@@ -19619,7 +19616,7 @@ impl App {
                 let url = self.world.group_money.linden_home_url().to_owned();
                 self.open_web_link(url, None);
             }
-            BarAction::SharedEnvironment => self.world.eep.clear_local(),
+            BarAction::SharedEnvironment => self.env_actions([crate::ui::environment::EnvAction::Shared]),
             BarAction::ResumeClouds => self.snapshots.ui.light.clouds_paused = false,
             BarAction::AuroraWeather => {
                 if self.rlva_environment_windows_locked() {
@@ -19892,7 +19889,7 @@ impl App {
             return;
         }
         if time == 0 {
-            self.world.eep.clear_local();
+            self.env_actions([crate::ui::environment::EnvAction::Shared]);
         }
         self.panels.time_of_day = time;
     }
