@@ -31,7 +31,7 @@
 //! format it.
 
 use super::Settings;
-use aurora_assets::material::PbrMaterial;
+use aurora_assets::material::{AlphaMode, PbrMaterial};
 use aurora_assets::mesh::SkinInfo;
 use aurora_prim::te::{TRANSPARENT_TEXTURE, TextureFace};
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -164,8 +164,14 @@ pub fn skip_face(settings: &Settings, te: &TextureFace, pbr: &Option<Arc<Pbr>>) 
     }
     if let Some(pbr) = pbr {
         let material = &pbr.material;
-        return (material.alpha_mode != aurora_assets::material::AlphaMode::Opaque && material.base_color_factor[3] < 0.01)
-            || material.base_color_texture == Some(TRANSPARENT_TEXTURE);
+        let alpha = material.base_color_factor[3];
+        let unseen = match material.alpha_mode {
+            AlphaMode::Opaque => false,
+            // drawn from the cutoff up: at a cutoff of 0, whatever its alpha
+            AlphaMode::Mask => alpha < material.alpha_cutoff,
+            AlphaMode::Blend => alpha < 0.01,
+        };
+        return unseen || material.base_color_texture == Some(TRANSPARENT_TEXTURE);
     }
     te.color[3] < 0.01 || te.texture == TRANSPARENT_TEXTURE
 }
@@ -540,11 +546,26 @@ mod tests {
             name: "Invisible".into(),
             material: PbrMaterial {
                 base_color_factor: [1.0, 1.0, 1.0, 0.0],
-                alpha_mode: aurora_assets::material::AlphaMode::Blend,
+                alpha_mode: AlphaMode::Blend,
                 ..Default::default()
             },
         });
         assert!(skip_face(&settings, &transparent, &Some(invisible_pbr)));
+        // a mask draws from its cutoff up
+        let mask = |alpha, alpha_cutoff| {
+            Some(Arc::new(Pbr {
+                name: "Mask".into(),
+                material: PbrMaterial {
+                    base_color_factor: [1.0, 1.0, 1.0, alpha],
+                    alpha_mode: AlphaMode::Mask,
+                    alpha_cutoff,
+                    ..Default::default()
+                },
+            }))
+        };
+        assert!(!skip_face(&settings, &transparent, &mask(0.0, 0.0)));
+        assert!(!skip_face(&settings, &transparent, &mask(0.5, 0.5)));
+        assert!(skip_face(&settings, &transparent, &mask(0.4, 0.5)));
     }
 
     #[test]
