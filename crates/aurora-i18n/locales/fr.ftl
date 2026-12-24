@@ -17591,7 +17591,11 @@ ui-options-proxy-extra-ca-refused = { $count ->
     }
 ui-options-proxy-extra-ca-remove = Tout enlever
 ui-options-proxy-extra-ca-in-use = Installées au démarrage du viewer, et utilisées jusqu'à sa fermeture :
-ui-options-proxy-extra-ca-in-use-outside = Les autorités installées qui sont hors de leurs dates de validité ne sont pas listées : les nouvelles connexions les refusent tant qu'elles le sont, mais une connexion que l'une d'elles a sécurisée auparavant peut rester utilisée jusqu'à la fermeture du viewer.
+ui-options-proxy-extra-ca-outside = { $count ->
+    [one] { $count } autorité est hors de ses dates de validité et n'est pas listée : elle n'est approuvée que pendant ces dates
+   *[other] { $count } autorités sont hors de leurs dates de validité et ne sont pas listées : elles ne sont approuvées que pendant ces dates
+    }
+ui-options-proxy-extra-ca-in-use-earlier = Une connexion qu'une telle autorité a sécurisée auparavant peut rester utilisée jusqu'à la fermeture du viewer.
 ui-options-proxy-extra-ca-gone = Elles ne sont plus dans le fichier des réglages : le prochain démarrage ne les installe pas, sauf si un autre viewer en cours d'exécution, qui les a encore, enregistre ses réglages d'ici là.
 ui-options-proxy-extra-ca-unsaved = Enlevées ici, mais pas encore écrites dans le fichier des réglages (il est enregistré à la fermeture des Préférences) : tant que ce n'est pas fait, le prochain démarrage les installe à nouveau.
 ui-options-proxy-extra-ca-not-saving = Cette session n'enregistre aucun réglage (le fichier des réglages n'a pas pu être lu au démarrage) : si le fichier les contient encore, le prochain démarrage les installe à nouveau.

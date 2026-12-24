@@ -533,6 +533,18 @@ impl ExtraAnchors {
         self.refused.iter().map(|r| r.entries).sum()
     }
 
+    /// The entries the verifier ignores for good: [`refused_entries`]
+    /// without the authorities it keeps outside their dates
+    /// ([`outside_dates`]), each of which is one refused entry. Those are
+    /// not ignored: one is trusted as soon as its dates hold, so the
+    /// Preferences count them apart.
+    ///
+    /// [`refused_entries`]: Self::refused_entries
+    /// [`outside_dates`]: Self::outside_dates
+    pub fn ignored_entries(&self) -> usize {
+        self.refused_entries().saturating_sub(self.outside_dates)
+    }
+
     /// How many authorities of the value the verifier keeps without
     /// trusting them at the time of the description: those outside their
     /// dates, not valid yet or expired. They are not in `anchors`, but once
@@ -2490,10 +2502,16 @@ mod tests {
         let damaged = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
         let shown = read_extra_anchors(damaged, ymd(2027, 1, 1), Some(ymd(2028, 1, 2)));
         assert_eq!((shown.refused_entries(), shown.outside_dates()), (1, 0));
-        // each one is counted, beside the ones within their dates
-        let both = format!("{pem}{early}");
+        assert_eq!(shown.ignored_entries(), 1);
+        // each one is counted, beside the ones within their dates, and an
+        // authority kept outside its dates is not an ignored entry: only
+        // the damaged block is
+        let both = format!("{pem}{early}{damaged}");
         let shown = read_extra_anchors(&both, ymd(2027, 1, 1), Some(ymd(2027, 6, 1)));
         assert_eq!((shown.anchors.len(), shown.outside_dates()), (1, 1));
+        assert_eq!((shown.refused_entries(), shown.ignored_entries()), (2, 1));
+        let shown = read_extra_anchors(&early, ymd(2027, 1, 1), Some(ymd(2027, 6, 1)));
+        assert_eq!((shown.refused_entries(), shown.ignored_entries()), (1, 0));
     }
 
     #[test]

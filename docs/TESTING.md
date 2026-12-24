@@ -10536,7 +10536,8 @@ Viewer's upload window.
     row stays and lists them as installed and in use until the viewer
     closes, also while one is outside its dates (the verifier keeps it:
     new connections refuse it until its dates hold, a connection it secured
-    earlier is not closed), and says whether they
+    earlier is not closed; such an authority is counted on its own line,
+    not among the entries that are ignored), and says whether they
     come back at the next start: removed and saved, a removal the settings
     file does not hold yet (Preferences save when they close; a refused
     write is tried again), or a session that saves no settings. A saved

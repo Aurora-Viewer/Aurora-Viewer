@@ -297,19 +297,19 @@ fn extra_anchors(cx: &mut Cx) {
                 if listed {
                     let found = described(&mut st.proxy.extra_ca, &s.proxy.extra_ca_pem);
                     anchor_lines(ui, &p, found);
-                    // the entries themselves, not the log's summary lines
-                    let refused = found.refused_entries();
-                    if refused > 0 {
+                    // the entries themselves, not the log's summary lines;
+                    // without the anchors kept outside their dates, which
+                    // are not ignored and have their own line
+                    let ignored = found.ignored_entries();
+                    if ignored > 0 {
                         ui.label(
-                            RichText::new(tr!("ui-options-proxy-extra-ca-refused", count = refused))
+                            RichText::new(tr!("ui-options-proxy-extra-ca-refused", count = ignored))
                                 .size(11.5)
                                 .color(p.warn),
                         );
                     }
                     let of_installed = s.proxy.extra_ca_pem == aurora_net::installed_extra_anchors();
-                    if outside_notice(of_installed, found.outside_dates()) {
-                        outside_line(ui, &p);
-                    }
+                    outside_lines(ui, &p, found.outside_dates(), of_installed);
                     ui.add_space(2.0);
                     remove = action_button(
                         ui,
@@ -329,9 +329,7 @@ fn extra_anchors(cx: &mut Cx) {
                     let found = described(&mut st.proxy.extra_ca_in_use, installed);
                     anchor_lines(ui, &p, found);
                     // the lines list the anchors within their dates only
-                    if outside_notice(true, found.outside_dates()) {
-                        outside_line(ui, &p);
-                    }
+                    outside_lines(ui, &p, found.outside_dates(), true);
                     let next = NextStart::of(s.save_blocked, s.extra_ca_saved());
                     let color = if next == NextStart::Gone { p.muted } else { p.warn };
                     ui.add(egui::Label::new(RichText::new(next.text()).size(11.5).color(color)).wrap());
@@ -366,11 +364,23 @@ fn anchor_lines(ui: &mut egui::Ui, p: &Palette, found: &ExtraAnchors) {
     }
 }
 
-/// The line under a list of the value installed, for its anchors that are
-/// outside their dates.
-fn outside_line(ui: &mut egui::Ui, p: &Palette) {
-    let text = aurora_i18n::tr!("ui-options-proxy-extra-ca-in-use-outside");
-    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.warn)).wrap());
+/// Under a list, the anchors of its value that are outside their dates
+/// (`outside` of them): they are not in the list, and not among the
+/// ignored entries either, since they are trusted once their dates hold.
+/// Under a list of the value installed (`of_installed`), also that the
+/// connections one secured earlier are not closed ([`outside_notice`]).
+fn outside_lines(ui: &mut egui::Ui, p: &Palette, outside: usize, of_installed: bool) {
+    use aurora_i18n::tr;
+    fn line(ui: &mut egui::Ui, p: &Palette, text: impl Into<String>) {
+        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.warn)).wrap());
+    }
+    if outside == 0 {
+        return;
+    }
+    line(ui, p, tr!("ui-options-proxy-extra-ca-outside", count = outside));
+    if outside_notice(of_installed, outside) {
+        line(ui, p, tr!("ui-options-proxy-extra-ca-in-use-earlier"));
+    }
 }
 
 /// The value this viewer installed its anchors from (`installed`,
@@ -403,10 +413,11 @@ fn kept(trusted: usize, outside: usize) -> bool {
     trusted > 0 || outside > 0
 }
 
-/// Whether a list says that anchors outside their dates are missing from
-/// it: `outside` of them, in a list of the value installed (`of_installed`).
-/// Never under the setting's list while it is another value: its anchors
-/// outside their dates may never have been installed.
+/// Whether a list says that a connection secured earlier by an anchor now
+/// outside its dates can stay in use: `outside` of them, in a list of the
+/// value installed (`of_installed`). Never under the setting's list while
+/// it is another value: its anchors outside their dates may never have
+/// been installed.
 fn outside_notice(of_installed: bool, outside: usize) -> bool {
     of_installed && outside > 0
 }
@@ -751,8 +762,13 @@ AAAA
         assert!(outside_notice(true, 1));
         assert!(!outside_notice(true, 0));
         assert!(!outside_notice(false, 1));
-        let text = aurora_i18n::tr!("ui-options-proxy-extra-ca-in-use-outside");
-        assert!(!text.is_empty() && !text.starts_with("ui-options"));
+        for text in [
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-outside", count = 1).to_string(),
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-outside", count = 2).to_string(),
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-in-use-earlier").to_string(),
+        ] {
+            assert!(!text.is_empty() && !text.contains("ui-options"), "{text}");
+        }
     }
 
     #[test]
