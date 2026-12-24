@@ -20667,6 +20667,25 @@ their grid coordinates (`1000,1003`).
 - The demo's remote teleport (`AURORA_DEMO_TP=remote`) writes a timeline
   with its simulated steps only (no simulator: no messages).
 
+### Inventory walk
+
+With `AURORA_PROFILE=1` (or while the resource monitor is open), the
+background walk writes, for example in the demo
+`AURORA_DEMO_INVENTORY=big:400000,fetch`:
+
+- `inventory timing: login submitted`, once per login.
+- `inventory progress:` every 3 s and once at the end: seconds walked,
+  items, folders and those read, `queued` steps, `active` reads, retry
+  batches and the age of the oldest read, then the HTTP attempts by kind
+  (`item`, `folder-direct`, `folder-walk`, `subtree`; `folder` adds up
+  the two folder kinds), counted since the
+  probes came on. `queued=0` with one `active` read is a wait for the
+  server, not a slow walk.
+- `inventory snapshot apply:` for a reply that took 8 ms or more to apply.
+
+`inventory background fetch: … folders and … items in … s` ends the walk,
+with or without the profile.
+
 ### Prims of the mini-map
 
 With `AURORA_PROFILE=1`, one `map prims:` line every 10 s for each map

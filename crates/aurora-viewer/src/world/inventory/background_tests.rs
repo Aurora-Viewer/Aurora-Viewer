@@ -1353,7 +1353,7 @@ fn a_read_tree_is_walked_in_one_step_per_folder() {
     let mut reads = Vec::new();
     fetch.step_queue(&mut inv, AGENT, MAX_IN_FLIGHT, &mut reads, || false);
     assert!(reads.is_empty());
-    assert!(fetch.queue.is_empty(), "{} steps left after one pump", fetch.queue.len());
+    assert!(fetch.queue.is_empty(), "{} steps left after the minimum scan", fetch.queue.len());
 }
 
 #[test]

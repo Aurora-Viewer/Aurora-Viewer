@@ -70,12 +70,12 @@ const UNREAD_ROUNDS: u32 = 6;
 /// LLFolderType::FT_MARKETPLACE_LISTINGS, loaded by its own window.
 const MARKETPLACE_LISTINGS: i32 = 53;
 /// Queue entries looked at per poll (every 500 ms): always the minimum, then
-/// folders AIS already returned for as long as the extra time lasts. The
-/// Second Life viewer's bulkFetchViaAis scans for up to 6 ms every idle
-/// frame. The request slots are the same either way.
+/// folders AIS already returned until the scan, the minimum included, has
+/// taken its budget. The Second Life viewer's bulkFetchViaAis scans for up to
+/// 6 ms every idle frame. The request slots are the same either way.
 const MIN_QUEUE_STEPS: usize = 512;
 const MAX_QUEUE_STEPS: usize = 8192;
-const EXTRA_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
+const SCAN_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 /// Reads the HTTP layer's own retries (ais.rs) left failed are asked again
 /// later, so a throttled or briefly unavailable AIS server does not end the
 /// walk with folders missing.
@@ -366,7 +366,7 @@ impl BackgroundFetch {
         }
         self.watch(inv, now);
         let scanning = Instant::now();
-        self.step_queue(inv, agent, max, &mut out, || scanning.elapsed() < EXTRA_SCAN_BUDGET);
+        self.step_queue(inv, agent, max, &mut out, || scanning.elapsed() < SCAN_BUDGET);
         for library in [false, true] {
             self.send_legacy(inv, agent, library, &mut out);
         }

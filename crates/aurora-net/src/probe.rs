@@ -498,7 +498,8 @@ static INVENTORY_READS: [InventoryReadCounters; 4] = [const {
     }
 }; 4];
 
-/// Cumulative HTTP attempt counts for the viewer's opted-in inventory report.
+/// HTTP attempts for the inventory progress line, counted while the probes
+/// are on and never reset.
 pub fn inventory_http_line() -> String {
     let mut out = String::new();
     let values = INVENTORY_READS.each_ref().map(|counters| {

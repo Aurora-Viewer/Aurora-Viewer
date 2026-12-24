@@ -364,8 +364,8 @@ fn parse_tree_reply(doc: &Llsd, owner: Uuid, parent: Uuid, children: &[Uuid], de
     Ok(out)
 }
 
-/// What a subtree read went through, for the reason given when its whole
-/// time ([`TREE_TOTAL`]) runs out.
+/// What a background read went through, for the reason given when its whole
+/// time ([`TREE_TOTAL`], [`WALK_FOLDER_TOTAL`]) runs out.
 #[derive(Default)]
 struct TryState {
     /// A throttle or an overload (429 or 503) was answered.
