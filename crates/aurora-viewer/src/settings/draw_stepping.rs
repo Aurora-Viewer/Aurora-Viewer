@@ -169,6 +169,9 @@ pub struct Readback {
     last: u64,
     /// The measures up to this one are of the place left.
     left: u64,
+    /// The arrival came with a frame that told no measure (the GPU still
+    /// busy): the next one told is of the place left, and gives `left`.
+    adrift: bool,
     /// The last measure of the world's own frames.
     world: (Option<f32>, Option<f32>),
     /// Waiting for the first measure of the place arrived at.
@@ -187,6 +190,7 @@ impl Readback {
         if read != 0 {
             self.last = read;
         }
+        self.adrift = read == 0;
         self.left = self.last + READS_IN_FLIGHT;
         self.world = (None, None);
         self.waiting = true;
@@ -202,6 +206,11 @@ impl Readback {
     /// a fast one between two measures.
     pub fn load(&mut self, waiting: u32, m: Measure) -> Load {
         self.timed |= m.timed;
+        if self.adrift && m.read != 0 {
+            self.adrift = false;
+            self.last = m.read;
+            self.left = m.read + READS_IN_FLIGHT;
+        }
         // (0: nothing measured yet, or statistics left empty while the
         // renderer catches up, which say nothing)
         let new = m.read != 0 && m.read != self.last;
@@ -909,7 +918,8 @@ mod tests {
         assert!(r.load(0, none(true)).unknown);
         // statistics left empty do not take the timers away
         assert!(r.load(0, none(false)).unknown);
-        assert_eq!(r.load(0, world(1 + READS_IN_FLIGHT, 90.0, 4.0)), load(0, 90.0, 4.0));
+        assert!(r.load(0, world(1, 2.0, 0.5)).unknown, "maybe still the place left");
+        assert_eq!(r.load(0, world(2 + READS_IN_FLIGHT, 90.0, 4.0)), load(0, 90.0, 4.0));
         // a lost card replaced by one without timers: from the next arrival
         // on there is nothing to wait for
         r.arrived(0);
@@ -918,6 +928,15 @@ mod tests {
         // place's
         let mut r = Readback::default();
         r.arrived(300);
+        for read in 300..=300 + READS_IN_FLIGHT {
+            assert_eq!(r.load(0, world(read, 2.0, 0.5)), Load { unknown: true, ..quiet() });
+        }
+        assert_eq!(r.load(0, world(301 + READS_IN_FLIGHT, 90.0, 4.0)), load(0, 90.0, 4.0));
+        // nor when the arrival comes with a frame that tells no measure, the
+        // GPU still busy
+        let mut r = Readback::default();
+        r.arrived(0);
+        assert!(r.load(0, none(true)).unknown);
         for read in 300..=300 + READS_IN_FLIGHT {
             assert_eq!(r.load(0, world(read, 2.0, 0.5)), Load { unknown: true, ..quiet() });
         }
