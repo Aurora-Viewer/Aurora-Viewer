@@ -4192,6 +4192,8 @@ ui-environment-water-environment = Lingkungan air
 build-ui-features-convex-hull = Convex hull
 common-environment = Lingkungan
 ui-environment-shared-environment = Lingkungan bersama
+ui-environment-lighting-closed-for-shared = Pencahayaan pribadi ditutup: kembali ke lingkungan bersama wilayah atau parcel.
+ui-environment-shared-environment-pick-tip = Kembalikan langit, air, dan siklus siang ke lingkungan bersama wilayah atau parcel
 ui-options-shared-environment-region-parcel-eep-day-cycle = Lingkungan bersama = siklus hari EEP wilayah / parcel
 ui-bars-shared-environments-region = Lingkungan bersama (wilayah)
 common-sending-to-destination = Mengirim ke tujuan…
@@ -7128,6 +7130,8 @@ follow-title = Mengikuti
 follow-distance = Jarak target
 follow-teleport-if-stuck = Teleport jika terperangkap
 follow-teleport-if-stuck-tip = Ketika terblokir, teleport di samping target dan lanjutkan mengikuti. Ketika mati, berhenti mengikuti.
+follow-teleport-if-stuck-blocked = Teleport langsung dinonaktifkan di wilayah tujuan.
+follow-teleport-if-stuck-stopped = Berhenti mengikuti: teleport langsung dinonaktifkan di wilayah tujuan.
 follow-recovering = Melanjutkan setelah teleport…
 ui-context-go-to-avatar = Pergi ke
 ui-context-stop-following = Berhenti mengikuti
