@@ -20,8 +20,10 @@ use aurora_net::scripts::{CompileTarget, MAX_SOURCE, ScriptOptions, ScriptSaved,
 use egui::Vec2;
 use uuid::Uuid;
 
+mod arg_pills;
 pub mod backup;
 mod colors;
+mod completion;
 mod debug;
 mod dialogs;
 pub(crate) mod editing;
@@ -37,7 +39,7 @@ mod reference;
 pub mod settings;
 mod syntax;
 mod view;
-pub use focus::editor_focused;
+pub use focus::{completion_source_focused, editor_focused};
 pub(crate) use indent::edit_scoped as edit_code;
 pub(crate) use syntax::highlight as highlight_lsl;
 
@@ -439,27 +441,40 @@ impl Editors {
         }
     }
 
-    pub fn demo_insertion_events(&self, ctx: &egui::Context, frame: u64, mode: &str) -> Vec<egui::Event> {
-        let Some(e) = self.documents.first() else { return Vec::new() };
-        if matches!(frame, 323 | 324) {
-            let Some(rect) = e.tools.insert_button else { return Vec::new() };
-            let pos = rect.center();
-            return vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: frame == 323,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ];
+    pub fn demo_insertion_events(&mut self, ctx: &egui::Context, frame: u64, mode: &str) -> Vec<egui::Event> {
+        let Some(e) = self.documents.first_mut() else { return Vec::new() };
+        if mode == "hover-docs" {
+            // The menu never opens here; hover accumulates from the first
+            // frame, including through the loading overlay (nothing is
+            // hovered until the editor shows).
+            if let Some(rect) = e.tools.demo_hover_rect {
+                return vec![egui::Event::PointerMoved(rect.center())];
+            }
+            return Vec::new();
         }
-        if (frame == 400 && mode == "insert-filter") || (frame == 326 && mode == "insert-empty") {
-            return vec![egui::Event::Text(
-                if mode == "insert-empty" { "no_matching_function" } else { "color" }.into(),
-            )];
+        // The menu opens itself for its screenshots (see insertion), so the
+        // demo writes the filter directly: a synthetic Text event would land
+        // wherever the keyboard happens to be.
+        if frame == 860 && mode == "insert-filter" {
+            e.tools.insert_filter = "color".into();
+            return Vec::new();
         }
-        if frame == 350 && mode == "insert-filter" {
+        if frame == 786 && mode == "insert-empty" {
+            e.tools.insert_filter = "no_matching_function".into();
+            return Vec::new();
+        }
+        if frame == 860 && mode == "insert-docs" {
+            e.tools.insert_filter = "say".into();
+            return Vec::new();
+        }
+        if frame == 870 && mode == "insert-docs" {
+            // Rest the pointer on the first match so its docs popover opens
+            // beside the menu.
+            if let Some(row) = e.tools.insert_first_row {
+                return vec![egui::Event::PointerMoved(row.center())];
+            }
+        }
+        if frame == 910 && mode == "insert-filter" {
             let id = format!("script_editor_{}_{}", e.target.object, e.target.item);
             let id = egui::Id::unique((&id, "source_text")).with("insert_filter");
             if let Some(field) = ctx.read_response(id) {
@@ -523,6 +538,33 @@ impl Editors {
                 self.panels.search.replacement = "llOwnerSay".into();
                 self.panels.search.find(ctx, text_id, &e.source);
             }
+            "completion" | "snippet" | "aids" => {
+                super::widgets::place_floater(ctx, &id, egui::pos2(140.0, 110.0), egui::Vec2::new(1000.0, 780.0));
+                match mode {
+                    "completion" => {
+                        e.source = e.source.replacen("\n        f\n", "\n        llSa\n", 1);
+                        if let Some(at) = e.source.find("llSa\n") {
+                            Self::focus_source(e, ctx, at + 4);
+                        }
+                    }
+                    "snippet" => {
+                        if let Some(at) = e.source.find("\n        f\n") {
+                            Self::focus_source(e, ctx, at + 10);
+                        }
+                    }
+                    _ => {
+                        e.source = e
+                            .source
+                            .replacen("llSay(0, (string)count);", "llSay(0, \"touches: \" + (string)count);", 1);
+                        if let Some(at) = e.source.find("llSay(0, \"touches:\"") {
+                            // after the word `count`, just before its ')':
+                            // occurrences and the bracket pair both show
+                            let word = e.source[at..].find("count);").map(|w| at + w + 5);
+                            Self::focus_source(e, ctx, word.unwrap_or(at + 6));
+                        }
+                    }
+                }
+            }
             "preferences" | "word-wrap-preferences" => self.panels.preferences.open = true,
             "help" => {
                 e.tools.help.open = true;
@@ -539,6 +581,19 @@ impl Editors {
                 e.save();
             }
             _ => {}
+        }
+    }
+
+    /// The aids demo's caret, placed again two frames after the move (the
+    /// sizing pass after placing the window drops the first request).
+    pub fn demo_aids_caret(&mut self, ctx: &egui::Context) {
+        let Some(e) = self.documents.first_mut() else { return };
+        if let Some(at) = e.source.find("(string)count") {
+            let byte = at + "(string)count".len();
+            let caret = e.source[..byte].chars().count();
+            let id = format!("script_editor_{}_{}", e.target.object, e.target.item);
+            let id = egui::Id::unique((&id, "source_text"));
+            editing::select(ctx, id, caret..caret, true);
         }
     }
 
@@ -651,6 +706,8 @@ impl Editors {
         match result {
             Ok(source) => {
                 e.tools.reset_history = true;
+                e.tools.snippet = None;
+                e.tools.popup = None;
                 e.tools.processed_source.clone_from(&source);
                 let source = preprocessor::decode(&source);
                 e.tools.has_processed = source != e.tools.processed_source;
@@ -1091,6 +1148,146 @@ mod tests {
         for _ in 0..3 {
             frame(ctx, editors, vec![]).textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn minimap_drag_navigates_and_toggle_releases_its_space() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let target = target(31);
+        let source = (0..80).map(|n| format!("    llSay(0, \"line {n}\");\n")).collect::<String>();
+        let request = editors.open(target, "Overview".into(), true, true, 0).unwrap();
+        editors.loaded(request, target, Ok(source));
+        let mut settings = settings::ScriptSettings::default();
+        for _ in 0..3 {
+            frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let rect = editors.documents[0].tools.overview_rect.expect("minimap");
+        assert!(rect.width() > 40.0);
+        let width_with_map = ctx.read_response(source_id(target)).unwrap().rect.width();
+        let start = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.1);
+        let end = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.9);
+        for events in [
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerMoved(end)],
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            frame_settings(&ctx, &mut editors, &mut settings, events);
+        }
+        assert!(editors.documents[0].tools.position.0 > 60);
+
+        settings.minimap = false;
+        for _ in 0..3 {
+            frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        assert!(
+            editors.documents[0].tools.overview_rect.is_none(),
+            "the minimap is removed when switched off"
+        );
+        let width_without_map = ctx.read_response(source_id(target)).unwrap().rect.width();
+        assert!(width_without_map > width_with_map + 40.0, "the editor reclaims the minimap space");
+    }
+
+    #[test]
+    fn minimap_fits_every_line_of_a_long_script() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let target = target(32);
+        let source = (0..2_000).map(|n| format!("    llSay(0, \"line {n}\");\n")).collect::<String>();
+        let request = editors.open(target, "Long".into(), true, true, 0).unwrap();
+        editors.loaded(request, target, Ok(source));
+        let mut settings = settings::ScriptSettings::default();
+        for _ in 0..3 {
+            frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let rect = editors.documents[0].tools.overview_rect.expect("minimap");
+        let start = egui::pos2(rect.center().x, rect.top() + 2.0);
+        let end = egui::pos2(rect.center().x, rect.bottom() - 2.0);
+        for events in [
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerMoved(end)],
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            frame_settings(&ctx, &mut editors, &mut settings, events);
+        }
+        assert!(
+            editors.documents[0].tools.position.0 > 1_800,
+            "the bottom of the minimap reaches the end of a long script, got line {}",
+            editors.documents[0].tools.position.0
+        );
+    }
+
+    #[test]
+    fn minimap_click_reaches_wrapped_rows_of_a_long_line() {
+        let ctx = egui::Context::default();
+        let mut editors = Editors::default();
+        let target = target(33);
+        let source = format!("llSay(0, \"{}\");\n", "word ".repeat(150));
+        let request = editors.open(target, "Wrapped".into(), true, true, 0).unwrap();
+        editors.loaded(request, target, Ok(source));
+        let mut settings = settings::ScriptSettings::default();
+        assert!(settings.word_wrap, "the long line wraps");
+        for _ in 0..3 {
+            frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        }
+        let rect = editors.documents[0].tools.overview_rect.expect("minimap");
+        // A few points into the map: inside the wrapped line's band,
+        // past its first row (each row is at most 3 points tall here).
+        let end = egui::pos2(rect.center().x, rect.top() + 6.0);
+        for events in [
+            vec![
+                egui::Event::PointerMoved(end),
+                egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![],
+        ] {
+            frame_settings(&ctx, &mut editors, &mut settings, events);
+        }
+        assert_eq!(editors.documents[0].tools.position.0, 0, "still the one logical line");
+        assert!(
+            editors.documents[0].tools.position.1 > 60,
+            "the click lands past the first wrapped row, got column {}",
+            editors.documents[0].tools.position.1
+        );
     }
 
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
@@ -1578,7 +1775,9 @@ mod tests {
         assert_eq!(ctx.read_response(query_id).unwrap().layer_id.id, search_id);
         editing::select(&ctx, query_id, 2..2, true);
         // Wide cases must fit every inline control, including Whole words.
-        for (width, expected_inline) in [(1000.0, true), (1250.0, true), (660.0, false), (1000.0, true)] {
+        // The header measure includes the far-end controls (picker,
+        // pause, reset, save), so the wide windows grew with them.
+        for (width, expected_inline) in [(1350.0, true), (1450.0, true), (660.0, false), (1350.0, true)] {
             super::super::widgets::place_floater(&ctx, &window(target), egui::pos2(100.0, 120.0), Vec2::new(width, 650.0));
             settings.search_inline = false;
             for _ in 0..4 {
@@ -1601,7 +1800,10 @@ mod tests {
                     (source_after.top() - source_before.top()).abs() < 1.5,
                     "inline changed header height: {source_before:?} / {source_after:?}"
                 );
-                assert!((source_after.height() - source_before.height()).abs() < 1.5);
+                assert!(
+                    (source_after.height() - source_before.height()).abs() < 1.5,
+                    "inline changed source height: {source_before:?} / {source_after:?}"
+                );
                 let replacement = ctx.read_response(search_id.with("replacement")).unwrap().rect;
                 assert!(replacement.top() > query.rect.bottom() && replacement.bottom() < source_after.top());
                 assert!(

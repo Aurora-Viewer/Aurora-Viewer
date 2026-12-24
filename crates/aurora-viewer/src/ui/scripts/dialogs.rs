@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     theme::Palette,
-    ui::widgets::{Floater, flat_button, icon_button},
+    ui::widgets::{Floater, flat_button, icon_button, section_header, wrapping_tabs},
 };
 use egui::{Id, RichText, Vec2};
 
@@ -387,15 +387,61 @@ impl Search {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PrefsPage {
+    #[default]
+    Look,
+    Editing,
+    Preprocessing,
+    External,
+}
+
+impl PrefsPage {
+    const ALL: [Self; 4] = [Self::Look, Self::Editing, Self::Preprocessing, Self::External];
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Look => "palette-filled",
+            Self::Editing => "keyboard-filled",
+            Self::Preprocessing => "replace-filled",
+            Self::External => "external-link-filled",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Look => aurora_i18n::tr!("script-preferences-page-look"),
+            Self::Editing => aurora_i18n::tr!("script-preferences-page-editing"),
+            Self::Preprocessing => aurora_i18n::tr!("script-preferences-page-preprocessing"),
+            Self::External => aurora_i18n::tr!("script-preferences-page-external"),
+        }
+    }
+
+    fn scroll_id(self) -> &'static str {
+        match self {
+            Self::Look => "script_prefs_look",
+            Self::Editing => "script_prefs_editing",
+            Self::Preprocessing => "script_prefs_preprocessing",
+            Self::External => "script_prefs_external",
+        }
+    }
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|page| *page == self).unwrap_or(0)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Preferences {
     pub open: bool,
+    page: PrefsPage,
     preview: Highlighter,
     directory: Option<std::sync::mpsc::Receiver<Option<String>>>,
 }
 
 impl Preferences {
     pub(super) const WINDOW: &str = "script_preferences";
+    const SIZE: Vec2 = Vec2::new(760.0, 640.0);
 
     pub fn show(&mut self, ctx: &egui::Context, p: &Palette, settings: &mut ScriptSettings) -> bool {
         if !self.open {
@@ -408,74 +454,265 @@ impl Preferences {
                 settings.include_directory = path;
             }
         }
-        Floater::new(Self::WINDOW, aurora_i18n::tr!("script-preferences-title"),
-            ctx.content_rect().center() - Vec2::new(255.0, 330.0), Vec2::new(510.0, 660.0))
-            .show(ctx, p, &mut self.open, |ui| {
-                crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
-                    ui.label(aurora_i18n::tr!("script-preferences-colors"));
-                    egui::Grid::new("script_colors").num_columns(4).show(ui, |ui| {
-                        for (i, role) in ColorRole::ALL.into_iter().enumerate() {
-                            let mut color = settings.color(role, p).to_srgba_unmultiplied();
-                            if crate::ui::widgets::color_button(ui, p, ("script_color", i), &mut color, true).changed() { settings.colors.insert(role, color); }
-                            ui.label(role.label());
-                            if i % 2 == 1 { ui.end_row(); }
-                        }
-                    });
-                    if flat_button(ui, p, aurora_i18n::tr!("script-preferences-reset-colors")).clicked() { settings.colors.clear(); }
-                    ui.horizontal(|ui| {
-                        ui.label(aurora_i18n::tr!("script-preferences-font-size"));
-                        ui.add(egui::DragValue::new(&mut settings.font_size).range(8.0..=32.0));
-                    });
-                    let preview = "/* LSL */\ninteger counter = 0;\ndefault\n{\n    state_entry()\n    {\n        string greeting = \"Hello\";\n        llSay(PUBLIC_CHANNEL, greeting);\n    }\n}";
-                    egui::Frame::new().fill(settings.color(ColorRole::Background, p)).inner_margin(6.0).show(ui, |ui| {
-                        ui.add(egui::Label::new(self.preview.custom(preview, p, egui::FontId::monospace(settings.font_size.clamp(8.0,32.0)), settings, "", false, false, false)));
-                    });
-                    crate::ui::widgets::divider(ui, p);
-                    crate::ui::widgets::switch_labeled(ui, p, &mut settings.word_wrap, aurora_i18n::tr!("script-preferences-word-wrap"));
-                    crate::ui::widgets::switch_labeled(ui, p, &mut settings.search_prefer_left, aurora_i18n::tr!("script-preferences-search-left"));
-                    crate::ui::widgets::switch_labeled(ui, p, &mut settings.search_inline, aurora_i18n::tr!("script-preferences-search-inline"));
-                    crate::ui::widgets::switch_labeled(ui, p, &mut settings.convert_tabs, aurora_i18n::tr!("script-preferences-convert-tabs"));
-                    crate::ui::widgets::switch_labeled(ui, p, &mut settings.preprocessor, aurora_i18n::tr!("script-preferences-preprocessor"));
-                    ui.add_enabled_ui(settings.preprocessor, |ui| {
-                        crate::ui::widgets::switch_labeled(ui, p, &mut settings.optimize, aurora_i18n::tr!("script-preferences-optimize"));
-                        crate::ui::widgets::switch_labeled(ui, p, &mut settings.switches, aurora_i18n::tr!("script-preferences-switches"));
-                        crate::ui::widgets::switch_labeled(ui, p, &mut settings.lazy_lists, aurora_i18n::tr!("script-preferences-lazy-lists"));
-                        crate::ui::widgets::switch_labeled(ui, p, &mut settings.disk_includes, aurora_i18n::tr!("script-preferences-disk-includes"));
-                        ui.label(aurora_i18n::tr!("script-preferences-include-path"));
-                        ui.add_enabled_ui(settings.disk_includes, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(&mut settings.include_directory).desired_width(370.0));
-                                let choose = aurora_i18n::tr!("script-preferences-choose-directory");
-                                if crate::ui::widgets::icon_button(ui, p, "folder-open-filled", choose, self.directory.is_none()) {
-                                    let (tx,rx) = std::sync::mpsc::channel();
-                                    let directory = settings.include_directory.clone(); self.directory = Some(rx);
-                                    std::thread::spawn(move || {
-                                        let path = rfd::FileDialog::new().set_directory(directory).pick_folder().map(|p| p.display().to_string());
-                                        let _ = tx.send(path);
-                                    });
-                                }
-                            });
-                        });
-                    });
-                    crate::ui::widgets::divider(ui, p);
-                    crate::ui::widgets::switch_labeled(ui, p, &mut settings.owner_say_debug, aurora_i18n::tr!("script-preferences-owner-say"));
-                    crate::ui::widgets::switch_labeled(ui, p, &mut settings.recompile, aurora_i18n::tr!("script-preferences-recompile"));
-                    ui.label(aurora_i18n::tr!("script-preferences-external"));
-                    ui.text_edit_singleline(&mut settings.external_editor);
-                    ui.label(RichText::new(aurora_i18n::tr!("script-preferences-external-hint")).small().color(p.muted));
-                    // LLScriptEditorWSServer's settings (floater_scripting_settings.xml)
-                    crate::ui::widgets::switch_labeled(ui, p, &mut settings.websocket_sync, aurora_i18n::tr!("script-preferences-websocket"));
-                    ui.add_enabled_ui(settings.websocket_sync, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(aurora_i18n::tr!("script-preferences-websocket-port"));
-                            ui.add(egui::DragValue::new(&mut settings.websocket_port).range(1024..=u16::MAX));
-                        });
-                        crate::ui::widgets::switch_labeled(ui, p, &mut settings.websocket_forward_debug, aurora_i18n::tr!("script-preferences-websocket-debug"));
-                    });
-                    ui.label(RichText::new(aurora_i18n::tr!("script-preferences-websocket-hint")).small().color(p.muted));
+        let mut open = self.open;
+        Floater::new(
+            Self::WINDOW,
+            aurora_i18n::tr!("script-preferences-title"),
+            ctx.content_rect().center() - Vec2::new(380.0, 320.0),
+            Self::SIZE,
+        )
+        .show(ctx, p, &mut open, |ui| {
+            // the flat tab strip of the Preferences window (`options::page_area`)
+            let labels: Vec<(&str, bool)> = PrefsPage::ALL.iter().map(|page| (page.title(), true)).collect();
+            let mut selected = self.page.index();
+            if wrapping_tabs(ui, p, &mut selected, &labels) {
+                self.page = PrefsPage::ALL[selected];
+            }
+            ui.add_space(8.0);
+            let scroll_id = self.page.scroll_id();
+            crate::ui::scroll_area::ScrollArea::vertical().id_salt(scroll_id).show(ui, |ui| {
+                // each page gets its own widget IDs, so a switch's animation or
+                // focus on one page cannot leak into another page's same switch
+                ui.push_id(scroll_id, |ui| match self.page {
+                    PrefsPage::Look => self.look_page(ui, p, settings),
+                    PrefsPage::Editing => self.editing_page(ui, p, settings),
+                    PrefsPage::Preprocessing => self.preprocessing_page(ui, p, settings),
+                    PrefsPage::External => self.external_page(ui, p, settings),
                 });
             });
+        });
+        self.open = open;
         *settings != before
+    }
+
+    fn look_page(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings) {
+        crate::ui::fonts::install_editor(ui.ctx(), &settings.editor_font_family, settings.tab_width() as f32);
+        section_header(ui, p, PrefsPage::Look.icon(), PrefsPage::Look.title());
+        ui.label(aurora_i18n::tr!("script-preferences-colors"));
+        egui::Grid::new("script_colors").num_columns(4).show(ui, |ui| {
+            for (i, role) in ColorRole::ALL.into_iter().enumerate() {
+                let mut color = settings.color(role, p).to_srgba_unmultiplied();
+                if crate::ui::widgets::color_button(ui, p, ("script_color", i), &mut color, true).changed() {
+                    settings.colors.insert(role, color);
+                }
+                ui.label(role.label());
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        if flat_button(ui, p, aurora_i18n::tr!("script-preferences-reset-colors")).clicked() {
+            settings.colors.clear();
+        }
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("script-preferences-font-size"));
+            ui.add(egui::DragValue::new(&mut settings.font_size).range(8.0..=32.0));
+        });
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("script-preferences-editor-font"));
+            let scanned = crate::ui::fonts::system_fonts_ready();
+            if scanned.is_none() {
+                ui.ctx().request_repaint();
+            }
+            let offered = scanned.map_or_else(Vec::new, crate::ui::fonts::coding_fonts);
+            let current = offered
+                .iter()
+                .find(|font| font.name.eq_ignore_ascii_case(&settings.editor_font_family))
+                .map(|font| font.name.as_str());
+            let shown = current.unwrap_or_else(|| aurora_i18n::tr!("script-editor-font-builtin"));
+            let mut picked: Option<String> = None;
+            egui::ComboBox::from_id_salt("script_editor_font")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(current.is_none(), aurora_i18n::tr!("script-editor-font-builtin"))
+                        .clicked()
+                    {
+                        picked = Some(String::new());
+                    }
+                    for font in &offered {
+                        if ui.selectable_label(current == Some(font.name.as_str()), &font.name).clicked() {
+                            picked = Some(font.name.clone());
+                        }
+                    }
+                });
+            if let Some(choice) = picked {
+                settings.editor_font_family = choice;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(aurora_i18n::tr!("script-preferences-tab-size"));
+            ui.add(egui::DragValue::new(&mut settings.tab_size).range(2..=8));
+        });
+        let raw_preview = "/* LSL */\ninteger counter = 0;\ndefault\n{\n    state_entry()\n    {\n        string greeting = \"Hello\";\n\t\tllSay(PUBLIC_CHANNEL, greeting);\n    }\n}";
+        let preview: String = raw_preview
+            .lines()
+            .map(|line| {
+                let mut out = String::new();
+                let mut rest = line;
+                while let Some(stripped) = rest.strip_prefix('\t') {
+                    out.push_str(&" ".repeat(settings.tab_width()));
+                    rest = stripped;
+                }
+                out.push_str(rest);
+                out
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        egui::Frame::new()
+            .fill(settings.color(ColorRole::Background, p))
+            .stroke(super::view::surface_stroke(p))
+            .inner_margin(5.0)
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(self.preview.custom(
+                    &preview,
+                    p,
+                    settings.editor_font(ui.ctx()),
+                    settings,
+                    "",
+                    false,
+                    false,
+                    false,
+                )));
+            });
+    }
+
+    fn editing_page(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings) {
+        section_header(ui, p, PrefsPage::Editing.icon(), PrefsPage::Editing.title());
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.minimap, aurora_i18n::tr!("script-preferences-minimap"));
+        ui.add_enabled_ui(settings.minimap, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(aurora_i18n::tr!("script-preferences-minimap-width"));
+                ui.add(egui::DragValue::new(&mut settings.minimap_width).range(40..=100));
+                ui.label(aurora_i18n::tr!("script-preferences-minimap-opacity"));
+                ui.add(egui::DragValue::new(&mut settings.minimap_opacity).range(10..=100).suffix(" %"));
+            });
+        });
+        crate::ui::widgets::divider(ui, p);
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.word_wrap, aurora_i18n::tr!("script-preferences-word-wrap"));
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.param_pills, aurora_i18n::tr!("script-preferences-param-pills"));
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.completion_popup, aurora_i18n::tr!("script-toggle-completion"));
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.indent_guides, aurora_i18n::tr!("script-toggle-indent-guides"));
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.change_bars, aurora_i18n::tr!("script-toggle-change-bars"));
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.highlight_word,
+            aurora_i18n::tr!("script-toggle-word-highlight"),
+        );
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.highlight_bracket,
+            aurora_i18n::tr!("script-toggle-bracket-highlight"),
+        );
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.highlight_current_line,
+            aurora_i18n::tr!("script-toggle-current-line"),
+        );
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.search_prefer_left,
+            aurora_i18n::tr!("script-preferences-search-left"),
+        );
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.search_inline,
+            aurora_i18n::tr!("script-preferences-search-inline"),
+        );
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.convert_tabs,
+            aurora_i18n::tr!("script-preferences-convert-tabs"),
+        );
+    }
+
+    fn preprocessing_page(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings) {
+        section_header(ui, p, PrefsPage::Preprocessing.icon(), PrefsPage::Preprocessing.title());
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.preprocessor,
+            aurora_i18n::tr!("script-preferences-preprocessor"),
+        );
+        ui.add_enabled_ui(settings.preprocessor, |ui| {
+            crate::ui::widgets::switch_labeled(ui, p, &mut settings.optimize, aurora_i18n::tr!("script-preferences-optimize"));
+            crate::ui::widgets::switch_labeled(ui, p, &mut settings.switches, aurora_i18n::tr!("script-preferences-switches"));
+            crate::ui::widgets::switch_labeled(ui, p, &mut settings.lazy_lists, aurora_i18n::tr!("script-preferences-lazy-lists"));
+            crate::ui::widgets::switch_labeled(
+                ui,
+                p,
+                &mut settings.disk_includes,
+                aurora_i18n::tr!("script-preferences-disk-includes"),
+            );
+            ui.label(aurora_i18n::tr!("script-preferences-include-path"));
+            ui.add_enabled_ui(settings.disk_includes, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut settings.include_directory).desired_width(370.0));
+                    let choose = aurora_i18n::tr!("script-preferences-choose-directory");
+                    if icon_button(ui, p, "folder-open-filled", choose, self.directory.is_none()) {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let directory = settings.include_directory.clone();
+                        self.directory = Some(rx);
+                        std::thread::spawn(move || {
+                            let path = rfd::FileDialog::new()
+                                .set_directory(directory)
+                                .pick_folder()
+                                .map(|p| p.display().to_string());
+                            let _ = tx.send(path);
+                        });
+                    }
+                });
+            });
+        });
+    }
+
+    fn external_page(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings) {
+        section_header(ui, p, PrefsPage::External.icon(), PrefsPage::External.title());
+        crate::ui::widgets::switch_labeled(ui, p, &mut settings.recompile, aurora_i18n::tr!("script-preferences-recompile"));
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.owner_say_debug,
+            aurora_i18n::tr!("script-preferences-owner-say"),
+        );
+        ui.label(aurora_i18n::tr!("script-preferences-external"));
+        ui.text_edit_singleline(&mut settings.external_editor);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("script-preferences-external-hint"))
+                .small()
+                .color(p.muted),
+        );
+        crate::ui::widgets::divider(ui, p);
+        // LLScriptEditorWSServer's settings (floater_scripting_settings.xml)
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.websocket_sync,
+            aurora_i18n::tr!("script-preferences-websocket"),
+        );
+        ui.add_enabled_ui(settings.websocket_sync, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(aurora_i18n::tr!("script-preferences-websocket-port"));
+                ui.add(egui::DragValue::new(&mut settings.websocket_port).range(1024..=u16::MAX));
+            });
+            crate::ui::widgets::switch_labeled(
+                ui,
+                p,
+                &mut settings.websocket_forward_debug,
+                aurora_i18n::tr!("script-preferences-websocket-debug"),
+            );
+        });
+        ui.label(
+            RichText::new(aurora_i18n::tr!("script-preferences-websocket-hint"))
+                .small()
+                .color(p.muted),
+        );
     }
 }
 
@@ -566,6 +803,123 @@ impl Help {
             }
         });
         settings.help_follows_cursor != before
+    }
+}
+
+/// The keys this editor actually handles, grouped for the shortcuts
+/// dialog: (group title key, group icon, rows of (label key, bindings)).
+pub(super) fn shortcut_groups() -> Vec<(&'static str, &'static str, Vec<(&'static str, Vec<crate::keybinds::Binding>)>)> {
+    use crate::keybinds::{Binding, Input};
+    let key = |code: &str, ctrl: bool, shift: bool| Binding {
+        input: Input::Key(code.to_owned()),
+        ctrl,
+        shift,
+        alt: false,
+    };
+    let plain = |code: &str| key(code, false, false);
+    vec![
+        (
+            "script-shortcuts-completion",
+            "sparkles-filled",
+            vec![
+                ("script-shortcuts-move", vec![plain("ArrowUp"), plain("ArrowDown")]),
+                ("script-shortcuts-accept", vec![plain("Enter"), plain("Tab")]),
+                ("script-shortcuts-dismiss-list", vec![plain("Escape")]),
+                ("script-shortcuts-open", vec![key("Space", true, false)]),
+            ],
+        ),
+        (
+            "script-shortcuts-snippets",
+            "wand",
+            vec![
+                ("script-shortcuts-next", vec![plain("Tab")]),
+                ("script-shortcuts-prev", vec![key("Tab", false, true)]),
+                ("script-shortcuts-end-fill", vec![plain("Escape")]),
+            ],
+        ),
+        (
+            "script-shortcuts-editing",
+            "keyboard-filled",
+            vec![
+                ("script-shortcuts-indent", vec![plain("Tab")]),
+                ("script-shortcuts-outdent", vec![key("Tab", false, true)]),
+                (
+                    "script-shortcuts-line-comment",
+                    vec![key("KeyK", true, false), key("Slash", true, false)],
+                ),
+                ("script-shortcuts-block-comment", vec![key("KeyK", true, true)]),
+                ("script-shortcuts-undo", vec![key("KeyZ", true, false)]),
+                ("script-shortcuts-redo", vec![key("KeyY", true, false)]),
+            ],
+        ),
+        (
+            "script-shortcuts-navigation",
+            "compass-filled",
+            vec![
+                ("script-shortcuts-find", vec![key("KeyF", true, false)]),
+                ("script-shortcuts-goto-line", vec![key("KeyG", true, false)]),
+                (
+                    "script-shortcuts-definition",
+                    vec![Binding {
+                        input: Input::Mouse("Left".to_owned()),
+                        ctrl: true,
+                        shift: false,
+                        alt: false,
+                    }],
+                ),
+            ],
+        ),
+    ]
+}
+
+#[derive(Default)]
+pub(super) struct Shortcuts {
+    pub open: bool,
+}
+
+impl Shortcuts {
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, id: Id) {
+        if !self.open {
+            return;
+        }
+        let mut open = self.open;
+        Floater::new(
+            &format!("{id:?}_shortcuts"),
+            aurora_i18n::tr!("script-shortcuts-title"),
+            ctx.content_rect().center() + Vec2::new(100.0, -220.0),
+            Vec2::new(510.0, 430.0),
+        )
+        .show(ctx, p, &mut open, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
+                for (title_key, icon, rows) in shortcut_groups() {
+                    section_header(ui, p, icon, aurora_i18n::text(title_key));
+                    for (label_key, bindings) in &rows {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let caps_list: Vec<Vec<crate::ui::widgets::keycap::Keycap>> = bindings
+                                .iter()
+                                .map(|binding| crate::ui::widgets::keycap::caps(ui, binding, p.panel))
+                                .collect();
+                            let total: f32 = caps_list
+                                .iter()
+                                .map(|caps| crate::ui::widgets::keycap::row_width(caps))
+                                .sum::<f32>()
+                                + 8.0 * caps_list.len().saturating_sub(1) as f32;
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(total, 20.0), egui::Sense::hover());
+                            let mut x = rect.left();
+                            for caps in &caps_list {
+                                crate::ui::widgets::keycap::paint_row(ui, p, caps, egui::pos2(x, rect.center().y), p.panel);
+                                x += crate::ui::widgets::keycap::row_width(caps) + 8.0;
+                            }
+                            ui.add_space(8.0);
+                            ui.label(aurora_i18n::text(label_key));
+                        });
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        });
+        self.open = open;
     }
 }
 
@@ -751,5 +1105,140 @@ mod tests {
         assert_eq!(source, "Été été ÉTÉ");
         editing::undo(&ctx, id, &mut source, true);
         assert_eq!(source, "あ あ あ");
+    }
+
+    #[test]
+    fn preferences_tabs_expose_their_labels_and_selection_to_accesskit() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut prefs = Preferences {
+            open: true,
+            ..Default::default()
+        };
+        let mut settings = ScriptSettings::default();
+        let before = settings.clone();
+        let tabs = |output: &egui::FullOutput| {
+            let mut tabs: Vec<_> = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .map(|update| {
+                    update
+                        .nodes
+                        .iter()
+                        .filter(|(_, n)| n.role() == egui::accesskit::Role::Tab)
+                        .map(|(_, n)| {
+                            let center = n
+                                .bounds()
+                                .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+                            (
+                                n.label().unwrap_or_default().to_owned(),
+                                n.toggled() == Some(egui::accesskit::Toggled::True),
+                                center,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            // the tree's node order is not the layout order: read the tabs
+            // top to bottom, left to right, as they are drawn
+            tabs.sort_by(|a, b| {
+                let (ay, ax) = a.2.map_or((f32::MAX, f32::MAX), |c| (c.y, c.x));
+                let (by, bx) = b.2.map_or((f32::MAX, f32::MAX), |c| (c.y, c.x));
+                ay.total_cmp(&by).then(ax.total_cmp(&bx))
+            });
+            tabs
+        };
+        let mut frame = |events: Vec<egui::Event>| {
+            crate::ui::login::test_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 1000.0))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    prefs.show(ui.ctx(), &p, &mut settings);
+                },
+            ))
+        };
+        let mut output = frame(vec![]);
+        for _ in 0..2 {
+            output = frame(vec![]);
+        }
+        let shown = tabs(&output);
+        let labels: Vec<&str> = shown.iter().map(|(label, _, _)| label.as_str()).collect();
+        let wanted: Vec<&str> = PrefsPage::ALL.iter().map(|page| page.title()).collect();
+        assert_eq!(labels, wanted, "every page tab keeps its label, in ALL order");
+        let selected: Vec<bool> = shown.iter().map(|(_, sel, _)| *sel).collect();
+        assert_eq!(selected, [true, false, false, false]);
+
+        let Some((_, _, Some(pos))) = shown.iter().find(|(label, _, _)| *label == PrefsPage::Preprocessing.title()) else {
+            panic!("the Preprocessing tab is shown");
+        };
+        let pos = *pos;
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+        frame(vec![press(false)]);
+        output = frame(vec![]);
+        assert_eq!(prefs.page, PrefsPage::Preprocessing);
+        let shown = tabs(&output);
+        let selected: Vec<bool> = shown.iter().map(|(_, sel, _)| *sel).collect();
+        assert_eq!(selected, [false, false, true, false]);
+        assert_eq!(settings, before, "switching pages alone changes no setting");
+    }
+
+    #[test]
+    fn shortcut_rows_match_the_keys_the_editor_handles() {
+        use crate::keybinds::{Binding, Input};
+        let groups = shortcut_groups();
+        let row = |label_key: &str| {
+            groups
+                .iter()
+                .flat_map(|(_, _, rows)| rows.iter())
+                .find(|(key, _)| *key == label_key)
+                .map(|(_, bindings)| bindings.clone())
+                .unwrap_or_default()
+        };
+        let key = |code: &str, ctrl: bool, shift: bool| Binding {
+            input: Input::Key(code.to_owned()),
+            ctrl,
+            shift,
+            alt: false,
+        };
+        assert_eq!(
+            row("script-shortcuts-accept"),
+            vec![key("Enter", false, false), key("Tab", false, false)]
+        );
+        assert_eq!(row("script-shortcuts-open"), vec![key("Space", true, false)]);
+        assert_eq!(row("script-shortcuts-next"), vec![key("Tab", false, false)]);
+        assert_eq!(row("script-shortcuts-prev"), vec![key("Tab", false, true)]);
+        assert_eq!(
+            row("script-shortcuts-line-comment"),
+            vec![key("KeyK", true, false), key("Slash", true, false)]
+        );
+        assert_eq!(row("script-shortcuts-block-comment"), vec![key("KeyK", true, true)]);
+        assert_eq!(row("script-shortcuts-undo"), vec![key("KeyZ", true, false)]);
+        assert_eq!(row("script-shortcuts-redo"), vec![key("KeyY", true, false)]);
+        assert_eq!(row("script-shortcuts-find"), vec![key("KeyF", true, false)]);
+        assert_eq!(row("script-shortcuts-goto-line"), vec![key("KeyG", true, false)]);
+        assert_eq!(
+            row("script-shortcuts-definition"),
+            vec![Binding {
+                input: Input::Mouse("Left".to_owned()),
+                ctrl: true,
+                shift: false,
+                alt: false,
+            }]
+        );
+        assert_eq!(groups.len(), 4, "completion, snippets, editing, navigation");
     }
 }

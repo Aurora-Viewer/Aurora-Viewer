@@ -364,6 +364,18 @@ pub(crate) fn select(ctx: &egui::Context, id: Id, range: Range<usize>, focus: bo
     }
 }
 
+/// [`select`] for one cursor that must keep its row affinity
+/// (`prefer_next_row` at a wrapped row's start), which a plain char
+/// range would rebuild away.
+pub(crate) fn select_cursor(ctx: &egui::Context, id: Id, cursor: CCursor, focus: bool) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+    state.store(ctx, id);
+    if focus {
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+}
+
 pub(crate) fn bytes(source: &str, range: CCursorRange) -> Range<usize> {
     let [start, end] = range.sorted_cursors();
     source.byte_index_from_char_index(start.index).0..source.byte_index_from_char_index(end.index).0
@@ -453,19 +465,40 @@ pub(super) fn error_location(error: &str) -> Option<(usize, usize)> {
     Some((line.trim().parse().ok()?, column.trim().parse().ok()?))
 }
 
-/// The word around `at`; an SLua word keeps its library (`ll.Say`).
+/// The word around `at`; an SLua word keeps its library (`ll.Say`). A
+/// dot joins only between word characters, so a concatenation `..`
+/// bounds the word instead of joining it.
 pub(super) fn word(source: &str, at: usize, lua: bool) -> &str {
     let byte = source.byte_index_from_char_index(CharIndex(at)).0;
-    let is_word = |c: char| c == '_' || c.is_alphanumeric() || (lua && c == '.');
-    let start = source[..byte]
-        .char_indices()
-        .rev()
-        .find(|(_, c)| !is_word(*c))
-        .map_or(0, |(i, c)| i + c.len_utf8());
-    let end = source[byte..]
-        .char_indices()
-        .find(|(_, c)| !is_word(*c))
-        .map_or(source.len(), |(i, _)| byte + i);
+    let core = |c: char| c == '_' || c.is_alphanumeric();
+    let mut start = byte;
+    let mut joined = source[byte..].chars().next().is_some_and(core);
+    let mut backward = source[..byte].char_indices().rev().peekable();
+    while let Some((i, c)) = backward.next() {
+        if core(c) {
+            start = i;
+            joined = true;
+        } else if lua && c == '.' && joined && backward.peek().is_some_and(|(_, next)| core(*next)) {
+            start = i;
+            joined = false;
+        } else {
+            break;
+        }
+    }
+    let mut end = byte;
+    let mut joined = source[..byte].chars().last().is_some_and(core);
+    let mut forward = source[byte..].char_indices().peekable();
+    while let Some((i, c)) = forward.next() {
+        if core(c) {
+            end = byte + i + c.len_utf8();
+            joined = true;
+        } else if lua && c == '.' && joined && forward.peek().is_some_and(|(_, next)| core(*next)) {
+            end = byte + i + c.len_utf8();
+            joined = false;
+        } else {
+            break;
+        }
+    }
     &source[start..end]
 }
 
@@ -561,6 +594,275 @@ pub(crate) fn matches_filtered(source: &str, needle: &str, insensitive: bool, wh
         }
     }
     result
+}
+
+/// Whether an SLua `if` after `prev` opens a statement block, as opposed
+/// to an if-expression (`local x = if c then a else b`), which has no
+/// `end`. Shared by scope scans and block matching so both classify the
+/// same `if` the same way. `enclosing_expr_if` is the kind of the open
+/// span the `if` sits in, for a nested conditional after `then`/`else`.
+pub(super) fn lua_if_is_statement(prev: Option<(super::syntax::Lex, &str)>, enclosing_expr_if: bool) -> bool {
+    match prev {
+        None => true,
+        Some((super::syntax::Lex::Word, "then" | "else")) => !enclosing_expr_if,
+        Some((super::syntax::Lex::Word, text)) => !matches!(text, "return" | "and" | "or" | "not"),
+        Some((super::syntax::Lex::Atom, _)) => true,
+        Some((super::syntax::Lex::Punct, text)) => !matches!(
+            text,
+            "(" | "[" | "{" | "," | "=" | "+" | "-" | "*" | "/" | "%" | "<" | ">" | "." | ":"
+        ),
+        _ => true,
+    }
+}
+
+/// Lexer tokens as (char range, kind, byte range), in order.
+pub(super) fn lex_chars(source: &str, lua: bool) -> Vec<(Range<usize>, super::syntax::Lex, Range<usize>)> {
+    let mut out = Vec::new();
+    let mut chars = 0;
+    for token in super::syntax::lexed(source, lua) {
+        let count = source[token.bytes.clone()].chars().count();
+        out.push((chars..chars + count, token.kind, token.bytes));
+        chars += count;
+    }
+    out
+}
+
+/// Every whole-word occurrence of the word at `caret` (char index), except
+/// the one the caret is in or ending at. Empty when the word is too short,
+/// all digits, a catalogue name, or occurs fewer than twice.
+pub(super) fn word_occurrences(source: &str, caret: usize, lua: bool, is_catalogue: impl Fn(&str) -> bool) -> Vec<Range<usize>> {
+    let name = word(source, caret, lua);
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() < 2 || chars.iter().all(|c| c.is_ascii_digit()) || is_catalogue(name) {
+        return Vec::new();
+    }
+    let at: Vec<char> = source.chars().collect();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || (lua && c == '.');
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i + chars.len() <= at.len() {
+        if at[i..i + chars.len()] == chars[..]
+            && (i == 0 || !is_word(at[i - 1]))
+            && (i + chars.len() >= at.len() || !is_word(at[i + chars.len()]))
+        {
+            found.push(i..i + chars.len());
+            i += chars.len();
+        } else {
+            i += 1;
+        }
+    }
+    if found.len() < 2 {
+        return Vec::new();
+    }
+    found
+        .into_iter()
+        .filter(|range| !(range.start <= caret && caret <= range.end))
+        .collect()
+}
+
+/// The bracket beside `caret` (char index) and the match of its own kind,
+/// as char ranges in document order. Brackets in comments and strings are
+/// not brackets; only brackets of the same kind are counted.
+#[cfg(test)]
+pub(super) fn bracket_match(source: &str, caret: usize, lua: bool) -> Option<[Range<usize>; 2]> {
+    bracket_match_tokens(source, caret, &lex_chars(source, lua))
+}
+
+/// As [`bracket_match`] over tokens already lexed (the document snapshot),
+/// so the paint path does not re-lex an unchanged source every frame.
+pub(super) fn bracket_match_tokens(
+    source: &str,
+    caret: usize,
+    tokens: &[(Range<usize>, super::syntax::Lex, Range<usize>)],
+) -> Option<[Range<usize>; 2]> {
+    let brackets: Vec<(Range<usize>, char)> = tokens
+        .iter()
+        .filter(|(_, kind, _)| *kind == super::syntax::Lex::Punct)
+        .filter_map(|(range, _, bytes)| {
+            let text = &source[bytes.clone()];
+            let mut found = text.chars();
+            match (found.next(), found.next()) {
+                (Some(c @ ('(' | ')' | '[' | ']' | '{' | '}')), None) => Some((range.clone(), c)),
+                _ => None,
+            }
+        })
+        .collect();
+    let opener = |c: char| matches!(c, '(' | '[' | '{');
+    let matching = |c: char| match c {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        ')' => '(',
+        ']' => '[',
+        '}' => '{',
+        _ => c,
+    };
+    // The bracket just typed (before the caret) wins over the next one.
+    let at = brackets
+        .iter()
+        .position(|(range, _)| range.end == caret)
+        .or_else(|| brackets.iter().position(|(range, _)| range.start == caret))?;
+    let (range, c) = &brackets[at];
+    if opener(*c) {
+        let mut depth = 1usize;
+        for (other, ch) in brackets.iter().skip(at + 1) {
+            if *ch == *c {
+                depth += 1;
+            } else if *ch == matching(*c) {
+                depth -= 1;
+                if depth == 0 {
+                    return Some([range.clone(), other.clone()]);
+                }
+            }
+        }
+    } else {
+        let want = matching(*c);
+        let mut depth = 1usize;
+        for (other, ch) in brackets[..at].iter().rev() {
+            if *ch == *c {
+                depth += 1;
+            } else if *ch == want {
+                depth -= 1;
+                if depth == 0 {
+                    return Some([other.clone(), range.clone()]);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// SLua block words paired by nesting (`until` closes `repeat`): both
+/// ranges when the caret is on or inside one of them. Classification is
+/// the shared one: an if-expression opens nothing, and a loop's own
+/// `do` pairs with the same `end` as its `for`/`while`.
+#[cfg(test)]
+pub(super) fn lua_block_match(source: &str, caret: usize) -> Option<[Range<usize>; 2]> {
+    lua_block_match_tokens(source, caret, &lex_chars(source, true))
+}
+
+/// As [`lua_block_match`] over tokens already lexed (the document snapshot).
+pub(super) fn lua_block_match_tokens(
+    source: &str,
+    caret: usize,
+    tokens: &[(Range<usize>, super::syntax::Lex, Range<usize>)],
+) -> Option<[Range<usize>; 2]> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Span {
+        Function,
+        Plain,
+        If,
+        ExprIf,
+        ForWhile,
+        Repeat,
+    }
+    #[derive(Clone)]
+    struct Open {
+        kind: Span,
+        range: Range<usize>,
+        do_range: Option<Range<usize>>,
+        saw_else: bool,
+    }
+    let code: Vec<&(Range<usize>, super::syntax::Lex, Range<usize>)> = tokens
+        .iter()
+        .filter(|(_, kind, _)| {
+            !matches!(
+                kind,
+                super::syntax::Lex::Space | super::syntax::Lex::Comment | super::syntax::Lex::Directive
+            )
+        })
+        .collect();
+    let text = |tok: &(Range<usize>, super::syntax::Lex, Range<usize>)| &source[tok.2.clone()];
+    let mut open: Vec<Open> = Vec::new();
+    let mut pairs: Vec<[Range<usize>; 2]> = Vec::new();
+    for (cp, tok) in code.iter().enumerate() {
+        if tok.1 != super::syntax::Lex::Word {
+            continue;
+        }
+        let range = tok.0.clone();
+        match text(tok) {
+            "function" => open.push(Open {
+                kind: Span::Function,
+                range,
+                do_range: None,
+                saw_else: false,
+            }),
+            "if" => {
+                let prev = cp.checked_sub(1).map(|prev| (code[prev].1, text(code[prev])));
+                let enclosing_expr = open.last().is_some_and(|o| o.kind == Span::ExprIf);
+                let kind = if lua_if_is_statement(prev, enclosing_expr) {
+                    Span::If
+                } else {
+                    Span::ExprIf
+                };
+                open.push(Open {
+                    kind,
+                    range,
+                    do_range: None,
+                    saw_else: false,
+                });
+            }
+            "for" | "while" => open.push(Open {
+                kind: Span::ForWhile,
+                range,
+                do_range: None,
+                saw_else: false,
+            }),
+            "do" => {
+                if open.last().is_some_and(|o| o.kind == Span::ForWhile && o.do_range.is_none()) {
+                    open.last_mut().expect("loop open").do_range = Some(range);
+                } else {
+                    open.push(Open {
+                        kind: Span::Plain,
+                        range,
+                        do_range: None,
+                        saw_else: false,
+                    });
+                }
+            }
+            "repeat" => open.push(Open {
+                kind: Span::Repeat,
+                range,
+                do_range: None,
+                saw_else: false,
+            }),
+            "else" | "elseif" => {
+                while open.last().is_some_and(|o| o.kind == Span::ExprIf && o.saw_else) {
+                    open.pop();
+                }
+                if text(tok) == "else"
+                    && let Some(top) = open.last_mut()
+                    && top.kind == Span::ExprIf
+                {
+                    top.saw_else = true;
+                }
+            }
+            "end" | "until" => {
+                let repeat = text(tok) == "until";
+                let found = open.iter().rposition(|o| {
+                    if repeat {
+                        o.kind == Span::Repeat
+                    } else {
+                        o.kind != Span::Repeat && o.kind != Span::ExprIf
+                    }
+                });
+                if let Some(pos) = found {
+                    let opened = open[pos].clone();
+                    open.truncate(pos);
+                    if opened.kind == Span::ForWhile
+                        && let Some(do_range) = opened.do_range.clone()
+                    {
+                        pairs.push([do_range, range.clone()]);
+                    }
+                    pairs.push([opened.range, range]);
+                }
+            }
+            _ => {}
+        }
+    }
+    pairs
+        .into_iter()
+        .find(|pair| pair.iter().any(|range| range.start <= caret && caret <= range.end))
 }
 
 pub(crate) fn next_match(ranges: &[Range<usize>], selection: Range<usize>, up: bool) -> Option<Range<usize>> {
@@ -737,6 +1039,76 @@ mod tests {
         assert_eq!(matches("İ", "i\u{307}", true), vec![0..1]);
         assert!(matches("abc", "", true).is_empty());
     }
+    #[test]
+    fn occurrences_skip_short_digit_and_catalogue_words_and_the_carets_own() {
+        let none = |_: &str| false;
+        assert_eq!(word_occurrences("a a", 0, false, none), Vec::<Range<usize>>::new(), "one char");
+        assert_eq!(word_occurrences("12 12", 1, false, none), Vec::<Range<usize>>::new(), "digits");
+        assert_eq!(
+            word_occurrences("llSay llSay", 2, false, |w| w == "llSay"),
+            Vec::<Range<usize>>::new(),
+            "catalogue"
+        );
+        assert_eq!(word_occurrences("count count1 count", 2, false, none), vec![13..18]);
+        // caret ending at the word still excludes it, and a dotted SLua
+        // word is found whole
+        assert_eq!(word_occurrences("count count", 5, false, none), vec![6..11]);
+        assert_eq!(word_occurrences("ll.Say ll.Say xll.Say", 3, true, none), vec![7..13]);
+        assert_eq!(word_occurrences("once only here", 1, false, none), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn bracket_match_counts_only_its_kind_and_ignores_comments_and_strings() {
+        let text = "f(g(h)) // (\n\"(\"\n";
+        // caret after the outer '(' (index 1): pairs with the last ')'
+        assert_eq!(bracket_match(text, 2, false), Some([1..2, 6..7]));
+        // caret before the inner ')' (index 5): pairs with inner '('
+        assert_eq!(bracket_match(text, 5, false), Some([3..4, 5..6]));
+        assert_eq!(bracket_match("a[b[c]d]", 8, false), Some([1..2, 7..8]));
+        assert_eq!(bracket_match("(unclosed", 1, false), None);
+        assert_eq!(bracket_match("x + y", 2, false), None);
+        // a bracket inside a comment or string is no bracket at all
+        assert_eq!(bracket_match("// (\ncode", 4, false), None);
+        assert_eq!(bracket_match("\"(\" code", 2, false), None);
+        assert_eq!(bracket_match("--[[ ( ]]\n()", 11, true), Some([10..11, 11..12]));
+    }
+
+    #[test]
+    fn slua_block_words_pair_by_nesting() {
+        let text = "function f()\n    if x then\n        do return end\n    end\nend\n";
+        // caret on the inner `if` pairs with its `end` (before the outer end)
+        let if_at = text.find("if x").unwrap();
+        let hit = lua_block_match(text, if_at + 1).expect("if paired");
+        assert_eq!(&text[hit[0].start..hit[0].end], "if");
+        assert_eq!(&text[hit[1].start..hit[1].end], "end");
+        assert!(hit[1].start < text.rfind("end").unwrap(), "inner end, not the function's");
+        // repeat/until
+        let text = "repeat\n    x()\nuntil done\n";
+        let hit = lua_block_match(text, 2).expect("repeat paired");
+        assert_eq!(&text[hit[1].start..hit[1].end], "until");
+        // a word that opens nothing has no pair
+        assert_eq!(lua_block_match("local x = 1", 2), None);
+    }
+
+    #[test]
+    fn slua_loop_do_and_if_expressions_pair_by_the_shared_classification() {
+        let text = "for i = 1, 3 do\n    x()\nend\n";
+        let hit = lua_block_match(text, text.find("do").unwrap() + 1).expect("the loop do pairs");
+        assert_eq!(&text[hit[0].start..hit[0].end], "do");
+        assert_eq!(&text[hit[1].start..hit[1].end], "end");
+        let hit = lua_block_match(text, 1).expect("the for pairs");
+        assert_eq!(&text[hit[0].start..hit[0].end], "for");
+        assert_eq!(&text[hit[1].start..hit[1].end], "end");
+        let text = "while ok do\n    x()\nend\n";
+        let hit = lua_block_match(text, text.find("do").unwrap() + 1).expect("the while do pairs");
+        assert_eq!(&text[hit[0].start..hit[0].end], "do");
+        // an if-expression has no `end`: the function's end is its pair
+        let text = "local function f(c)\n    local x = if c then 1 else 2\nend\n";
+        let hit = lua_block_match(text, text.find("function").unwrap() + 1).expect("the function pairs");
+        assert_eq!(&text[hit[0].start..hit[0].end], "function");
+        assert_eq!(hit[1].start, text.rfind("end").unwrap(), "the function's end, not a stolen one");
+    }
+
     #[test]
     fn navigation_clamps_lines_and_columns_and_parses_diagnostics() {
         assert_eq!(position("é\r\nあx", 4), (1, 1));
