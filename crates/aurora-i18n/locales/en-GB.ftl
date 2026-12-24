@@ -353,6 +353,10 @@ ui-options-color-blindness-help = The interface’s colours adapt to your colour
 
 ui-options-color-blindness-strength-help = 100% for a full deficiency (-anopia), less for a milder one (-anomaly) that still sees some of the colour.
 
+ui-options-color-blindness-world = Apply colour-blind filter to the 3D world
+
+ui-options-color-blindness-world-help = Also apply the colour-blind filter to the 3D world. Off by default, so only the interface changes. The world filter and the interface filter are tuned a little differently for bright colours.
+
 colorblind-off-help = The interface’s usual colours.
 
 colorblind-mono = Achromatopsia (no colours)

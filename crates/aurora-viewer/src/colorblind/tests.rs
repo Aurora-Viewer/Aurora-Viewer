@@ -139,6 +139,76 @@ fn the_user_colours_are_daltonised() {
     assert_eq!(adapt(faint, full(d)).a(), 90);
 }
 
+fn assert_rgb(got: Rgb, expected: Rgb, label: &str) {
+    for ch in 0..3 {
+        assert!((got[ch] - expected[ch]).abs() < 1e-4, "{label} ch {ch}: {got:?} vs {expected:?}");
+    }
+}
+
+#[test]
+fn post_matrix_maps_primaries_grey_and_identity() {
+    use super::{apply_post_matrix, post_matrix};
+    let red = [1.0, 0.0, 0.0];
+    let green = [0.0, 1.0, 0.0];
+    let blue = [0.0, 0.0, 1.0];
+    let grey = [0.5, 0.5, 0.5];
+
+    let apply = |d, rgb| apply_post_matrix(&post_matrix(Vision::new(d, 1.0)), rgb);
+
+    // Strength 0 leaves every colour unchanged.
+    for d in [Deficiency::Protan, Deficiency::Deutan, Deficiency::Tritan, Deficiency::Mono] {
+        let m = post_matrix(Vision::new(d, 0.0));
+        assert_rgb(apply_post_matrix(&m, red), red, "strength 0 red");
+        assert_rgb(apply_post_matrix(&m, grey), grey, "strength 0 grey");
+    }
+
+    // Grey stays grey for every deficiency.
+    for d in [Deficiency::Protan, Deficiency::Deutan, Deficiency::Tritan, Deficiency::Mono] {
+        assert_rgb(apply(d, grey), grey, &format!("{d:?} grey"));
+    }
+
+    // Concrete linear RGB after a full correction. These fail if a matrix
+    // row, the clamp, or the column layout is wrong.
+    assert_rgb(apply(Deficiency::Protan, red), [1.0, 0.478_897, 0.597_282], "protan red");
+    assert_rgb(apply(Deficiency::Protan, green), [0.0, 0.476_911, 0.0], "protan green");
+    assert_rgb(apply(Deficiency::Protan, blue), [0.0, 0.044_192, 1.0], "protan blue");
+
+    assert_rgb(apply(Deficiency::Deutan, red), [1.0, 0.162_790, 0.454_695], "deutan red");
+    assert_rgb(apply(Deficiency::Deutan, green), [0.0, 0.725_047, 0.0], "deutan green");
+    assert_rgb(apply(Deficiency::Deutan, blue), [0.0, 0.112_165, 1.0], "deutan blue");
+
+    assert_rgb(apply(Deficiency::Tritan, red), [0.741_159, 0.075_098, 0.0], "tritan red");
+    assert_rgb(apply(Deficiency::Tritan, green), [0.0, 0.585_234, 0.0], "tritan green");
+    assert_rgb(apply(Deficiency::Tritan, blue), [0.666_049, 0.339_668, 1.0], "tritan blue");
+
+    // Mono is Rec. 709 luminance, equal on every channel.
+    assert_rgb(apply(Deficiency::Mono, red), [0.2126, 0.2126, 0.2126], "mono red");
+    assert_rgb(apply(Deficiency::Mono, green), [0.7152, 0.7152, 0.7152], "mono green");
+    assert_rgb(apply(Deficiency::Mono, blue), [0.0722, 0.0722, 0.0722], "mono blue");
+}
+
+#[test]
+fn color_blindness_world_setting_round_trips() {
+    use crate::settings::Settings;
+    let mut s = Settings::default();
+    assert!(!s.color_blindness_world);
+    s.color_blindness_world = true;
+    let json = serde_json::to_string(&s).expect("serialize");
+    let loaded: Settings = serde_json::from_str(&json).expect("deserialize");
+    assert!(loaded.color_blindness_world);
+    let legacy: Settings = serde_json::from_str(r#"{"color_blindness":"Off"}"#).expect("legacy");
+    assert!(!legacy.color_blindness_world);
+}
+
+#[test]
+fn post_matrix_off_is_identity() {
+    use super::{apply_post_matrix, post_matrix};
+    let m = post_matrix(Vision::OFF);
+    let rgb = [0.2, 0.5, 0.9];
+    assert_eq!(apply_post_matrix(&m, rgb), rgb);
+    assert_eq!(post_matrix(Vision::new(Deficiency::Deutan, 0.0)), m);
+}
+
 #[test]
 fn the_choice_is_stored_and_read_back() {
     for d in Deficiency::ALL {
