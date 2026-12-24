@@ -77,7 +77,12 @@ pub fn page(cx: &mut Cx) {
         cx.borrow(
             Page::Appearance,
             2,
-            &["interface_colors.accent", "interface_colors.surface", "interface_colors.text"],
+            &[
+                "interface_colors.accent",
+                "interface_colors.surface",
+                "interface_colors.text",
+                "interface_colors.teal",
+            ],
         );
     });
     cx.group(tr!("ui-options-color-blindness"), |cx| {

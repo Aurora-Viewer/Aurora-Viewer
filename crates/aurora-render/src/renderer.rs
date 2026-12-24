@@ -1471,6 +1471,19 @@ pub enum RenderError {
     },
 }
 
+impl RenderError {
+    /// The error of a start where the graphics API listed no card at all.
+    pub fn no_card_listed() -> Self {
+        Self::NoAdapter(crate::main_thread::no_adapter_listed().into())
+    }
+
+    /// Whether the graphics API listed no card at all, and not a card that
+    /// could not be opened.
+    pub fn is_no_card_listed(&self) -> bool {
+        matches!(self, Self::NoAdapter(why) if why == crate::main_thread::no_adapter_listed())
+    }
+}
+
 /// A device lost while the backend is being made: the error, at the points
 /// where wgpu's `create_buffer_init` used to panic on a buffer that could
 /// not be made ("water effects" on Intel Iris Xe, #1892;

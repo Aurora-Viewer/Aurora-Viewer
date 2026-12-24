@@ -10454,6 +10454,11 @@ impl App {
             release.mods,
         );
         self.flush_build();
+        // the press behind this release has run by here (a queued
+        // release arrives only once it has), so a slots restore the
+        // demo script asked for takes effect now; the press runs
+        // themselves are logged in `run_click`
+        self.scene.restore_pick_slots_if_pending();
     }
 
     fn apply_left_release(&mut self, release: click_pick::MouseRelease) {
@@ -13994,7 +13999,8 @@ impl App {
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
                 (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
             };
-            if self.build.hud_selected(&self.world) && !self.huds_shown() {
+            self.world.kept_huds = (!self.huds_wanted()).then(|| self.world.rlva_locked_huds());
+            if self.build.hud_selected(&self.world) && (!self.huds_shown() || self.build_selects_hidden_hud()) {
                 self.build.deselect_all(&self.world);
             }
             self.build.sync_hud_zoom(&mut self.world);
@@ -15680,7 +15686,7 @@ impl App {
             self.gesture_demo_input(&mut raw);
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
-            raw.events.extend(ui::menu::search_demo_events(self.frame_count));
+            raw.events.extend(ui::menu::search_demo_events(&ctx, self.frame_count));
             raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
             raw.events.extend(ui::widgets::demo::worn_events(&ctx, self.frame_count));
@@ -17885,6 +17891,14 @@ impl App {
                 self.camera.forward(),
             );
         }
+        // the view of AURORA_DEMO_PLANTS=hedge
+        if self.demo
+            && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            && let Some((eye, target)) = crate::demo::plants::view(self.frame_count)
+        {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+        }
         // AURORA_DEMO_LAMP_BLINK: a lamp switched off and on
         if let Some(demo) = &mut self.lamp_demo {
             demo.tick(self.frame_count, &mut self.world, self.camera.position, self.camera.forward());
@@ -18528,6 +18542,9 @@ impl App {
                         crate::build::demo::shared_rights(&mut self.world, idx, granted);
                     }
                     crate::build::demo::Step::Press => self.click(click_pick::Click::Build),
+                    // (the release's benchmark log, and a requested slots
+                    // restore, run in `finish_build_release`, once a
+                    // queued release has completed)
                     crate::build::demo::Step::Release => self.build_release(),
                     crate::build::demo::Step::Shift(on) => self.shift = on,
                     crate::build::demo::Step::NoCopy(idx) => crate::build::demo::no_copy(&mut self.world, idx),
@@ -18629,13 +18646,38 @@ impl App {
                         let ctrl = self.ctrl;
                         self.ctrl = true;
                         let before = (self.camera.position, self.world.hud_zoom);
+                        // the select-traces benchmark logs the counters of each notch
+                        let traced = std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some();
+                        if traced {
+                            self.scene.take_exact_tests();
+                        }
+                        let at = Instant::now();
                         let handled = self.on_build_scroll(delta);
+                        let took = at.elapsed().as_secs_f64() * 1000.0;
                         self.ctrl = ctrl;
-                        log::info!(
-                            "demo build cycle: delta {delta}, handled {handled}, selected {:?}, camera unchanged {}",
-                            self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
-                            before == (self.camera.position, self.world.hud_zoom)
-                        );
+                        if traced {
+                            let counts = self.scene.take_exact_tests();
+                            log::info!(
+                                "demo select-traces wheel: delta {delta}, handled {handled}, took {took:.3} ms, triangles {}, hierarchies {}, selected {:?}",
+                                counts[2],
+                                counts[3],
+                                self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                            );
+                        } else {
+                            log::info!(
+                                "demo build cycle: delta {delta}, handled {handled}, took {took:.3} ms, selected {:?}, camera unchanged {}",
+                                self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                                before == (self.camera.position, self.world.hud_zoom)
+                            );
+                        }
+                    }
+                    crate::build::demo::Step::HoldSlots => self.scene.hold_pick_slots(),
+                    crate::build::demo::Step::RestoreSlots => {
+                        // tied to the release queued after any already
+                        // waiting: those complete (and run their presses)
+                        // first, under the pause
+                        let skipping = self.queued_releases();
+                        self.scene.request_restore_pick_slots(skipping);
                     }
                 }
             }
@@ -19738,14 +19780,14 @@ impl App {
         );
     }
 
-    /// World › HUDs › Show HUDs and its Alt+Shift+H shortcut
-    /// (LLViewShowHUDAttachments, indra/newview/llviewermenu.cpp): a HUD
-    /// locked by RLVa keeps them shown; hiding them ends a HUD drag or hold
+    /// World › HUDs › Show HUDs and its shortcuts, Alt+Shift+H and
+    /// Alt+Shift+C (LLViewShowHUDAttachments, indra/newview/llviewermenu.cpp).
+    /// A HUD locked by RLVa stays on screen, and only it: Firestorm and
+    /// Alchemy refuse to hide any HUD then, although the others can be taken
+    /// off (human decision, 2026-12-24). Hiding them ends a HUD drag or hold
     /// and the focus of HUD media.
     fn set_show_huds(&mut self, visible: bool) {
-        if !visible && self.world.rlva_has_locked_hud() {
-            self.world
-                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        if !visible && self.refuse_to_hide_huds() {
             return;
         }
         if visible {
@@ -19760,6 +19802,25 @@ impl App {
         self.settings.save();
     }
 
+    /// RLVa locks every HUD on screen: hiding them would change nothing, and
+    /// the notice says why, as when Firestorm refuses.
+    fn refuse_to_hide_huds(&mut self) -> bool {
+        let locked = self.world.rlva_locked_huds();
+        let refused = !locked.is_empty() && self.huds_wanted() && !self.scene.hud_seen_besides(&self.world, &locked);
+        if refused {
+            self.world
+                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        }
+        refused
+    }
+
+    /// The build selection holds a prim of a HUD that is hidden while the
+    /// ones RLVa locks stay.
+    fn build_selects_hidden_hud(&self) -> bool {
+        let mut selected = self.build.selection.iter().filter_map(|key| self.world.objects.index_of(key));
+        selected.any(|idx| self.world.hud_put_away(idx))
+    }
+
     /// The HUDs about to go: a HUD drag or hold ends, and the focus of HUD
     /// media.
     fn leave_huds(&mut self) {
@@ -19772,11 +19833,9 @@ impl App {
     }
 
     /// The immersive mode's HUDs button (#1190): as Show HUDs, a HUD locked
-    /// by RLVa keeps them shown; the choice is saved.
+    /// by RLVa stays; the choice is saved.
     fn set_immersive_huds(&mut self, visible: bool) {
-        if !visible && self.world.rlva_has_locked_hud() {
-            self.world
-                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        if !visible && self.refuse_to_hide_huds() {
             return;
         }
         if !visible {
@@ -19797,7 +19856,7 @@ impl App {
         if self.interface.immersive {
             self.interface.set_hidden(&self.egui_ctx, false);
         } else {
-            if !self.settings.immersive_huds && !self.world.rlva_has_locked_hud() {
+            if !self.settings.immersive_huds {
                 self.leave_huds();
             }
             self.interface.set_immersive(&self.egui_ctx);
@@ -22043,6 +22102,7 @@ impl App {
                         self.settings.show_bug_report
                     },
                     show_huds: self.settings.show_huds,
+                    hud_keys: self.settings.keybinds.menu_keys(Action::ShowHuds),
                     hud_zoom: self.world.hud_zoom,
                     ban_lines: self.settings.maps.ban_lines,
                     vehicle_hud: self.vehicle_prefs(),
@@ -25550,7 +25610,8 @@ impl ApplicationHandler for App {
                 // the window is still hidden: without this the viewer just
                 // vanished (#894)
                 let words = e.to_string();
-                graphics_start::report(&graphics_start::Failure::of(&e, &words), capture);
+                let cards = graphics_start::unlisted_cards(&e);
+                graphics_start::report(&graphics_start::Failure::of(&e, &words, &cards), capture);
                 event_loop.exit();
                 return;
             }

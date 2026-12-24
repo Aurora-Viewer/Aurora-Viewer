@@ -332,6 +332,8 @@ pub struct StatusInfo<'a> {
     pub location_hidden: bool,
     pub show_bug_report: bool,
     pub show_huds: bool,
+    /// The keys of World › HUDs › Show HUDs.
+    pub hud_keys: String,
     pub hud_zoom: f32,
     pub region: &'a str,
     /// Parcel the agent stands on (may be empty).
@@ -1397,11 +1399,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         }
         menu::separator(ui, p);
         menu::command(ui, p, "-HUDs-").submenu("device-desktop-filled", "HUDs", true, |ui| {
-            let mut visible = st.show_huds;
-            if menu::identified(ui, "ui-bars-show-huds", |ui| {
-                flip(ui, p, "eye-filled", aurora_i18n::tr!("ui-bars-show-huds"), &mut visible, true)
-            }) {
-                *action = BarAction::ShowHuds(visible);
+            let label = aurora_i18n::tr!("ui-bars-show-huds");
+            if menu::command(ui, p, "ui-bars-show-huds").check_keys("eye-filled", label, st.show_huds, true, &st.hud_keys) {
+                *action = BarAction::ShowHuds(!st.show_huds);
             }
             for (zoom, icon, label) in [
                 (1.0, "restore", aurora_i18n::tr!("ui-bars-normal-size")),
@@ -2411,6 +2411,7 @@ pub(crate) fn collect_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, 
             separator: false,
             enabled: command.ready,
             checked: None,
+            keys: String::new(),
         }));
     super::toolbar::commands::publish(ui.ctx(), catalogue);
 }

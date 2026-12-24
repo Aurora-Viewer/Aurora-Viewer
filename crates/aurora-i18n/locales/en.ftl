@@ -2862,6 +2862,21 @@ app-graphics-start-failed-advice =
     • restart the PC.
 
     Details: { $e }
+app-graphics-start-unlisted =
+    { $count ->
+        [one] Windows shows a graphics card ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. The card's Vulkan driver is probably missing or damaged.
+       *[other] Windows shows graphics cards ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. Their Vulkan drivers are probably missing or damaged.
+    }
+
+    What to try:
+    { $count ->
+        [one] • install the newest driver from the card maker's website ({ $site }), with its “clean installation” choice if it has one: the driver from the computer's maker or from Windows Update may come without Vulkan;
+       *[other] • install the newest driver of each card from its maker's website ({ $site }), with its “clean installation” choice if it has one: the drivers from the computer's maker or from Windows Update may come without Vulkan;
+    }
+    • restart the PC;
+    • if it still fails, turn off the programs that add a virtual screen or draw over games, then start Aurora Viewer again.
+
+    Details: { $e }
 app-graphics-start-log = The log of this start: { $log }
 app-graphics-start-log-session = Aurora Viewer could not write its log. This start's lines are in a copy that may be deleted once this message is closed: { $log }
 app-graphics-start-no-log = Aurora Viewer could not write a log of this start: its logs folder may be read-only, or the disk full.
@@ -4908,10 +4923,13 @@ ui-options-surface-color = Window background
 ui-options-surface-color-help = The bars, fields and buttons follow from it.
 ui-options-text-color = Text
 ui-options-text-color-help = The secondary text follows from it. It is made lighter or darker when needed to stay readable on the background.
+ui-options-teal-color = Highlight color
+ui-options-teal-color-help = The skin’s teal: the tags of what is worn or active, the group titles in name tags, the notification icons, the tags in menus and the end of the progress bars. Links in chat have their own colors, on the Colors tab.
 ui-options-all-interface-colors = Every interface color
 ui-options-reset-all = Reset all
 ui-options-interface-colors-text-adjusted = The text was adjusted to stay readable on this background (a 4.5:1 contrast at least).
 ui-options-interface-colors-accent-adjusted = The accent was adjusted to stay visible on this background (a 3:1 contrast at least).
+ui-options-interface-colors-teal-adjusted = The highlight color was adjusted to stay readable on this background (a 4.5:1 contrast at least).
 ui-options-color-blindness = Color blindness
 ui-options-color-blindness-help = The interface’s colors adapt to your color vision: what is told apart by color (online, away, busy, success, warnings, errors…) stays easy to tell apart. The status dots also differ by their shape.
 ui-options-color-blindness-strength = Strength
@@ -11419,6 +11437,7 @@ ui-context-sit-stand = Sit / stand
 ui-context-save-backup = Backup
 ui-context-save-collada = Collada
 ui-context-save-obj = OBJ
+ui-context-save-gltf = glTF
 ui-context-remove-from-display-exceptions = Remove from display exceptions
 
 script-color-hint = Possible color: click to open the color picker.
@@ -16398,6 +16417,9 @@ object-export-collada = Collada (.dae)
 object-export-obj = Wavefront OBJ (.obj)
 object-export-collada-files = Collada file
 object-export-obj-files = Wavefront OBJ file
+object-export-gltf = glTF binary (.glb)
+object-export-gltf-files = glTF binary file
+object-export-gltf-png = A glTF file holds its textures inside, as PNG.
 object-export-object-info = Object information
 object-export-prims = Exportable prims: { $count } / { $total }
 object-export-textures = Exportable textures: { $count } / { $total }
