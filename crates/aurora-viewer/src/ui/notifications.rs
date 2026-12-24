@@ -12,6 +12,9 @@
 //     originally LGPL 2.1 only
 //     with changes by Liny Odell (FS:LO, script dialogs in mouselook) and
 //     Ansariel Hiller (FS:Ansariel, no Block for own objects)
+//   newview/skins/default/xui/en/panel_notify_textbox.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -906,6 +909,8 @@ pub(super) fn card(
                     // LLToastScriptTextbox (panel_notify_textbox.xml): a
                     // multi-line editor three lines tall that scrolls beyond
                     // them. Enter starts a new line; only the button sends.
+                    // Ignore faces it on the right, under the field's edge;
+                    // as in the three reference viewers, there is no Block.
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.add_space(indent);
@@ -917,6 +922,11 @@ pub(super) fn card(
                         if button(ui, p, aurora_i18n::tr!("common-send"), true).clicked() {
                             out = Some(Response::SendText);
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if button(ui, p, aurora_i18n::tr!("common-ignore"), false).clicked() {
+                                out = Some(Response::Ignore);
+                            }
+                        });
                     });
                 }
             }
@@ -1719,6 +1729,108 @@ mod tests {
                     .all(|w| (w[0].min - w[1].min).length() < 0.01 && (w[0].size() - w[1].size()).length() < 0.01),
                 "{lines:?}: {rects:?}"
             );
+        }
+    }
+
+    /// #6905: an llTextBox has the Ignore button of panel_notify_textbox.xml,
+    /// across from Send, in both notification styles, as a toast and in the
+    /// list. A click drops the window with the text typed in it and replies
+    /// nothing; the Legacy toast is not only hidden, as its cross does.
+    #[test]
+    fn a_script_text_box_is_ignored_from_its_toast_and_from_the_list() {
+        for (legacy, open) in [(true, false), (true, true), (false, false), (false, true)] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            let mut list = Notifications::default();
+            let id = list.push(
+                Kind::Script,
+                "Shop sign",
+                "Write your name for the guest book",
+                Data::TextBox {
+                    sender: ([127, 0, 0, 1], 13000).into(),
+                    object: Uuid::from_u128(3),
+                    channel: -42,
+                },
+            );
+            list.list[0].text = "Rex".into();
+            let (mut hist, mut nui) = (Default::default(), NotifUi::default());
+            nui.open = open;
+            let (pics, images) = (HashMap::new(), HashMap::new());
+            let mut time = 0.0;
+            let mut frame = |list: &mut Notifications, nui: &mut NotifUi, events| {
+                time += 0.1;
+                let mut answers = Vec::new();
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut env = ToastEnv {
+                            pics: &pics,
+                            images: &images,
+                            emoji: &mut emoji,
+                            hidden: false,
+                            scripts_in_view: false,
+                            message_seconds: 30.0,
+                            tip_seconds: TOAST_TIP,
+                            restart: None,
+                            presence_at: Default::default(),
+                            classic_bars: legacy,
+                            toast_gap: crate::settings::TOAST_GAP,
+                        };
+                        let draw = if legacy { show } else { super::super::notification_center::show };
+                        answers.extend(draw(ui.ctx(), &p, &icons, &world, list, &mut hist, nui, &mut env, false).0);
+                    },
+                );
+                out.textures_delta.clear();
+                (out, answers)
+            };
+            // past the toast's roll-out
+            for _ in 0..20 {
+                frame(&mut list, &mut nui, vec![]);
+            }
+            let (out, _) = frame(&mut list, &mut nui, vec![]);
+            let label = |text: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("legacy={legacy}, open={open}: {text} is drawn"))
+            };
+            let (send, ignore) = (label(aurora_i18n::tr!("common-send")), label(aurora_i18n::tr!("common-ignore")));
+            assert!(
+                send.right() < ignore.left() && (send.center().y - ignore.center().y).abs() < 0.5,
+                "legacy={legacy}, open={open}: {send:?} / {ignore:?}"
+            );
+            let pos = ignore.center();
+            frame(&mut list, &mut nui, vec![egui::Event::PointerMoved(pos)]);
+            let mut answers = Vec::new();
+            for pressed in [true, false] {
+                let click = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                answers.extend(frame(&mut list, &mut nui, vec![click]).1);
+            }
+            assert!(
+                matches!(answers.as_slice(), [(got, Response::Ignore)] if *got == id),
+                "legacy={legacy}, open={open}: {answers:?}"
+            );
+            let (commands, url) = list.respond(id, Response::Ignore, |_| Uuid::nil(), Uuid::nil());
+            assert!(commands.is_empty() && url.is_none(), "{commands:?}");
+            assert!(list.list.is_empty(), "nothing waits in the list");
         }
     }
 
