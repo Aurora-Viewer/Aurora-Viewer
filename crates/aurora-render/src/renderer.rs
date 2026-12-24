@@ -1759,6 +1759,10 @@ struct Pipelines {
     mask_2s: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
     water_unclipped: Option<wgpu::RenderPipeline>,
+    /// The main view's water tested against the prepass's depth, to open
+    /// the water reflection's gate (water_gate.rs). None where the device
+    /// lacks the early depth test or the indirect count.
+    water_seen: Option<wgpu::RenderPipeline>,
     water_mask: wgpu::RenderPipeline,
     water_exclusion: wgpu::RenderPipeline,
     blend: SidedPipelines,
@@ -3325,6 +3329,8 @@ pub(crate) struct Backend {
     ssao: Ssao,
     gtao: crate::gtao::Gtao,
     water_effects: crate::water_effects::WaterGpu,
+    /// The planar water reflection's gate (water_gate.rs).
+    water_gate: crate::water_gate::WaterGate,
     /// The night sky's stars (stars.rs), made once.
     stars: wgpu::Buffer,
     /// The Milky Way map (stars.rs milky_way_texels), made once.
@@ -7797,6 +7803,7 @@ impl Backend {
         let rr =
             start.rr_guides() && crate::render_thread::on_render_stack(|| rr_wanted(&device, &lost, external, &start)).unwrap_or(false);
         let impostor_layout = Impostors::layout(&device);
+        let water_gate = crate::water_gate::WaterGate::new(&device);
         let make = |paths| {
             Self::make_pipelines(
                 &device,
@@ -7807,6 +7814,7 @@ impl Backend {
                 [&post_layout, &bloom.post_layout],
                 &gbuf_layout,
                 &impostor_layout,
+                water_gate.layout(),
                 msaa_samples,
                 format,
                 gbuf_drawn(gbuf_pipelines, rr),
@@ -8047,6 +8055,7 @@ impl Backend {
             ssao,
             gtao,
             water_effects,
+            water_gate,
             stars,
             milky_way,
             aurora_map: None,
@@ -8673,6 +8682,7 @@ impl Backend {
         post_layouts: [&wgpu::BindGroupLayout; 2],
         gbuf_layout: &wgpu::BindGroupLayout,
         impostor_layout: &wgpu::BindGroupLayout,
+        gate_layout: &wgpu::BindGroupLayout,
         samples: u32,
         surface_format: wgpu::TextureFormat,
         gbuf: Option<wgpu::TextureFormat>,
@@ -8695,6 +8705,11 @@ impl Backend {
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
+            immediate_size: 0,
+        });
+        let gate_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water reflection gate"),
+            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout), Some(gate_layout)],
             immediate_size: 0,
         });
         let shadow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -8917,6 +8932,28 @@ impl Backend {
                 ..base(unclipped_label, "vs_water_unclipped", "fs_water_unclipped")
             })
         });
+        // the water reflection's gate (water_gate.rs): the main view's water
+        // as the water pipeline draws it (same vertex stage, same depth
+        // clamp, same test), against the prepass's depth, the test before
+        // the shader; where the device can run it and count the draws
+        let water_seen = device
+            .features()
+            .contains(crate::blend_exact::EARLY_TEST | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+            .then(|| {
+                batch.add(
+                    &module,
+                    &gate_pl,
+                    PipeDesc {
+                        format: None,
+                        samples: 1,
+                        cull: None,
+                        depth_write: false,
+                        depth_compare: wgpu::CompareFunction::Greater,
+                        unclipped_depth: hardware_water_depth,
+                        ..base("water seen", "vs_water", "fs_water_seen")
+                    },
+                )
+            });
         // LLDrawPoolWaterExclusion::render: water wins until a nearer,
         // front-facing exclusion surface replaces it. Independent of scene depth.
         let water_mask = pipe(PipeDesc {
@@ -10288,6 +10325,7 @@ impl Backend {
             mask_2s: mask_2s.resolve(&mut done),
             water: water.resolve(&mut done),
             water_unclipped: water_unclipped.resolve(&mut done),
+            water_seen: water_seen.resolve(&mut done),
             water_mask: water_mask.resolve(&mut done),
             water_exclusion: water_exclusion.resolve(&mut done),
             blend: blend.resolve(&mut done),
@@ -11628,6 +11666,7 @@ impl Backend {
             [&self.post_layout, &self.bloom.post_layout],
             &self.gbuf_layout,
             &self.impostors.layout,
+            self.water_gate.layout(),
             samples,
             self.config.format,
             gbuf,
@@ -12191,6 +12230,7 @@ impl Backend {
                     [&self.post_layout, &self.bloom.post_layout],
                     &self.gbuf_layout,
                     &self.impostors.layout,
+                    self.water_gate.layout(),
                     samples,
                     self.config.format,
                     gbuf_drawn(gbuf, albedo),
@@ -12254,6 +12294,7 @@ impl Backend {
             self.bloom.post_layout.clone(),
             self.gbuf_layout.clone(),
             self.impostors.layout.clone(),
+            self.water_gate.layout().clone(),
         ];
         let format = self.config.format;
         // this renderer's cache, kept by the worker: one that outlives it (a
@@ -12265,7 +12306,7 @@ impl Backend {
             let schedule = pipeline_batch::Schedule::Settings(&waiting);
             schedule.set_priority();
             let _cache = crate::pipeline_cache::enter(&cache);
-            let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
+            let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, gate] = &layouts;
             let failed_before = pipelines_failed();
             let Some((scene, impostors)) = Self::make_pipelines(
                 &device,
@@ -12276,6 +12317,7 @@ impl Backend {
                 [post, bloom],
                 gbuf_layout,
                 impostor,
+                gate,
                 samples,
                 format,
                 gbuf_drawn(gbuf, albedo),
@@ -12429,6 +12471,7 @@ impl Backend {
             self.bloom.post_layout.clone(),
             self.gbuf_layout.clone(),
             self.impostors.layout.clone(),
+            self.water_gate.layout().clone(),
         ];
         let format = self.config.format;
         let (samples, gbuf, albedo, paths) = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
@@ -12468,7 +12511,7 @@ impl Backend {
                     // binding the layouts lack, an output of another type,
                     // Metal's compiler), on this thread and on the batch's
                     // workers (pipeline_batch.rs), or memory
-                    let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
+                    let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, gate] = &layouts;
                     let drawn = gbuf_drawn(gbuf, albedo);
                     let (made, refused) = crate::gpu_alloc::scoped_error(&device, || {
                         let (scene, impostors) = Self::make_pipelines(
@@ -12480,6 +12523,7 @@ impl Backend {
                             [post, bloom],
                             gbuf_layout,
                             impostor,
+                            gate,
                             samples,
                             format,
                             drawn,
@@ -19466,6 +19510,57 @@ impl Backend {
         };
         let blend_motion_late = blend_motion.is_some_and(BlendMotionReader::after_reflections);
         self.water_effects.encode(&mut encoder);
+        // ---- the water reflection's gate (water_gate.rs): shut, then
+        // opened by the first fragment of the main view's water that the
+        // prepass's depth leaves visible (its waves as they are now, after
+        // the water's simulation). The reflection's draws below read their
+        // counts from it: with no water in view, its sky alone is drawn
+        let refl_gate = crate::water_gate::gated(crate::water_gate::Frame {
+            reflection: do_water_refl,
+            supported: gpu_on && self.pipelines.water_seen.is_some(),
+            multisampled: self.targets.depth_msaa.is_some(),
+            fragment_depth: water_near && self.pipelines.water_unclipped.is_some(),
+        })
+        .then_some(&self.water_gate)
+        .zip(self.pipelines.water_seen.as_ref());
+        if let Some((gate, seen)) = refl_gate {
+            gate.shut(
+                &self.queue,
+                &mut encoder,
+                [rg.refl_terrain_water.1, rg.refl_terrain_pbr_water.1, rg.refl_water.1],
+                cull.counts(),
+                GpuCull::count_offset(BIN_REFL_WATER),
+            );
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water reflection gate"),
+                color_attachments: &[],
+                // the prepass's depth, tested, not written
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth_ss,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            pass.set_bind_group(3, gate.group(), &[]);
+            draw(&mut pass, seen, rg.water);
+        }
+        let refl_gate = refl_gate.map(|(gate, _)| gate.buffer());
+        // a reflection's list, counted by its gate (the buffer, the list's
+        // count in it) where it has one
+        let draw_gated =
+            |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r: (u64, u32), gate: Option<&wgpu::Buffer>, at: u64| match gate {
+                Some(gate) if r.1 > 0 => {
+                    calls.set(calls.get() + 1);
+                    pass.set_pipeline(pipe);
+                    pass.multi_draw_indexed_indirect_count(&self.indirect, r.0, gate, at, r.1);
+                }
+                Some(_) => {}
+                None => draw(pass, pipe, r),
+            };
         // ---- planar reflections
         let refl_passes = [
             (
@@ -19477,6 +19572,7 @@ impl Backend {
                 (rg.refl_terrain_water, rg.refl_terrain_pbr_water),
                 BIN_REFL_WATER,
                 [(0, 0); 2],
+                refl_gate,
             ),
             (
                 mirror.is_some(),
@@ -19487,9 +19583,10 @@ impl Backend {
                 (rg.refl_terrain_mirror, rg.refl_terrain_pbr_mirror),
                 BIN_REFL_MIRROR,
                 rg.refl_mirror_blend,
+                None,
             ),
         ];
-        for (enabled, target, bg, label, objects, terrain, bin, blended) in refl_passes {
+        for (enabled, target, bg, label, objects, terrain, bin, blended, gate) in refl_passes {
             let (true, Some(t)) = (enabled, target) else {
                 continue;
             };
@@ -19527,10 +19624,24 @@ impl Backend {
             bind_mesh(&mut pass, bg);
             pass.set_pipeline(&self.pipelines.refl_sky);
             pass.draw(0..3, 0..1);
-            draw(&mut pass, &self.pipelines.refl_terrain, terrain.0);
-            draw(&mut pass, &self.pipelines.refl_terrain_pbr, terrain.1);
-            draw(&mut pass, &self.pipelines.refl_obj, objects);
-            draw_bin(&mut pass, Some(&self.pipelines.refl_obj), bin, bin);
+            draw_gated(&mut pass, &self.pipelines.refl_terrain, terrain.0, gate, crate::water_gate::TERRAIN);
+            draw_gated(
+                &mut pass,
+                &self.pipelines.refl_terrain_pbr,
+                terrain.1,
+                gate,
+                crate::water_gate::TERRAIN_PBR,
+            );
+            draw_gated(&mut pass, &self.pipelines.refl_obj, objects, gate, crate::water_gate::OBJECTS);
+            match gate {
+                // (the bin's count, copied by the opening fragment)
+                Some(gate) => {
+                    calls.set(calls.get() + 1);
+                    pass.set_pipeline(&self.pipelines.refl_obj);
+                    pass.multi_draw_indexed_indirect_count(cull.args(), cull.region_offset(bin), gate, crate::water_gate::BIN, cull.cap());
+                }
+                None => draw_bin(&mut pass, Some(&self.pipelines.refl_obj), bin, bin),
+            }
             draw(&mut pass, &self.pipelines.refl_blend_rigged, blended[0]);
             draw(&mut pass, &self.pipelines.refl_blend, blended[1]);
         }
