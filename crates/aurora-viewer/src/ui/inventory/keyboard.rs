@@ -1,9 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llfolderview.cpp, llui/llfolderview.h, newview/llinventorypanel.cpp,
-//   newview/llinventorypanel.h
+// [Firestorm] llui/llfolderview.cpp, llui/llfolderview.h,
+// newview/llinventorypanel.cpp, newview/llinventorypanel.h,
+// newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (double-click to add objects) and Satomi Ahn
+//     (patch provided, double-click to add clothing)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -232,9 +235,11 @@ pub(super) fn shown_order(st: &InventoryUi) -> &[Uuid] {
 
 /// LLInventoryPanel::handleKeyHere (indra/newview/llinventorypanel.cpp): Enter
 /// with no modifier opens the selected rows, `LLInventoryAction::doToSelected`
-/// with "open". An item follows its double-click (`LLItemBridge::openItem`:
-/// a wearable is put on or taken off, a texture previews, a landmark
-/// teleports); a folder folds or unfolds, as `LLFolderBridge::performAction`.
+/// with "open". Unworn wearables (clothing, objects, body parts, physics, and
+/// Library copies) go on as one `WearSelection`, matching Add/Wear in the
+/// context menu, so a pending COF update cannot drop a second appearance
+/// action. Folders fold, and other items follow their double-click. A texture
+/// previews, a landmark teleports (`LLFolderBridge::performAction`).
 pub(super) fn open_shortcut(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -264,14 +269,26 @@ pub(super) fn open_shortcut(
     }
 }
 
+/// Whether this wearable would replace on a double-click (`wear_toggle`):
+/// body parts and physics always replace; clothes and objects follow the
+/// add preferences (FSDoubleClickAddInventoryClothing / Objects).
+fn wear_replace(it: &aurora_net::inventory::InvItem, prefs: &InventoryPreferences) -> bool {
+    match it.asset_type {
+        6 => !prefs.double_click_add_objects,
+        5 if it.flags & 0xff != 15 => !prefs.double_click_add_clothes,
+        _ => true,
+    }
+}
+
 fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
     let mut ids: Vec<_> = st.selection.iter().copied().collect();
     ids.sort_unstable();
-    // The Legacy Viewer checks the whole selection for Marketplace wear before opening anything.
+    // The Second Life viewer checks the whole selection for Marketplace wear before opening anything.
     if ids.iter().any(|id| context::listing_wear(inv, *id, st)) {
         return;
     }
     let mut opened = HashSet::new();
+    let mut rows = Vec::new();
     for &id in &ids {
         if let Some(original) = rules::original(inv, id) {
             // A selected item and its links all describe the same action. Prefer its own row.
@@ -279,6 +296,66 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
                 continue;
             }
         }
+        rows.push(id);
+    }
+
+    // One pass: collect unworn wearables for a single WearSelection, and the
+    // other rows (folders, notecards, …) for their usual open / double-click.
+    // Non-wearables are checked before Trash so a notecard (or other opener)
+    // in Trash still previews. Trashed wearables are skipped. Mixed worn +
+    // unworn: wear the unworn batch and skip removals in the same frame, so
+    // apply_appearance_action_from cannot drop either half while a COF update
+    // is pending. Worn-only clothing and objects come off together as one
+    // RemoveItems (body parts stay on, as wear_toggle does).
+    let mut wear_items = Vec::new();
+    let mut wear_replace_any = false;
+    let mut worn_removals = Vec::new();
+    let mut rest = Vec::new();
+    for &id in &rows {
+        if inv.folders.contains_key(&id) {
+            rest.push(id);
+            continue;
+        }
+        let Some(original) = rules::original(inv, id) else {
+            rest.push(id);
+            continue;
+        };
+        let Some(it) = inv.items.get(&original) else {
+            rest.push(id);
+            continue;
+        };
+        if !matches!(it.asset_type, 5 | 6 | 13) {
+            rest.push(id);
+            continue;
+        }
+        // Skip wearables (and wearable links) whose target is in the Trash.
+        if rules::in_type(inv, original, 14) {
+            continue;
+        }
+        if facts.worn.contains(&it.id) {
+            // Matching wear_toggle: worn body parts stay; clothing and
+            // objects come off.
+            if it.asset_type != 13 {
+                worn_removals.push(it.id);
+            }
+            continue;
+        }
+        wear_replace_any |= wear_replace(it, prefs);
+        wear_items.push(crate::world::appearance::wear_entry(inv, id, original));
+    }
+
+    if !wear_items.is_empty() {
+        actions.push(InvAction::WearSelection {
+            items: wear_items,
+            replace: wear_replace_any,
+            point: 0,
+        });
+        // Mixed selection: leave worn items alone this frame (no Remove).
+    } else if !worn_removals.is_empty() {
+        actions.push(InvAction::Appearance(crate::world::appearance::Action::RemoveItems(worn_removals)));
+    }
+
+    for &id in &rest {
         if inv.folders.contains_key(&id) {
             // A single folder list steps into a folder; anywhere else Enter
             // folds it.
@@ -584,21 +661,23 @@ mod tests {
         let mut actions = Vec::new();
         open_selected(&inv, &mut st, &prefs, &facts, &mut actions);
         assert!(
-            matches!(&actions[..], [InvAction::Appearance(Wear::WearItem { item, replace: true, point: 0 })] if *item == id(100)),
+            matches!(
+                &actions[..],
+                [InvAction::WearSelection { items, replace: true, point: 0 }] if items == &vec![id(100)]
+            ),
             "not worn: put it on"
         );
         facts.worn.insert(id(100));
         let mut actions = Vec::new();
         open_selected(&inv, &mut st, &prefs, &facts, &mut actions);
         assert!(
-            matches!(&actions[..], [InvAction::Appearance(Wear::Remove(item))] if *item == id(100)),
+            matches!(&actions[..], [InvAction::Appearance(Wear::RemoveItems(items))] if *items == [id(100)]),
             "worn: take it off"
         );
     }
 
     #[test]
     fn enter_opens_each_link_target_once_and_reveals_a_linked_folder() {
-        use crate::world::appearance::Action as Wear;
         use aurora_net::inventory::{InvFolder, InvItem};
 
         let id = Uuid::from_u128;
@@ -637,7 +716,10 @@ mod tests {
             st.selection = rows.into_iter().collect();
             let mut actions = Vec::new();
             open_selected(&inv, &mut st, &Default::default(), &Default::default(), &mut actions);
-            assert!(matches!(&actions[..], [InvAction::Appearance(Wear::WearItem { item, .. })] if *item == id(20)));
+            assert!(
+                matches!(&actions[..], [InvAction::WearSelection { items, .. }] if items == &vec![id(20)]),
+                "links and the target wear once"
+            );
         }
 
         st.selection = HashSet::from([id(50)]);
@@ -694,7 +776,6 @@ mod tests {
 
     #[test]
     fn enter_folds_a_folder_and_opens_every_selected_item() {
-        use crate::world::appearance::Action as Wear;
         let id = Uuid::from_u128;
         let mut inv = Inventory::default();
         inv.created_folders(vec![aurora_net::inventory::InvFolder {
@@ -722,11 +803,194 @@ mod tests {
         assert!(st.plain.is_open(id(10)), "the folder folds open");
         st.plain.prepare(&st.view, &inv, id(1), false, true);
         assert!(
-            matches!(&actions[..], [InvAction::Appearance(Wear::WearItem { item, .. })] if *item == id(100)),
+            matches!(&actions[..], [InvAction::WearSelection { items, .. }] if items == &vec![id(100)]),
             "the item under it is put on"
         );
         let mut actions = Vec::new();
         open_selected(&inv, &mut st, &prefs, &facts, &mut actions);
         assert!(!st.plain.is_open(id(10)), "a second Enter folds it closed");
+    }
+
+    #[test]
+    fn enter_wears_several_unworn_clothes_and_objects_together() {
+        use crate::world::appearance::Action as Wear;
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let id = Uuid::from_u128;
+        let item = |n, kind, flags, parent| InvItem {
+            id: id(n),
+            parent: id(parent),
+            asset_type: kind,
+            flags,
+            ..Default::default()
+        };
+        let mut inv = Inventory {
+            root: id(1),
+            ..Default::default()
+        };
+        inv.created_folders(vec![
+            InvFolder {
+                id: inv.root,
+                type_default: 8,
+                ..Default::default()
+            },
+            InvFolder {
+                id: id(14),
+                parent: inv.root,
+                type_default: 14,
+                name: "Trash".into(),
+                ..Default::default()
+            },
+            InvFolder {
+                id: id(90),
+                parent: inv.root,
+                name: "Library".into(),
+                ..Default::default()
+            },
+            InvFolder {
+                id: id(50),
+                parent: inv.root,
+                name: "Notes".into(),
+                ..Default::default()
+            },
+        ]);
+        if let Some(folder) = inv.folders.get_mut(&id(90)) {
+            folder.library = true;
+        }
+        inv.add_items(vec![
+            item(10, 6, 0, 1),
+            item(11, 6, 0, 1),
+            item(20, 5, 0, 1),
+            item(21, 5, 0, 1),
+            item(30, 13, 0, 1),
+            item(31, 13, 0, 1),
+            item(40, 5, 15, 1),
+            item(60, 6, 0, 90),
+            item(70, 6, 0, 14),
+            InvItem {
+                id: id(71),
+                parent: inv.root,
+                asset_type: 24,
+                asset_id: id(70),
+                ..Default::default()
+            },
+            InvItem {
+                id: id(80),
+                parent: id(50),
+                asset_type: 7,
+                ..Default::default()
+            },
+            // Notecard already in Trash: Enter must still preview it.
+            InvItem {
+                id: id(81),
+                parent: id(14),
+                asset_type: 7,
+                ..Default::default()
+            },
+        ]);
+        let open = |rows: &[u128], prefs: &InventoryPreferences, facts: &Facts| {
+            let mut st = InventoryUi {
+                selection: rows.iter().copied().map(id).collect(),
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            open_selected(&inv, &mut st, prefs, facts, &mut actions);
+            actions
+        };
+        let prefs = InventoryPreferences::default();
+        let facts = Facts::default();
+
+        let mixed = open(&[10, 20, 30, 60], &prefs, &facts);
+        assert!(
+            matches!(
+                &mixed[..],
+                [InvAction::WearSelection { items, replace: true, point: 0 }]
+                    if items == &vec![id(10), id(20), id(30), id(60)]
+            ),
+            "one WearSelection for clothes, objects, body parts and Library"
+        );
+
+        let mut adding = prefs.clone();
+        adding.double_click_add_objects = true;
+        adding.double_click_add_clothes = true;
+        let added = open(&[10, 11, 20, 21], &adding, &facts);
+        assert!(
+            matches!(
+                &added[..],
+                [InvAction::WearSelection { items, replace: false, point: 0 }]
+                    if items == &vec![id(10), id(11), id(20), id(21)]
+            ),
+            "add prefs for every kind keep replace off"
+        );
+        let with_part = open(&[10, 30], &adding, &facts);
+        assert!(
+            matches!(&with_part[..], [InvAction::WearSelection { replace: true, .. }]),
+            "a body part forces replace even when add prefs are on"
+        );
+
+        let physics = open(&[40], &prefs, &facts);
+        assert!(
+            matches!(&physics[..], [InvAction::WearSelection { items, replace: true, point: 0 }] if items == &vec![id(40)]),
+            "a physics layer always replaces"
+        );
+
+        let skipped = open(&[10, 11, 71], &adding, &facts);
+        assert!(
+            matches!(
+                &skipped[..],
+                [InvAction::WearSelection { items, replace: false, point: 0 }] if items == &vec![id(10), id(11)]
+            ),
+            "a link whose target is in Trash is skipped"
+        );
+
+        let mut worn = Facts::default();
+        worn.worn.insert(id(20));
+        let mixed_worn = open(&[10, 20], &adding, &worn);
+        assert!(
+            matches!(
+                &mixed_worn[..],
+                [InvAction::WearSelection { items, replace: false, point: 0 }] if items == &vec![id(10)]
+            ),
+            "mixed worn+unworn wears only the unworn, no Remove"
+        );
+        let off = open(&[20], &prefs, &worn);
+        assert!(
+            matches!(&off[..], [InvAction::Appearance(Wear::RemoveItems(items))] if *items == [id(20)]),
+            "a worn clothing item alone still comes off"
+        );
+
+        let mut many_worn = Facts::default();
+        many_worn.worn.insert(id(20));
+        many_worn.worn.insert(id(21));
+        many_worn.worn.insert(id(30));
+        let take_off = open(&[20, 21, 30], &prefs, &many_worn);
+        assert!(
+            matches!(
+                &take_off[..],
+                [InvAction::Appearance(Wear::RemoveItems(items))] if *items == [id(20), id(21)]
+            ),
+            "several worn clothes come off together; a worn body part stays"
+        );
+
+        // A notecard in Trash still opens; a wearable in Trash is skipped.
+        let trash_note = open(&[81], &prefs, &facts);
+        assert!(
+            matches!(&trash_note[..], [InvAction::Preview(item, _)] if *item == id(81)),
+            "a notecard in Trash still opens"
+        );
+        assert!(open(&[70], &prefs, &facts).is_empty(), "a wearable in Trash is skipped");
+
+        let mut st = InventoryUi {
+            selection: HashSet::from([id(50), id(80)]),
+            ..Default::default()
+        };
+        st.view.prepare(&inv, view::Sort::default());
+        st.plain.prepare(&st.view, &inv, inv.root, false, true);
+        let mut actions = Vec::new();
+        open_selected(&inv, &mut st, &prefs, &facts, &mut actions);
+        assert!(st.plain.is_open(id(50)), "folders still fold");
+        assert!(
+            matches!(&actions[..], [InvAction::Preview(item, _)] if *item == id(80)),
+            "notecards still open"
+        );
     }
 }

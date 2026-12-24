@@ -35,6 +35,13 @@ enum Undo {
     Step(bool, crate::world::inventory::undo::Step),
 }
 
+/// Items of a finished Library wear group that can go on: every copy that
+/// arrived, even when another copy in the same group failed.
+fn wear_copy_group_ready(group: crate::ui::inventory::WearCopyGroup) -> Option<(Vec<Uuid>, bool, u8)> {
+    let items: Vec<_> = group.items.into_iter().flatten().collect();
+    (!items.is_empty()).then_some((items, group.replace, group.point))
+}
+
 impl App {
     pub(super) fn log_inventory_give_drop(&self, items: &[Uuid]) {
         if !log::log_enabled!(log::Level::Debug) {
@@ -1323,12 +1330,9 @@ impl App {
         }
         if group.pending == 0 {
             let group = self.inventory_ui.wear_copy_groups.remove(&group_id).expect("pending group");
-            if !group.failed {
-                self.apply_appearance_action(crate::world::appearance::Action::WearItems {
-                    items: group.items.into_iter().flatten().collect(),
-                    replace: group.replace,
-                    point: group.point,
-                });
+            // A failed Library copy must not drop the others that arrived.
+            if let Some((items, replace, point)) = wear_copy_group_ready(group) {
+                self.apply_appearance_action(crate::world::appearance::Action::WearItems { items, replace, point });
             }
         }
     }
@@ -1717,6 +1721,31 @@ mod tests {
             assert!(take_new_folder(&mut main, &mut dual, window, &change), "{case}");
             assert!(!take_new_folder(&mut main, &mut dual, window, &change), "taken once, {case}");
         }
+    }
+
+    #[test]
+    fn a_failed_library_copy_still_wears_the_copies_that_arrived() {
+        use crate::ui::inventory::WearCopyGroup;
+        let id = Uuid::from_u128;
+        let failed = WearCopyGroup {
+            replace: true,
+            point: 0,
+            items: vec![Some(id(10)), None, Some(id(12))],
+            pending: 0,
+            failed: true,
+        };
+        let (items, replace, point) = wear_copy_group_ready(failed).expect("arrived copies still wear");
+        assert_eq!(items, vec![id(10), id(12)]);
+        assert!(replace);
+        assert_eq!(point, 0);
+        let empty = WearCopyGroup {
+            replace: false,
+            point: 3,
+            items: vec![None, None],
+            pending: 0,
+            failed: true,
+        };
+        assert!(wear_copy_group_ready(empty).is_none(), "nothing arrived: nothing to wear");
     }
 
     /// The main window's actions (nil editor) never reach the right pane,
