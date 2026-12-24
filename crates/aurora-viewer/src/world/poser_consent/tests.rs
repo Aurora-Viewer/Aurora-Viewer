@@ -611,6 +611,241 @@ fn a_very_long_name_is_given_as_the_user_name() {
     world.social.avatar_names.on_display_names(&[own], &[], None);
     assert_eq!(own_name(&world), "Jane Doe");
 }
+/// The other side: `peer` asks us, through their bridge.
+mod given {
+    use super::super::given::{Entry, Given, Standing, dialog_channel};
+    use super::*;
+    use aurora_net::{ChatMessage, ChatSourceType, ChatType};
+
+    const BRIDGE: Uuid = Uuid::from_u128(0x0727_b71d_u128 << 96 | 7);
+
+    /// A dialog of `owner`'s bridge.
+    fn dialog(owner: Uuid, buttons: &[&str]) -> NetEvent {
+        NetEvent::ScriptDialog {
+            sender: std::net::SocketAddr::from(([127, 0, 0, 1], 13000)),
+            object_id: BRIDGE,
+            object_name: crate::world::bridge::NAME.into(),
+            owner_name: "Nova Resident".into(),
+            owner_id: owner,
+            message: "Texts are not read.".into(),
+            channel: dialog_channel(BRIDGE),
+            buttons: buttons.iter().map(|b| (*b).to_owned()).collect(),
+        }
+    }
+    fn line(owner: Uuid, chat_type: ChatType) -> ChatMessage {
+        ChatMessage {
+            from_name: crate::world::bridge::NAME.into(),
+            source_id: BRIDGE,
+            owner_id: owner,
+            source_type: ChatSourceType::Object,
+            chat_type,
+            region: Some(1),
+            position: glam::Vec3::ZERO,
+            message: "Posing stopped.".into(),
+        }
+    }
+    fn press(label: &str) -> NetCommand {
+        NetCommand::ScriptDialogReply {
+            sender: None,
+            object_id: BRIDGE,
+            channel: dialog_channel(BRIDGE),
+            index: 1,
+            label: label.into(),
+        }
+    }
+    const ASK: [&str; 3] = ["Oui", "Oui, toujours", "Non"];
+
+    fn fixture() -> (World, Uuid, Given) {
+        let (world, peer, _) = super::fixture();
+        let mut given = Given::default();
+        given.sync(&world);
+        (world, peer, given)
+    }
+    /// `peer` asks, we press `label`, and their bridge tells us how to stop.
+    fn accept(given: &mut Given, world: &World, peer: Uuid, label: &str, now: Instant) {
+        given.heard(world, &dialog(peer, &ASK), now);
+        given.sent(&press(label), now);
+        given.heard(world, &dialog(peer, &["Arrêter"]), now);
+    }
+    fn only(given: &Given, world: &World, now: Instant) -> Entry {
+        let entries = given.entries(world, now);
+        let [entry] = entries.as_slice() else {
+            panic!("one row: {entries:?}")
+        };
+        entry.clone()
+    }
+
+    #[test]
+    fn yes_always_is_listed_once_their_bridge_confirms_it() {
+        let (world, peer, mut given) = fixture();
+        let now = Instant::now();
+        given.heard(&world, &dialog(peer, &ASK), now);
+        given.sent(&press("Oui, toujours"), now);
+        assert!(given.is_empty(), "their bridge has not taken it yet");
+        given.heard(&world, &dialog(peer, &["Arrêter"]), now);
+        let entry = only(&given, &world, now);
+        assert!(entry.id == peer && entry.since.is_some() && entry.standing == Standing::Here);
+        assert_eq!(entry.name, "Nova Resident");
+        // and the first pose of a later meeting changes nothing
+        given.heard(&world, &dialog(peer, &["Arrêter"]), now + Duration::from_secs(600));
+        assert_eq!(given.saved.people().len(), 1);
+    }
+    #[test]
+    fn a_plain_yes_lasts_while_both_stay_in_the_region_and_a_no_gives_nothing() {
+        let (mut world, peer, mut given) = fixture();
+        let now = Instant::now();
+        accept(&mut given, &world, peer, "Oui", now);
+        assert!(only(&given, &world, now).since.is_none() && given.saved.people().is_empty());
+        given.sync(&world);
+        assert!(!given.is_empty());
+        world.teleporting = true;
+        given.sync(&world);
+        assert!(given.is_empty());
+        // they leave
+        world.teleporting = false;
+        given.sync(&world);
+        accept(&mut given, &world, peer, "Oui", now);
+        let index = world.objects.index_of_uuid(&peer).unwrap();
+        world.objects.remove_idx(index);
+        given.sync(&world);
+        assert!(given.is_empty());
+        // No: whatever comes next is not the reply to a Yes
+        let (world, peer, mut given) = fixture();
+        given.heard(&world, &dialog(peer, &ASK), now);
+        given.sent(&press("Non"), now);
+        assert!(given.is_empty());
+        // a bridge before "Yes, always": two buttons, a plain Yes
+        given.heard(&world, &dialog(peer, &["Yes", "No"]), now);
+        given.sent(&press("Yes"), now);
+        given.heard(&world, &dialog(peer, &["Stop"]), now);
+        assert!(only(&given, &world, now).since.is_none());
+    }
+    #[test]
+    fn stop_presses_their_button_and_the_row_goes_only_when_they_say_so() {
+        let (world, peer, mut given) = fixture();
+        let now = Instant::now();
+        accept(&mut given, &world, peer, "Oui, toujours", now);
+        let command = given.stop(&world, peer, now);
+        let Some(NetCommand::ScriptDialogReply {
+            object_id, channel, label, ..
+        }) = command
+        else {
+            panic!("their Stop button: {command:?}")
+        };
+        assert_eq!((object_id, channel, label.as_str()), (BRIDGE, dialog_channel(BRIDGE), "Arrêter"));
+        assert_eq!(only(&given, &world, now).standing, Standing::Stopping);
+        // their script's errors are not that line, nor is anyone else's chat
+        for chat in [
+            line(peer, ChatType::Debug),
+            line(Uuid::from_u128(5), ChatType::Other(9)),
+            ChatMessage {
+                from_name: "A hat".into(),
+                ..line(peer, ChatType::Other(9))
+            },
+        ] {
+            given.heard(&world, &NetEvent::Chat(chat), now);
+            assert!(!given.is_empty());
+        }
+        // unanswered: the row stays and says so, and the next try is `stop`
+        // in nearby chat, that button being perhaps an old bridge's
+        let later = now + Duration::from_secs(9);
+        assert_eq!(only(&given, &world, later).standing, Standing::NoAnswer { near: true });
+        assert!(matches!(
+            given.stop(&world, peer, later),
+            Some(NetCommand::Chat { message, channel: POSE_STOP_CHANNEL, .. }) if message == "stop"
+        ));
+        given.heard(&world, &NetEvent::Chat(line(peer, ChatType::Other(9))), later);
+        assert!(given.is_empty() && given.saved.people().is_empty());
+    }
+    #[test]
+    fn a_saved_permission_waits_for_the_next_meeting_to_be_stopped() {
+        let (mut world, peer, mut given) = fixture();
+        let now = Instant::now();
+        accept(&mut given, &world, peer, "Oui, toujours", now);
+        // another region: the button of before is dropped, nearby chat is left
+        world.teleporting = true;
+        given.sync(&world);
+        world.teleporting = false;
+        given.sync(&world);
+        assert_eq!(only(&given, &world, now).standing, Standing::Near);
+        let index = world.objects.index_of_uuid(&peer).unwrap();
+        world.objects.get_mut(index).unwrap().position += glam::Vec3::splat(30.0);
+        assert_eq!(only(&given, &world, now).standing, Standing::Far);
+        assert!(given.stop(&world, peer, now).is_none(), "they would not hear it");
+        assert_eq!(only(&given, &world, now).standing, Standing::Far, "nothing is waited for");
+        world.objects.remove_idx(index);
+        given.sync(&world);
+        assert_eq!(only(&given, &world, now).standing, Standing::Away);
+        assert!(given.stop(&world, peer, now).is_none());
+        // on the map only: still in the region
+        world.coarse.insert(1, vec![(peer, glam::Vec3::ZERO)]);
+        assert_eq!(only(&given, &world, now).standing, Standing::Far);
+        given.forget(peer);
+        assert!(given.is_empty());
+    }
+    #[test]
+    fn being_told_out_of_the_blue_is_a_saved_permission_and_the_reply_to_who_is_not() {
+        let now = Instant::now();
+        // answered on another computer, or on another viewer
+        let (world, peer, mut given) = fixture();
+        given.heard(&world, &dialog(peer, &["Arrêter"]), now);
+        assert!(only(&given, &world, now).since.is_some());
+        // we asked who: it does not say how long the permission lasts
+        let (world, peer, mut given) = fixture();
+        let who = NetCommand::Chat {
+            message: " WHO".into(),
+            channel: POSE_STOP_CHANNEL,
+            chat_type: ChatType::Normal,
+        };
+        given.sent(&who, now);
+        given.heard(&world, &dialog(peer, &["Arrêter"]), now);
+        assert!(only(&given, &world, now).since.is_none());
+        // an unanswered request is no "Yes, always" either
+        let (world, peer, mut given) = fixture();
+        given.heard(&world, &dialog(peer, &ASK), now);
+        given.heard(&world, &dialog(peer, &["Arrêter"]), now);
+        assert!(only(&given, &world, now).since.is_none());
+    }
+    #[test]
+    fn only_another_residents_bridge_is_listened_to() {
+        let (world, peer, mut given) = fixture();
+        let now = Instant::now();
+        let mut other_name = dialog(peer, &["Stop"]);
+        let mut other_channel = dialog(peer, &["Stop"]);
+        if let NetEvent::ScriptDialog { object_name, .. } = &mut other_name {
+            *object_name = "Posing HUD".into();
+        }
+        if let NetEvent::ScriptDialog { channel, .. } = &mut other_channel {
+            *channel += 1;
+        }
+        for event in [
+            other_name,
+            other_channel,
+            dialog(world.agent_id, &["Stop"]),
+            dialog(Uuid::nil(), &["Stop"]),
+            dialog(peer, &[]),
+            dialog(peer, &["1", "2", "3", "4"]),
+        ] {
+            given.heard(&world, &event, now);
+        }
+        assert!(given.is_empty());
+        // the script's own channel, by the same rule
+        let lsl = include_str!("../bridge/query.lsl");
+        assert!(lsl.contains("POSE_DIALOG_CHANNEL = -0x40000000 - (integer)(\"0x\" + llGetSubString((string)llGetKey(), 0, 6));"));
+        assert_eq!(dialog_channel(BRIDGE), -0x4000_0000 - 0x0072_7b71);
+        // the one line it says to another resident is that posing stopped
+        assert_eq!(lsl.matches("llRegionSayTo(").count(), 1);
+        assert!(lsl.contains("llRegionSayTo(sender, 0, gStopped)"));
+    }
+    #[test]
+    fn the_world_hears_them_whatever_the_viewer_shows() {
+        let (mut world, peer, _) = super::fixture();
+        world.apply(dialog(peer, &["Stop"]));
+        assert_eq!(world.poser_given.saved.people().len(), 1);
+        world.apply(NetEvent::Chat(line(peer, ChatType::Other(9))));
+        assert!(world.poser_given.is_empty());
+    }
+}
 #[test]
 fn a_removed_permission_ends_the_pose_and_the_bridge_forgets_it() {
     let (mut world, peer, mut state) = fixture();

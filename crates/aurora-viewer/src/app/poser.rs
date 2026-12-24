@@ -3,7 +3,10 @@ use super::*;
 use crate::{
     theme::Palette,
     ui::widgets,
-    world::{bridge::QueryState, poser_consent::saved},
+    world::{
+        bridge::QueryState,
+        poser_consent::{given, saved},
+    },
 };
 
 impl App {
@@ -208,6 +211,9 @@ impl App {
                     self.egui_ctx
                         .data_mut(|d| d.insert_temp(egui::Id::unique("poser-always-open"), true));
                 }
+                if mode == "consent-given" {
+                    self.poser_given_demo(peer);
+                }
                 if self.frame_count == 490
                     && (matches!(mode, "consent-accept" | "consent-always" | "consent-saved" | "consent-withdraw")
                         || matches!(mode, "compact-accept" | "compact-long"))
@@ -240,6 +246,79 @@ impl App {
                 };
             log::info!("demo poser {mode}: rendered focus {actor:?}, eye {eye:?}, target {focus:?}");
             self.camera.set_view(eye, focus, &mut self.world.agent, &self.settings.camera);
+        }
+    }
+    /// AURORA_DEMO_POSER=consent-given: the other side of a posing request.
+    /// Nova's bridge asks us (450), we press "Yes, always" in its dialog
+    /// (460) and it tells us how to stop (465); the list of who may pose us
+    /// opens (470). We stop her from the list (560), and her bridge says so
+    /// (575). The log gives the list after each step.
+    fn poser_given_demo(&mut self, peer: uuid::Uuid) {
+        let bridge = uuid::Uuid::from_u128(0x0727_b71d << 96 | 0x727);
+        let texts = crate::world::poser_consent::dialog();
+        let dialog = |message: String, buttons: Vec<String>| aurora_net::NetEvent::ScriptDialog {
+            sender: std::net::SocketAddr::from(([127, 0, 0, 1], 13000)),
+            object_id: bridge,
+            object_name: crate::world::bridge::NAME.into(),
+            owner_name: "Nova Aurora".into(),
+            owner_id: peer,
+            message,
+            channel: given::dialog_channel(bridge),
+            buttons,
+        };
+        match self.frame_count {
+            450 => {
+                self.world.apply(dialog(texts.question, vec![texts.yes, texts.always, texts.no]));
+            }
+            460 => {
+                let asked = self
+                    .world
+                    .notifications
+                    .list
+                    .iter()
+                    .rev()
+                    .find(|n| matches!(&n.data, crate::world::notifications::Data::Dialog { object, .. } if *object == bridge))
+                    .map(|n| n.id);
+                if let Some(id) = asked {
+                    let (commands, _) = self
+                        .world
+                        .respond_notification(id, crate::world::notifications::Response::Button(1));
+                    for command in commands {
+                        self.send(command);
+                    }
+                }
+            }
+            465 => {
+                self.world.apply(dialog(texts.always_granted, vec![texts.stop]));
+            }
+            470 => {
+                self.egui_ctx
+                    .data_mut(|d| d.insert_temp(egui::Id::unique("poser-given-open"), true));
+            }
+            560 => self.ik_editor.push_poser_request(crate::ik_edit::poser::Request::StopGiven(peer)),
+            575 => {
+                self.world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+                    from_name: crate::world::bridge::NAME.into(),
+                    source_id: bridge,
+                    owner_id: peer,
+                    source_type: aurora_net::ChatSourceType::Object,
+                    chat_type: aurora_net::ChatType::Other(9),
+                    region: self.world.main_region,
+                    position: Vec3::ZERO,
+                    message: texts.stopped,
+                }));
+            }
+            _ => {}
+        }
+        if matches!(self.frame_count, 449 | 459 | 464 | 485 | 565 | 580) {
+            let rows: Vec<String> = self
+                .world
+                .poser_given
+                .entries(&self.world, Instant::now())
+                .into_iter()
+                .map(|e| format!("{} {:?}", e.name, e.standing))
+                .collect();
+            log::info!("demo poser: can pose me (frame {}): {rows:?}", self.frame_count);
         }
     }
     /// AURORA_DEMO_POSER=compact-crowd: five residents around you (400),
@@ -283,18 +362,21 @@ impl App {
                 .data_mut(|d| d.insert_temp(egui::Id::unique("poser-subjects-open"), true));
         }
     }
-    /// Who answered "Yes, always" on this account and grid. The demo keeps
-    /// its own in memory: AURORA_DEMO_POSER=consent-saved has Nova's from an
-    /// earlier meeting, and those of two residents who are away.
+    /// Who answered "Yes, always" on this account and grid, and who we
+    /// answered so. The demo keeps its own in memory:
+    /// AURORA_DEMO_POSER=consent-saved has Nova's from an earlier meeting, and
+    /// those of two residents who are away; consent-given has ours to one of
+    /// them.
     pub(super) fn load_posing_permissions(&mut self, agent: uuid::Uuid) {
-        self.world.poser_consent.saved = if self.demo {
+        (self.world.poser_consent.saved, self.world.poser_given.saved) = if self.demo {
             let person = |id, name: &str, days: i64| saved::Person {
                 id,
                 name: name.into(),
                 since: chrono::Utc::now().timestamp() - days * 86400,
             };
             use crate::demo::poser::{CROWD, PEER, crowd_id};
-            let people = if std::env::var("AURORA_DEMO_POSER").is_ok_and(|m| m == "consent-saved") {
+            let mode = std::env::var("AURORA_DEMO_POSER").unwrap_or_default();
+            let people = if mode == "consent-saved" {
                 vec![
                     person(crowd_id(2), CROWD[2].0, 400),
                     person(PEER, "Nova Aurora", 12),
@@ -303,16 +385,25 @@ impl App {
             } else {
                 Vec::new()
             };
-            saved::Permissions::in_memory(people)
+            let given = if mode == "consent-given" {
+                vec![person(crowd_id(0), CROWD[0].0, 3)]
+            } else {
+                Vec::new()
+            };
+            (saved::Permissions::in_memory(people), saved::Permissions::in_memory(given))
         } else {
             let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, false);
-            saved::Permissions::load(crate::settings::account_dir(&agent).join(saved::file_name(&grid)))
+            let load = |file: String| saved::Permissions::load(crate::settings::account_dir(&agent).join(file));
+            (load(saved::file_name(&grid)), load(given::file_name(&grid)))
         };
     }
     pub(super) fn tick_poser_consent(&mut self) {
         let now = Instant::now();
         let mut consent = std::mem::take(&mut self.world.poser_consent);
         consent.sync(&self.world, now);
+        let mut given = std::mem::take(&mut self.world.poser_given);
+        given.sync(&self.world);
+        self.world.poser_given = given;
         // whoever is posed, is Person B or looks at the camera for a photo
         let posed = self.ik_editor.poser_subjects().chain(self.world.couple_partner);
         consent.in_use(posed.chain(self.world.look_at.photo.others.iter().copied()), now);
@@ -356,6 +447,15 @@ impl App {
                 }
                 crate::ik_edit::poser::Request::Cancel(peer) => consent.cancel(peer),
                 crate::ik_edit::poser::Request::ForgetAlways(peer) => consent.forget_always(peer),
+                crate::ik_edit::poser::Request::StopGiven(peer) => {
+                    let mut given = std::mem::take(&mut self.world.poser_given);
+                    let command = given.stop(&self.world, peer, Instant::now());
+                    self.world.poser_given = given;
+                    if let Some(command) = command {
+                        self.send(command);
+                    }
+                }
+                crate::ik_edit::poser::Request::ForgetGiven(peer) => self.world.poser_given.forget(peer),
                 // The Movelock window's Repair: recompile and restart both scripts.
                 crate::ik_edit::poser::Request::RepairBridge => self.bridge_runtime.retry(Instant::now()),
                 crate::ik_edit::poser::Request::ObjectName(object) => {

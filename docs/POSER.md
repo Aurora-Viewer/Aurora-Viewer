@@ -396,8 +396,9 @@ after "Yes, always" name the command.
   on the channel only while it holds one, and answers no one else.
 - A poser who is away, or whose bridge is off, does not answer. They cannot
   pose them either: they have to be within 50 m, with a bridge that hears Stop.
-  A list of everyone would need data of our own on the grid, or messages
-  between viewers.
+  Telling a resident on any viewer of everyone would need data of our own on
+  the grid, or messages between viewers. On Aurora, their own viewer remembers
+  what they answered: the list below.
 - The bridge only relays the question to our viewer, which writes the answer
   (`PoseKind::Who`, then the `hold` query with its notice), at most once every
   5 seconds. It gives our real display name and user name, whatever alias or
@@ -405,6 +406,32 @@ after "Yes, always" name the command.
 
 A bridge that restarts in the middle of a session (taken off and worn again,
 repaired) is handed every consent in force the same way, a plain Yes included.
+
+### Who may pose me: the "Can pose me" list
+
+**Can pose me**, under "Always allowed" at the bottom of the subject menu, names
+who the user of this viewer let pose them (`world/poser_consent/given.rs`). It
+needs no bridge of ours. It is their own answers, kept on their computer
+(`posing_given-<grid>.json` in the account's folder for "Yes, always"; a plain
+Yes shows "In this region only" and goes with the region).
+
+- **Where it comes from**: the dialogs and the line that the poser's bridge
+  shows on any viewer, known by the object's name, its owner and the channel it
+  answers on. Their texts are not read, nothing is asked of the other viewer,
+  and nothing marks these dialogs for us.
+- **It follows what their bridge confirms**, not what was pressed: the dialog on
+  how to stop after a Yes adds them; the line that posing stopped takes them
+  out, whether Stop was pressed there, in the dialog, or typed in chat.
+- **Stop** presses the Stop button of the last dialog their bridge showed, heard
+  anywhere in the region. Without one since both came to the region, it says
+  `/2525 stop` in nearby chat, which takes the permission back from everyone
+  within 20 m (the tooltip says so); farther, the button is greyed out.
+- **No answer** after 8 seconds: their bridge is off, or they had already
+  removed us, which tells nobody. The row stays, with Stop and a button that
+  only takes it off the list.
+- **Away**: the permission can only be taken back when both meet again. The row
+  can be taken off the list; if they still have the permission, the notice of
+  its next use puts them back.
 
 ## Settings and validation
 
@@ -448,7 +475,7 @@ This does not validate real two-client LSL delivery.
 
 Offline demos use `AURORA_DEMO=1` and `AURORA_DEMO_POSER=` with `self`, `frame`,
 `connected`, `camera`, `scale`, `hands`, `face`, `misc`, `physics`, `library`, `settings`, `arm`, `bvh`, `bvh-move`, `animesh`,
-`consent-accept`, `consent-always`, `consent-saved`, `consent-refuse`,
+`consent-accept`, `consent-always`, `consent-saved`, `consent-given`, `consent-refuse`,
 `consent-timeout` or `consent-withdraw`.
 Capture frame 620. The synthetic answers exercise the real consent state
 machine; they are not a substitute for the real dialog between two
@@ -459,5 +486,6 @@ each load mode, enable BVH and inspect its import, confirm overwrite, prepare
 an animation import, switch subjects, and test both close behaviours. On a
 grid, use two accounts (the posed one on any viewer) to verify bridge
 reprovisioning, the dialog's Yes / No, Stop, `/2525 stop` and `/2525 who`, mute, timeout,
-region departure and logout. Also validate owned and unowned ground/worn animesh and mesh/shape
+region departure and logout, and the "Can pose me" list on the posed side when
+it is Aurora. Also validate owned and unowned ground/worn animesh and mesh/shape
 overrides. The agent never logs into a grid or performs an upload.

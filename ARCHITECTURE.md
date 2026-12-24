@@ -2061,6 +2061,8 @@ of the dialog. `world/poser_consent/saved.rs` keeps who answered "Yes,
 always" (one local file per account and grid); the consent state hands those
 consents back to the bridge at each meeting, and any its script forgot when it
 restarted, and lets nobody be posed before the bridge confirmed it.
+`world/poser_consent/given.rs` is the other side, who may pose us: what we
+answered to other residents' posing dialogs, once their bridge confirmed it.
 `app/poser.rs` drives the transport and the ended notice. The
 dialog itself is shown by our bridge (`world/bridge/query.lsl`, through the
 private HTTPS query service): a standard `llDialog` to the resident, answered

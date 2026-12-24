@@ -1564,6 +1564,89 @@ fn the_saved_permissions_are_listed_and_removed_one_by_one() {
     assert_eq!(editor.take_poser_requests(), vec![Request::ForgetAlways(person(1, 0).id)]);
 }
 #[test]
+fn the_headings_of_the_permission_lists_fit_their_menu() {
+    use aurora_i18n::UiUpper;
+    let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+    frames.run(Vec::new(), |ui| {
+        // as `menu::section` writes them
+        let font = egui::FontId::new(10.5, crate::ui::fonts::semibold(ui.ctx()));
+        for language in ["en", "fr", "ja"] {
+            for key in ["poser-always-hint", "poser-given-hint"] {
+                let text = aurora_i18n::format_in(language, key, &aurora_i18n::Args::new());
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(text.as_str().ui_upper(), font.clone(), egui::Color32::PLACEHOLDER);
+                let width = galley.size().x;
+                assert!(width <= subjects::MENU_W - 16.0, "{language} {key}: {width}");
+            }
+        }
+    });
+}
+#[test]
+fn who_can_pose_me_is_listed_with_a_stop_for_those_near_and_a_removal_for_those_away() {
+    use crate::ui::widgets::elide_tests::{Frames, painted};
+    use crate::world::poser_consent::saved::{Permissions, Person};
+    let (mut world, mut editor) = fixture();
+    let peer = demo::poser::PEER;
+    let away = Uuid::from_u128(0x5a_0001);
+    let person = |id, name: &str| Person {
+        id,
+        name: name.into(),
+        since: 1_790_000_000,
+    };
+    world.poser_given.saved = Permissions::in_memory(vec![person(away, "Someone away"), person(peer, "Someone near")]);
+    let mut frames = Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    crate::ui::widgets::place_floater(&frames.ctx, "poser", egui::pos2(30.0, 30.0), egui::vec2(880.0, 760.0));
+    let frame = editor.editor_frame(&world).unwrap();
+    // it is our own answer: our bridge has no part in it
+    editor.set_poser_bridge(crate::world::bridge::QueryState::Off);
+    let mut draw = |ui: &mut egui::Ui| editor.poser_ui(ui.ctx(), &p, &world, &frame);
+    for _ in 0..3 {
+        frames.run(Vec::new(), &mut draw);
+    }
+    for flag in ["poser-subjects-open", "poser-given-open"] {
+        frames.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(flag), true));
+        for _ in 0..3 {
+            frames.run(Vec::new(), &mut draw);
+        }
+    }
+    let texts = frames.run(Vec::new(), &mut draw);
+    let near = painted(&texts, "Someone near").rect;
+    let gone = painted(&texts, "Someone away").rect;
+    assert!(gone.top() - near.top() >= subjects::ROW_H, "those here first: {near:?} {gone:?}");
+    // the button at the right end of each row, Stop with its name
+    painted(&texts, aurora_i18n::text("poser-stop-short"));
+    let button = |row: egui::Rect| egui::pos2(row.left() - 10.0 + subjects::MENU_W - 20.0, row.center().y + 8.0);
+    frames.run(click(button(near)), &mut draw);
+    frames.run(click(button(gone)), &mut draw);
+    assert_eq!(
+        editor.take_poser_requests(),
+        vec![Request::StopGiven(peer), Request::ForgetGiven(away)]
+    );
+    // a Stop nobody answered: tried again, or the row taken off the list
+    let mut given = std::mem::take(&mut world.poser_given);
+    assert!(
+        given
+            .stop(&world, peer, Instant::now() - std::time::Duration::from_secs(9))
+            .is_some()
+    );
+    world.poser_given = given;
+    let mut draw = |ui: &mut egui::Ui| editor.poser_ui(ui.ctx(), &p, &world, &frame);
+    for _ in 0..3 {
+        frames.run(Vec::new(), &mut draw);
+    }
+    let texts = frames.run(Vec::new(), &mut draw);
+    let near = painted(&texts, "Someone near").rect;
+    let off_list = button(near);
+    frames.run(click(off_list), &mut draw);
+    frames.run(click(off_list - egui::vec2(40.0, 0.0)), &mut draw);
+    assert_eq!(
+        editor.take_poser_requests(),
+        vec![Request::ForgetGiven(peer), Request::StopGiven(peer)]
+    );
+}
+#[test]
 fn poser_subject_menu_queues_consent_actions_for_the_app_and_waits_for_the_bridge() {
     use crate::ui::widgets::elide_tests::{Frames, painted};
     let (world, mut editor) = fixture();

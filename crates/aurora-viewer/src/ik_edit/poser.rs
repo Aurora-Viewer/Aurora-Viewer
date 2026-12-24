@@ -133,6 +133,10 @@ pub enum Request {
     Cancel(Uuid),
     /// Remove the saved permission of a resident who answered "Yes, always".
     ForgetAlways(Uuid),
+    /// Take back the permission we gave this resident to pose us.
+    StopGiven(Uuid),
+    /// Take them off the list of who may pose us, and nothing else.
+    ForgetGiven(Uuid),
     /// The bridge's Repair, offered when its query service is silent or failed.
     RepairBridge,
     /// Fetch the simulator name for an owned animesh shown in the subject picker.
@@ -556,8 +560,8 @@ impl Editor {
         std::mem::take(&mut self.poser.requests)
     }
     /// A consent action asked from another window (the animation editor's
-    /// couple mode), sent the poser's way.
-    pub(in crate::ik_edit) fn push_poser_request(&mut self, request: Request) {
+    /// couple mode) or by a demo, sent the poser's way.
+    pub(crate) fn push_poser_request(&mut self, request: Request) {
         self.poser.requests.push(request);
     }
     pub fn set_poser_bridge(&mut self, state: crate::world::bridge::QueryState) {
