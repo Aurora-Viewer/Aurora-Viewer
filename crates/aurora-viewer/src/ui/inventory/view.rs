@@ -1423,9 +1423,16 @@ impl ViewCache {
         }
         // A folder's shown name can depend on the names of the two folders
         // above it (`All` in `Calling Cards/Friends`), so a rename also
-        // refreshes the folders one and two levels below.
-        if !renamed.is_empty() {
-            let mut above: IdSet = renamed.iter().copied().collect();
+        // refreshes the folders one and two levels below, and so does a
+        // late `Calling Cards` or `Friends` arriving above folders already
+        // listed (other new folders cannot change a label below them).
+        let mut above: IdSet = renamed.iter().copied().collect();
+        above.extend(added.iter().copied().filter(|id| {
+            inv.folders
+                .get(id)
+                .is_some_and(|f| f.info.type_default == 2 || f.info.name == "Calling Cards" || f.info.name == "Friends")
+        }));
+        if !above.is_empty() {
             let mut below: Vec<Uuid> = Vec::new();
             for _ in 0..2 {
                 let level: Vec<Uuid> = inv
@@ -4331,8 +4338,8 @@ mod tests {
         for id in &cold.order {
             let (a, b) = (&warm.entries[id], &cold.entries[id]);
             assert_eq!(
-                (&a.name, &a.desc, a.date, a.parent, a.trash, a.outfit, a.library, a.group),
-                (&b.name, &b.desc, b.date, b.parent, b.trash, b.outfit, b.library, b.group),
+                (&a.name, &a.stored, &a.desc, a.date, a.parent, a.trash, a.outfit, a.library, a.group),
+                (&b.name, &b.stored, &b.desc, b.date, b.parent, b.trash, b.outfit, b.library, b.group),
                 "entry {id} after step {step}"
             );
         }
@@ -4550,6 +4557,34 @@ mod tests {
         assert_eq!(warm.entries[&id(21)].name, "buddies");
         assert_eq!(warm.entries[&id(22)].name, "all", "the label of the folder below follows");
         assert_same_view(&mut warm, &inv, sort, &facts, 0);
+        // a rename two levels up: Calling Cards loses its standard name,
+        // so Friends and All below it lose their labels
+        if let Some(f) = inv.folders.get_mut(&id(21)) {
+            f.info.name = "Friends".into();
+        }
+        inv.generation += 1;
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(22)].name, "tout");
+        if let Some(f) = inv.folders.get_mut(&id(20)) {
+            f.info.name = "Cards".into();
+        }
+        inv.generation += 1;
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(21)].name, "friends");
+        assert_eq!(warm.entries[&id(22)].name, "all", "two levels below follow too");
+        assert_same_view(&mut warm, &inv, sort, &facts, 1);
+        // a parent that arrives after its child: All is listed first,
+        // under a Friends the view does not know yet
+        let (mut inv, facts) = fixture();
+        let root = inv.root;
+        folder(&mut inv, 20, root, 2, "Calling Cards");
+        folder(&mut inv, 22, id(21), -1, "All");
+        let mut warm = ViewCache::default();
+        warm.prepare(&inv, sort);
+        folder(&mut inv, 21, id(20), -1, "Friends");
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(22)].name, "tout", "the late parent's child is labelled again");
+        assert_same_view(&mut warm, &inv, sort, &facts, 2);
     }
 
     /// A folder above several folders dated in one change is dated once for

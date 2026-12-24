@@ -1330,7 +1330,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_a_highlighted_row_whose_folder_left_the_list_opens_nothing() {
+    fn a_highlighted_row_whose_folder_left_the_list_waits_for_a_fresh_choice() {
         let key = |key: egui::Key| egui::Event::Key {
             key,
             physical_key: Some(key),
@@ -1338,30 +1338,57 @@ mod tests {
             repeat: false,
             modifiers: Default::default(),
         };
-        let mut h = Harness::new(WIDE_SIZE);
-        h.frames(2);
-        let (root, here) = (h.inv.root, Uuid::from_u128(8000));
-        h.st.path_edit = Some(PathEdit::new(format!("{}{PATH_SEPARATOR}", path_text(&h.inv, root, here))));
-        h.frames(2);
-        // the arrow highlights the first row
+        let here = Uuid::from_u128(8000);
+        let newcomer = Uuid::from_u128(0xbeef);
+        // the arrow highlights the first row; then every folder listed is
+        // deleted and a new one takes that row, a few frames before a key
+        let setup = || {
+            let mut h = Harness::new(WIDE_SIZE);
+            h.frames(2);
+            let root = h.inv.root;
+            h.st.path_edit = Some(PathEdit::new(format!("{}{PATH_SEPARATOR}", path_text(&h.inv, root, here))));
+            h.frames(2);
+            h.run(vec![key(egui::Key::ArrowDown)]);
+            h.frames(2);
+            let listed = h.inv.folders[&here].children.clone();
+            assert!(!listed.is_empty(), "the folder has subfolders to list");
+            h.inv.remove(&listed);
+            h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+                id: newcomer,
+                parent: here,
+                name: "Newcomer".into(),
+                ..Default::default()
+            }]);
+            h.frames(4);
+            h
+        };
+        let text = |h: &Harness| h.st.path_edit.as_ref().map(|edit| edit.text.clone());
+
+        // Enter opens nothing; a second Enter reads the typed path again
+        let mut h = setup();
+        let (browse, typed) = (h.st.browse, text(&h));
+        h.run(vec![key(egui::Key::Enter)]);
+        h.frames(3);
+        assert_eq!(h.st.browse, browse, "the folder now in that row is not opened");
+        assert_eq!(text(&h), typed, "the field waits for a fresh choice");
+        h.run(vec![key(egui::Key::Enter)]);
+        h.frames(3);
+        assert_eq!(h.st.browse, here, "a second Enter opens the typed folder");
+
+        // Tab completes nothing
+        let mut h = setup();
+        let typed = text(&h);
+        h.run(vec![key(egui::Key::Tab)]);
+        h.frames(3);
+        assert_eq!(text(&h), typed, "Tab does not complete the folder now in that row");
+
+        // a fresh choice with the arrows is taken
+        let mut h = setup();
         h.run(vec![key(egui::Key::ArrowDown)]);
         h.frames(2);
-        // every folder listed is deleted, and a new one takes the first row
-        let listed = h.inv.folders[&here].children.clone();
-        assert!(!listed.is_empty(), "the folder has subfolders to list");
-        h.inv.remove(&listed);
-        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
-            id: Uuid::from_u128(0xbeef),
-            parent: here,
-            name: "Newcomer".into(),
-            ..Default::default()
-        }]);
-        h.frames(2);
-        let browse = h.st.browse;
         h.run(vec![key(egui::Key::Enter)]);
-        h.frames(2);
-        assert_eq!(h.st.browse, browse, "the folder now in that row is not opened");
-        assert!(h.st.path_edit.is_some(), "the field waits for a fresh choice");
+        h.frames(3);
+        assert_eq!(h.st.browse, newcomer, "the row chosen again opens");
     }
 
     #[test]

@@ -50,6 +50,9 @@ pub(crate) struct PathEdit {
     /// a model update can move another folder into that row before Tab or
     /// Enter, and a folder no longer offered needs a fresh choice.
     pick: Option<Uuid>,
+    /// The folder chosen with the arrows left the list: the next Tab or
+    /// Enter waits for a fresh choice instead of taking the row there now.
+    pick_gone: bool,
     /// A slash inside a name can make the completed text ambiguous.
     completed: Option<Uuid>,
     /// The text Tab wrote and the folder it chose: while the text still
@@ -72,6 +75,7 @@ impl PathEdit {
         self.anchor = Some((self.text.clone(), folder));
         self.expired = None;
         self.pick = None;
+        self.pick_gone = false;
         self.focus = true;
         self.missing = false;
     }
@@ -109,6 +113,7 @@ impl PathEdit {
         Self {
             text,
             pick: None,
+            pick_gone: false,
             completed: None,
             anchor: None,
             expired: None,
@@ -824,14 +829,14 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
     });
     // the row of the folder chosen with the arrows, while it is offered
     let row = edit.pick.map(|id| options.iter().position(|option| option.id == id));
-    // that folder is no longer in the list: Tab and Enter wait for a
-    // fresh choice instead of taking whatever row is there now
-    let stale = row == Some(None);
-    if stale {
+    // that folder is no longer in the list: the next Tab or Enter waits for
+    // a fresh choice instead of taking whatever row is there now
+    if row == Some(None) {
         edit.pick = None;
+        edit.pick_gone = true;
     }
     let row = row.flatten();
-    if !options.is_empty() {
+    if !options.is_empty() && (down || up) {
         let last = options.len() - 1;
         if down {
             edit.pick = Some(options[row.map_or(0, |n| (n + 1).min(last))].id);
@@ -839,8 +844,11 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
         if up {
             edit.pick = row.and_then(|n| n.checked_sub(1)).map(|n| options[n].id);
         }
+        edit.pick_gone = false;
     }
-    if tab && !stale {
+    if tab && std::mem::take(&mut edit.pick_gone) {
+        edit.focus = true;
+    } else if tab {
         let folder = edit.pick.or_else(|| options.first().map(|option| option.id));
         if let Some(folder) = folder {
             edit.complete(inv, base, folder);
@@ -864,6 +872,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
         edit.completed = None;
         edit.missing = false;
         edit.pick = None;
+        edit.pick_gone = false;
         if edit
             .anchor
             .as_ref()
@@ -885,10 +894,15 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                     ui.set_min_width(r.rect.width().min(420.0));
                     for option in &options {
                         // the parent's path, muted at the right end, tells
-                        // two folders of the same name apart
-                        if menu::suggestion_row(ui, p, "folder-filled", &option.label, &option.detail, edit.pick == Some(option.id))
-                            .clicked()
-                        {
+                        // two folders of the same name apart; each row's id
+                        // is its folder's, so a list that changes between
+                        // press and release cannot hand the click to the
+                        // folder now in that place
+                        let picked = edit.pick == Some(option.id);
+                        let row = ui.push_id(option.id, |ui| {
+                            menu::suggestion_row(ui, p, "folder-filled", &option.label, &option.detail, picked).clicked()
+                        });
+                        if row.inner {
                             chosen = Some(option.id);
                         }
                     }
@@ -904,7 +918,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
     if enter_key {
         if let Some(id) = edit.pick {
             chosen = Some(id);
-        } else if stale {
+        } else if std::mem::take(&mut edit.pick_gone) {
             edit.focus = true;
         } else if let Some(id) = edit.completed {
             if !chain(inv, base, id).is_empty() {
