@@ -17,8 +17,10 @@ pub(super) struct WindowPlan {
 
 impl App {
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
+        let inputs = self.main_title_inputs();
+        let title = self.attention.title.text(inputs).to_owned();
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
-            .with_title(crate::cli::window_title())
+            .with_title(title.as_str())
             // unpainted yet: not to be seen before its first frame
             // (window_show.rs)
             .with_visible(false)
@@ -32,6 +34,7 @@ impl App {
             attrs = attrs.with_position(position);
         }
         let window = Arc::new(event_loop.create_window(attrs)?);
+        self.attention.title.applied(window.id(), title);
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);

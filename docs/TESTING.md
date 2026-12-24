@@ -97,6 +97,7 @@ the table rows that start with `AURORA_DEMO_<NAME>=1` and shows their second
 column: it must stay short.
 
 Contents: [Automated windows](#automated-test-windows-on-windows) ·
+[Account in the title](#main-window-account-title) ·
 [Windows SLurl handoff](#windows-slurl-handoff) ·
 [General](#general) · [Screenshots](#screenshots) ·
 [Camera, movement and pointer](#camera-movement-and-pointer) ·
@@ -156,6 +157,26 @@ does, that viewer shows the crash window and the watcher leaves the session
 alone. Whichever claims first owns the session, so this is expected, not a
 regression; give each test viewer its own crash root (`AURORA_DEMO_CRASH_DIR`)
 to avoid it.
+
+## Main window account title
+
+Inspect the native title bar or query the title of the viewer window by
+process ID. A renderer capture contains the client area only. Use
+`--title "Test account-title"` and the automation marker and outline above
+when driving the window automatically.
+
+- `AURORA_DEMO=1 AURORA_DEMO_LOGIN=connecting` stays generic while login is pending.
+- `AURORA_DEMO=1 AURORA_DEMO_EXIT=logout` shows the synthetic account
+  `Aurora Demo` after the custom title, with the build profile next to the
+  version. At the automatic logout (frame 800), the title returns to its
+  generic form.
+- `AURORA_DEMO=1 AURORA_DEMO_GPU_LOST=600 AURORA_GPU_RECOVERY=1` recreates
+  the native window. Check that the account and test title appear on
+  the replacement window. Run the simulated loss separately from logout.
+
+For a private grid check, sign in, verify the account name during loading
+and in world, then log out and sign in to another account. The title is
+generic between sessions and identifies only the newly authenticated account.
 
 ## Windows SLurl handoff
 
