@@ -1415,7 +1415,11 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     };
     let cached = pv.cache.get(url).filter(|_| can_load).map(|cached| &cached.entry);
     let (title, note, cover) = match cached {
-        Some(Entry::Music { title, detail, cover }) => (title.as_str(), detail.as_deref().unwrap_or(&label), cover.as_ref()),
+        Some(Entry::Music { title, detail, cover }) => {
+            // a video whose title could not be read keeps its cover
+            let title = if title.is_empty() { &label } else { title };
+            (title.as_str(), detail.as_deref().unwrap_or(&label), cover.as_ref())
+        }
         Some(Entry::Queued | Entry::Loading) => (label.as_str(), aurora_i18n::tr!("ui-chat-preview-music-loading-details"), None),
         Some(Entry::Failed(_)) => (label.as_str(), aurora_i18n::tr!("ui-chat-preview-music-details-unavailable"), None),
         _ => (label.as_str(), "", None),

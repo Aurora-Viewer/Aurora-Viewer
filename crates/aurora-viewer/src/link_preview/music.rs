@@ -144,8 +144,10 @@ impl Music {
             }
             Provider::YouTubeMusic => {
                 // a mix (`RD…`) is made for its listener and has no page of
-                // its own: its link stays the track's video card
-                let playlist = query("list").filter(|value| id(value, 12, 128, b"-_") && !value.starts_with("RD"))?;
+                // its own: its link stays the track's video card. `RDCLAK…`
+                // lists are YouTube Music's own public playlists.
+                let mix = |value: &str| value.starts_with("RD") && !value.starts_with("RDCLAK");
+                let playlist = query("list").filter(|value| id(value, 12, 128, b"-_") && !mix(value))?;
                 let embed = match path.as_slice() {
                     ["playlist"] => format!("https://www.youtube-nocookie.com/embed/videoseries?list={playlist}&autoplay=1"),
                     ["watch"] => {
@@ -579,6 +581,12 @@ mod tests {
         ] {
             assert_eq!(Music::of(&Url::parse(url).unwrap()), None, "{url}");
         }
+    }
+
+    #[test]
+    fn youtube_music_editorial_playlists_are_playlists() {
+        let url = Url::parse("https://music.youtube.com/playlist?list=RDCLAK5uy_test_list_id").unwrap();
+        assert_eq!(Music::of(&url).unwrap().kind, Kind::Playlist);
     }
 
     #[test]
