@@ -282,7 +282,7 @@ impl App {
             .filter_map(|(i, _)| self.world.objects.get(i).map(|o| o.full_id))
             .chain(self.mcp_bridge.pending_save_uuids())
             .collect();
-        for_build(props, area_reads, &self.build.props, &used)
+        for_build(props, area_reads, &self.build.props, used, self.object_menu.take_property_ids())
     }
 
     pub(super) fn demo_area_search(&mut self, mode: &str) {
@@ -828,8 +828,10 @@ fn for_build(
     props: Vec<ObjectProps>,
     area_reads: &HashSet<Uuid>,
     existing: &HashMap<Uuid, ObjectProps>,
-    used: &HashSet<Uuid>,
+    mut used: HashSet<Uuid>,
+    take_ids: impl IntoIterator<Item = Uuid>,
 ) -> Vec<ObjectProps> {
+    used.extend(take_ids);
     props
         .into_iter()
         .filter(|p| !p.full || !area_reads.contains(&p.object_id) || existing.contains_key(&p.object_id) || used.contains(&p.object_id))
@@ -930,10 +932,11 @@ mod tests {
         let area_reads = props.iter().take(5999).map(|p| p.object_id).collect();
         let existing = HashMap::from([(props[0].object_id, props[0].clone())]);
         let used = HashSet::from([props[1].object_id]);
-        let build_props = for_build(props, &area_reads, &existing, &used);
+        let pending_take = [props[2].object_id];
+        let build_props = for_build(props, &area_reads, &existing, used, pending_take);
         assert_eq!(
             build_props.iter().map(|p| p.object_id.as_u128()).collect::<Vec<_>>(),
-            [1, 2, 5999, 6000]
+            [1, 2, 3, 5999, 6000]
         );
         assert_eq!(
             feed.props.len(),

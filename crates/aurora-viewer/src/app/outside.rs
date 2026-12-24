@@ -422,6 +422,25 @@ impl App {
         if self.outside_ctrl_alt_text(id, event) {
             return Went::Outside;
         }
+        // a held world key's repeat (Z walking on AZERTY, then Ctrl) is no
+        // press here either, before this window's egui reads it as its Undo
+        // (KeyBindings::held_repeat), unless a field of this window has it
+        if let WindowEvent::KeyboardInput { event: ke, .. } = event
+            && ke.state == ElementState::Pressed
+            && let PhysicalKey::Code(code) = ke.physical_key
+            && self.outside.viewport_of(id).is_some()
+        {
+            let input = Input::key(crate::keybinds::binding_code(code, &ke.logical_key));
+            if self
+                .settings
+                .keybinds
+                .held_repeat(ke.repeat, &input, &self.down, self.outside.reads_keys(id))
+            {
+                // still keyboard activity (a held camera key: no auto-away)
+                self.last_input = Instant::now();
+                return Went::Outside;
+            }
+        }
         let Some(asked) = self.outside.window_event(id, event) else {
             return Went::Own;
         };

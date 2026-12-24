@@ -1349,7 +1349,6 @@ inventory-tile-small = Pequeno
 inventory-tile-medium = Médio
 inventory-tile-large = Grande
 inventory-folder-empty = A pasta está vazia.
-inventory-column-modified = Modificado
 inventory-pill-link = Ligação
 inventory-pill-protected = Bloqueado
 inventory-take-off = Tirar
@@ -4792,7 +4791,6 @@ media-plugins-page-waiting = A transferir os plugins multimédia: { $percent } %
 media-plugins-page-failed = Ainda não foi possível transferir os plugins multimédia (Preferências › Som e voz › Multimédia)
 media-plugins-page-offer = As páginas web e a multimédia precisam do suporte web e multimédia do Aurora (cerca de { $size } MB).
 media-plugins-consent-title = Transferir o suporte web e multimédia?
-media-plugins-consent = As páginas web (perfis, pesquisa, navegador web) e a multimédia nos objetos precisam do suporte web e multimédia do Aurora: cerca de { $size } MB, transferidos uma vez a partir do GitHub e guardados neste computador.
 media-plugins-consent-later = Agora não
 media-plugins-consent-later-hint = Pode transferi-lo mais tarde em Preferências › Som e voz › Multimédia, ou onde uma página web ou multimédia seria mostrada.
 common-inventory = Inventário
@@ -6667,10 +6665,6 @@ appearance-xml-export-failed = Não foi possível guardar o ficheiro de aparênc
 appearance-xml-export-refused = A exportação requer direitos de modificação sobre este item.
 appearance-xml-export-mine = Exportar o XML da minha aparência…
 appearance-xml-saved = Aparência guardada em { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 item vestido foi deixado de fora: a exportação requer direitos de modificação sobre ele.
-   *[other] { $count } itens vestidos foram deixados de fora: a exportação requer direitos de modificação sobre eles.
-    }
 common-unmute = Reativar o som
 ui-options-restore-default-shortcuts = Restaurar os atalhos predefinidos
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restaurar o ambiente local (céu, água e ciclo diurno selecionados) no próximo início de sessão

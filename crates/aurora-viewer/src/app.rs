@@ -118,7 +118,7 @@
 //     with changes by Ansariel Hiller (FS:Ansariel, incoming IMs announced,
 //     stream fading, mouselook menu and combat options, nearby chat flash,
 //     no turn to a selected object, letter keys to chat, group snooze
-//     length), Ayamo Nozaki (Exodus Viewer, mouselook combat), Kitty
+//     length), nya (Exodus Viewer, mouselook combat), Kitty
 //     Barnett (Catznip viewer, group chat snooze), Cinder Roxley (FS:CR,
 //     legacy search on teleport, IM window on offline messages), Kadah Coba
 //     (FS:KC, static eyes), Liny Odell and Chaser Zaks (look-at distance
@@ -1497,6 +1497,8 @@ pub struct App {
     texture_res_demo: Option<crate::demo::texture_res::TextureResDemo>,
     /// AURORA_DEMO_AA_SWITCH: the anti-aliasing changes still to come.
     aa_switch_demo: Vec<(u64, u8)>,
+    /// AURORA_DEMO_BLEND_ORDER_SWITCH: the transparency orders still to come.
+    blend_order_switch_demo: Option<crate::demo::blend_order_switch::BlendOrderSwitch>,
     /// AURORA_DEMO_WINDOW_SIZE_SWITCH: the window sizes still to come.
     window_size_demo: Vec<(u64, (u32, u32))>,
     /// AURORA_DEMO_RT_SWITCH: ray tracing turned on at given frames.
@@ -2041,9 +2043,44 @@ fn wanted_title_buttons(settings: &Settings) -> ui::widgets::title_buttons::Titl
     settings.title_buttons.clone()
 }
 
+/// The settings of this launch's test variables, at start: through
+/// `Settings::for_this_launch`, so that none of them reaches the user's file.
+fn test_variables_at_start(settings: &mut Settings) {
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
+        && std::env::var("AURORA_DEMO_INVENTORY")
+            .is_ok_and(|mode| matches!(mode.as_str(), "delete-confirm" | "delete-tab") || mode.starts_with("aurora-delete-confirm"))
+    {
+        settings.inventory.confirm_delete = true;
+    }
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
+        && let Ok(mode) = std::env::var("AURORA_DEMO_MINIMIZED_MUTE")
+    {
+        settings.audio.mute_when_minimized = mode != "off";
+    }
+    if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
+        // Exercise a first launch without changing the user's bindings.
+        settings.keybinds = Default::default();
+        settings.defaults_follow_reported_layout = true;
+    }
+    apply_test_overrides(settings);
+    // AURORA_DEMO_OMNIFILTER: on, on the demo's rules, for this run
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
+        && let Some(omnifilter) = crate::demo::omnifilter::settings()
+    {
+        settings.omnifilter = omnifilter;
+    }
+    if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
+        && std::env::var_os("AURORA_DEMO_TEXTURE_LIBRARY").is_some()
+        && std::env::var_os("AURORA_DEMO_AO").is_none()
+    {
+        settings.show_ao = false;
+    }
+}
+
 /// Test overrides of the settings (used by automated captures): the
 /// graphics level first, so that the single settings after it still change
 /// it. Applied at start, and again after a new profile's level is chosen.
+/// Run through `Settings::for_this_launch`: the file keeps the user's own.
 fn apply_test_overrides(settings: &mut Settings) {
     if std::env::var_os("AURORA_DEMO").is_some()
         && let Some(preset) = std::env::var("AURORA_DEMO_TOOLBAR")
@@ -2293,39 +2330,11 @@ impl App {
         // the grid's clock, refined from the event queues' replies (#4233)
         aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
-        if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
-            && std::env::var("AURORA_DEMO_INVENTORY")
-                .is_ok_and(|mode| matches!(mode.as_str(), "delete-confirm" | "delete-tab") || mode.starts_with("aurora-delete-confirm"))
-        {
-            settings.inventory.confirm_delete = true;
-        }
-        if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
-            && let Ok(mode) = std::env::var("AURORA_DEMO_MINIMIZED_MUTE")
-        {
-            settings.audio.mute_when_minimized = mode != "off";
-        }
         crate::language_file::select(&settings.language, settings.custom_language);
         // Preferences' link table, read by their first opening
         crate::ui::options::prepare_setting_links();
-        if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
-            // Exercise a first launch without changing the user's bindings.
-            settings.keybinds = Default::default();
-            settings.defaults_follow_reported_layout = true;
-        }
-        apply_test_overrides(&mut settings);
-        // AURORA_DEMO_OMNIFILTER: on, on the demo's rules, for this run
-        if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
-            && let Some(omnifilter) = crate::demo::omnifilter::settings()
-        {
-            settings.omnifilter = omnifilter;
-        }
+        settings.for_this_launch(test_variables_at_start);
         external_links::apply_grid(&mut settings);
-        if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
-            && std::env::var_os("AURORA_DEMO_TEXTURE_LIBRARY").is_some()
-            && std::env::var_os("AURORA_DEMO_AO").is_none()
-        {
-            settings.show_ao = false;
-        }
         // (an adapter known to drop under many downloads keeps them
         // limited: #1545, net_adapters.rs)
         let net = NetClient::new(crate::net_adapters::startup_mode(&settings))?;
@@ -2962,6 +2971,7 @@ impl App {
             } else {
                 Vec::new()
             },
+            blend_order_switch_demo: std::env::var_os("AURORA_DEMO").and_then(|_| crate::demo::blend_order_switch::from_env()),
             window_size_demo: if std::env::var_os("AURORA_DEMO").is_some() {
                 crate::demo::window_size::from_env()
             } else {
@@ -3389,10 +3399,21 @@ impl App {
                 return;
             }
             if let NetCommand::QuoteMesh { request, .. } = &cmd {
+                // `bulk-mesh-refused`: the first price asked is refused
+                let refused =
+                    self.imports.demo_mode == "bulk-mesh-refused" && !std::mem::replace(&mut self.imports.demo_price_refused, true);
                 self.on_app_event(NetEvent::MeshQuoted {
                     request: *request,
                     result: if self.imports.demo_mode == "bulk-mesh-denied" {
                         Err(aurora_net::inventory::upload::Error::MeshPermission)
+                    } else if refused {
+                        Err(aurora_net::inventory::upload::Error::Refused(
+                            aurora_net::inventory::upload::Rejection {
+                                status: Some(500),
+                                identifier: String::new(),
+                                messages: Vec::new(),
+                            },
+                        ))
                     } else {
                         Ok(aurora_net::inventory::mesh_upload::Quote {
                             token: uuid::Uuid::new_v4(),
@@ -5155,7 +5176,7 @@ impl App {
                 // before the Area Search filter, which can drop the answer
                 self.ik_editor.update_poser_subject_names(&props);
                 let props = self.area_search_build_properties(props, &area_reads);
-                self.build.on_properties(&self.world, props);
+                self.build.on_properties(&self.world, props, self.object_menu.take_property_ids());
             }
             NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
@@ -6240,10 +6261,7 @@ impl App {
                     self.world.eep.request_local(asset, kind);
                 }
             }
-            Step::Shared => {
-                self.world.eep.clear_local();
-                self.panels.time_of_day = 0;
-            }
+            Step::Shared => self.env_actions([crate::ui::environment::EnvAction::Shared]),
             Step::EditLighting => {
                 self.world.eep.edit_personal(crate::demo::env::edit_lighting);
             }
@@ -8866,7 +8884,10 @@ impl App {
         }
         self.exit_windows_hidden = true;
         if let Some(window) = self.current_window.upgrade() {
-            if forced_window_size().is_none() && window.fullscreen().is_none() {
+            // (a capture's window is not the user's either: opened neither
+            // maximized nor where they left theirs)
+            let of_a_test = forced_window_size().is_some() || std::env::var_os("AURORA_CAPTURE").is_some();
+            if !of_a_test && window.fullscreen().is_none() {
                 self.settings.window_maximized = window.is_maximized();
                 // The last restored size and position already belong to a maximized window.
                 if !self.settings.window_maximized && !window.is_minimized().unwrap_or(false) {
@@ -10537,6 +10558,11 @@ impl App {
             release.mods,
         );
         self.flush_build();
+        // the press behind this release has run by here (a queued
+        // release arrives only once it has), so a slots restore the
+        // demo script asked for takes effect now; the press runs
+        // themselves are logged in `run_click`
+        self.scene.restore_pick_slots_if_pending();
     }
 
     fn apply_left_release(&mut self, release: click_pick::MouseRelease) {
@@ -13210,6 +13236,9 @@ impl App {
         self.poll_ao();
         self.sync_static_eyes();
         self.world.omnifilter_frame(self.settings.omnifilter, Instant::now());
+        // every frame, not in the social poll: a changed limit applies to
+        // the next block at once
+        self.world.mutes.set_limit(self.settings.mute_list_limit);
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
@@ -13780,6 +13809,14 @@ impl App {
         if self.demo && matches!(self.screen, Screen::World) && crate::demo::water::reef_to_install() {
             self.scene.install_demo_reef(&mut gfx.renderer);
         }
+        if let Some(order) = self
+            .blend_order_switch_demo
+            .as_mut()
+            .and_then(|d| d.tick(self.frame_count, Instant::now(), gfx.renderer.stalled_for()))
+        {
+            self.settings.blend_order = order;
+            gfx.renderer.apply_settings(self.photo_render_settings());
+        }
         // the order of the blended faces: the user's, the exact one only
         // where the renderer draws it (not under MSAA, scene/blend_order.rs)
         let msaa = match self.settings.antialiasing {
@@ -14166,7 +14203,8 @@ impl App {
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
                 (None, None) => hud_w as f32 / hud_h.max(1) as f32,
             };
-            if self.build.hud_selected(&self.world) && !self.huds_shown() {
+            self.world.kept_huds = (!self.huds_wanted()).then(|| self.world.rlva_locked_huds());
+            if self.build.hud_selected(&self.world) && (!self.huds_shown() || self.build_selects_hidden_hud()) {
                 self.build.deselect_all(&self.world);
             }
             self.build.sync_hud_zoom(&mut self.world);
@@ -15841,6 +15879,7 @@ impl App {
             self.contents_drop_demo_input(&mut raw, vp, (w, h));
             self.contents_folder_drag_demo_input(&mut raw);
             self.toolbar_item_demo_input(&mut raw);
+            ui::bars::demo::reshown_input(&ctx, self.frame_count, &mut raw);
             if self.frame_count == 420
                 && std::env::var("AURORA_DEMO_ACTIONS").as_deref() == Ok("open-multi")
                 && let Some(c) = &self.interactions.contents
@@ -15853,7 +15892,7 @@ impl App {
             self.gesture_demo_input(&mut raw);
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
-            raw.events.extend(ui::menu::search_demo_events(self.frame_count));
+            raw.events.extend(ui::menu::search_demo_events(&ctx, self.frame_count));
             raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
             raw.events.extend(ui::widgets::demo::worn_events(&ctx, self.frame_count));
@@ -15990,7 +16029,7 @@ impl App {
                 .refresh_selection_face_counts(&self.world, |id| self.scene.meshes.face_count(id));
         }
         let mut actions = UiActions::default();
-        let vsync = gfx.renderer.vsync();
+        let presentation = gfx.renderer.presentation();
         self.frame_profile.lap(Lap::UiPrep);
         // Bug report form (disabled, see main.rs):
         // // Serialize the report capture with other users of renderer.captured.
@@ -16440,8 +16479,8 @@ impl App {
             crate::crash::update(&self.skin.theme, &self.settings);
             self.net
                 .set_agent_language(aurora_i18n::grid_language(), self.settings.language_is_public);
-            if self.settings.vsync != vsync {
-                gfx.renderer.set_vsync(self.settings.vsync);
+            if self.settings.presentation() != presentation {
+                gfx.renderer.set_presentation(self.settings.presentation());
             }
             // a new colour blindness, contrast, glass or interface colour:
             // the palette again, at once
@@ -16739,6 +16778,7 @@ impl App {
             }
             crate::crash::demo_freeze();
             crate::crash::demo_thread_death();
+            crate::crash::demo_refused_memory();
         }
         if stats.presented && !self.update_acknowledged {
             self.update_acknowledged = true;
@@ -17514,17 +17554,24 @@ impl App {
                 && self.inventory_images.capturing.is_none()
                 && !self.inventory_images.staged
                 && !self.scene_capture_pending
-                // (with the MSAA and SSR asked, once their pipelines compiled)
+                // (with the MSAA, SSR and order of transparent surfaces
+                // asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()
+                && !gfx.renderer.order_pending()
             {
                 gfx.renderer.capture_request = true;
                 self.inventory_images.auto_capture_pending = true;
             }
-            // the picture of the earliest pending capture
-            if let Some((w, h, px)) = gfx.renderer.captured.take()
+            // the picture of the earliest pending capture (its own frame may
+            // have been the first to want the stochastic order: then dropped
+            // here, and asked again above once the order is drawn)
+            let picture = gfx.renderer.captured.take();
+            if picture.is_some() {
+                self.inventory_images.auto_capture_pending = false;
+            }
+            if let Some((w, h, px)) = picture.filter(|_| !gfx.renderer.captured_order_pending())
                 && !files.is_empty()
             {
-                self.inventory_images.auto_capture_pending = false;
                 let (at, file) = files.remove(0);
                 match image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8) {
                     Ok(()) => log::info!("frame {at} captured to {}", file.display()),
@@ -18087,6 +18134,14 @@ impl App {
                 self.camera.position,
                 self.camera.forward(),
             );
+        }
+        // the view of AURORA_DEMO_PLANTS=hedge
+        if self.demo
+            && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            && let Some((eye, target)) = crate::demo::plants::view(self.frame_count)
+        {
+            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
         }
         // AURORA_DEMO_LAMP_BLINK: a lamp switched off and on
         if let Some(demo) = &mut self.lamp_demo {
@@ -18731,6 +18786,9 @@ impl App {
                         crate::build::demo::shared_rights(&mut self.world, idx, granted);
                     }
                     crate::build::demo::Step::Press => self.click(click_pick::Click::Build),
+                    // (the release's benchmark log, and a requested slots
+                    // restore, run in `finish_build_release`, once a
+                    // queued release has completed)
                     crate::build::demo::Step::Release => self.build_release(),
                     crate::build::demo::Step::Shift(on) => self.shift = on,
                     crate::build::demo::Step::NoCopy(idx) => crate::build::demo::no_copy(&mut self.world, idx),
@@ -18832,13 +18890,38 @@ impl App {
                         let ctrl = self.ctrl;
                         self.ctrl = true;
                         let before = (self.camera.position, self.world.hud_zoom);
+                        // the select-traces benchmark logs the counters of each notch
+                        let traced = std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some();
+                        if traced {
+                            self.scene.take_exact_tests();
+                        }
+                        let at = Instant::now();
                         let handled = self.on_build_scroll(delta);
+                        let took = at.elapsed().as_secs_f64() * 1000.0;
                         self.ctrl = ctrl;
-                        log::info!(
-                            "demo build cycle: delta {delta}, handled {handled}, selected {:?}, camera unchanged {}",
-                            self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
-                            before == (self.camera.position, self.world.hud_zoom)
-                        );
+                        if traced {
+                            let counts = self.scene.take_exact_tests();
+                            log::info!(
+                                "demo select-traces wheel: delta {delta}, handled {handled}, took {took:.3} ms, triangles {}, hierarchies {}, selected {:?}",
+                                counts[2],
+                                counts[3],
+                                self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                            );
+                        } else {
+                            log::info!(
+                                "demo build cycle: delta {delta}, handled {handled}, took {took:.3} ms, selected {:?}, camera unchanged {}",
+                                self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                                before == (self.camera.position, self.world.hud_zoom)
+                            );
+                        }
+                    }
+                    crate::build::demo::Step::HoldSlots => self.scene.hold_pick_slots(),
+                    crate::build::demo::Step::RestoreSlots => {
+                        // tied to the release queued after any already
+                        // waiting: those complete (and run their presses)
+                        // first, under the pause
+                        let skipping = self.queued_releases();
+                        self.scene.request_restore_pick_slots(skipping);
                     }
                 }
             }
@@ -19027,9 +19110,10 @@ impl App {
         let screen_hz = self.screen_rate.hz();
         self.frame_profile.settings(|| {
             format!(
-                "{width}x{height} vsync={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
+                "{width}x{height} vsync={} direct={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
                  max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} {:?}",
                 s.vsync,
+                s.direct_present,
                 if s.fps_cap { s.fps_limit } else { 0 },
                 s.draw_distance,
                 s.lod_factor,
@@ -19105,6 +19189,11 @@ impl App {
             // AURORA_WRITE_STAGING=alt: the journal's buffer writes through
             // the queue one second in three
             if let Some(old) = aurora_render::write_staging::alternate(self.sync_alt) {
+                self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+            }
+            // AURORA_REFL_GATE=alt: the water reflection drawn in every frame
+            // one second in three, water in view or not (water_gate.rs)
+            if let Some(old) = aurora_render::water_gate::alternate(self.sync_alt) {
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
             }
             // AURORA_PROBE_WALK=alt: the whole probe list walked one second in three
@@ -19762,7 +19851,7 @@ impl App {
                 let url = self.world.group_money.linden_home_url().to_owned();
                 self.open_web_link(url, None);
             }
-            BarAction::SharedEnvironment => self.world.eep.clear_local(),
+            BarAction::SharedEnvironment => self.env_actions([crate::ui::environment::EnvAction::Shared]),
             BarAction::ResumeClouds => self.snapshots.ui.light.clouds_paused = false,
             BarAction::AuroraWeather => {
                 if self.rlva_environment_windows_locked() {
@@ -19942,14 +20031,14 @@ impl App {
         );
     }
 
-    /// World › HUDs › Show HUDs and its Alt+Shift+H shortcut
-    /// (LLViewShowHUDAttachments, indra/newview/llviewermenu.cpp): a HUD
-    /// locked by RLVa keeps them shown; hiding them ends a HUD drag or hold
+    /// World › HUDs › Show HUDs and its shortcuts, Alt+Shift+H and
+    /// Alt+Shift+C (LLViewShowHUDAttachments, indra/newview/llviewermenu.cpp).
+    /// A HUD locked by RLVa stays on screen, and only it: Firestorm and
+    /// Alchemy refuse to hide any HUD then, although the others can be taken
+    /// off (human decision, 2026-12-24). Hiding them ends a HUD drag or hold
     /// and the focus of HUD media.
     fn set_show_huds(&mut self, visible: bool) {
-        if !visible && self.world.rlva_has_locked_hud() {
-            self.world
-                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        if !visible && self.refuse_to_hide_huds() {
             return;
         }
         if visible {
@@ -19964,6 +20053,25 @@ impl App {
         self.settings.save();
     }
 
+    /// RLVa locks every HUD on screen: hiding them would change nothing, and
+    /// the notice says why, as when Firestorm refuses.
+    fn refuse_to_hide_huds(&mut self) -> bool {
+        let locked = self.world.rlva_locked_huds();
+        let refused = !locked.is_empty() && self.huds_wanted() && !self.scene.hud_seen_besides(&self.world, &locked);
+        if refused {
+            self.world
+                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        }
+        refused
+    }
+
+    /// The build selection holds a prim of a HUD that is hidden while the
+    /// ones RLVa locks stay.
+    fn build_selects_hidden_hud(&self) -> bool {
+        let mut selected = self.build.selection.iter().filter_map(|key| self.world.objects.index_of(key));
+        selected.any(|idx| self.world.hud_put_away(idx))
+    }
+
     /// The HUDs about to go: a HUD drag or hold ends, and the focus of HUD
     /// media.
     fn leave_huds(&mut self) {
@@ -19976,11 +20084,9 @@ impl App {
     }
 
     /// The immersive mode's HUDs button (#1190): as Show HUDs, a HUD locked
-    /// by RLVa keeps them shown; the choice is saved.
+    /// by RLVa stays; the choice is saved.
     fn set_immersive_huds(&mut self, visible: bool) {
-        if !visible && self.world.rlva_has_locked_hud() {
-            self.world
-                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        if !visible && self.refuse_to_hide_huds() {
             return;
         }
         if !visible {
@@ -20001,7 +20107,7 @@ impl App {
         if self.interface.immersive {
             self.interface.set_hidden(&self.egui_ctx, false);
         } else {
-            if !self.settings.immersive_huds && !self.world.rlva_has_locked_hud() {
+            if !self.settings.immersive_huds {
                 self.leave_huds();
             }
             self.interface.set_immersive(&self.egui_ctx);
@@ -20018,7 +20124,7 @@ impl App {
             return;
         }
         if time == 0 {
-            self.world.eep.clear_local();
+            self.env_actions([crate::ui::environment::EnvAction::Shared]);
         }
         self.panels.time_of_day = time;
     }
@@ -22259,6 +22365,7 @@ impl App {
                         self.settings.show_bug_report
                     },
                     show_huds: self.settings.show_huds,
+                    hud_keys: self.settings.keybinds.menu_keys(Action::ShowHuds),
                     hud_zoom: self.world.hud_zoom,
                     ban_lines: self.settings.maps.ban_lines,
                     vehicle_hud: self.vehicle_prefs(),
@@ -23395,6 +23502,14 @@ impl App {
                 // saved)
                 if demo_hidden.is_some() && ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) == 600 && !self.interface.hidden {
                     a.bar = BarAction::ToggleInterface;
+                }
+                // `reshown`: hidden at 600, whatever the bars, back at 660
+                if self.demo && ui::bars::demo::get().reshown {
+                    match ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) {
+                        600 => a.bar = BarAction::HideInterface,
+                        660 if self.interface.hidden => a.bar = BarAction::ToggleInterface,
+                        _ => {}
+                    }
                 }
                 if self.demo && ui::bars::demo::get().immersive {
                     match ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) {
@@ -25758,7 +25873,8 @@ impl ApplicationHandler for App {
                 // the window is still hidden: without this the viewer just
                 // vanished (#894)
                 let words = e.to_string();
-                graphics_start::report(&graphics_start::Failure::of(&e, &words), capture);
+                let cards = graphics_start::unlisted_cards(&e);
+                graphics_start::report(&graphics_start::Failure::of(&e, &words, &cards), capture);
                 event_loop.exit();
                 return;
             }
@@ -29417,6 +29533,15 @@ impl ApplicationHandler for App {
         // a movement key the chat bar hands to the avatar never reaches its
         // text (LLViewerWindow::handleKey returns before the focused field)
         let chat_pass = matches!(bound_key, Some(code) if self.chat_bar_passes_key(code));
+        // W held for walking, then Ctrl+R: W's repeat keeps its hold and
+        // reaches neither egui nor a shortcut (KeyBindings::held_repeat);
+        // a text field, web page or media page with the keyboard keeps its
+        // own keys' repeats; an open menu owns no held key, and neither
+        // does a page behind a menu or a dialog, which gets no key then
+        let page_keys = (self.web_has_focus() || self.media.focus.is_some()) && !ui::web_view::keyboard_taken(&self.egui_ctx);
+        let field_keys = !chat_pass && (self.egui_ctx.egui_wants_keyboard_input() || page_keys);
+        let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
+            if bound_key.is_some_and(|code| self.settings.keybinds.held_repeat(ke.repeat, &Input::key(code), &self.down, field_keys)));
         // Keep a lens shortcut out of egui: Ctrl+0 otherwise also resets
         // the interface scale at the end of the frame.
         let key_mods = match &event {
@@ -29520,6 +29645,7 @@ impl ApplicationHandler for App {
             || stationary_hidden_pointer
             || altgr_shortcut
             || claim_over_focus
+            || held_repeat
         {
             egui_winit::EventResponse {
                 consumed: false,
@@ -29661,7 +29787,7 @@ impl ApplicationHandler for App {
                         self.on_input(Input::key(bound), false);
                     }
                 }
-                if self.exit_prompt.open {
+                if self.exit_prompt.open || held_repeat {
                     return;
                 }
                 if let PhysicalKey::Code(code) = ke.physical_key {

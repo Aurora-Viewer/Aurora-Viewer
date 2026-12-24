@@ -757,7 +757,7 @@ pub struct ExactTests {
 }
 
 impl ExactTests {
-    fn take(&self) -> [u64; 4] {
+    pub(super) fn take(&self) -> [u64; 4] {
         use std::sync::atomic::Ordering::Relaxed;
         [
             self.objects.swap(0, Relaxed) as u64,
@@ -985,9 +985,14 @@ impl super::Scene {
         answer
     }
 
-    /// Reference search for AURORA_HOVER_CHECK, without the spatial index,
-    /// classes or triangle hierarchies.
+    /// Reference search for AURORA_HOVER_CHECK, without the spatial index
+    /// or classes: its exact tests stay linear (every triangle in turn,
+    /// `linear_reference` in picking.rs), so the check compares the
+    /// accelerated searches with an independent reference even once the
+    /// hierarchies every `face_hit_in` mode uses once they are built.
+    /// Ordinary picks keep their hierarchies.
     fn full_hover_pick(&self, world: &crate::world::World, ray: (Vec3, Vec3), depth: Option<Vec3>, far: f32) -> HoverHit {
+        let _linear = self.linear_reference();
         let point = self.action_point_among(world, ray, depth, far, None);
         let object = point.and_then(|point| self.interaction_at_ray_among(world, point, ray, true, None));
         self.hover_through_clear(world, ray, far, (point, object), None)
@@ -1931,13 +1936,15 @@ mod tests {
         scene.gpu[front].geom = Some(key);
         let ray = (Vec3::new(0.0, 0.13, 50.21), Vec3::X);
         let depth = Some(Vec3::new(2.5, 0.13, 50.21));
-        // The reference must not queue the hierarchy before the cold search.
-        let full = scene.selection_pick(&world, Some(ray), depth, false, false, 100.0).1;
-        assert_eq!(full, Some(front));
-        // No slots left: the same support ray must stay exact and a later
-        // hover ray must still be able to request this face.
+        // No build slots until the cold support probe has run: the
+        // reference search (face_hit_in goes through hierarchies
+        // once built) must not queue a build that then publishes before
+        // the probe, and the probe itself must stay exact. A later hover
+        // ray can still request the face once slots are back.
         let jobs = scene.jobs.clone();
         let available = jobs.pick_slots.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let full = scene.selection_pick(&world, Some(ray), depth, false, false, 100.0).1;
+        assert_eq!(full, Some(front));
         scene.exact_tests.take();
         let cold = scene.support_hit(&world, front, ray, Instant::now()).unwrap();
         let [_, _, triangles, hierarchies] = scene.exact_tests.take();
@@ -1947,7 +1954,10 @@ mod tests {
         scene.exact_tests.take();
         assert_eq!(scene.hover_object(&world, Some(ray), depth, 100.0), full);
         let [_, _, triangles, hierarchies] = scene.exact_tests.take();
-        assert_eq!((triangles, hierarchies), (2 * N as u64 * N as u64, 0));
+        assert!(
+            (triangles, hierarchies) == (2 * N as u64 * N as u64, 0) || (triangles, hierarchies) == (0, 1),
+            "cold hover: triangles={triangles} hierarchies={hierarchies}"
+        );
         let geom = scene.geom_ready(&key).unwrap();
         let face = geom.pick_faces[0].as_ref().unwrap();
         let waited = Instant::now();

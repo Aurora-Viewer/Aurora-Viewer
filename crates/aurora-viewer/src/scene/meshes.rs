@@ -579,6 +579,35 @@ impl MeshArrival {
             request: None,
         }
     }
+
+    /// Its download told that the asset goes no further than `end`. A block
+    /// that the header (`known` when it came before) places past that never
+    /// comes, however often it is asked for: a level is drawn from another
+    /// one, as when the header has none, and a skin counts as an unreadable
+    /// one.
+    fn ends_at(&mut self, end: usize, known: Option<&MeshHeader>) {
+        let Some(header) = self.header.as_ref().or(known) else {
+            return;
+        };
+        let past = |&(start, len): &(usize, usize)| start.saturating_add(len) > end;
+        let within = |block: Option<(usize, usize)>| block.filter(|b| !past(b));
+        if self.skin.is_none() && header.skin.as_ref().is_some_and(past) {
+            self.skin = Some(Err("past the end of the asset".to_owned()));
+        }
+        let cut = MeshHeader {
+            lods: header.lods.map(within),
+            physics_convex: within(header.physics_convex),
+            physics_mesh: within(header.physics_mesh),
+            ..header.clone()
+        };
+        if cut == *header {
+            return;
+        }
+        if cut.lods.iter().all(Option::is_none) {
+            self.invalid = Some("every level is past its end".to_owned());
+        }
+        self.header = Some(cut);
+    }
 }
 
 /// Parse what `bytes` holds: the header when they start the asset and it is
@@ -638,6 +667,8 @@ pub struct MeshView {
     pub header: MeshHeader,
     pub bytes: MeshBytes,
     pub skin: Option<Arc<SkinInfo>>,
+    /// Its skin block did not decode: it will never come.
+    pub skin_bad: bool,
 }
 
 impl MeshView {
@@ -749,6 +780,9 @@ pub struct MeshStreamer {
     pending_saves: VecDeque<(Uuid, Instant)>,
     /// Next entry for the idle scan. Releases still start at the oldest.
     local_cursor: usize,
+    /// The same without room for a batch, when a single level starts now
+    /// and then: from the oldest, past those that cannot start yet.
+    oldest_cursor: usize,
     /// The time of the frame (`set_hold`): when a wait begins.
     clock: Instant,
     /// The meshes whose generated levels were asked for, or let go, while
@@ -765,6 +799,8 @@ pub struct MeshStreamer {
     first_builds: usize,
     /// Including generated levels, for the share of the job pool.
     builds: usize,
+    /// Those of `builds` that `dispatch_local` started (`MeshEntry::early`).
+    paced: usize,
     /// Lighter versions of high levels tried from the disk cache alone
     /// while the scene loaded (`MeshEntry::tries_kept`), and those of them
     /// it did not keep: for the `mesh load:` line.
@@ -903,7 +939,7 @@ impl MeshStreamer {
         self.todo.clear();
         self.admission = Default::default();
         self.held.clear();
-        self.local_cursor = 0;
+        (self.local_cursor, self.oldest_cursor) = (0, 0);
         self.let_go.clear();
     }
 
@@ -943,11 +979,13 @@ impl MeshStreamer {
             held: VecDeque::new(),
             pending_saves: VecDeque::new(),
             local_cursor: 0,
+            oldest_cursor: 0,
             clock: Instant::now(),
             let_go: Vec::new(),
             extra_keys: HashSet::new(),
             parsing: 0,
             first_builds: 0,
+            paced: 0,
             builds: 0,
             kept_tried: 0,
             kept_not_kept: 0,
@@ -1106,6 +1144,7 @@ impl MeshStreamer {
         while let Some(&(id, since)) = self.held.front().filter(|(_, since)| *since <= limit) {
             self.held.pop_front();
             self.local_cursor = self.local_cursor.saturating_sub(1);
+            self.oldest_cursor = self.oldest_cursor.saturating_sub(1);
             meshes += usize::from(self.let_go_of(id, since, false));
         }
         meshes
@@ -1134,6 +1173,11 @@ impl MeshStreamer {
         self.dispatch_local(jobs, rig, room, None)
     }
 
+    /// The builds of generated levels under way, repairs included.
+    pub(super) fn generated_builds(&self) -> usize {
+        self.builds.saturating_sub(self.first_builds)
+    }
+
     /// The regular queue already tracks demand, cancellation and age.
     /// When pacing the high levels, send the other requests back to
     /// normal admission after their usual wait. Reserve room for primary
@@ -1145,26 +1189,34 @@ impl MeshStreamer {
         room: usize,
         pace: Option<super::lod_hold::Pace>,
     ) -> usize {
-        let building = if pace.is_some() {
-            self.builds.saturating_sub(self.first_builds)
-        } else {
-            0
-        };
+        let building = if pace.is_some() { self.generated_builds() } else { 0 };
         let room = room.saturating_sub(building);
         if room == 0 && pace.is_some_and(|p| !p.calm && self.held.front().is_none_or(|&(_, at)| !p.expired(at))) {
             // No work can start and even the oldest request is young.
             // Keep the next eligible mesh at the cursor.
             return 0;
         }
+        // Even when the region stays busy, never release a whole batch of
+        // expensive variants just because their timer ran out: one, the
+        // oldest that can start and not the one the scan has reached. The
+        // repairs under way do not keep it back, only another one of these.
+        let single = room == 0 && self.paced == 0 && pace.is_some_and(|p| p.overdue);
         let mut started = 0;
-        let mut index = self.local_cursor;
+        let mut index = if single { self.oldest_cursor } else { self.local_cursor };
+        let queued = self.held.len();
         // Visit each entry at most once, even when wrapping a short queue.
         let scan = if pace.is_some() { 16 } else { super::lod_hold::LOCAL_BATCH };
         for _ in 0..self.held.len().min(scan) {
-            if index == self.held.len() {
+            if index >= self.held.len() {
                 index = 0;
             }
             let (id, since) = self.held[index];
+            if single && pace.is_some_and(|p| !p.calm && !p.expired(since)) {
+                // From here on every request is too young: the next one to
+                // go is at the front.
+                index = 0;
+                break;
+            }
             let Some(e) = self.entries.get_mut(&id).filter(|e| e.held_since == Some(since)) else {
                 index = Self::skip_finished(&mut self.held, index);
                 continue;
@@ -1178,14 +1230,13 @@ impl MeshStreamer {
                     continue;
                 }
             }
-            // Even when the region stays busy, never release a whole
-            // batch of expensive variants just because their timer ran out.
-            let last_resort = overdue && building == 0 && pace.is_some_and(|p| p.overdue);
-            let slots = room.max(usize::from(last_resort));
+            // Once the scene is calm nothing is left to wait for.
+            let slots = room.max(usize::from(single && pace.is_some_and(|p| overdue || p.calm)));
             if started >= slots
                 || e.stage != Stage::Known
                 || e.queued
-                || e.retry_at.is_some()
+                // (a retry of a level withdrawn since leaves its time behind)
+                || e.retry_at.is_some_and(|t| self.clock < t)
                 || (e.skin.is_some() && pace.is_none())
                 || !e.ready()
                 || !e.wanted_lods.is_empty()
@@ -1221,6 +1272,7 @@ impl MeshStreamer {
             if e.wanted_lods.is_empty() {
                 continue;
             }
+            let before = self.builds;
             Self::build(
                 jobs,
                 id,
@@ -1230,11 +1282,20 @@ impl MeshStreamer {
                 (self.budgets, self.worn_budgets),
                 (&self.tangents, &mut self.first_builds, &mut self.builds),
             );
+            self.paced += self.builds - before;
             if started == slots {
                 break;
             }
         }
-        self.local_cursor = index;
+        // (entries taken out before the other place move it back)
+        let gone = queued - self.held.len();
+        if single {
+            self.oldest_cursor = if started > 0 { 0 } else { index };
+            self.local_cursor = self.local_cursor.saturating_sub(gone);
+        } else {
+            self.local_cursor = index;
+            self.oldest_cursor = self.oldest_cursor.saturating_sub(gone);
+        }
         started
     }
 
@@ -1243,7 +1304,7 @@ impl MeshStreamer {
     /// let go.
     pub fn release_held(&mut self) -> usize {
         let mut meshes = 0;
-        self.local_cursor = 0;
+        (self.local_cursor, self.oldest_cursor) = (0, 0);
         for (id, since) in std::mem::take(&mut self.held) {
             meshes += usize::from(self.let_go_of(id, since, true));
         }
@@ -1312,8 +1373,9 @@ impl MeshStreamer {
     /// result is not kept yet, or a first geometry not on the GPU yet. The
     /// downloads and jobs of the generated levels themselves do not count:
     /// they would hold each other back. Nor does a mesh that cannot be
-    /// asked for (no capability yet, a retry time ahead): nothing of it is
-    /// drawn, so no generated level of it is asked for either.
+    /// asked for (no capability yet, a retry time ahead) and holds no level
+    /// to build: nothing of it is on its way, and its retry can be minutes
+    /// ahead.
     pub fn loading(&self) -> bool {
         self.by_key.len() > self.extra_keys.len() || self.parsing > 0 || self.first_builds > 0 || self.admission.waiting_first > 0
     }
@@ -1324,6 +1386,7 @@ impl MeshStreamer {
         let first = e.building.len().saturating_sub(e.generating.count_ones() as usize);
         self.first_builds = self.first_builds.saturating_sub(first);
         self.builds = self.builds.saturating_sub(e.building.len());
+        self.paced = self.paced.saturating_sub((e.early & e.generating).count_ones() as usize);
     }
 
     /// Fetch collision blocks only while the build inspector needs them.
@@ -1427,6 +1490,7 @@ impl MeshStreamer {
             header: e.header.clone()?,
             bytes: e.bytes.clone(),
             skin: e.skin.clone(),
+            skin_bad: e.skin_bad,
         })
     }
 
@@ -1697,6 +1761,12 @@ impl MeshStreamer {
         e.made[made_slot(lod, 0)].store(MADE_UPLOADED, Ordering::Relaxed);
     }
 
+    /// A repair under way that never ends.
+    #[cfg(test)]
+    pub(super) fn test_generated_build(&mut self) {
+        self.builds += 1;
+    }
+
     /// Diagnostic: the state of a mesh asset, without requesting it.
     pub fn describe(&self, id: &Uuid) -> String {
         let Some(e) = self.entries.get(id) else {
@@ -1795,6 +1865,18 @@ impl MeshStreamer {
             // below while it has work left)
             'visit: {
                 if e.retry_at.is_some_and(|t| now < t) {
+                    // (only the requests wait: a level already held is drawn)
+                    if admitted && !e.gone {
+                        Self::build(
+                            jobs,
+                            id,
+                            e,
+                            rig,
+                            self.staging.as_ref(),
+                            (self.budgets, self.worn_budgets),
+                            (&self.tangents, &mut self.first_builds, &mut self.builds),
+                        );
+                    }
                     break 'visit;
                 }
                 match e.stage {
@@ -2065,6 +2147,18 @@ impl MeshStreamer {
             return;
         };
         let key = r.key;
+        // The asset ends before the part asked for: a block its header
+        // places there does not exist (the Second Life viewer gives such a
+        // level up too, LLMeshLODHandler::processFailure).
+        if r.status == 416 && r.offset > 0 && e.header.is_some() {
+            let mut arrival = arrival(MeshBytes::default(), e.header.clone(), false);
+            arrival.ends_at(r.offset as usize, e.header.as_ref());
+            arrival.extra = extra;
+            arrival.request = Some(key);
+            self.parsing += usize::from(!extra);
+            self.on_part(id, arrival, jobs);
+            return;
+        }
         match r.data {
             Ok(data) if !data.is_empty() => {
                 self.downloaded += data.len() as u64;
@@ -2079,6 +2173,10 @@ impl MeshStreamer {
                     .and_then(|(_, range)| *range)
                     .filter(|_| r.status == 206)
                     .and_then(|range| e.bytes.continuation(range, offset));
+                // (only a size the server stated: `r.complete` can be a
+                // guess, and a body can be cut)
+                let received = offset.saturating_add(data.len());
+                let end = r.total.map(|total| received.max(total as usize));
                 let header = e.header.clone();
                 let want_skin = e.skin.is_none() && !e.skin_bad;
                 // The first complete download can supply the uploaded high
@@ -2105,12 +2203,22 @@ impl MeshStreamer {
                 jobs.spawn_or(
                     move || {
                         let timer = crate::deep_profile::timer();
-                        let bytes = if whole {
+                        // A page sent in place of the asset, whose header is
+                        // known: what is held stays, and the block asked for
+                        // is still to come.
+                        let stranger = whole && header.is_some() && aurora_assets::parse_mesh_header(&data).is_err();
+                        let end = end.filter(|_| !stranger);
+                        let bytes = if stranger {
+                            MeshBytes::default()
+                        } else if whole && (header.is_none() || end.is_some()) {
                             MeshBytes::whole(Arc::new(data))
                         } else {
                             MeshBytes::downloaded(offset, data, prefix)
                         };
-                        let mut arrival = Box::new(arrival(bytes, header, want_skin));
+                        let mut arrival = Box::new(arrival(bytes, header.clone(), want_skin));
+                        if let Some(end) = end {
+                            arrival.ends_at(end, header.as_ref());
+                        }
                         arrival.extra = extra;
                         arrival.request = Some(key);
                         crate::deep_profile::mesh_parsed(timer);
@@ -2154,6 +2262,8 @@ impl MeshStreamer {
         self.parsing = self.parsing.saturating_sub(usize::from(!a.extra));
         // Until this point an already received block still covers its
         // range. Another LOD asking for it must not start a second request.
+        let mut asked = None;
+        let mut waiting = None;
         if let Some(key) = a.request {
             let Some(e) = self.entries.get_mut(&id) else {
                 return;
@@ -2161,10 +2271,36 @@ impl MeshStreamer {
             let Some(i) = e.inflight.iter().position(|&(k, _)| k == key) else {
                 return;
             };
-            e.inflight.swap_remove(i);
+            let (_, range) = e.inflight.swap_remove(i);
+            // (not the start of the asset, asked before its blocks are known)
+            asked = range.filter(|_| e.stage != Stage::Fetching).map(|range| (range, e.failures));
+            waiting = e.retry_at.filter(|_| !e.gone).map(|at| (at, e.failures));
         }
         if !self.keep(id, a, true) {
             return;
+        }
+        // The asset goes on, but the reply stopped before the end of a block
+        // it was to bring, or brought another part. Asking for it again is
+        // a retry like the others, not one more request at each frame.
+        if let Some(((start, len), failures)) = asked
+            && let Some(e) = self.entries.get_mut(&id)
+            && e.missing().iter().any(|b| b.0 >= start && b.0 + b.1 <= start + len)
+        {
+            e.failures = failures;
+            let plain = e.plain;
+            self.log_failure(format_args!("mesh {id}: a reply without all of the block asked for"));
+            self.fail(id, retry_delay(failures + 1), false);
+            // (its lighter and repaired levels still wait for the block)
+            if let Some(e) = self.entries.get_mut(&id).filter(|e| e.failures <= EXPECTED_FAILURES) {
+                e.plain = plain;
+            }
+        } else if let Some((at, failures)) = waiting
+            && let Some(e) = self.entries.get_mut(&id)
+            && !e.uncovered().is_empty()
+        {
+            // Another block waits for its retry, asked for at the same time
+            // as this one: that it came does not bring the retry forward.
+            (e.retry_at, e.failures) = (Some(at), failures);
         }
         let Some(e) = self.entries.get_mut(&id) else {
             return;
@@ -2472,6 +2608,7 @@ impl MeshStreamer {
         }
         self.first_builds = 0;
         self.builds = 0;
+        self.paced = 0;
     }
 
     /// Only the current dispatch can retire this level and update the
@@ -2486,6 +2623,7 @@ impl MeshStreamer {
             self.builds = self.builds.saturating_sub(1);
             if e.generating & (1 << code) != 0 {
                 e.generating &= !(1 << code);
+                self.paced = self.paced.saturating_sub(usize::from(e.early & (1 << code) != 0));
                 e.early &= !(1 << code);
             } else {
                 self.first_builds = self.first_builds.saturating_sub(1);
@@ -3536,6 +3674,7 @@ mod tests {
             key,
             status,
             complete: true,
+            total: None,
             offset: 0,
             data: Err(format!("HTTP {status}")),
             cancelled: false,
@@ -3786,6 +3925,7 @@ mod tests {
             key,
             status: 206,
             complete: false,
+            total: None,
             offset: offset as u64,
             data: Ok(data.to_vec()),
             cancelled: false,
@@ -5029,9 +5169,9 @@ mod tests {
         let mut s = mesh_streamer();
         let now = Instant::now();
         s.set_hold(true, now);
-        let [one, two, fetching] = [41, 42, 43].map(Uuid::from_u128);
+        let [one, two, three, fetching] = [41, 42, 43, 44].map(Uuid::from_u128);
         s.by_key.insert(0, fetching);
-        for id in [one, two] {
+        for id in [one, two, three] {
             known_mesh(&mut s, id, &header);
             let e = s.entries.get_mut(&id).unwrap();
             e.bytes = MeshBytes::whole(asset.clone());
@@ -5049,7 +5189,7 @@ mod tests {
         assert_eq!(s.local_cursor, 0);
         assert_eq!(s.dispatch_local(&jobs, &rig, 1, pace), 1);
         assert_eq!(s.dispatch_local(&jobs, &rig, 1, pace), 0);
-        assert_eq!(s.held(), 1);
+        assert_eq!(s.held(), 2);
         assert!(s.held_back(&one, 3, 1) && s.held_back(&two, 3, 1));
         assert_eq!(s.requests, 0);
         assert!(s.todo.is_empty());
@@ -5061,14 +5201,204 @@ mod tests {
         assert!(s.on_geometry_done(&one, 3, 1, geom.mesh_build));
         let expected = triangles(level);
         assert!(expected.is_some_and(|n| n > 40));
-        let late = Some(Pace {
-            calm: false,
-            overdue: true,
-            limit: Some(now),
-        });
-        assert_eq!(s.dispatch_local(&jobs, &rig, 0, late), 1);
+        // Without any room a single level still goes, one job after the
+        // other: once it waited long enough, or once the scene is calm.
+        for (calm, limit, go) in [(false, None, 0), (false, Some(now), 1), (true, None, 1)] {
+            let pace = |overdue| Some(Pace { calm, overdue, limit });
+            let held = s.held();
+            assert_eq!(s.dispatch_local(&jobs, &rig, 0, pace(false)), 0);
+            assert_eq!(s.dispatch_local(&jobs, &rig, 0, pace(true)), go, "calm: {calm}");
+            assert_eq!(s.dispatch_local(&jobs, &rig, 0, pace(true)), 0, "one at a time");
+            assert_eq!(s.held(), held - go);
+            if go == 0 {
+                continue;
+            }
+            let level = next_geometry(&rx);
+            let JobResult::Geometry { ref geom, key, .. } = level else {
+                panic!("missing build")
+            };
+            let GeomKey::Mesh { id, .. } = key else { panic!("not a mesh") };
+            assert!(s.on_geometry_done(&id, 3, 1, geom.mesh_build));
+            assert_eq!(triangles(level), expected);
+        }
         assert_eq!(s.held(), 0);
-        assert_eq!(triangles(next_geometry(&rx)), expected);
+    }
+
+    /// Without room a single level starts now and then: the one that waited
+    /// the longest among those that can start, wherever the scan for the
+    /// other levels stands.
+    #[test]
+    fn without_room_the_oldest_request_that_can_start_goes_first() {
+        use super::super::lod_hold::Pace;
+        let (jobs, rx) = Jobs::new();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let asset = Arc::new(asset);
+        let mut s = mesh_streamer();
+        s.set_hold(true, Instant::now());
+        let ids: Vec<_> = (100..120).map(Uuid::from_u128).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            known_mesh(&mut s, id, &header);
+            let e = s.entries.get_mut(&id).expect("entry");
+            e.bytes = MeshBytes::whole(asset.clone());
+            // (the first 17 wait for another level)
+            if i < 17 {
+                e.wanted_lods.insert(0);
+            }
+            s.test_uploaded_level(id, 3);
+            s.want_variant(id, 3, 1);
+        }
+        let pace = |overdue| {
+            Some(Pace {
+                calm: true,
+                overdue,
+                limit: None,
+            })
+        };
+        let next = |s: &mut MeshStreamer| {
+            // the scan goes on meanwhile
+            assert_eq!(s.dispatch_local(&jobs, &rig, 0, pace(false)), 0);
+            let frames = (1..=3)
+                .find(|_| s.dispatch_local(&jobs, &rig, 0, pace(true)) == 1)
+                .expect("one starts");
+            let level = next_geometry(&rx);
+            let JobResult::Geometry { ref geom, key, .. } = level else {
+                panic!("missing build")
+            };
+            let GeomKey::Mesh { id, .. } = key else { panic!("not a mesh") };
+            assert!(s.on_geometry_done(&id, 3, 1, geom.mesh_build));
+            (id, frames)
+        };
+        assert_eq!(s.dispatch_local(&jobs, &rig, 0, pace(false)), 0);
+        assert_eq!(s.local_cursor, 16);
+        // (16 entries at each frame, the walk goes on at the next one)
+        assert_eq!(next(&mut s), (ids[17], 2));
+        s.entries.get_mut(&ids[0]).expect("entry").wanted_lods.clear();
+        assert_eq!(next(&mut s), (ids[0], 1));
+        assert_eq!(next(&mut s), (ids[18], 2));
+        assert_eq!(next(&mut s), (ids[19], 2));
+        for id in &ids[1..17] {
+            s.entries.get_mut(id).expect("entry").wanted_lods.clear();
+        }
+        assert_eq!(next(&mut s), (ids[1], 1));
+    }
+
+    /// The repairs that keep a single worker busy do not hold the lighter
+    /// versions back for as long as they last: one of these still starts at
+    /// its time, and the next one only once it is done.
+    #[test]
+    fn a_lighter_version_does_not_wait_for_every_repair() {
+        use super::super::lod_hold::Pace;
+        let (jobs, rx) = Jobs::new();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let asset = Arc::new(asset);
+        let mut s = mesh_streamer();
+        s.set_hold(true, Instant::now());
+        let ids = [1, 2].map(Uuid::from_u128);
+        for id in ids {
+            known_mesh(&mut s, id, &header);
+            s.entries.get_mut(&id).expect("entry").bytes = MeshBytes::whole(asset.clone());
+            s.test_uploaded_level(id, 3);
+            s.want_variant(id, 3, 1);
+        }
+        let pace = Some(Pace {
+            calm: true,
+            overdue: true,
+            limit: None,
+        });
+        // (repairs under way, never done in this test)
+        s.builds += 5;
+        for id in ids {
+            assert_eq!(s.dispatch_local(&jobs, &rig, 0, pace), 1);
+            assert_eq!((s.paced, s.dispatch_local(&jobs, &rig, 0, pace)), (1, 0), "one at a time");
+            let JobResult::Geometry { geom, key, .. } = next_geometry(&rx) else {
+                panic!("missing build")
+            };
+            assert!(matches!(key, GeomKey::Mesh { id: built, .. } if built == id));
+            assert!(s.on_geometry_done(&id, 3, 1, geom.mesh_build));
+            assert_eq!((s.paced, s.builds), (0, 5));
+        }
+        // one whose mesh goes, or whose device is lost, is not waited for
+        for reset in [false, true] {
+            let e = s.entries.get_mut(&ids[0]).expect("entry");
+            e.begin_build(7).expect("build");
+            (e.generating, e.early) = (1 << 7, 1 << 7);
+            (s.paced, s.builds) = (1, 1);
+            if reset {
+                s.gpu_reset();
+            } else {
+                let e = s.entries.remove(&ids[0]).expect("entry");
+                s.forget_builds(&e);
+                s.entries.insert(ids[0], e);
+                s.entries.get_mut(&ids[0]).expect("entry").building.clear();
+            }
+            assert_eq!((s.paced, s.builds), (0, 0));
+        }
+    }
+
+    /// While the scene loads, the requests that waited long enough are at
+    /// the front: one that cannot start does not send the search through
+    /// all the young ones, and one withdrawn does not make it skip another.
+    #[test]
+    fn without_room_the_search_stays_among_the_requests_that_waited_long_enough() {
+        use super::super::lod_hold::Pace;
+        let (jobs, rx) = Jobs::new();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let asset = Arc::new(asset);
+        let mut s = mesh_streamer();
+        let first = Instant::now();
+        let at = |i: usize| first + Duration::from_secs(i as u64);
+        let ids: Vec<_> = (200..260).map(Uuid::from_u128).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            s.set_hold(true, at(i));
+            known_mesh(&mut s, id, &header);
+            let e = s.entries.get_mut(&id).expect("entry");
+            e.bytes = MeshBytes::whole(asset.clone());
+            // (the first 17 wait for another level)
+            if i < 17 {
+                e.wanted_lods.insert(0);
+            }
+            s.test_uploaded_level(id, 3);
+            s.want_variant(id, 3, 1);
+        }
+        let start = |s: &mut MeshStreamer, limit: usize| {
+            let pace = Some(Pace {
+                calm: false,
+                overdue: true,
+                limit: Some(at(limit)),
+            });
+            (s.dispatch_local(&jobs, &rig, 0, pace) == 1).then(|| {
+                let level = next_geometry(&rx);
+                let JobResult::Geometry { ref geom, key, .. } = level else {
+                    panic!("missing build")
+                };
+                let GeomKey::Mesh { id, .. } = key else { panic!("not a mesh") };
+                assert!(s.on_geometry_done(&id, 3, 1, geom.mesh_build));
+                id
+            })
+        };
+        // the oldest cannot start, the others are too young
+        for _ in 0..5 {
+            assert_eq!(start(&mut s, 0), None);
+            assert_eq!(s.oldest_cursor, 0);
+        }
+        s.entries.get_mut(&ids[1]).expect("entry").wanted_lods.clear();
+        assert_eq!(start(&mut s, 1), Some(ids[1]));
+        // the search has passed the first 16 when the oldest is withdrawn
+        assert_eq!(start(&mut s, 18), None);
+        assert_eq!(s.oldest_cursor, 16);
+        assert!(s.cancel_queued_level(GeomKey::Mesh {
+            id: ids[0],
+            lod: 3,
+            alt: 1
+        }));
+        assert_eq!(s.oldest_cursor, 15);
+        assert_eq!(start(&mut s, 18), Some(ids[17]));
     }
 
     #[test]
@@ -5555,6 +5885,7 @@ mod tests {
                 FetchResult {
                     status: 200,
                     complete: true,
+                    total: Some(asset.len() as u64),
                     ..reply(key, &asset, 0)
                 }
             } else {
@@ -6041,6 +6372,7 @@ mod tests {
                 key,
                 status: 200,
                 complete: true,
+                total: None,
                 offset: 0,
                 data: Ok(vec![1, 2, 3]),
                 cancelled: false,
@@ -6110,6 +6442,7 @@ mod tests {
                 key,
                 status: 200,
                 complete: true,
+                total: None,
                 offset: 0,
                 data: Ok(asset),
                 cancelled: false,
@@ -6151,6 +6484,426 @@ mod tests {
         s.update(&jobs, &fetcher, CAP, &lib.rig);
         assert_eq!(s.entries[&id].stage, Stage::Known);
         assert!(!s.by_key.is_empty(), "its blocks are asked again");
+    }
+
+    /// A header that places its high level and its skin past the end of the
+    /// asset: the reply that ends there says so, once. The mesh is drawn from
+    /// the level it has, without a skin, and nothing is asked for again.
+    #[test]
+    fn a_block_past_the_end_of_its_asset_is_asked_once() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let good = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let mut header = good.clone();
+        let start = asset.len() - 1000;
+        header.lods[3] = Some((start, 5000));
+        header.skin = Some((start + 100, 9000));
+        header.physics_convex = Some((start, 1001));
+        for whole in [false, true] {
+            let mut s = mesh_streamer();
+            let id = Uuid::from_u128(1);
+            known_mesh(&mut s, id, &header);
+            s.entries
+                .get_mut(&id)
+                .expect("entry")
+                .bytes
+                .add(0, Arc::new(asset[..start].to_vec()));
+            s.want(id, 3);
+            s.update(&jobs, &fetcher, CAP, &lib.rig);
+            // the two blocks joined, up to the end the header claims
+            let (key, range) = s.entries[&id].inflight[0];
+            assert_eq!((s.requests, range), (1, Some((start, 9100))));
+            let mut r = if whole {
+                reply(key, &asset, 0)
+            } else {
+                reply(key, &asset[start..], start)
+            };
+            r.total = Some(asset.len() as u64);
+            if whole {
+                r.status = 200;
+            }
+            s.on_fetch(r, &jobs);
+            take_part(&mut s, &jobs, &rx);
+            let e = &s.entries[&id];
+            let known = e.header.as_ref().expect("header");
+            assert_eq!(known.lods, [good.lods[0], good.lods[1], good.lods[2], None]);
+            assert_eq!((known.skin, known.physics_convex), (header.skin, None));
+            assert!(e.skin_bad && e.ready() && e.missing().is_empty());
+            assert_eq!((e.stage, e.failures, e.retry_at), (Stage::Known, 0, None));
+            for _ in 0..50 {
+                s.update(&jobs, &fetcher, CAP, &lib.rig);
+            }
+            assert_eq!(s.requests, 1);
+            // the high level is built from the one below it
+            assert!(s.entries[&id].building.contains_key(&3));
+            assert!(triangles(next_geometry(&rx)).is_some_and(|n| n > 0));
+        }
+    }
+
+    /// The first reply states the size of the asset: the blocks its header
+    /// places after it are not asked for at all.
+    #[test]
+    fn the_size_of_the_asset_rules_out_the_blocks_after_it() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let good = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let mut header = good.clone();
+        header.lods = [good.lods[0], None, None, Some((asset.len(), 5000))];
+        header.skin = Some((asset.len() + 7000, 900));
+        let block = good.lods[0].expect("lowest");
+        for (total, complete) in [(Some(asset.len() as u64), false), (None, false)] {
+            let mut s = mesh_streamer();
+            let id = Uuid::from_u128(1);
+            known_mesh(&mut s, id, &header);
+            s.entries.get_mut(&id).expect("entry").skin_bad = true;
+            s.want(id, 0);
+            s.update(&jobs, &fetcher, CAP, &rig);
+            let (key, range) = s.entries[&id].inflight[0];
+            assert_eq!((s.requests, range), (1, Some(block)));
+            let mut r = reply(key, &asset[block.0..block.0 + block.1], block.0);
+            (r.total, r.complete) = (total, complete);
+            s.on_fetch(r, &jobs);
+            take_part(&mut s, &jobs, &rx);
+            let known = s.entries[&id].header.clone().expect("header");
+            assert_eq!(known.lods[3].is_none(), total.is_some());
+            s.want(id, 3);
+            s.update(&jobs, &fetcher, CAP, &rig);
+            assert_eq!(s.requests, if total.is_some() { 1 } else { 2 });
+        }
+    }
+
+    /// A request that starts at the end of the asset or after it is refused
+    /// (HTTP 416): its blocks are given up at once. The start is the first
+    /// byte not held when the block goes on from the bytes held, as after a
+    /// partial file of the disk cache.
+    #[test]
+    fn a_refused_part_gives_up_the_blocks_after_the_end() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let good = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let end = asset.len();
+        // (an asset that stops there, in the block that goes on from it)
+        let short = 6000;
+        assert!(good.lods[0].is_some_and(|b| b.0 + b.1 <= short - 2000));
+        for (held, high, skin, refused) in [
+            (end, (end, 5000), (end + 5000, 900), end),
+            (end, (end + 300, 5000), (end + 5300, 900), end + 300),
+            (short, (short - 2000, 5000), (short + 3000, 900), short),
+        ] {
+            let mut header = good.clone();
+            header.lods = [good.lods[0], None, None, Some(high)];
+            header.skin = Some(skin);
+            let mut s = mesh_streamer();
+            let id = Uuid::from_u128(1);
+            known_mesh(&mut s, id, &header);
+            let e = s.entries.get_mut(&id).expect("entry");
+            e.bytes.add(0, Arc::new(asset[..held].to_vec()));
+            s.want(id, 3);
+            s.update(&jobs, &fetcher, CAP, &rig);
+            let e = &s.entries[&id];
+            let (key, range) = e.inflight[0];
+            let (start, _) = e.bytes.request(range.expect("a part"));
+            assert_eq!((s.requests, start), (1, refused));
+            s.on_fetch(
+                FetchResult {
+                    status: 416,
+                    complete: true,
+                    ..reply(key, &[], start)
+                },
+                &jobs,
+            );
+            let e = &s.entries[&id];
+            let known = e.header.as_ref().expect("header");
+            assert_eq!(known.lods, [good.lods[0], None, None, None]);
+            assert_eq!((e.stage, e.failures, e.retry_at), (Stage::Known, 0, None));
+            assert!(e.skin_bad && e.buildable());
+            assert_eq!(s.parsing, 0);
+            for _ in 0..20 {
+                s.update(&jobs, &fetcher, CAP, &rig);
+            }
+            assert_eq!(s.requests, 1);
+            assert!(s.entries[&id].building.contains_key(&3), "built from the lowest level");
+            assert!(triangles(next_geometry(&rx)).is_some_and(|n| n > 0));
+        }
+    }
+
+    /// Only a size that the server states takes blocks away: an answer that
+    /// merely looks complete leaves the header alone.
+    #[test]
+    fn an_answer_that_only_looks_complete_keeps_the_header() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let part = header.lods[0].map(|b| b.0 + b.1).expect("lowest");
+        for total in [None, Some(asset.len() as u64)] {
+            let mut s = mesh_streamer();
+            let id = Uuid::from_u128(1);
+            let key = mesh_fetching(&mut s, id);
+            s.want(id, 3);
+            let mut r = reply(key, &asset[..part], 0);
+            (r.total, r.complete) = (total, true);
+            s.on_fetch(r, &jobs);
+            take_part(&mut s, &jobs, &rx);
+            let e = &s.entries[&id];
+            assert_eq!((e.stage, e.header.as_ref()), (Stage::Known, Some(&header)));
+            assert!(!e.skin_bad);
+            s.update(&jobs, &fetcher, CAP, &rig);
+            assert_eq!(s.entries[&id].inflight[0].1, header.lods[3], "asked for by its range");
+        }
+    }
+
+    /// A whole answer cut where its connection closed states no size: the
+    /// header keeps every level, and the missing one is asked for.
+    #[test]
+    fn a_whole_answer_cut_short_keeps_the_header() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let part = header.lods[0].map(|b| b.0 + b.1).expect("lowest");
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        let key = mesh_fetching(&mut s, id);
+        let mut r = reply(key, &asset[..part], 0);
+        r.status = 200;
+        s.on_fetch(r, &jobs);
+        take_part(&mut s, &jobs, &rx);
+        let e = &s.entries[&id];
+        assert_eq!((e.stage, e.header.as_ref()), (Stage::Known, Some(&header)));
+        s.update(&jobs, &fetcher, CAP, &rig);
+        assert_eq!(s.entries[&id].inflight[0].1, header.lods[3]);
+    }
+
+    /// A page sent in place of the asset, once its header is known: nothing
+    /// held is lost, no level is given up, and the block is asked for again
+    /// after the usual delay.
+    #[test]
+    fn a_page_in_place_of_the_asset_changes_nothing() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let (low, high) = (header.lods[0].expect("lowest"), header.lods[3].expect("high"));
+        let page = vec![b'<'; low.0 + low.1];
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        known_mesh(&mut s, id, &header);
+        let held = asset[..low.0 + low.1].to_vec();
+        s.entries.get_mut(&id).expect("entry").bytes.add(0, Arc::new(held));
+        s.want(id, 3);
+        s.update(&jobs, &fetcher, CAP, &rig);
+        let mut r = reply(s.entries[&id].inflight[0].0, &page, 0);
+        (r.status, r.complete, r.total) = (200, true, Some(page.len() as u64));
+        s.on_fetch(r, &jobs);
+        take_part(&mut s, &jobs, &rx);
+        let e = s.entries.get_mut(&id).expect("entry");
+        assert_eq!((e.stage, e.failures, e.gone), (Stage::Known, 1, false));
+        assert_eq!(
+            (e.header.as_ref(), e.bytes.section(low)),
+            (Some(&header), Some(&asset[low.0..low.0 + low.1]))
+        );
+        assert!(!e.skin_bad && e.retry_at.is_some());
+        e.retry_at = Some(Instant::now());
+        s.update(&jobs, &fetcher, CAP, &rig);
+        let (key, range) = s.entries[&id].inflight[0];
+        assert_eq!(range, Some(high));
+        s.on_fetch(reply(key, &asset[high.0..high.0 + high.1], high.0), &jobs);
+        take_part(&mut s, &jobs, &rx);
+        assert!(s.entries[&id].buildable());
+    }
+
+    /// A whole answer cut short once the header and the high level are held:
+    /// the high level stays, and only the medium one waits for its retry. If
+    /// that one is withdrawn meanwhile, the lighter version of the high level
+    /// starts once the retry time has passed.
+    #[test]
+    fn a_whole_answer_cut_short_leaves_what_is_held() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let (medium, high) = (header.lods[2].expect("medium"), header.lods[3].expect("high"));
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        known_mesh(&mut s, id, &header);
+        let held = asset[high.0..high.0 + high.1].to_vec();
+        s.entries.get_mut(&id).expect("entry").bytes.add(high.0, Arc::new(held));
+        s.want_variant(id, 2, 0);
+        s.update(&jobs, &fetcher, CAP, &rig);
+        let mut r = reply(s.entries[&id].inflight[0].0, &asset[..medium.0 + 10], 0);
+        r.status = 200;
+        s.on_fetch(r, &jobs);
+        take_part(&mut s, &jobs, &rx);
+        let e = s.entries.get_mut(&id).expect("entry");
+        assert_eq!((e.header.as_ref(), e.failures), (Some(&header), 1));
+        assert!(e.bytes.holds(high) && !e.bytes.holds(medium) && !e.bytes.is_whole());
+        let retry = e.retry_at.expect("retry time");
+        // Closer again before the retry: nothing is missing any more, and the
+        // lighter version of the high level starts once that time has passed.
+        assert!(s.cancel_queued_level(GeomKey::Mesh { id, lod: 2, alt: 0 }));
+        s.set_hold(true, retry - Duration::from_millis(1));
+        s.test_uploaded_level(id, 3);
+        s.want_variant(id, 3, 1);
+        s.update(&jobs, &fetcher, CAP, &rig);
+        let pace = super::super::lod_hold::Pace {
+            calm: true,
+            overdue: true,
+            limit: None,
+        };
+        assert_eq!(s.dispatch_local(&jobs, &rig, 0, Some(pace)), 0);
+        s.set_hold(true, retry);
+        assert_eq!(s.dispatch_local(&jobs, &rig, 0, Some(pace)), 1);
+    }
+
+    /// The reply stops inside the second of the two blocks it was to bring.
+    /// The first one is drawn without waiting for the retry, and the mesh
+    /// can still have its lighter version.
+    #[test]
+    fn a_short_reply_holds_back_only_the_block_it_did_not_bring() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let (medium, high) = (header.lods[2].expect("medium"), header.lods[3].expect("high"));
+        assert_eq!(medium.0 + medium.1, high.0);
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        known_mesh(&mut s, id, &header);
+        s.want(id, 2);
+        s.want(id, 3);
+        s.update(&jobs, &fetcher, CAP, &rig);
+        let (key, range) = s.entries[&id].inflight[0];
+        assert_eq!(range, Some((medium.0, medium.1 + high.1)));
+        s.on_fetch(reply(key, &asset[medium.0..high.0 + high.1 / 2], medium.0), &jobs);
+        take_part(&mut s, &jobs, &rx);
+        for _ in 0..20 {
+            s.update(&jobs, &fetcher, CAP, &rig);
+        }
+        let e = &s.entries[&id];
+        assert!(e.retry_at.is_some_and(|t| t > Instant::now()) && !e.plain);
+        assert_eq!((s.requests, e.building.len()), (1, 1));
+        assert!(e.building.contains_key(&2) && e.wanted_lods.contains(&3));
+        assert!(triangles(next_geometry(&rx)).is_some_and(|n| n > 0));
+    }
+
+    /// Two blocks asked for at the same time: the one that comes does not
+    /// bring forward the retry of the one that came short, which clears the
+    /// failures once it is there.
+    #[test]
+    fn a_block_that_comes_leaves_the_retry_of_another_one() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let (low, high) = (header.lods[0].expect("lowest"), header.lods[3].expect("high"));
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        known_mesh(&mut s, id, &header);
+        for lod in [3, 0] {
+            s.want(id, lod);
+            s.update(&jobs, &fetcher, CAP, &rig);
+        }
+        let asked: Vec<_> = s.entries[&id].inflight.clone();
+        assert_eq!(asked.iter().map(|a| a.1).collect::<Vec<_>>(), [Some(high), Some(low)]);
+        s.on_fetch(reply(asked[0].0, &asset[high.0..high.0 + high.1 / 2], high.0), &jobs);
+        take_part(&mut s, &jobs, &rx);
+        let at = s.entries[&id].retry_at.expect("retry time");
+        s.on_fetch(reply(asked[1].0, &asset[low.0..low.0 + low.1], low.0), &jobs);
+        take_part(&mut s, &jobs, &rx);
+        for _ in 0..20 {
+            s.update(&jobs, &fetcher, CAP, &rig);
+        }
+        let e = s.entries.get_mut(&id).expect("entry");
+        assert_eq!((e.retry_at, e.failures, s.requests), (Some(at), 1, 2));
+        assert!(e.building.contains_key(&0), "the one that came is drawn");
+        e.retry_at = Some(Instant::now());
+        s.update(&jobs, &fetcher, CAP, &rig);
+        let (key, range) = s.entries[&id].inflight[0];
+        assert_eq!(range, Some(high));
+        s.on_fetch(reply(key, &asset[high.0..high.0 + high.1], high.0), &jobs);
+        take_part(&mut s, &jobs, &rx);
+        let e = &s.entries[&id];
+        assert_eq!((e.retry_at, e.failures), (None, 0));
+        assert!(e.buildable());
+    }
+
+    /// Nothing the header names is in the asset: not a mesh, and given up
+    /// after a few tries like the other unreadable ones.
+    #[test]
+    fn a_mesh_with_every_level_past_its_end_is_given_up() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let end = header.header_size + 10;
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        for attempt in 1..=EXPECTED_FAILURES + 1 {
+            let key = mesh_fetching(&mut s, id);
+            let mut r = reply(key, &asset[..end], 0);
+            r.total = Some(end as u64);
+            s.on_fetch(r, &jobs);
+            take_part(&mut s, &jobs, &rx);
+            let e = &s.entries[&id];
+            assert_eq!((e.stage, e.failures, e.gone), (Stage::Failed, attempt, true));
+            assert_eq!(e.retries(), attempt <= EXPECTED_FAILURES);
+        }
+        s.entries.get_mut(&id).expect("entry").retry_at = Some(Instant::now());
+        s.update(&jobs, &fetcher, CAP, &rig);
+        assert!(s.failed(&id) && s.requests == 0);
+    }
+
+    /// Replies that stop short although the asset goes on wait longer and
+    /// longer, like downloads that fail, and the block that comes at last
+    /// clears them.
+    #[test]
+    fn a_reply_that_stops_short_is_a_failure_with_its_delay() {
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let block = header.lods[3].expect("high");
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        known_mesh(&mut s, id, &header);
+        s.want(id, 3);
+        for attempt in 1..=EXPECTED_FAILURES + 2 {
+            for _ in 0..20 {
+                s.update(&jobs, &fetcher, CAP, &rig);
+            }
+            assert_eq!(s.requests, u64::from(attempt), "one request until the retry time");
+            let (key, _) = s.entries[&id].inflight[0];
+            s.on_fetch(reply(key, &asset[block.0..block.0 + block.1 / 2], block.0), &jobs);
+            take_part(&mut s, &jobs, &rx);
+            let e = s.entries.get_mut(&id).expect("entry");
+            assert_eq!(e.failures, attempt);
+            assert_eq!(e.header.as_ref(), Some(&header), "the level is still expected");
+            let wait = e.retry_at.expect("retry time") - Instant::now();
+            assert!(wait <= retry_delay(attempt) && wait + Duration::from_secs(2) > retry_delay(attempt));
+            e.retry_at = Some(Instant::now());
+        }
+        s.update(&jobs, &fetcher, CAP, &rig);
+        let (key, _) = s.entries[&id].inflight[0];
+        s.on_fetch(reply(key, &asset[block.0..block.0 + block.1], block.0), &jobs);
+        take_part(&mut s, &jobs, &rx);
+        let e = &s.entries[&id];
+        assert_eq!((e.stage, e.failures, e.retry_at), (Stage::Known, 0, None));
+        assert!(e.buildable());
     }
 
     #[test]
