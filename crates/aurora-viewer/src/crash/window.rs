@@ -17,12 +17,25 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy, OwnedDisplayHandle},
     window::{Window, WindowId},
 };
 
+/// User events the crash window's event loop receives.
+#[derive(Debug)]
+enum CrashEvent {
+    AccessKit(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for CrashEvent {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::AccessKit(event)
+    }
+}
+
 pub fn show(dir: &Path, record: super::Record, summary: super::summary::Summary) -> anyhow::Result<()> {
-    let event_loop = EventLoop::new()?;
+    let event_loop = EventLoop::<CrashEvent>::with_user_event().build()?;
+    let proxy = event_loop.create_proxy();
     let context = egui::Context::default();
     record.theme.apply(&context, record.font_scale);
     // This window draws on events only: the few milliseconds of the system
@@ -42,6 +55,7 @@ pub fn show(dir: &Path, record: super::Record, summary: super::summary::Summary)
         surface: None,
         window: None,
         input: None,
+        proxy,
         error: None,
         last_frame: Instant::now(),
         next_repaint: Some(Instant::now()),
@@ -87,6 +101,7 @@ struct Recovery {
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
     window: Option<Arc<Window>>,
     input: Option<egui_winit::State>,
+    proxy: EventLoopProxy<CrashEvent>,
     error: Option<String>,
     last_frame: Instant,
     next_repaint: Option<Instant>,
@@ -599,7 +614,7 @@ fn open_folder(dir: &Path) -> std::io::Result<()> {
     crate::open_path::open(dir)
 }
 
-impl ApplicationHandler for Recovery {
+impl ApplicationHandler<CrashEvent> for Recovery {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let setup = || -> anyhow::Result<_> {
             let title = match &crate::cli::get().title {
@@ -610,13 +625,14 @@ impl ApplicationHandler for Recovery {
                 event_loop.create_window(
                     crate::cli::with_desktop_id(Window::default_attributes())
                         .with_title(title)
+                        .with_visible(false)
                         .with_inner_size(winit::dpi::LogicalSize::new(840.0, 610.0))
                         .with_min_inner_size(winit::dpi::LogicalSize::new(700.0, 500.0)),
                 )?,
             );
             let display = softbuffer::Context::new(event_loop.owned_display_handle()).map_err(|e| anyhow::anyhow!("{e}"))?;
             let surface = softbuffer::Surface::new(&display, window.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let input = egui_winit::State::new(
+            let mut input = egui_winit::State::new(
                 self.context.clone(),
                 egui::ViewportId::ROOT,
                 &window,
@@ -624,6 +640,9 @@ impl ApplicationHandler for Recovery {
                 None,
                 None,
             );
+            // still hidden here: AccessKit's adapter panics on a visible window
+            input.init_accesskit(event_loop, &window, self.proxy.clone());
+            window.set_visible(true);
             Ok((window, surface, input))
         };
         match setup() {
@@ -645,6 +664,24 @@ impl ApplicationHandler for Recovery {
                 self.error = Some(error.to_string());
                 event_loop.exit();
             }
+        }
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: CrashEvent) {
+        let CrashEvent::AccessKit(event) = event;
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let Some(window_event) = crate::accesskit_events::for_window(event, window.id()) else {
+            return;
+        };
+        let route = crate::accesskit_events::route(window_event);
+        let ctx = self.context.clone();
+        let Some(input) = self.input.as_mut() else {
+            return;
+        };
+        if crate::accesskit_events::apply(route, &ctx, input) {
+            self.next_repaint = Some(Instant::now());
         }
     }
 

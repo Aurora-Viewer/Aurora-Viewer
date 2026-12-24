@@ -14,6 +14,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod accesskit_events;
 mod agent;
 mod allocator;
 mod alt_codes;
@@ -385,7 +386,7 @@ fn run_viewer() -> anyhow::Result<()> {
         .thread_name(|i| format!("aurora-worker-{i}"))
         .build_global();
 
-    let mut event_loop = winit::event_loop::EventLoop::builder();
+    let mut event_loop = winit::event_loop::EventLoop::<app::AppEvent>::with_user_event();
     // the absolute positions of remote desktops made motions (raw_mouse.rs),
     // and their emoji typed as two halves were lost (wide_chars.rs)
     #[cfg(windows)]
@@ -417,7 +418,7 @@ fn run_viewer() -> anyhow::Result<()> {
             .name("aurora-web-misplaced".into())
             .spawn(move || media::remove_misplaced_cache(&cache));
     }
-    let mut app = app::App::new()?;
+    let mut app = app::App::new(event_loop.create_proxy())?;
     let result = event_loop.run_app(app.as_mut());
     // a graphics card box still shown would outlive the viewer on macOS and
     // Linux (app/gpu_stall.rs)

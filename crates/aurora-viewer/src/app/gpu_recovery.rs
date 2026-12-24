@@ -35,11 +35,11 @@ impl App {
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);
+        // AccessKit attaches while the window is still hidden
+        // (`init_accesskit` after `egui_state_for`). On macOS, `open_unseen`
+        // puts a transparent window on screen and must run only after that.
         #[cfg(target_os = "macos")]
-        {
-            crate::window_show::open_unseen(&window, plan.active, plan.maximized);
-            crate::splash::mac::over(&window);
-        }
+        crate::splash::mac::over(&window);
         Ok(window)
     }
 
@@ -592,7 +592,12 @@ impl App {
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);
         self.screen_rate.poll(&window, Instant::now());
-        let egui_state = self.egui_state_for(&window, &renderer);
+        let mut egui_state = self.egui_state_for(&window, &renderer);
+        // AccessKit before the window is visible: its adapter panics once
+        // the window is already on screen (macOS open_unseen included).
+        egui_state.init_accesskit(event_loop, &window, self.event_proxy.clone());
+        #[cfg(target_os = "macos")]
+        crate::window_show::open_unseen(&window, plan.active, plan.maximized);
         self.cursor_shown.forget();
         self.gfx = Some(Gfx {
             renderer,
