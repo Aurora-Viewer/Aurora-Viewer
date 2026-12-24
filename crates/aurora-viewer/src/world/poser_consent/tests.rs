@@ -484,6 +484,7 @@ fn a_saved_permission_waits_and_then_ends_while_the_bridge_does_not_hold_it() {
     // the script restarted: nothing new with it, what is posed goes on
     let handed = queries(&mut state, &world, session(10), start).remove(0);
     assert!(state.status(peer) == Status::AlwaysWaiting && state.can_pose(&world, peer));
+    assert!(state.can_serve(&world, peer, true) && !state.can_serve(&world, peer, false));
     state.reply(handed.query, true, start);
     assert!(queries(&mut state, &world, session(10), start).is_empty());
     assert!(state.status(peer) == Status::Always);
@@ -503,7 +504,7 @@ fn a_saved_permission_waits_and_then_ends_while_the_bridge_does_not_hold_it() {
             state.reply(query.query, true, now);
         }
     }
-    assert!(state.status(peer) == Status::Always && state.can_pose(&world, peer));
+    assert!(state.status(peer) == Status::Always && state.can_serve(&world, peer, false));
 }
 #[test]
 fn a_plain_yes_outlives_a_bridge_taken_off() {

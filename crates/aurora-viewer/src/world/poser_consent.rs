@@ -380,6 +380,12 @@ impl State {
     pub fn can_pose(&self, world: &World, peer: Uuid) -> bool {
         self.accepted.contains_key(&peer) && nearby(world, peer)
     }
+    /// The same for something new. What is `on` already goes on for
+    /// [`UNHEARD`] while our bridge restarts, but nothing starts then: their
+    /// Stop would not be heard.
+    pub fn can_serve(&self, world: &World, peer: Uuid, on: bool) -> bool {
+        self.can_pose(world, peer) && (on || self.status(peer).ready())
+    }
     pub fn cancel(&mut self, peer: Uuid) {
         if let Some(r) = self.outgoing.remove(&peer) {
             // an ask not sent yet is simply dropped
