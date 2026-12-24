@@ -18,7 +18,17 @@ pub struct Actions {
 }
 
 impl FollowUi {
-    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, name: &str, recovering: bool, settings: &mut FollowSettings) -> Actions {
+    /// `around`: "Walk around obstacles", the same setting as in Preferences ›
+    /// Controls.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        name: &str,
+        recovering: bool,
+        settings: &mut FollowSettings,
+        around: &mut bool,
+    ) -> Actions {
         let mut actions = Actions::default();
         if !self.open {
             return actions;
@@ -29,7 +39,7 @@ impl FollowUi {
             "follow",
             aurora_i18n::tr!("follow-title"),
             egui::pos2(40.0, 160.0),
-            egui::vec2(340.0, 190.0),
+            egui::vec2(340.0, 220.0),
         )
         .fixed()
         .show(ctx, p, &mut self.open, |ui| {
@@ -47,6 +57,9 @@ impl FollowUi {
             let toggle = widgets::switch_labeled(ui, p, &mut settings.teleport_if_stuck, aurora_i18n::tr!("follow-teleport-if-stuck"))
                 .on_hover_text(aurora_i18n::tr!("follow-teleport-if-stuck-tip"));
             actions.changed |= toggle.changed();
+            let around = widgets::switch_labeled(ui, p, around, aurora_i18n::tr!("walk-around-obstacles"))
+                .on_hover_text(aurora_i18n::tr!("walk-around-obstacles-help"));
+            actions.changed |= around.changed();
             if recovering {
                 ui.label(egui::RichText::new(aurora_i18n::tr!("follow-recovering")).color(p.muted));
             }
@@ -60,7 +73,7 @@ impl FollowUi {
             );
             actions.stop |= stop.clicked();
             #[cfg(test)]
-            self.rects.extend([slider.rect, toggle.rect, stop.rect]);
+            self.rects.extend([slider.rect, toggle.rect, stop.rect, around.rect]);
         });
         // Closing the controller also stops its follow, including Ctrl+W.
         actions.stop |= !self.open;
@@ -77,6 +90,16 @@ mod tests {
     use super::*;
 
     fn frame(ctx: &egui::Context, panel: &mut FollowUi, settings: &mut FollowSettings, events: Vec<egui::Event>) -> Actions {
+        frame_around(ctx, panel, settings, &mut false, events)
+    }
+
+    fn frame_around(
+        ctx: &egui::Context,
+        panel: &mut FollowUi,
+        settings: &mut FollowSettings,
+        around: &mut bool,
+        events: Vec<egui::Event>,
+    ) -> Actions {
         let mut actions = Actions::default();
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -92,6 +115,7 @@ mod tests {
                     "Demo resident",
                     false,
                     settings,
+                    around,
                 );
             },
         );
@@ -132,6 +156,33 @@ mod tests {
         assert!(settings.teleport_if_stuck);
         let stop = panel.rects[2].center();
         assert!(click(&ctx, &mut panel, &mut settings, stop).stop);
+    }
+
+    #[test]
+    fn follow_controller_switches_the_walk_around_obstacles() {
+        let ctx = egui::Context::default();
+        let mut panel = FollowUi {
+            open: true,
+            ..Default::default()
+        };
+        let mut settings = FollowSettings::default();
+        let mut around = false;
+        for _ in 0..3 {
+            frame_around(&ctx, &mut panel, &mut settings, &mut around, Vec::new());
+        }
+        let pos = panel.rects[3].center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut actions = Actions::default();
+        for event in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+            actions = frame_around(&ctx, &mut panel, &mut settings, &mut around, vec![event]);
+        }
+        assert!(around && actions.changed && actions.save);
+        assert_eq!(settings, FollowSettings::default());
     }
 
     #[test]

@@ -208,7 +208,7 @@ pub fn ray_box(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
 }
 
 impl Scene {
-    fn movement_solid(&self, world: &World, idx: usize) -> bool {
+    pub(super) fn movement_solid(&self, world: &World, idx: usize) -> bool {
         let Some(o) = world.objects.get(idx) else { return false };
         o.pcode == aurora_prim::params::LL_PCODE_VOLUME
             && o.update_flags & crate::build::edits::FLAGS_PHANTOM == 0

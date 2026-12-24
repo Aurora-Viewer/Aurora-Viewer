@@ -119,6 +119,7 @@ mod open_path;
 mod outside;
 mod overlay_hooks;
 mod own_motion;
+mod pathing;
 mod physics_editor;
 mod pose_stand;
 mod power_saving;

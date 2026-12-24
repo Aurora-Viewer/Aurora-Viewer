@@ -432,6 +432,7 @@ const BEFORE: &[&str] = &[
     "walk_backwards_without_turning",
     "double_click",
     "double_click_scripted",
+    "walk_around_obstacles",
     "lookat.head_yaw",
     "lookat.head_pitch",
     "crouch_toggle",

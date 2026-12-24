@@ -114,6 +114,7 @@ pub mod mesh_inspection;
 pub mod meshes;
 pub mod morph;
 pub mod particles;
+pub mod path_snapshot;
 pub mod physics_shapes;
 pub(crate) mod pick_accel;
 pub mod picking;
@@ -1108,6 +1109,7 @@ pub struct Scene {
     remote_soles: auto_hover::RemoteSoles,
     foot_scope: foot_scope::Scope,
     foot_support: foot_support::FootSupport,
+    path_detail: path_snapshot::PathDetail,
     sculpt_watch: Option<sculpt_watch::SculptWatch>,
     /// Optional local-only diagnostic toggle, exposed in Hover Height by
     /// AURORA_TEST_NEUTRAL_POSE, initially off. Keep evaluating the real motion controller
@@ -2636,6 +2638,7 @@ impl Scene {
             remote_soles: Default::default(),
             foot_scope: foot_scope::Scope::from_environment(),
             foot_support: Default::default(),
+            path_detail: Default::default(),
             neutral_pose_test: (std::env::var("AURORA_TEST_NEUTRAL_POSE").as_deref() == Ok("1")).then_some(false),
         }
     }
@@ -3487,6 +3490,7 @@ impl Scene {
         self.remote_soles = Default::default();
         self.foot_scope.clear();
         self.release_foot_support();
+        self.release_path_detail();
         self.flexibles.clear();
         let mut gpus = std::mem::take(&mut self.gpu);
         for (idx, g) in gpus.iter_mut().enumerate() {
