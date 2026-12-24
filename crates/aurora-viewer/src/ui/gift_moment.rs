@@ -217,6 +217,11 @@ impl GiftMomentUi {
         }
     }
 
+    /// The light of a gift around us, without one (`App::test_gift_light`).
+    pub fn try_light(&mut self, now: f64) {
+        self.pulses.push((now, None));
+    }
+
     /// The next spark of our own gifts, once nothing else is on screen.
     fn give(&mut self, me: Uuid, now: f64, screen: Rect, looked: &HashSet<Uuid>) {
         if self.stage.is_some() || self.flight.is_some() || self.given.is_empty() || !looked.contains(&self.given[0].0) {

@@ -25,6 +25,7 @@ impl App {
     /// turn). Returns the answers to give to the notifications.
     pub(super) fn show_gift_moment(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool) -> Vec<(u64, Response)> {
         let demo = crate::demo::gift::mode().filter(|_| self.demo);
+        self.test_gift_light(ctx);
         let on = self.settings.gift_moment || demo.is_some();
         // (one being read stays when a teleport starts; none opens during it)
         let moving = self.world.teleporting || self.tp_overlay.is_some();
@@ -180,6 +181,37 @@ impl App {
             });
         }
         (lights, shadows)
+    }
+
+    /// AURORA_TEST_GIFT_LIGHT: F8 plays the light of a gift around us, and
+    /// F9 the whole of a gift of ours to the nearest avatar in view.
+    /// Drawn on this viewer only: no gift exists and nothing is sent.
+    fn test_gift_light(&mut self, ctx: &egui::Context) {
+        if !crate::demo::gift::by_key() {
+            return;
+        }
+        let (ours, given) = ctx.input(|i| (i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::F9)));
+        if ours {
+            log::info!("test: a gift's light around us");
+            self.gift_moment.try_light(ctx.input(|i| i.time));
+        }
+        if !given {
+            return;
+        }
+        let (eye, forward) = (self.camera.position, self.camera.forward());
+        let me = self.world.agent_id;
+        let near = self
+            .world
+            .objects
+            .avatars()
+            .filter(|(_, o)| o.full_id != me)
+            .filter_map(|(_, o)| Some((o.full_id, crate::ui::context::avatar_position(&self.world, &o.full_id)?)))
+            .filter(|(_, at)| (*at - eye).normalize_or_zero().dot(forward) > 0.7)
+            .min_by(|a, b| a.1.distance(eye).total_cmp(&b.1.distance(eye)));
+        log::info!("test: a gift's light to the nearest avatar in view, found: {}", near.is_some());
+        if let Some((who, _)) = near {
+            self.gift_moment.given(who, false);
+        }
     }
 
     /// The light of the gifts, around us and around who ours reaches, the

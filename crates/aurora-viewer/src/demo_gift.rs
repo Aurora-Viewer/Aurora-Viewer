@@ -20,6 +20,12 @@ pub fn mode() -> Option<String> {
     std::env::var("AURORA_DEMO_GIFT").ok().filter(|m| !m.is_empty() && m != "0")
 }
 
+/// AURORA_TEST_GIFT_LIGHT: F8 plays the light of a gift, on the grid too.
+pub fn by_key() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("AURORA_TEST_GIFT_LIGHT").is_ok_and(|v| v == "1"));
+    *ON
+}
+
 pub const FIRST_AT: u64 = 700;
 const MORE_AT: [u64; 2] = [960, 1000];
 pub const ANSWER_AT: u64 = 1300;
