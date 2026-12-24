@@ -5654,6 +5654,13 @@ pub fn tp_no_arrival() -> bool {
     std::env::var_os("AURORA_DEMO_TP_NO_ARRIVAL").is_some()
 }
 
+/// AURORA_DEMO_NO_DIRECT_TELEPORT=1: the demo region forbids direct teleports
+/// (the follow window's "Teleport if stuck" is then held unless the avatar
+/// can manage the estate, AURORA_DEMO_REGION=manage:…).
+pub fn no_direct_teleport() -> bool {
+    std::env::var_os("AURORA_DEMO_NO_DIRECT_TELEPORT").is_some()
+}
+
 /// AURORA_DEMO_TP_CANCEL=locked: the demo teleport's TeleportStart carries
 /// TELEPORT_FLAGS_DISABLE_CANCEL (no Cancel on the teleport screen).
 pub fn tp_cancel_flags() -> u32 {
@@ -5814,7 +5821,13 @@ pub fn events() -> Vec<NetEvent> {
             },
             water_height: 20.0,
             sim_access: 13,
-            region_flags: aurora_net::region_flags::ALLOW_VOICE | home::region_flag(),
+            region_flags: aurora_net::region_flags::ALLOW_VOICE
+                | home::region_flag()
+                | if no_direct_teleport() {
+                    0
+                } else {
+                    aurora_net::region_flags::ALLOW_DIRECT_TELEPORT
+                },
             terrain_base: [Uuid::nil(); 4],
             terrain_detail: region::terrain_ids().unwrap_or([Uuid::nil(); 4]),
             terrain_start_height: region::terrain_start_height(),
@@ -7397,6 +7410,57 @@ pub fn events() -> Vec<NetEvent> {
                     id += 1;
                 }
             }
+        }
+    }
+    // AURORA_DEMO_SELECT_TRACES=1: a deep stack of large torus prims from
+    // the start position (AURORA_DEMO_POS="x,y", else 132,126) toward the
+    // plaza centre, along the start view's ray, fixed ids 98500..
+    // (clear of the OIT column's 98100.. range): a
+    // press/search ray down the stack meets the near tori's boxes (the
+    // driver aims at a point on the front torus's tube, so the ray
+    // drifts off the stack axis and the trailing tori fall outside it;
+    // the counters show ~38 faces at the default start), so each trace
+    // tests those tori's triangles — or, through their
+    // hierarchies, walks them. Each torus carries a slightly
+    // different profile hollow, so no two share a geometry key or a
+    // hierarchy: like a many-object mesh build, every
+    // object must be traced (and ask for its own hierarchy) on its own.
+    // The build demo's `select-traces` spec presses and drags over the
+    // front torus (98500) in saturated, cold and warm rounds, each
+    // logged with its elapsed time and triangle/hierarchy counters.
+    if std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() {
+        let (sx, sy) = foot_traces_start();
+        // (along the fixed start view, like the other start-view fixtures:
+        // towards the plaza centre only coincides with it at the default
+        // start, and elsewhere the stack would lie behind the view)
+        let dir = glam::Vec2::new(0.8, 0.4).normalize();
+        let z = base_floor(sx, sy) + 3.0;
+        for layer in 0..160u32 {
+            let color = if layer % 2 == 0 {
+                [0.25, 0.55, 1.0, 1.0]
+            } else {
+                [1.0, 0.6, 0.2, 1.0]
+            };
+            let d = 7.0 + layer as f32 * 1.2;
+            // (a distinct geometry per torus: the hollow is part of the
+            // prim's cache key, aurora_prim::VolumeParams::cache_key)
+            let torus = shape(
+                LL_PCODE_PATH_CIRCLE,
+                LL_PCODE_PROFILE_CIRCLE,
+                175,
+                (layer as u16).wrapping_mul(37) % 50000,
+                0,
+            );
+            add(prim(
+                98500 + layer,
+                Vec3::new(sx + dir.x * d, sy + dir.y * d, z),
+                Quat::IDENTITY,
+                Vec3::splat(6.0),
+                torus,
+                te(color, 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            ));
         }
     }
     // AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]: a closed room

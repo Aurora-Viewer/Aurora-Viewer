@@ -2868,6 +2868,21 @@ app-graphics-start-failed-advice =
     • redémarrer le PC.
 
     Détails : { $e }
+app-graphics-start-unlisted =
+    { $count ->
+        [one] Windows voit une carte graphique ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Le pilote Vulkan de la carte est probablement absent ou endommagé.
+       *[other] Windows voit des cartes graphiques ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Leurs pilotes Vulkan sont probablement absents ou endommagés.
+    }
+
+    À essayer :
+    { $count ->
+        [one] • installer le pilote le plus récent depuis le site du fabricant de la carte ({ $site }), avec son option d'installation propre s'il en a une : le pilote du fabricant de l'ordinateur ou de Windows Update peut être fourni sans Vulkan ;
+       *[other] • installer le pilote le plus récent de chaque carte depuis le site de son fabricant ({ $site }), avec son option d'installation propre s'il en a une : les pilotes du fabricant de l'ordinateur ou de Windows Update peuvent être fournis sans Vulkan ;
+    }
+    • redémarrer le PC ;
+    • si cela échoue encore, désactiver les programmes qui ajoutent un écran virtuel ou dessinent par-dessus les jeux, puis relancer Aurora Viewer.
+
+    Détails : { $e }
 app-graphics-start-log = Le journal de ce démarrage : { $log }
 app-graphics-start-log-session = Aurora Viewer n'a pas pu écrire son journal. Les lignes de ce démarrage sont dans une copie qui peut être supprimée dès la fermeture de ce message : { $log }
 app-graphics-start-no-log = Aurora Viewer n'a pas pu écrire de journal pour ce démarrage : son dossier des journaux est peut-être en lecture seule, ou le disque plein.
@@ -4962,10 +4977,13 @@ ui-options-surface-color = Fond des fenêtres
 ui-options-surface-color-help = Les barres, les champs et les boutons en découlent.
 ui-options-text-color = Texte
 ui-options-text-color-help = Le texte secondaire en découle. Il est éclairci ou foncé si besoin pour rester lisible sur le fond.
+ui-options-teal-color = Couleur de mise en valeur
+ui-options-teal-color-help = Le turquoise du skin : les étiquettes de ce qui est porté ou actif, les titres de groupe dans les étiquettes de nom, les icônes des notifications, les étiquettes des menus et la fin des barres de progression. Les liens du chat ont leurs propres couleurs, dans l’onglet Couleurs.
 ui-options-all-interface-colors = Toutes les couleurs de l’interface
 ui-options-reset-all = Réinitialiser tout
 ui-options-interface-colors-text-adjusted = Le texte a été ajusté pour rester lisible sur ce fond (contraste de 4,5:1 au moins).
 ui-options-interface-colors-accent-adjusted = L’accent a été ajusté pour rester visible sur ce fond (contraste de 3:1 au moins).
+ui-options-interface-colors-teal-adjusted = La couleur de mise en valeur a été ajustée pour rester lisible sur ce fond (contraste de 4,5:1 au moins).
 ui-options-color-blindness = Daltonisme
 ui-options-color-blindness-help = Les couleurs de l'interface s'adaptent à votre vision des couleurs : ce qui se distingue par la couleur (en ligne, absent, occupé, réussite, avertissements, erreurs…) reste facile à distinguer. Les pastilles de statut se distinguent aussi par leur forme.
 ui-options-color-blindness-strength = Intensité
@@ -7898,6 +7916,8 @@ follow-title = Suivi
 follow-distance = Distance de suivi
 follow-teleport-if-stuck = Se téléporter en cas de blocage
 follow-teleport-if-stuck-tip = En cas de blocage, se téléporter près de la cible et reprendre le suivi. Sinon, arrêter le suivi.
+follow-teleport-if-stuck-blocked = La téléportation directe est désactivée dans la région de destination.
+follow-teleport-if-stuck-stopped = Suivi arrêté : la téléportation directe est désactivée dans la région de destination.
 follow-recovering = Reprise après téléportation…
 ui-context-go-to-avatar = Rejoindre
 ui-context-stop-following = Arrêter de suivre
@@ -7965,6 +7985,8 @@ ui-emoji-favorites = Favoris
 ui-emoji-favorite = Favori
 ui-emoji-no-favorites = Pas encore de favori : faites un clic droit sur un emoji pour le garder ici.
 ui-options-vertical-synchronization = Synchronisation verticale
+ui-options-direct-present = Affichage direct
+ui-options-direct-present-tip = Réduit la latence et peut augmenter les images par seconde. L'image peut se déchirer quand la caméra tourne vite. Désactivé par défaut
 ui-options-borderless-fullscreen = Plein écran
 ui-options-borderless-fullscreen-help = Remplit l'écran actuel, sans bordure. Alt+Entrée l'active ou le désactive (sauf pendant la saisie).
 ui-options-graphics-card = Carte graphique
@@ -11475,6 +11497,7 @@ ui-context-sit-stand = S'asseoir / Se lever
 ui-context-save-backup = Sauvegarde
 ui-context-save-collada = Collada
 ui-context-save-obj = OBJ
+ui-context-save-gltf = glTF
 ui-context-remove-from-display-exceptions = Retirer des exceptions d'affichage
 
 script-color-hint = Couleur possible : cliquer pour ouvrir le nuancier.
@@ -16463,6 +16486,9 @@ object-export-collada = Collada (.dae)
 object-export-obj = Wavefront OBJ (.obj)
 object-export-collada-files = Fichier Collada
 object-export-obj-files = Fichier Wavefront OBJ
+object-export-gltf = glTF binaire (.glb)
+object-export-gltf-files = Fichier glTF binaire
+object-export-gltf-png = Un fichier glTF contient ses textures, en PNG.
 object-export-object-info = Informations de l'objet
 object-export-prims = Prims exportables : { $count }/{ $total }
 object-export-textures = Textures exportables : { $count }/{ $total }
