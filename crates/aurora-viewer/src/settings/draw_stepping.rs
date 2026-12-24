@@ -231,6 +231,14 @@ impl Readback {
             self.last = m.read;
             self.left = m.read + READS_IN_FLIGHT;
         }
+        // a number going back is another counter's (the headset's frames count
+        // apart from the window's): its next measures may be of frames from
+        // before, as after an arrival
+        if m.read != 0 && m.read < self.last {
+            self.last = m.read;
+            self.left = m.read + READS_IN_FLIGHT;
+            self.before_step = 0;
+        }
         // (0: nothing measured yet, or statistics left empty while the
         // renderer catches up, which say nothing)
         let new = m.read != 0 && m.read != self.last;
@@ -979,6 +987,19 @@ mod tests {
         };
         assert_eq!(at(quick, 64.0, true, false, first, t0 + MIN_GAP * 2), Tick::Wait);
         assert!(matches!(at(quick, 64.0, true, false, quiet(), t0 + MIN_GAP * 2), Tick::Step(..)));
+    }
+
+    /// The headset counts its measures apart from the window's: put on during
+    /// the climb, its heavy frames count too, whatever the window's number was.
+    #[test]
+    fn another_counter_is_followed_from_where_it_is() {
+        let mut r = Readback::default();
+        r.arrived(4000);
+        r.load(0, world(4001 + READS_IN_FLIGHT, 20.0, 5.0));
+        r.stepped();
+        assert!(!r.load(0, world(3, 120.0, 60.0)).fresh);
+        assert!(!r.load(0, world(3 + READS_IN_FLIGHT, 120.0, 60.0)).fresh);
+        assert!(r.load(0, world(4 + READS_IN_FLIGHT, 120.0, 60.0)).fresh);
     }
 
     /// The GPU gives a frame's times a few frames late: those of frames
