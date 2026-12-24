@@ -16371,6 +16371,7 @@ What the inventory must show with these scenarios:
 | `AURORA_CLOUDS=aurora` or `legacy` | Volumetric clouds or the Legacy Viewer's flat layer for this launch, over the setting (and over `AURORA_DEMO_CLOUDS`) |
 | `AURORA_CLOUD_NOISE=<file>` | Cloud noise file to read instead of the built-in one (a missing or damaged file tests the GPU fallback) |
 | `AURORA_CLOUDS_DEBUG=weather` or `slice` | Measurement view of the volumetric clouds (the weather map, or vertical slices of the density) |
+| `AURORA_GROUND_COVER=1` or `<density>` | Grass, flowers, small bushes and pebbles grown on the terrain, tinted by its colour (off unless set; density up to 4) |
 | `AURORA_COLORED_AMBIENT=0`, `1` or `alt` | Sky ambient softened, grey under linear and HDR skies (Legacy Viewer), coloured at full strength like the first PBR release, or one second in two |
 | `AURORA_RIGGED_BLEND=exact`, `layers` or `exact-alt` | The order of the blended faces whatever the setting says: composed in the order of their fragments at each pixel; sorted, as the Standard choice of the setting; or the sorted order one second in three |
 | `AURORA_RIGGED_BLEND=split`, `runs`, `copy`, `depth05`, `write`, `sorted` or `alt` | Depth of the blended faces of rigged meshes: object by object, what is half covered writing its depth as drawn, then the fainter texels, then their depth from 1/255 on a copy (`layers`, the Standard order of the setting); the same without the fainter texels' depth (#1024); where nearly opaque before their colour, then point by point where half covered (#966); from 1/255 on a copy (#948); where half covered before their colour; from 1/255; none (sorted with the others); or `split` by turns |
@@ -17314,6 +17315,23 @@ What the inventory must show with these scenarios:
     built again (678 cubes) and how long the pass took; at frame 650
     those cubes have their texture. Before the fix they stayed white for
     as long as they were there.
+
+- **`AURORA_GROUND_COVER=1|<density>`**: grows procedural ground cover on
+  the terrain within 36 m of the camera, for this launch (`0`, `off` or
+  empty: off, the default; a number scales how much grows, up to 4). Each
+  tuft reads the terrain's colour and height under it from a map drawn
+  from above: green ground grows grass, flowers and bushes; rock grows
+  sparse grass and pebbles; snow-coloured ground grows dead grass with
+  snow-capped tips; sand near the water grows little; steep slopes grow
+  less, and no pebble stays on a cliff face. Nothing grows under a floor, paving or an object the shelter map
+  holds. Look at a mainland field from a few metres: the tufts take the
+  terrain's colour and light (classic sky and EEP), bushes fade in with a
+  dither at the edge of their range, and walking through them lays the
+  grass flat for about ten seconds, with a short jiggle (1.5 s) where the
+  feet touch. With `AURORA_SHADER_RELOAD=watch`, edits of
+  `shaders/ground_cover.wgsl` show without a relaunch. It casts no shadow
+  and stays out of the depth prepass (no occlusion, reflections or motion
+  vectors).
 
 - **`AURORA_COLORED_AMBIENT=0|1|alt`**: overrides Preferences › Graphics ›
   Sky and environment › Colored sky ambient for this launch (`alt`: on

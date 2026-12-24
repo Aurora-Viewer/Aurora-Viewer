@@ -4272,6 +4272,17 @@ slots, passed in the frame's `debris_pictures`).
 Blowing sand (`WeatherSettings::sand_blowing`, `RainLook::sand`) feeds the
 snow's memory, its lying snow drawn in the sand's colour (the drifts), and
 `sand_snakes` in `shaders/env.wgsl` draws wisps racing along the open ground.
+The ground cover (`AURORA_GROUND_COVER`, off unless set) is `aurora-render`'s
+`ground_cover.rs` and `shaders/ground_cover.wgsl` (in the scene module): grass,
+flowers, small bushes and pebbles grown on the terrain near the camera, with no
+mesh or picture. The `ground_map` pass draws the terrain again from above over
+the shelter map's square (forced on while the cover is) into a colour target
+and an exact-height target; `vs_ground_cover` makes one instance per 0.32 m
+cell within 36 m, thinned with distance, and picks what grows from that colour
+(green, rock, snow, earth, the shore) and never under a floor the shelter map
+holds. Where avatars tread, the snow footprints map (`scene/snow_trail.rs`,
+which presses prints while the cover is on, fading in about ten seconds
+without snow) lays it flat, and the newest prints (`touches`) make it jiggle.
 
 ### Legacy Places inventory commands
 
