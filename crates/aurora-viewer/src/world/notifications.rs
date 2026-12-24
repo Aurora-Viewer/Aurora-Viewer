@@ -1582,7 +1582,16 @@ mod tests {
     fn a_full_list_keeps_a_waiting_friendship_offer() {
         let mut n = Notifications::default();
         let from = Uuid::from_u128(7);
-        let friend = n.push(Kind::Friendship, "", "", Data::Friend { from, tx: Uuid::from_u128(1), offline: false });
+        let friend = n.push(
+            Kind::Friendship,
+            "",
+            "",
+            Data::Friend {
+                from,
+                tx: Uuid::from_u128(1),
+                offline: false,
+            },
+        );
         let first_request = n.push(Kind::Teleport, "", "", Data::TeleportRequest { from, invite: 1 });
         for i in 2..=MAX as u64 {
             n.push(Kind::Teleport, "", "", Data::TeleportRequest { from, invite: i });
