@@ -967,6 +967,13 @@ impl SoundManager {
             .flatten()
             .map(|p| p.voice)
             .collect();
+        // the restart continues that playback: the Sound explorer row it had
+        // still stops it
+        for s in self.sources.values_mut() {
+            if let Some(p) = s.playing {
+                s.suspended_voice = Some(p.voice);
+            }
+        }
         self.reconcile_dropped(&unheard, now);
     }
 
@@ -2462,6 +2469,11 @@ mod tests {
         let heard = voices(&sounds);
         assert!(heard.iter().all(Option::is_some), "{heard:?}");
         assert!(heard.iter().all(|voice| !unheard.contains(voice)), "{unheard:?} then {heard:?}");
+        // the loop's row, selected before the output came, still stops it
+        sounds.stop_logged(None, &[unheard[0].expect("loop playing")]);
+        assert_eq!(voices(&sounds)[0], None);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(30));
+        assert_eq!(voices(&sounds)[0], None, "the loop does not start again");
     }
 
     /// A one-shot the mixer keeps rejecting keeps its original deadline:

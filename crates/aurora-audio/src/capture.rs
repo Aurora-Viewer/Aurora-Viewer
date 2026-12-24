@@ -663,6 +663,10 @@ fn capture_main(source: &Source, shared: &Arc<MicShared>, device: Option<&str>, 
     let mut input = [0.0; BLOCK];
     let mut output = [0.0; BLOCK];
     let mut fill = 0;
+    // The name and the level of the device before, which its thread may have
+    // left as they were (below).
+    shared.device.lock().clear();
+    source.writer.lock().reset_meter();
     if paused() {
         log::info!("audio input: paused");
     }
@@ -736,6 +740,19 @@ fn capture_main(source: &Source, shared: &Arc<MicShared>, device: Option<&str>, 
                             fill = 0;
                         }
                     }
+                    // Asked before the wait: a thread that the answer held back finds
+                    // out there that it was given another device, before it writes
+                    // anything more.
+                    if let Some(watch) = &watch
+                        && last_watch.elapsed() >= devices::DefaultWatch::EVERY
+                    {
+                        last_watch = Instant::now();
+                        if watch.changed() {
+                            log::info!("audio input: the default device changed; reopening");
+                            reopen_now = true;
+                            break;
+                        }
+                    }
                     match woken.recv_timeout(Duration::from_millis(5)) {
                         Ok(()) => {
                             if paused() {
@@ -758,20 +775,15 @@ fn capture_main(source: &Source, shared: &Arc<MicShared>, device: Option<&str>, 
                                 last = now;
                                 last_check = Instant::now();
                             }
-                            if let Some(watch) = &watch
-                                && last_watch.elapsed() >= devices::DefaultWatch::EVERY
-                            {
-                                last_watch = Instant::now();
-                                if watch.changed() {
-                                    log::info!("audio input: the default device changed; reopening");
-                                    reopen_now = true;
-                                    break;
-                                }
-                            }
                         }
-                        // closed, or given another device: `ask` ends the thread
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
+                }
+                // Closed, or given another device. That one is at work by now if
+                // this thread was held past its hand-over: the name and the
+                // level are then its own.
+                if is_closed(woken) {
+                    return;
                 }
                 // Before the device closes: the audio system can hold that too.
                 shared.device.lock().clear();
@@ -1248,6 +1260,39 @@ mod tests {
         system.wait_for("close stuck");
         assert_eq!(mic.device_name().as_deref(), Some("other"));
         assert_eq!(system.events(), ["asked", "open other", "open stuck", "close stuck"]);
+    }
+
+    /// A thread held past its hand-over (a PulseAudio server slow to answer, a
+    /// PC at its limit) finds the next device at work when it goes on.
+    #[test]
+    fn a_late_thread_leaves_the_next_device_alone() {
+        let system = System::default();
+        let (opened, rings) = unbounded();
+        let mic = mic_on(
+            {
+                let system = system.clone();
+                move |ring, name, shared, _| {
+                    assert_eq!(*shared.device.lock(), "", "left by the device before");
+                    opened.send(ring.clone()).unwrap();
+                    system.open(name.unwrap_or("default"), &Arc::default())
+                }
+            },
+            NEVER,
+            Some("first"),
+            false,
+        );
+        wait_for("the first device", || mic.device_name().as_deref() == Some("first"));
+        let _ = rings.recv().unwrap().lock().push_partial_slice(&[0.5; BLOCK]);
+        wait_for("its sound", || mic.samples_captured() > 0);
+        // its `wake` kept here: the first thread sees no other device yet
+        let Worker { wake, thread } = mic.inner.worker.lock().take().unwrap();
+        mic.set_device(Some("second".into()));
+        wait_for("the second device", || mic.device_name().as_deref() == Some("second"));
+        assert_eq!(mic.level(), 0.0, "left by the device before");
+        drop(wake);
+        thread.join().unwrap();
+        assert_eq!(mic.device_name().as_deref(), Some("second"));
+        assert_eq!(system.events(), ["open first", "open second", "close first"]);
     }
 
     #[test]
