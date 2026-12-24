@@ -64,6 +64,11 @@ pub fn set_grid(grid: Option<String>) {
     }
 }
 
+/// Whether the agent is on an OpenSim grid now (`set_grid`).
+pub fn on_opensim() -> bool {
+    GRID.read().is_ok_and(|grid| grid.is_some())
+}
+
 thread_local! {
     /// RLVa `@showloc`: what a SLURL shows in place of a connected region,
     /// and the names of those regions (`set_hidden_regions`). Kept by the

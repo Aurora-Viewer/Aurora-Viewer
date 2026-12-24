@@ -523,11 +523,16 @@ pub enum Direct {
 
 /// The place a text is as it stands: a SLURL or `secondlife://` link,
 /// "Region/x/y/z", "Region (x, y, z)", "Region, x, y, z", "Region x y z" or
-/// "x, y, z" alone (z may be missing after a region). None for a plain name
+/// "x, y, z" alone (z may be missing after a region); on an OpenSim grid also
+/// another grid's region ("grid.example:8002:Region"). None for a plain name
 /// (a region or anything else), which is searched. The only reader of what is
 /// typed in a place search, so that a text taken as a place always leads to
 /// that place.
 pub fn direct_location(text: &str) -> Option<Direct> {
+    direct_location_on(slurl::on_opensim(), text)
+}
+
+fn direct_location_on(opensim: bool, text: &str) -> Option<Direct> {
     let t = text.trim();
     let l = t.to_lowercase();
     if l.contains("://") || l.starts_with("secondlife:") || l.contains("maps.secondlife.com/") || l.contains("slurl.com/") {
@@ -568,7 +573,20 @@ pub fn direct_location(text: &str) -> Option<Direct> {
         let (region, numbers) = words.split_at_checked(words.len().checked_sub(3)?)?;
         place(region.join(" ").trim_end_matches(','), numbers)
     };
-    slashes.or_else(brackets).or_else(listed).or_else(spaced)
+    // an address of the Hypergrid is no name of this grid: the teleport asks
+    // the other one for the region, and first about the worn items it would
+    // leave behind (`App::suitcase_held`)
+    let elsewhere = || {
+        let address = opensim && crate::grids::link_grid(t).is_some();
+        address.then(|| {
+            Direct::Place(Location {
+                region: t.to_owned(),
+                pos: Vec3::new(128.0, 128.0, 0.0),
+                grid: None,
+            })
+        })
+    };
+    slashes.or_else(brackets).or_else(listed).or_else(spaced).or_else(elsewhere)
 }
 
 /// Whether a text is a place to go to as it stands (`direct_location`).

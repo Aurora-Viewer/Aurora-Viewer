@@ -435,6 +435,31 @@ fn location_field_direct_or_search() {
     }
 }
 
+/// A Hypergrid address, however long, goes the way of a SLURL, where the
+/// teleport asks about the worn items it leaves behind; it is no name to look
+/// up on this grid. On Second Life it is a text like any other.
+#[test]
+fn another_grids_address_is_a_place_on_opensim() {
+    let long = "hypergrid.example.org:8002:The Welcome Area";
+    assert!(long.len() > MAX_REGION_NAME);
+    for address in ["grid.example:8002:Sandbox", "grid.example:8002", "grid.example:Harbor Plaza", long] {
+        let there = Direct::Place(Location {
+            region: address.into(),
+            pos: Vec3::new(128.0, 128.0, 0.0),
+            grid: None,
+        });
+        assert_eq!(direct_location_on(true, address), Some(there), "{address}");
+        assert_eq!(direct_location_on(false, address), None, "{address}");
+    }
+    match direct_location_on(true, "grid.example:8002:Sandbox/1/2/3") {
+        Some(Direct::Place(l)) => assert_eq!((l.region.as_str(), l.pos), ("grid.example:8002:Sandbox", Vec3::new(1.0, 2.0, 3.0))),
+        other => panic!("{other:?}"),
+    }
+    for name in ["Sandbox", "St. Harbor", "Club: Night", "12:30", "10:30 at 5:00"] {
+        assert_eq!(direct_location_on(true, name), None, "{name}");
+    }
+}
+
 #[test]
 fn a_place_hidden_by_showloc_is_never_offered() {
     // an arrival under RLVa @showloc: the hidden label, handle 0, no position

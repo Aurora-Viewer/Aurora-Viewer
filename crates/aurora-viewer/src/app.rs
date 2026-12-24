@@ -9315,7 +9315,12 @@ impl App {
         if lookup.seen.replace(stamp) != Some(stamp)
             && let Some(square) = self.world.map.region_by_name(&lookup.name)
         {
-            self.teleport_to_square(&lookup.name, square);
+            // RLVa may refuse it only now: as an Enter refused at once does
+            if ui::place_search::gate_of(&self.world).location {
+                self.teleport_to_square(&lookup.name, square);
+            } else {
+                self.open_discover(&lookup.text);
+            }
         } else if self.world.map.name_not_found_since(&lookup.name, lookup.since) || lookup.asked.elapsed() > PLACE_LOOKUP_WAIT {
             self.open_discover(&lookup.text);
         } else {
@@ -9324,23 +9329,23 @@ impl App {
     }
 
     /// A teleport to a region the map knows, at its middle, through the
-    /// user teleport's checks (RLVa, confirmation).
+    /// checks of the map's own teleport: RLVa, then the worn items another
+    /// grid's region would leave behind.
     fn teleport_to_square(&mut self, name: &str, (gx, gy): (u32, u32)) {
         let handle = aurora_net::origin_to_handle(gx * 256, gy * 256);
-        let position = Vec3::new(128.0, 128.0, 0.0);
+        let command = NetCommand::TeleportTo {
+            handle,
+            position: Vec3::new(128.0, 128.0, 0.0),
+            look_at: Vec3::X,
+        };
+        let remote = Some(handle) != self.world.main_region;
         self.world.system_notice(
             aurora_i18n::tr!("app-teleporting-to-2", value0 = name.to_owned()),
             crate::world::notice_topics::Topic::Teleport,
         );
-        self.request_user_teleport(
-            NetCommand::TeleportTo {
-                handle,
-                position,
-                look_at: Vec3::X,
-            },
-            name.to_owned(),
-            Some(handle) != self.world.main_region,
-        );
+        if self.user_teleport_allowed(&command) && !self.suitcase_held_map(&command, name, remote) {
+            self.request_user_teleport(command, name.to_owned(), remote);
+        }
     }
 
     /// Ctrl+J: the quick place search belongs to Aurora's bars; the Legacy
