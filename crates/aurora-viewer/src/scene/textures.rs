@@ -2598,6 +2598,19 @@ impl TextureStreamer {
         Some(self.alpha_channel_by_slot.get(slot).copied().unwrap_or(false))
     }
 
+    /// `has_alpha_channel`, where the pictures this viewer paints itself and
+    /// never downloads (blank, the default grey) are known to have none, and
+    /// one the full texture table draws white is not known yet.
+    pub fn picture_alpha(&self, id: &Uuid) -> Option<bool> {
+        if reserved_slot(id).is_some() {
+            return Some(is_builtin_transparent(id));
+        }
+        if self.entries.get(id).is_some_and(|e| e.slot == NO_SLOT) {
+            return None;
+        }
+        self.has_alpha_channel(id)
+    }
+
     /// Alpha mode of a face with no stored material, from the format of its
     /// diffuse (LLPanelFace::createDefaultMaterial): one rule for the build
     /// panel and for a local normal or specular map's material.
@@ -8395,6 +8408,20 @@ mod tests {
         assert_eq!(s.has_alpha(&id), Some(false));
         assert_eq!(s.default_alpha_mode(&id), alpha_mode::BLEND, "RGBA, opaque texels");
         assert_eq!(s.has_alpha_channel(&Uuid::from_u128(2)), None, "unknown");
+    }
+
+    #[test]
+    fn the_alpha_of_a_picture_without_a_slot_is_not_known() {
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(1);
+        let mut full = entry(Some(0), 0.0);
+        full.slot = NO_SLOT;
+        s.entries.insert(id, full);
+        assert_eq!(s.picture_alpha(&id), None);
+        s.entries.insert(id, entry(Some(0), 0.0));
+        assert_eq!(s.picture_alpha(&id), Some(false));
+        assert_eq!(s.picture_alpha(&aurora_prim::te::BLANK_TEXTURE), Some(false));
+        assert_eq!(s.picture_alpha(&aurora_prim::te::TRANSPARENT_TEXTURE), Some(true));
     }
 
     #[test]

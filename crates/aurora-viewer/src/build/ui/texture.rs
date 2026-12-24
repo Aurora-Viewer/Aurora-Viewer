@@ -47,6 +47,7 @@ use crate::build::materials::{GltfUpdate, MF_HAS_MEDIA};
 use crate::build::planar_align::{PlanarFace, Xform, aligned};
 use crate::build::{BuildSettings, BuildTool, Tool, texture_copy};
 use crate::media::entry::MediaEntry;
+use crate::scene::Scene;
 use crate::scene::legacy_mat::{LegacyMaterial, alpha_mode};
 use crate::theme::Palette;
 use crate::ui::widgets::tabs;
@@ -283,12 +284,17 @@ impl BuildTool {
             self.gltf_update(world, updates);
         }
         self.apply_texture(world, env, PickTarget::Diffuse, asset, &legacy);
+        self.pictures_dropped(env.scene, world, &legacy, asset);
     }
 
     /// Blinn-Phong material of a face as the panel sees it: the one just
     /// sent (until the simulator's new material is loaded), else the
     /// region's, else none.
     pub(super) fn face_legacy(&mut self, env: &Env, world: &World, idx: usize, face: u8, te: &TextureFace) -> Option<LegacyMaterial> {
+        self.stored_legacy(env.scene, world, idx, face, te)
+    }
+
+    pub(super) fn stored_legacy(&mut self, scene: &Scene, world: &World, idx: usize, face: u8, te: &TextureFace) -> Option<LegacyMaterial> {
         let id = world.objects.get(idx)?.full_id;
         if let Some((old, m)) = self.ui.legacy_pending.get(&(id, face))
             && *old == te.material_id
@@ -298,7 +304,7 @@ impl BuildTool {
         let current = if te.material_id.is_nil() {
             None
         } else {
-            env.scene.legacy_mats.peek(&te.material_id)
+            scene.legacy_mats.peek(&te.material_id)
         };
         if !te.material_id.is_nil() && current.is_none() {
             // ObjectUpdate can precede RenderMaterials. Keep the submitted
@@ -311,7 +317,7 @@ impl BuildTool {
 
     /// Change the Blinn-Phong material of the selected faces (LLSelectedTEMaterial::
     /// set*): remove only the default material, preserving UVs of empty maps.
-    fn edit_legacy(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(&mut LegacyMaterial)) {
+    pub(super) fn edit_legacy(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(&mut LegacyMaterial)) {
         self.edit_legacy_faces(env, world, sel, |_, m| f(m));
     }
 
@@ -1452,7 +1458,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
                     combo_width,
                     editable && has_alpha && transp_zero,
                 ) {
-                    tool.edit_legacy(env, world, sel, |x| x.diffuse_alpha_mode = m);
+                    tool.set_alpha_mode(env, world, sel, m);
                 }
             });
             let (cut, cut_mixed) = same(legacy.iter().map(|m| m.as_ref().map(|m| m.alpha_cutoff as i32).unwrap_or(127)));
@@ -2248,6 +2254,8 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Se
             });
         }
     }
+    // (the alpha mode pasted is the one wanted)
+    tool.forget_new_pictures(world, sel);
     tool.legacy_put(world, puts);
     if !gltf.is_empty() {
         tool.gltf_update(world, gltf);

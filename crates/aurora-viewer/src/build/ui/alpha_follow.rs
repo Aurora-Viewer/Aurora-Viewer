@@ -1,0 +1,203 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llpanelface.cpp, newview/llpanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! The alpha mode stored in a face's Blinn-Phong material follows the picture
+//! the face is given (LLPanelFace::onSelectTexture, llpanelface.cpp, and
+//! FSPanelFace's, fspanelface.cpp): Alpha blending for one with an alpha
+//! channel, None for one without, once the choice is kept (OK, not the live
+//! preview nor Cancel). A face without a stored material needs none: it is
+//! drawn by its picture's format already.
+//!
+//! On purpose, unlike the reference viewers:
+//! - Masking, its cutoff and Emissive mask stay when the new picture has an
+//!   alpha channel too, and so does a None on a picture that already had one:
+//!   somebody chose them.
+//! - A picture still loading is waited for, instead of counting as one
+//!   without alpha.
+//! - A picture dropped on a face or on the Diffuse slot counts as chosen.
+
+use super::{Env, texture::Sel};
+use crate::build::BuildTool;
+use crate::scene::{
+    Scene,
+    legacy_mat::{LegacyMaterial, alpha_mode},
+};
+use crate::world::World;
+use std::collections::btree_map::Entry;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// Updates the simulator sent before it had the new picture can bring the one
+/// before, or one only previewed, back for a round trip.
+const LATE_UPDATE: Duration = Duration::from_secs(10);
+
+/// A face given another picture, until that picture's format and the face's
+/// stored material are known.
+pub(super) struct NewPicture {
+    to: Uuid,
+    /// Whether the picture the stored mode was made for had an alpha channel;
+    /// `None` when it was not loaded.
+    had_alpha: Option<bool>,
+    since: Instant,
+}
+
+/// The mode of a stored material once its face has a picture with
+/// (`has_alpha`) or without an alpha channel.
+fn mode_for(stored: u8, had_alpha: Option<bool>, has_alpha: bool) -> u8 {
+    match stored {
+        _ if !has_alpha => alpha_mode::NONE,
+        // the None every picture without alpha gets, not a choice
+        alpha_mode::NONE if had_alpha != Some(true) => alpha_mode::BLEND,
+        chosen => chosen,
+    }
+}
+
+impl BuildTool {
+    /// The face's choice of picture is kept: `from` became `to`.
+    pub(super) fn picture_given(&mut self, object: Uuid, face: u8, from: Uuid, had_alpha: Option<bool>, to: Uuid) {
+        let since = Instant::now();
+        match self.ui.new_pictures.entry((object, face)) {
+            // (the stored mode is still the one of the picture before both)
+            Entry::Occupied(mut new) => (new.get_mut().to, new.get_mut().since) = (to, since),
+            Entry::Vacant(new) if from != to => {
+                new.insert(NewPicture { to, had_alpha, since });
+            }
+            Entry::Vacant(_) => {}
+        }
+    }
+
+    /// `picture_given` for faces changed in one go; `sel` as before it.
+    pub(super) fn pictures_dropped(&mut self, scene: &Scene, world: &World, sel: &[Sel], to: Uuid) {
+        for s in sel {
+            if let Some(object) = world.objects.get(s.idx) {
+                let from = s.te.texture;
+                self.picture_given(object.full_id, s.face, from, scene.textures.picture_alpha(&from), to);
+            }
+        }
+    }
+
+    /// The Alpha mode control: the user's own choice, no longer changed by
+    /// the picture chosen just before or being chosen.
+    pub(super) fn set_alpha_mode(&mut self, env: &Env, world: &World, sel: &[Sel], mode: u8) {
+        self.forget_new_pictures(world, sel);
+        if let Some(session) = &mut self.ui.texture_edit {
+            session.alpha_mode_chosen();
+        }
+        self.edit_legacy(env, world, sel, |m| m.diffuse_alpha_mode = mode);
+    }
+
+    pub(super) fn forget_new_pictures(&mut self, world: &World, sel: &[Sel]) {
+        for s in sel {
+            if let Some(object) = world.objects.get(s.idx) {
+                self.ui.new_pictures.remove(&(object.full_id, s.face));
+            }
+        }
+    }
+
+    /// Every frame: store the alpha mode of the faces given another picture,
+    /// as soon as it is known. Runs with the Build window closed too: a
+    /// picture may arrive after it.
+    pub(in crate::build) fn follow_new_pictures(&mut self, world: &World, scene: &Scene) {
+        if self.ui.new_pictures.is_empty() {
+            return;
+        }
+        let mut puts = Vec::new();
+        for ((object, face), new) in std::mem::take(&mut self.ui.new_pictures) {
+            // (a picker still open on the face may bring the picture before back)
+            if self
+                .ui
+                .texture_edit
+                .as_ref()
+                .is_some_and(|session| session.previews_diffuse(object, face))
+            {
+                self.ui.new_pictures.insert((object, face), new);
+                continue;
+            }
+            let Some(idx) = world.objects.index_of_uuid(&object).filter(|idx| self.can_modify(world, *idx)) else {
+                continue;
+            };
+            let te = world
+                .objects
+                .get(idx)
+                .and_then(|o| o.te.as_ref())
+                .and_then(|te| te.faces.get(face as usize));
+            let Some(te) = te.copied() else { continue };
+            if te.texture != new.to {
+                if new.since.elapsed() < LATE_UPDATE {
+                    self.ui.new_pictures.insert((object, face), new);
+                }
+                continue;
+            }
+            if scene.textures.is_unavailable(&te.texture) {
+                continue;
+            }
+            let material_loading = !te.material_id.is_nil()
+                && scene.legacy_mats.peek(&te.material_id).is_none()
+                && !self.ui.legacy_pending.contains_key(&(object, face));
+            let Some(has_alpha) = scene.textures.picture_alpha(&te.texture).filter(|_| !material_loading) else {
+                self.ui.new_pictures.insert((object, face), new);
+                continue;
+            };
+            let Some(mut material) = self.stored_legacy(scene, world, idx, face, &te) else {
+                continue;
+            };
+            let mode = mode_for(material.diffuse_alpha_mode, new.had_alpha, has_alpha);
+            if mode == material.diffuse_alpha_mode {
+                continue;
+            }
+            material.diffuse_alpha_mode = mode;
+            // a material saying what its picture says anyway is removed, as
+            // the panel's other edits do
+            let plain = LegacyMaterial {
+                diffuse_alpha_mode: scene.textures.default_alpha_mode(&te.texture),
+                ..Default::default()
+            };
+            let local = world.objects.get(idx).is_some_and(|o| {
+                o.local_texture(face as usize, crate::world::objects::LocalTextureSlot::Diffuse)
+                    .is_some()
+            });
+            let material = (material != plain || local).then_some(material);
+            self.ui.legacy_pending.insert((object, face), (te.material_id, material.clone()));
+            puts.push((idx, face, material));
+        }
+        if !puts.is_empty() {
+            self.legacy_put(world, puts);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alpha_mode::*, mode_for};
+
+    #[test]
+    fn the_stored_mode_follows_the_picture_and_keeps_a_choice() {
+        for (stored, had_alpha, has_alpha, mode, case) in [
+            (NONE, Some(false), true, BLEND, "the None of a picture without alpha"),
+            (NONE, None, true, BLEND, "the None of a picture that was not loaded"),
+            (NONE, Some(true), true, NONE, "None chosen on a picture with alpha"),
+            (MASK, Some(true), true, MASK, "masking"),
+            (MASK, Some(false), true, MASK, "masking, over a picture without alpha"),
+            (EMISSIVE, Some(true), true, EMISSIVE, "emissive mask"),
+            (BLEND, Some(true), true, BLEND, "blending"),
+            (NONE, Some(false), false, NONE, "no alpha before nor after"),
+            (BLEND, Some(true), false, NONE, "blending, to a picture without alpha"),
+            (MASK, Some(true), false, NONE, "masking, to a picture without alpha"),
+            (EMISSIVE, Some(true), false, NONE, "emissive mask, to a picture without alpha"),
+        ] {
+            assert_eq!(mode_for(stored, had_alpha, has_alpha), mode, "{case}");
+        }
+    }
+}

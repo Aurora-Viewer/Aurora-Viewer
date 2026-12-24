@@ -4593,7 +4593,9 @@ selected before their first application.
 Its intentional choices are distinct from the confirmation:
 `build/ui/texture_preview.rs` applies the immediate preview to the captured
 selection, keeps the original textures and materials of each face, confirms
-without resending with "OK" or restores with "Cancel". Single-value controls
+without resending with "OK" or restores with "Cancel". `build/ui/alpha_follow.rs`
+then makes the alpha mode stored in each face's Blinn-Phong material follow the
+new diffuse picture, once that picture and the material are loaded. Single-value controls
 share `TexturePicker::show_live`: intentional choices apply without closing,
 Closing keeps applied choices; OK confirms once and Cancel restores the opening value. Material/environment
 editors, imported material maps, particles, profiles, group insignias, parcel
