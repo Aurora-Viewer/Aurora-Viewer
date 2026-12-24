@@ -4506,7 +4506,9 @@ the window also reads "Exportable PBR materials: 1/2"; in glTF the post is
 written with its PBR material (a Mapping node in Blender for the repeat),
 the globe with its texture entry's colour. Import the file in
 Blender: the lamp stands upright on its base (Collada is Z up, OBJ and glTF Y up),
-the tiles on the base, the globe and the post in their face colours. On the grid, the human compares with the Legacy Viewer's Save as ›
+the tiles on the base, the globe in its face colour, the post in its face
+colour too (Collada, OBJ) or in its metallic material with the tiles repeated
+(glTF). On the grid, the human compares with the Legacy Viewer's Save as ›
 Collada on an object of their own (prim, sculpt and mesh) and on a bought one
 (nothing exportable), and checks that a texture they did not upload, or have
 no item of, is never written. A megaprim someone else made is not exportable

@@ -631,7 +631,9 @@ pub fn write_glb(
 /// transforms KHR_texture_transform's), so its values go across as they are,
 /// as LLMaterialEditor::getEncodedAsset writes them (the metallic-roughness
 /// map also as the occlusion map). A texture the file does not hold (not
-/// allowed, or not arrived) is left out and its factor stays.
+/// allowed, or not arrived) is left out and its factor stays. The values come
+/// from the grid: one glTF does not allow (a colour over 1, a number that is
+/// not finite) is brought back in range, or a strict reader refuses the file.
 fn pbr_material(
     pbr: &super::model::Pbr,
     texture_index: &HashMap<Uuid, (usize, bool)>,
@@ -643,7 +645,9 @@ fn pbr_material(
     let mut slot = |id: Option<Uuid>, transform: TextureTransform| -> Option<Value> {
         let (index, _) = texture_index.get(&id?)?;
         let mut info = json!({ "index": index });
-        if texture_params && transform != TextureTransform::default() {
+        let finite = |v: &[f32]| v.iter().all(|v| v.is_finite());
+        let written = finite(&transform.offset) && finite(&transform.scale) && transform.rotation.is_finite();
+        if texture_params && written && transform != TextureTransform::default() {
             *transforms_used = true;
             info["extensions"] = json!({ "KHR_texture_transform": {
                 "offset": transform.offset, "scale": transform.scale, "rotation": transform.rotation } });
@@ -654,10 +658,11 @@ fn pbr_material(
     let normal = slot(m.normal_texture, m.transforms[1]);
     let orm = slot(m.metallic_roughness_texture, m.transforms[2]);
     let emissive = slot(m.emissive_texture, m.transforms[3]);
+    let unit = |v: f32, default: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { default };
     let mut metal = json!({
-        "baseColorFactor": m.base_color_factor,
-        "metallicFactor": m.metallic_factor,
-        "roughnessFactor": m.roughness_factor,
+        "baseColorFactor": m.base_color_factor.map(|v| unit(v, 1.0)),
+        "metallicFactor": unit(m.metallic_factor, 1.0),
+        "roughnessFactor": unit(m.roughness_factor, 1.0),
     });
     if let Some(info) = base {
         metal["baseColorTexture"] = info;
@@ -668,7 +673,7 @@ fn pbr_material(
     let mut out = json!({
         "name": pbr.name,
         "pbrMetallicRoughness": metal,
-        "emissiveFactor": m.emissive_factor,
+        "emissiveFactor": m.emissive_factor.map(|v| unit(v, 0.0)),
         "alphaMode": match m.alpha_mode {
             AlphaMode::Opaque => "OPAQUE",
             AlphaMode::Blend => "BLEND",
@@ -677,7 +682,7 @@ fn pbr_material(
         "doubleSided": m.double_sided,
     });
     if m.alpha_mode == AlphaMode::Mask {
-        out["alphaCutoff"] = json!(m.alpha_cutoff);
+        out["alphaCutoff"] = json!(unit(m.alpha_cutoff, 0.5));
     }
     for (key, info) in [("normalTexture", normal), ("occlusionTexture", orm), ("emissiveTexture", emissive)] {
         if let Some(info) = info {
@@ -1341,6 +1346,33 @@ mod tests {
             skin: None,
         };
         (build(&[prim], &Settings::default()), material)
+    }
+
+    /// Values glTF does not allow are brought back in range, and a transform
+    /// that is no number is left out, so that the file stays valid.
+    #[test]
+    fn a_pbr_material_out_of_range_is_written_valid() {
+        let (_, mut material) = pbr_model();
+        material.base_color_factor = [f32::NAN, 2.0, -1.0, 0.5];
+        material.emissive_factor = [f32::INFINITY, 3.0, 0.5];
+        material.metallic_factor = f32::NAN;
+        material.roughness_factor = -0.5;
+        material.alpha_cutoff = 7.0;
+        material.transforms[0].rotation = f32::NAN;
+        let pbr = super::super::model::Pbr {
+            name: "Odd".into(),
+            material,
+        };
+        let index = HashMap::from([(Uuid::from_u128(1), (0, false))]);
+        let mut used = false;
+        let m = pbr_material(&pbr, &index, true, &mut used);
+        let metal = &m["pbrMetallicRoughness"];
+        assert_eq!(metal["baseColorFactor"], json!([1.0, 1.0, 0.0, 0.5]));
+        assert_eq!((&metal["metallicFactor"], &metal["roughnessFactor"]), (&json!(1.0), &json!(0.0)));
+        assert_eq!(m["emissiveFactor"], json!([0.0, 1.0, 0.5]));
+        assert_eq!(m["alphaCutoff"], json!(1.0));
+        assert_eq!(metal["baseColorTexture"], json!({ "index": 0 }));
+        assert!(!used);
     }
 
     fn pbr_files() -> (TextureFiles, HashMap<Uuid, Embedded>) {

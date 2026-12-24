@@ -941,4 +941,4 @@ import-try-look-full-tip = The file's whole materials: normal, metal and roughne
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
 
-object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture and colour.
+object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.

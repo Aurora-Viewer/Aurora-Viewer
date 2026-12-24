@@ -164,14 +164,18 @@ pub fn skip_face(settings: &Settings, te: &TextureFace, pbr: &Option<Arc<Pbr>>) 
     }
     if let Some(pbr) = pbr {
         let material = &pbr.material;
-        let alpha = material.base_color_factor[3];
-        let unseen = match material.alpha_mode {
+        // (the transparent texture's alpha is 0 everywhere)
+        let alpha = if material.base_color_texture == Some(TRANSPARENT_TEXTURE) {
+            0.0
+        } else {
+            material.base_color_factor[3]
+        };
+        return match material.alpha_mode {
             AlphaMode::Opaque => false,
             // drawn from the cutoff up: at a cutoff of 0, whatever its alpha
             AlphaMode::Mask => alpha < material.alpha_cutoff,
             AlphaMode::Blend => alpha < 0.01,
         };
-        return unseen || material.base_color_texture == Some(TRANSPARENT_TEXTURE);
     }
     te.color[3] < 0.01 || te.texture == TRANSPARENT_TEXTURE
 }
@@ -566,6 +570,22 @@ mod tests {
         assert!(!skip_face(&settings, &transparent, &mask(0.0, 0.0)));
         assert!(!skip_face(&settings, &transparent, &mask(0.5, 0.5)));
         assert!(skip_face(&settings, &transparent, &mask(0.4, 0.5)));
+        // the transparent texture hides a face only where its alpha counts
+        let clear = |alpha_mode, alpha_cutoff| {
+            Some(Arc::new(Pbr {
+                name: "Clear".into(),
+                material: PbrMaterial {
+                    base_color_texture: Some(TRANSPARENT_TEXTURE),
+                    alpha_mode,
+                    alpha_cutoff,
+                    ..Default::default()
+                },
+            }))
+        };
+        assert!(!skip_face(&settings, &transparent, &clear(AlphaMode::Opaque, 0.5)));
+        assert!(!skip_face(&settings, &transparent, &clear(AlphaMode::Mask, 0.0)));
+        assert!(skip_face(&settings, &transparent, &clear(AlphaMode::Mask, 0.5)));
+        assert!(skip_face(&settings, &transparent, &clear(AlphaMode::Blend, 0.5)));
     }
 
     #[test]
