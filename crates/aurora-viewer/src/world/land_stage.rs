@@ -340,11 +340,14 @@ impl Stage {
         self.restore_lists = false;
     }
 
-    /// Whether the undo's update would still change the parcel `real`.
+    /// Whether the parcel `real` still has what the save left, so that the
+    /// undo was not taken: neither put back, nor changed by someone else
+    /// since, whose value the undo must not replace.
     pub fn undoes(&self, handle: aurora_net::RegionHandle, real: &ParcelInfo) -> bool {
         let now = ParcelUpdate::from_parcel(real);
-        let back = self.apply(&now);
-        self.target == Some((handle, real.local_id)) && (diff(&back, &now) != 0 || back.flags != now.flags)
+        self.target == Some((handle, real.local_id))
+            && diff(&now, &self.base) & self.fields == 0
+            && (now.flags ^ self.base.flags) & self.bits == 0
     }
 
     /// The changes of the stage as an undo: the same fields and bits back

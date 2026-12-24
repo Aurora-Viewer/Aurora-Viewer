@@ -183,9 +183,15 @@ fn an_undo_needs_its_right_and_its_own_sale() {
     let mut h = just_sold();
     h.click(undo);
     assert!(!for_sale(&mut h));
-    h.world.land.take_commands();
-    h.click(undo);
-    assert!(h.world.land.take_commands().is_empty(), "sent once");
+    let offered = |h: &mut Harness| {
+        let output = h.frame(vec![]);
+        Harness::draws(&output, undo)
+    };
+    assert!(!offered(&mut h), "sent once");
+    // another manager's sale since then is theirs
+    h.parcel().flags |= pf::FOR_SALE;
+    h.parcel().sale_price = 250;
+    assert!(!offered(&mut h));
     // the region did not take it: its next answer still has the sale, and
     // Undo is there again
     h.parcel().flags |= pf::FOR_SALE;

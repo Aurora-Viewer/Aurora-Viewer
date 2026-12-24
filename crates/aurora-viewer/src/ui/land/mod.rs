@@ -612,6 +612,7 @@ impl LandUi {
     /// preview sends nothing).
     fn drop_dialogs(&mut self) {
         self.dialog = None;
+        self.dialog_for = None;
         self.picker.open = false;
         self.pick_for = None;
         self.texture.open = false;
@@ -897,6 +898,7 @@ impl LandUi {
                 world.land.unhighlight();
                 if !self.asks_pass() {
                     self.dialog = None;
+                    self.dialog_for = None;
                 }
                 if !self.keeps_selection() {
                     world.land.deselect();

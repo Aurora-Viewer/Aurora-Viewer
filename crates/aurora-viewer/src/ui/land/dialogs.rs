@@ -672,6 +672,10 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
     if s.dialog.is_none() {
         s.dialog = next;
     }
+    // the next question is about the parcel of its own time
+    if s.dialog.is_none() {
+        s.dialog_for = None;
+    }
 }
 
 /// LLFloaterSellLandUI: price, buyer, objects, then the confirmation.
