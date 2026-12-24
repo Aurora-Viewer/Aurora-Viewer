@@ -1416,6 +1416,9 @@ impl SoundManager {
             let pos = if hud { l.pos } else { pos };
             active.push((pos.distance(l.pos), 0, *id, pos, within_radius, hud, velocity));
         }
+        // collected once for the whole batch (an absent-region crossing
+        // drops hundreds): each drop's parked question is a set lookup
+        let parked_ids = if gone.is_empty() { Default::default() } else { world.parked_ids() };
         for (id, why) in gone {
             if let Some(s) = self.sources.remove(&id) {
                 // the ages and the state at removal are what a log
@@ -1432,7 +1435,7 @@ impl SoundManager {
                     "was stopped"
                 };
                 let absent = s.absent_since.map_or(0, |t| now.duration_since(t).as_secs());
-                let parked = world.object_is_parked(&id);
+                let parked = parked_ids.contains(&id);
                 log::info!(
                     "sound: source {id} dropped, {why} for {absent}s ({kind}, {state}, asked {}s ago{})",
                     now.saturating_duration_since(s.asked).as_secs(),

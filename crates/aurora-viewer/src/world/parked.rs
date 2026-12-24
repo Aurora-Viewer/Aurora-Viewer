@@ -87,11 +87,12 @@ pub struct Parked {
 }
 
 impl World {
-    /// Whether the object is parked out of reach (held in a parked
-    /// region, out of the live store): a sound log reader tells such
-    /// an absent object from one that is simply gone.
-    pub fn object_is_parked(&self, id: &Uuid) -> bool {
-        self.parked.values().any(|p| p.objects.iter().any(|o| o.full_id == *id))
+    /// Every parked object's id (held in a parked region, out of the
+    /// live store), collected once for a caller that asks about many
+    /// of them at once (a crossing's drop log) instead of rescanning
+    /// every parked object per question.
+    pub fn parked_ids(&self) -> std::collections::HashSet<Uuid> {
+        self.parked.values().flat_map(|p| p.objects.iter().map(|o| o.full_id)).collect()
     }
 
     /// An object event of a parked region waits for its objects: None when
@@ -307,16 +308,16 @@ mod tests {
     fn an_object_is_found_parked_only_while_its_region_is_parked() {
         let (mut world, handle) = crate::world::derender::tests_support::demo_world();
         let wolf = crate::demo::DEMO_LOUP;
-        assert!(!world.object_is_parked(&wolf), "live in the store");
+        assert!(!world.parked_ids().contains(&wolf), "live in the store");
         world.park_region(handle, 1e6);
-        assert!(world.object_is_parked(&wolf), "parked out of the live store");
+        assert!(world.parked_ids().contains(&wolf), "parked out of the live store");
         assert!(
-            world.object_is_parked(&world.agent_id),
+            world.parked_ids().contains(&world.agent_id),
             "parking a region includes its agent object"
         );
-        assert!(!world.object_is_parked(&Uuid::new_v4()), "an unknown object is nowhere");
+        assert!(!world.parked_ids().contains(&Uuid::new_v4()), "an unknown object is nowhere");
         world.unpark_region(handle);
-        assert!(!world.object_is_parked(&wolf), "back in the live store");
+        assert!(!world.parked_ids().contains(&wolf), "back in the live store");
     }
 
     #[test]
