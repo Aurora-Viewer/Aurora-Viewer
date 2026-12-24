@@ -62,7 +62,7 @@
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, default build
 //     preferences of new objects)
-//   [Second Life viewer] newview/llselectmgr.cpp
+//   [Second Life viewer] newview/llselectmgr.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Alchemy] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
@@ -71,6 +71,9 @@
 //     originally LGPL 2.1 only
 //     with changes by Kadah Coba (Alchemy commit, worn child spinners) and
 //     Kitty Barnett (RLVa:KB, what RLVa keeps from Delete)
+//   [Alchemy] newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -2661,6 +2664,8 @@ impl BuildTool {
     /// LLSelectMgr::canDoDelete, which greys Delete out otherwise). None may
     /// be one that RLVa keeps from it (rlvCanDeleteOrReturn,
     /// indra/newview/rlvcommon.cpp, there too in Firestorm and Alchemy).
+    /// Unlike canDoDelete, it does not ask for every face to be selected, nor
+    /// leave out the navmesh objects of other regions (isPermanentEnforced).
     pub fn can_delete(&self, world: &World) -> bool {
         let roots = self.roots(world);
         !self.attachment_selected(world)
