@@ -674,6 +674,11 @@ mod tests {
         assert_eq!(fronts_size(qhd, pool_pages(qhd), 1 << 31), Some(qhd * 224 + 80));
         assert_eq!(fronts_size(uhd, pool_pages(uhd), 1 << 31), Some(uhd * 224 + 80));
         assert_eq!(fronts_size(uhd, 0, 1 << 31), Some(uhd * 64 + 80));
+        // 5120 x 2160: two pages a pixel no longer fit 2 GiB (2.48 GB), one
+        // does (`pool_wanted` takes half the pool there)
+        let wide = 5120 * 2160;
+        assert_eq!(fronts_size(wide, pool_pages(wide), 1 << 31), None);
+        assert_eq!(fronts_size(wide, pool_pages(wide) / 2, 1 << 31), Some(wide * 144 + 80));
         // 4K with bindings of 128 MB
         assert_eq!(fronts_size(uhd, 0, 128 << 20), None);
         // a pixel names a page in 25 bits

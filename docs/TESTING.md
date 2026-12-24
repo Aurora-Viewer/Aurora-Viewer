@@ -18485,7 +18485,8 @@ What the inventory must show with these scenarios:
   exact order, the log times each part of the pass of the blended faces
   every 120 frames: `blend exact gpu ms:` (setup, each run of
   `fs_blend_once`, each cut, the count of the pool, the sort and compose
-  over the screen) and `blend exact diag <mode>:` (the runs, the cuts, the
+  over the screen; with `AURORA_PROFILE=1` alone too, without this
+  variable) and `blend exact diag <mode>:` (the runs, the cuts, the
   compose and the total, for the frames of each mode). The modes are a
   measure only, and change the picture:
   - `noshade`: the fragments unlit (their colour times their alpha), what

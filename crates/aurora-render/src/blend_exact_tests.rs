@@ -1711,11 +1711,14 @@ fn the_glow_of_a_layer_is_dimmed_by_those_before_it_on_gpu() {
     let glow = SCENE_GLOW + filed_glow(0.3);
     assert!(near(&got, &[BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], glow], EXACT), "{got:?}");
     // more glowing layers than a pixel has slots of its own: each dimmed by
-    // those before it, in whatever order they come
+    // those before it, in whatever order they come. Each glows its own
+    // amount (all above the faint glow), so the glow of another slot of a
+    // page would not give the same sum
     let count = SLOTS as usize * 2;
     let deep: Vec<Layer> = (0..count)
-        .map(|i| glowing(0.04, 0.12, 0.1 + 0.8 * i as f32 / count as f32))
+        .map(|i| glowing(0.03 + 0.02 * i as f32, 0.12, 0.1 + 0.8 * i as f32 / count as f32))
         .collect();
+    assert!(deep.iter().all(|l| glow8(l.glow) > FAINT_GLOW));
     let nearest_first: Vec<Layer> = deep.iter().rev().copied().collect();
     let mut exact = SCENE_GLOW;
     for l in &deep {
@@ -1726,6 +1729,19 @@ fn the_glow_of_a_layer_is_dimmed_by_those_before_it_on_gpu() {
         for way in EVERY_WAY {
             let got = bench.pixel(order, 0.0, way, "deep glows");
             assert!((got[3] - exact).abs() <= EXACT, "{name}, {way:?}: {} of {exact}", got[3]);
+        }
+    }
+    // then the same stack without glow on the same bench: the pages it
+    // takes held the glows above, and none of them may show (the pages'
+    // glow words are not emptied, each fragment stores its own, 0 too)
+    let dull: Vec<Layer> = deep.iter().map(|l| Layer { glow: 0.0, ..*l }).collect();
+    let dull_nearest: Vec<Layer> = dull.iter().rev().copied().collect();
+    for (name, order) in [("farthest first", &dull), ("nearest first", &dull_nearest)] {
+        let want = filed_in_order(order);
+        assert!((want[3] - exact).abs() > 0.05, "{name}: the glows would show");
+        for way in EVERY_WAY {
+            let got = bench.pixel(order, 0.0, way, "deep layers after deep glows");
+            assert!(near(&got, &want, EXACT), "{name}, {way:?}: {got:?}, expected {want:?}");
         }
     }
 }

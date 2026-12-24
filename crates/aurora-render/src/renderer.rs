@@ -2330,6 +2330,22 @@ const MARK_EX_CUTS: [u32; 3] = [55, 57, 59];
 const MARK_EX_FILE_END: u32 = 61;
 const MARK_EX_OVER_BEGIN: u32 = 62;
 const MARK_EX_OVER_END: u32 = 63;
+/// The order's marks as `MARK_ORDER` has them: a frame without the order
+/// writes them all at once, as empty spans.
+const MARK_EX_ALL: [u32; 12] = [
+    MARK_EX_BEGIN,
+    MARK_EX_SETUP_END,
+    MARK_EX_RUNS[0],
+    MARK_EX_CUTS[0],
+    MARK_EX_RUNS[1],
+    MARK_EX_CUTS[1],
+    MARK_EX_RUNS[2],
+    MARK_EX_CUTS[2],
+    MARK_EX_RUNS[3],
+    MARK_EX_FILE_END,
+    MARK_EX_OVER_BEGIN,
+    MARK_EX_OVER_END,
+];
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -2694,7 +2710,9 @@ impl GpuTimer {
                                     self.st_n = 0;
                                 }
                             }
-                            if self.slot_ex[slot].get() {
+                            // Only with AURORA_PROFILE: the timer runs on every card
+                            // with timestamps, and these lines are a measurement.
+                            if profile() && self.slot_ex[slot].get() {
                                 let r = MARK_EX_RUNS;
                                 let c = MARK_EX_CUTS;
                                 let parts = [
@@ -2713,7 +2731,9 @@ impl GpuTimer {
                                     *sum += p;
                                 }
                                 self.ex_n += 1;
-                                {
+                                // The diagnostic lines only with AURORA_BLEND_DIAG: in the
+                                // normal pass they would repeat the line below.
+                                if blend_diag_mode() != 0 {
                                     let d = self.slot_ex_diag[slot].get().min(31) as usize;
                                     for (sum, p) in self.ex_diag_sum[d].iter_mut().zip(parts) {
                                         *sum += p;
@@ -21231,6 +21251,15 @@ impl Backend {
                 rest(&mut pass);
             }
         }
+        // (the exact order off: its marks as empty spans, here, before the
+        // stochastic marks, as `MARK_ORDER` has them: without the marks
+        // inside passes, `fill_unwritten_marks` would otherwise take these
+        // later times for the stochastic ones, and its passes would read 0)
+        if exact.is_none() {
+            for m in MARK_EX_ALL {
+                mark(&mut encoder, m);
+            }
+        }
         if let (true, Some(st), Some(st_pipes)) = (st_on, &self.st, &self.st_pipes) {
             let (pipes, resolve) = (&st_pipes.scene, &st_pipes.resolve);
             let t = &self.targets;
@@ -21328,16 +21357,6 @@ impl Backend {
         // scene
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_ex[slot].set(exact.is_some());
-        }
-        if exact.is_none() {
-            for m in [MARK_EX_BEGIN, MARK_EX_SETUP_END].into_iter().chain(
-                MARK_EX_RUNS
-                    .into_iter()
-                    .zip(MARK_EX_CUTS.into_iter().chain([MARK_EX_FILE_END]))
-                    .flat_map(|(r, c)| [r, c]),
-            ) {
-                mark(&mut encoder, m);
-            }
         }
         if let Some(order) = exact {
             let t = &self.targets;
@@ -21554,11 +21573,8 @@ impl Backend {
                 }
             }
         }
-        // (the order off: its sort's marks as empty spans)
-        if exact.is_none() || !split {
-            mark(&mut encoder, MARK_EX_OVER_BEGIN);
-            mark(&mut encoder, MARK_EX_OVER_END);
-        }
+        // (the order off wrote its sort's marks as empty spans before the
+        // stochastic marks; on, `split` is always set)
         if split {
             let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b blend", true, false);
             bind_mesh(&mut pass, &self.groups.b);
@@ -24958,6 +24974,49 @@ mod tests {
             objects,
             ts[MARK_SCENE_A_END as usize] - fog_end + ts[MARK_SCENE_BEGIN as usize] - ts[MARK_REFL_END as usize]
         );
+    }
+
+    #[test]
+    fn a_stochastic_frame_keeps_its_pass_times_without_the_marks_inside_passes() {
+        // Apple GPUs: the marks inside passes are not written. A stochastic
+        // frame writes the exact order's empty marks, then its own, as the
+        // scene pass B of `render` does; each stochastic pass keeps its time
+        assert!(MARK_ORDER.windows(MARK_EX_ALL.len()).any(|w| w == MARK_EX_ALL), "the order's marks as MARK_ORDER has them");
+        let mut ts = [u64::MAX; GPU_TIMESTAMPS as usize];
+        let mut written = 0u64;
+        let mut now = 1000u64;
+        let glow = MARK_ORDER.iter().position(|&m| m == MARK_GLOW_END).expect("the glow is a mark");
+        let mut write = |m: u32, step: u64| {
+            now += step;
+            ts[m as usize] = now;
+            written |= 1 << m;
+        };
+        for &m in &MARK_ORDER[..glow] {
+            write(m, 10);
+        }
+        // the glow's end, the blended faces' end and the rain are inside
+        // passes: not written
+        for m in MARK_EX_ALL {
+            write(m, 0);
+        }
+        let st = [
+            MARK_ST_BEGIN,
+            MARK_ST_ALPHA_END,
+            MARK_ST_DEPTH_END,
+            MARK_ST_ACCUM_END,
+            MARK_ST_COMPOSITE_END,
+        ];
+        for (k, &m) in st.iter().enumerate() {
+            write(m, 100 * (k as u64 + 1));
+        }
+        for m in [MARK_SCENE_END, MARK_BLOOM_BEGIN, MARK_BLOOM_END, 1] {
+            write(m, 10);
+        }
+        fill_unwritten_marks(&mut ts, written);
+        let parts: Vec<u64> = st.windows(2).map(|w| ts[w[1] as usize] - ts[w[0] as usize]).collect();
+        assert_eq!(parts, [200, 300, 400, 500]);
+        // the exact order's spans stay empty
+        assert_eq!(ts[MARK_EX_OVER_END as usize], ts[MARK_EX_BEGIN as usize]);
     }
 
     /// The steps of `MARK_ORDER` a range covers.
