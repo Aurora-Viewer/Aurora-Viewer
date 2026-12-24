@@ -474,17 +474,18 @@ impl Updater {
         // its answer could start a download the new one waits for. Either
         // way the release of the channel left goes: kept, a check that
         // fails would leave the login blocked by an update it required.
+        // Only what both channels require stays (`required_on`).
         if settings.update_channel != self.channel && matches!(self.state, State::Checking) {
             self.channel = settings.update_channel;
             let (manual, open) = (self.manual, self.open);
             self.state = State::Idle;
-            self.release = None;
+            self.release = self.release.take().filter(|r| required_on(r, self.channel));
             self.check(runtime, manual);
             self.open = open;
         }
         if settings.update_channel != self.channel && !self.busy() {
             self.channel = settings.update_channel;
-            self.release = None;
+            self.release = self.release.take().filter(|r| required_on(r, self.channel));
             if matches!(self.state, State::Offer | State::Ready) {
                 self.prepared.take();
                 self.state = State::Idle;
@@ -866,6 +867,14 @@ fn blocked_without_probe(packaged: bool, installs_here: bool) -> Option<Failure>
     }
 }
 
+/// A required update already found is required on `channel` too: the Beta
+/// channel offers the stable releases as well, so a stable release that this
+/// version needs to sign in is not dropped by joining it. A beta is dropped
+/// by leaving its channel.
+fn required_on(release: &Release, channel: Channel) -> bool {
+    release.required && channel == Channel::Beta && !release.version.contains('-')
+}
+
 fn should_offer(required: bool, manual: bool, mode: Mode, ignored: &str, tag: &str) -> bool {
     required || manual || (mode != Mode::Disabled && ignored != tag)
 }
@@ -1151,6 +1160,32 @@ mod tests {
             }
             assert!(matches!(updater.state, State::Error(_)));
             assert_eq!(updater.blocks_login(), !changes, "during {during}");
+        }
+    }
+
+    /// A stable release this version needs is offered on the Beta channel
+    /// too: joining it with no network does not let the login go on.
+    #[test]
+    fn a_stable_release_required_stays_so_on_the_beta_channel() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for (during, tag, blocks) in [(true, "v0.3.0", true), (false, "v0.3.0", true), (false, "v0.3.0-beta.1", false)] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Offer;
+            updater.release = Some(release(tag, true));
+            if during {
+                updater.check(rt.handle(), false);
+            }
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                ..Settings::default()
+            };
+            let mut info = LoginInfo::preview_release("0.2.0");
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert!(updater.channel == Channel::Beta && matches!(updater.state, State::Checking));
+            checked(&updater, Err(Failure::Network));
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert_eq!(updater.required(), blocks, "{tag}, during {during}");
         }
     }
 
