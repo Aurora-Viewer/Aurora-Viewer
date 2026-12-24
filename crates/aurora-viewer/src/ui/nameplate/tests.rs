@@ -16,6 +16,7 @@ fn content() -> Content {
         too_complex: false,
         render_never: false,
         blocked: false,
+        look_missing: false,
         mark: None,
         distance: None,
     }
@@ -1485,4 +1486,89 @@ fn the_distance_follows_the_name_on_every_level_and_colors_it() {
         ..Default::default()
     });
     assert!(!galley_colors(set).contains(&p.success));
+}
+
+/// An avatar shown without its look: the note takes the last line of the
+/// full plate (after the username, before a title or the complexity), the
+/// only line when there is nothing else, and a badge on the pill.
+#[test]
+fn a_missing_look_takes_the_last_line_of_the_full_plate_and_a_badge_on_the_pill() {
+    let missing = Content {
+        look_missing: true,
+        detail: Some(detail()),
+        ..content()
+    };
+    assert!(matches!(
+        sub_lines(Level::Full, &missing),
+        [Some(SubLine::Username("Nova Exemple", Some(_))), Some(SubLine::LookMissing)]
+    ));
+    let bare = Content {
+        look_missing: true,
+        username: None,
+        title: None,
+        ..content()
+    };
+    assert!(matches!(sub_lines(Level::Full, &bare), [Some(SubLine::LookMissing), None]));
+    assert_eq!(sub_lines(Level::Compact, &missing), [None, None]);
+    let has = |level| badges(level, &missing).iter().any(|b| b == Badge::LookMissing);
+    assert!(!has(Level::Full), "the full plate says it in words");
+    assert!(has(Level::Compact));
+    assert!(!has(Level::Far));
+    // the complexity the options asked for stays, in place of the title
+    let untitled = Content {
+        look_missing: true,
+        username: None,
+        detail: Some(detail()),
+        ..content()
+    };
+    assert!(matches!(
+        sub_lines(Level::Full, &untitled),
+        [Some(SubLine::Detail(_)), Some(SubLine::LookMissing)]
+    ));
+    let only_title = Content {
+        look_missing: true,
+        username: None,
+        ..content()
+    };
+    assert!(matches!(
+        sub_lines(Level::Full, &only_title),
+        [Some(SubLine::Title("Loups du Nord")), Some(SubLine::LookMissing)]
+    ));
+    let fine = Content {
+        detail: Some(detail()),
+        ..content()
+    };
+    assert!(!badges(Level::Compact, &fine).iter().any(|b| b == Badge::LookMissing));
+    assert!(matches!(sub_lines(Level::Full, &fine), [_, Some(SubLine::Title(_))]));
+}
+
+/// Every state at once, on a pill, with more contact-set icons than shown:
+/// the six state badges, eight icons and the count all fit.
+#[test]
+fn every_badge_at_once_fits_on_a_pill() {
+    use crate::world::contact_sets::Appearance;
+    use crate::world::contact_sets::appearance::SetIcon;
+    let c = Content {
+        in_voice: true,
+        typing: true,
+        friend: true,
+        too_complex: true,
+        blocked: true,
+        look_missing: true,
+        appearance: std::sync::Arc::new(Appearance {
+            icons: (0..12)
+                .map(|_| SetIcon {
+                    set: "Example".into(),
+                    icon: 0,
+                    color: [0.3, 0.6, 0.9, 1.0],
+                })
+                .collect(),
+            ..Default::default()
+        }),
+        ..content()
+    };
+    let b = badges(Level::Compact, &c);
+    assert_eq!(b.len(), 15);
+    assert!(b.iter().any(|b| b == Badge::LookMissing));
+    assert!(b.iter().any(|b| b == Badge::More(4)));
 }

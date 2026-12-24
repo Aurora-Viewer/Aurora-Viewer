@@ -1,5 +1,5 @@
 //! Name plates in every state and at the three distance levels
-//! (AURORA_DEMO_TAGS=voice|status|cycle|wall|foliage|height|render,
+//! (AURORA_DEMO_TAGS=voice|status|cycle|wall|foliage|height|render|look,
 //! docs/TESTING.md): five
 //! residents in a row in front of the start position, two farther (compact
 //! pills) and two beyond (the name alone). A white wall stands behind the
@@ -13,7 +13,11 @@
 //! floating text, one behind the wall: what the scene hides has no label
 //! (ui/label_cover.rs). `foliage`: the same with cut-out leaves in the
 //! wall's place, the plates seen through them (label_depth.rs: they must
-//! not shimmer under temporal anti-aliasing).
+//! not shimmer under temporal anti-aliasing). `look`: the states of `voice`,
+//! Lune (a full plate) and Iris (a pill) sent without their head, upper and
+//! lower bakes, as a resident whose appearance never came: shown by the time
+//! limit (60 s), their plates carry the look-missing note
+//! (`Scene::look_missing`).
 
 use super::{HANDLE, IDLE_ANIM, floor_at, prim, shape, te};
 use aurora_net::NetEvent;
@@ -33,6 +37,7 @@ pub enum Mode {
     Foliage,
     Height,
     Render,
+    Look,
 }
 
 /// Seconds a set of states lasts with `cycle`.
@@ -72,6 +77,7 @@ pub fn mode() -> Option<Mode> {
         "foliage" => Some(Mode::Foliage),
         "height" => Some(Mode::Height),
         "render" => Some(Mode::Render),
+        "look" => Some(Mode::Look),
         _ => Some(Mode::Voice),
     })
 }
@@ -80,7 +86,7 @@ pub fn mode() -> Option<Mode> {
 /// status set.
 fn status_set(mode: Mode, time: f64) -> bool {
     match mode {
-        Mode::Voice | Mode::Wall | Mode::Foliage | Mode::Height | Mode::Render => false,
+        Mode::Voice | Mode::Wall | Mode::Foliage | Mode::Height | Mode::Render | Mode::Look => false,
         Mode::Status => true,
         Mode::Cycle => (time / CYCLE) as u64 % 2 == 1,
     }
@@ -299,13 +305,20 @@ pub fn events() -> Vec<NetEvent> {
     let mut events = Vec::new();
     for (k, r) in residents().iter().enumerate() {
         let at = glam::Vec2::new(sx, sy) + ahead * r.ahead + left * r.left;
+        let mut skin = te([1.0; 4], 0, false, 0.0);
+        if mode() == Some(Mode::Look) && [LUNE, IRIS].contains(&r.id) {
+            // no head, upper or lower bake: no appearance came
+            for f in std::sync::Arc::make_mut(&mut skin).faces[8..=10].iter_mut() {
+                f.texture = Uuid::nil();
+            }
+        }
         let mut a = prim(
             110_000 + k as u32,
             Vec3::new(at.x, at.y, floor_at(at.x, at.y) + 0.84),
             Quat::from_rotation_z(std::f32::consts::PI + 0.46),
             Vec3::new(0.45, 0.6, 1.9),
             boxp,
-            te([1.0; 4], 0, false, 0.0),
+            skin,
             ExtraParams::default(),
             "",
         );
