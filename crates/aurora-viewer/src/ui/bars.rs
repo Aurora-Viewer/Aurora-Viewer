@@ -1801,11 +1801,12 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         if menu::command(ui, p, "common-mouselook-m").item("eye-filled", aurora_i18n::tr!("common-mouselook-m")) {
             *action = BarAction::ToggleMouselook;
         }
-        if menu::command(ui, p, "keybinds-keyboard-camera").check(
+        if menu::command(ui, p, "keybinds-keyboard-camera").check_tip(
             "camera-filled",
             aurora_i18n::tr!("keybinds-keyboard-camera"),
             st.keyboard_camera,
             true,
+            aurora_i18n::tr!("keybinds-keyboard-camera-tip"),
         ) {
             *action = BarAction::ToggleKeyboardCamera;
         }

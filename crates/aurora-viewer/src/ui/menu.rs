@@ -1341,6 +1341,19 @@ pub fn check(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool, e
     clicked && enabled
 }
 
+/// Check entry with a tooltip (an empty `tip` shows none).
+pub fn check_tip(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool, enabled: bool, tip: &str) -> bool {
+    let resp = row(ui, p, icon, label, enabled, End::Check(checked), false);
+    let clicked = resp.clicked();
+    if !tip.is_empty() {
+        resp.on_hover_text(tip);
+    }
+    if clicked && !super::toolbar::commands::scanning() {
+        ui.close();
+    }
+    clicked && enabled
+}
+
 /// Check entry with the keys of its shortcut (an empty `keys` shows none);
 /// true when clicked (the menu closes).
 pub fn check_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool, enabled: bool, keys: &str) -> bool {

@@ -30,6 +30,7 @@ impl<K: AsRef<str>> Named<'_, K> {
         item_tip(icon: &str, label: &str, enabled: bool, tip: &str);
         item_detail(icon: &str, label: &str, detail: &str);
         check(icon: &str, label: &str, checked: bool, enabled: bool);
+        check_tip(icon: &str, label: &str, checked: bool, enabled: bool, tip: &str);
         check_keys(icon: &str, label: &str, checked: bool, enabled: bool, keys: &str);
         toggle(icon: &str, label: &str, on: &mut bool);
         toolbar_command(id: &'static str);

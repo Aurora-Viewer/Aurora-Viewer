@@ -6298,6 +6298,13 @@ impl App {
     /// Restarting it on every press would prolong exactly the state
     /// that blocks cancellation.
     fn escape_reset_camera_view(&mut self) {
+        // Accessibility: Escape always leaves Keyboard camera mode, even
+        // when the autopilot staging below returns before the camera
+        // reset. Toolbar, RLVa and other resets leave the saved
+        // preference alone.
+        if self.settings.keyboard_camera_mode {
+            self.set_keyboard_camera_mode(false);
+        }
         if self.vr_mode.is_none() {
             self.world.cancel_friend_join();
             if self.autopilot.is_some() || self.follow_recovery.is_some() {
@@ -6348,12 +6355,6 @@ impl App {
         }
         self.joystick.active = false;
         self.camera.clear_flycam();
-        // Accessibility: Escape / Reset camera must leave Keyboard camera
-        // mode so movement keys walk the avatar again (a user can never
-        // get stuck).
-        if self.settings.keyboard_camera_mode {
-            self.set_keyboard_camera_mode(false);
-        }
         let was = self.camera.mouselook();
         self.camera.handle_reset_view(&mut self.world.agent, &self.settings.camera);
         if was && !self.camera.mouselook() {
@@ -11203,27 +11204,34 @@ impl App {
             in_world: self.in_world(),
             avatar_studio: self.avatar_studio.active,
             vr: self.vr_camera.is_some(),
-            flycam: self.joystick.active,
+            flycam: self.joystick.active || self.game_control.flycam,
             free_camera: self.camera.free().is_some(),
             mouselook: self.camera.mouselook(),
             sit_camera: self.camera.sit_camera_active(),
         }
         .camera_keys();
         // Standing keyboard-camera mode ignores Always Run / temp run so
-        // WASD and PageUp/PageDown never walk the avatar while the mode is
-        // on. Seated keep the Second Life viewer's run rules.
+        // the movement keys never walk the avatar while the mode is on.
+        // Seated keep the Second Life viewer's run rules.
         let (camera_always_run, camera_temp_run) = if seated_camera && !sitting {
             (false, false)
         } else {
             (self.always_run, temp_run)
         };
-        let seated = SeatedCameraKeys::take(
+        let mut seated = SeatedCameraKeys::take(
             &mut i,
             &self.world.script_controls,
             seated_camera,
             camera_always_run,
             camera_temp_run,
         );
+        // "Arrows: strafe" puts Left / Right on strafe_left / strafe_right.
+        // Standing Keyboard camera mode takes those for camera orbit before
+        // Controls and device input merge, so the avatar does not walk
+        // sideways. Seated keeps strafe with the avatar.
+        if seated_camera && !sitting {
+            take_standing_keyboard_strafe(&mut i, &mut seated, &self.world.script_controls);
+        }
         // the Controls window's buttons, held like their keys
         let held = |a: Action| self.controls_held.contains(&a);
         i.forward |= held(Action::Forward);
@@ -21110,10 +21118,18 @@ impl App {
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
         let before_camera = self.settings.camera.clone();
+        let before_keyboard_camera = self.settings.keyboard_camera_mode;
         let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
         crate::frame_profile::step("options_show", shown);
         let _after = crate::frame_profile::Scope::new("options_after");
+        if self.settings.keyboard_camera_mode != before_keyboard_camera {
+            self.world.system_message(if self.settings.keyboard_camera_mode {
+                aurora_i18n::tr!("app-keyboard-camera-enabled")
+            } else {
+                aurora_i18n::tr!("app-keyboard-camera-disabled")
+            });
+        }
         if res.show_contacts_tab_on {
             self.dock_contacts();
         }
@@ -30243,7 +30259,7 @@ struct SeatedView {
     in_world: bool,
     avatar_studio: bool,
     vr: bool,
-    /// The joystick flycam.
+    /// The joystick flycam or Game Control flycam.
     flycam: bool,
     free_camera: bool,
     mouselook: bool,
@@ -30253,10 +30269,11 @@ struct SeatedView {
 impl SeatedView {
     /// The third-person camera takes the keys while seated, or while
     /// standing with Keyboard camera mode on. Not under the joystick
-    /// flycam: the Second Life viewer's MODE_FLYCAM comes before MODE_SITTING
-    /// (LLViewerInput::getMode, indra/newview/llviewerinput.cpp), so the keys
-    /// stay whole for the flycam, which flies them and leaves the avatar,
-    /// a vehicle and a script that took the controls nothing (#4613).
+    /// flycam or Game Control flycam: the Second Life viewer's MODE_FLYCAM
+    /// comes before MODE_SITTING (LLViewerInput::getMode,
+    /// indra/newview/llviewerinput.cpp), so the keys stay whole for the
+    /// flycam, which flies them and leaves the avatar, a vehicle and a
+    /// script that took the controls nothing (#4613).
     fn camera_keys(self) -> bool {
         (self.sitting || self.keyboard_camera)
             && self.in_world
@@ -30325,6 +30342,28 @@ impl SeatedCameraKeys {
             orbit_up: take(&mut keys.up, script.up_grabbed()),
             orbit_down: take(&mut keys.down, script.down_grabbed()),
         }
+    }
+}
+
+/// Standing Keyboard camera mode: consume Left / Right strafe (from
+/// "Arrows: strafe") and orbit the camera, unless a script took rotate.
+/// Seated camera routing does not call this, so seated strafe stays with
+/// the avatar.
+fn take_standing_keyboard_strafe(
+    keys: &mut MoveInput,
+    camera: &mut SeatedCameraKeys,
+    script: &aurora_net::script_controls::ScriptControls,
+) {
+    let strafe_left = std::mem::take(&mut keys.strafe_left);
+    let strafe_right = std::mem::take(&mut keys.strafe_right);
+    if script.rotate_grabbed() {
+        return;
+    }
+    if strafe_left {
+        camera.orbit_cw = true;
+    }
+    if strafe_right {
+        camera.orbit_ccw = true;
     }
 }
 
@@ -30820,7 +30859,7 @@ mod tests {
     /// Seated keys against the script controls and the run state, as the
     /// Legacy Viewer's camera_*_sitting functions decide them.
     mod seated_camera_keys {
-        use super::super::{SeatedCameraKeys, SeatedView};
+        use super::super::{SeatedCameraKeys, SeatedView, take_standing_keyboard_strafe};
         use crate::agent::MoveInput;
         use aurora_net::control;
         use aurora_net::script_controls::ScriptControls;
@@ -30914,6 +30953,37 @@ mod tests {
                     ..standing_keys
                 }
                 .camera_keys()
+            );
+        }
+
+        /// Game Control flycam and the joystick flycam both set `flycam`:
+        /// standing Keyboard camera mode then leaves every movement key
+        /// for the flycam.
+        #[test]
+        fn standing_keyboard_camera_under_flycam_leaves_movement_keys() {
+            let standing = SeatedView {
+                sitting: false,
+                keyboard_camera: true,
+                in_world: true,
+                flycam: true,
+                ..Default::default()
+            };
+            assert!(!standing.camera_keys(), "flycam keeps the movement keys");
+            let mut keys = all_held();
+            keys.strafe_left = true;
+            keys.strafe_right = true;
+            let taken = SeatedCameraKeys::take(&mut keys, &ScriptControls::default(), standing.camera_keys(), false, false);
+            assert_eq!(taken, SeatedCameraKeys::default());
+            assert!(
+                keys.forward
+                    && keys.back
+                    && keys.turn_left
+                    && keys.turn_right
+                    && keys.strafe_left
+                    && keys.strafe_right
+                    && keys.up
+                    && keys.down,
+                "every key left for the flycam"
             );
         }
 
@@ -31046,12 +31116,22 @@ mod tests {
             };
             assert!(standing.camera_keys());
             let mut keys = all_held();
+            keys.strafe_left = true;
+            keys.strafe_right = true;
             // The app passes always_run / temp_run as false while standing
             // with the mode on, so run never steals A / D or W / S.
-            let taken = SeatedCameraKeys::take(&mut keys, &ScriptControls::default(), true, false, false);
+            let mut taken = SeatedCameraKeys::take(&mut keys, &ScriptControls::default(), true, false, false);
+            take_standing_keyboard_strafe(&mut keys, &mut taken, &ScriptControls::default());
             assert_eq!(taken, all_to_the_camera());
             assert!(
-                !keys.forward && !keys.back && !keys.turn_left && !keys.turn_right && !keys.up && !keys.down,
+                !keys.forward
+                    && !keys.back
+                    && !keys.turn_left
+                    && !keys.turn_right
+                    && !keys.strafe_left
+                    && !keys.strafe_right
+                    && !keys.up
+                    && !keys.down,
                 "avatar stays still"
             );
         }
@@ -31079,6 +31159,16 @@ mod tests {
             assert!(seated.zoom_in && seated.zoom_out);
             assert!(!seated.orbit_cw && !seated.orbit_ccw);
             assert!(seated.orbit_up && seated.orbit_down);
+        }
+
+        #[test]
+        fn seated_camera_leaves_strafe_with_the_avatar() {
+            let mut keys = all_held();
+            keys.strafe_left = true;
+            keys.strafe_right = true;
+            let taken = SeatedCameraKeys::take(&mut keys, &ScriptControls::default(), true, false, false);
+            assert_eq!(taken, all_to_the_camera());
+            assert!(keys.strafe_left && keys.strafe_right, "seated strafe stays with the avatar");
         }
 
         #[test]
