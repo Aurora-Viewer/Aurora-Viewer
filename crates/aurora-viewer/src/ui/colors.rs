@@ -16,6 +16,10 @@
 //   newview/fsradarentry.cpp, newview/fsradarentry.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//   newview/llavatarlistitem.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, friend colours by contact set)
 //   newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
@@ -85,6 +89,18 @@ pub fn resident_name(world: &World, id: &Uuid, fallback: Color32) -> Color32 {
         .ui_name
         .map(|v| crate::interface_colors::on_panel(set_color(v)))
         .unwrap_or(fallback)
+}
+
+/// A friend's name in a friends list: the name colour of their contact
+/// sets, else, with `colorize` (FSContactSetsColorizeFriends), the colour of
+/// their set (LLAvatarListItem::setNameInternal under
+/// setUseContactSetColors), else `fallback`.
+pub fn friend_name(world: &World, id: &Uuid, colorize: bool, fallback: Color32) -> Color32 {
+    let set = (colorize && world.rlva_can_name(*id))
+        .then(|| world.contact_sets.color_to_show(id, |id| world.social.is_friend(id)))
+        .flatten()
+        .map(|c| crate::interface_colors::on_panel(crate::ui::contacts::color32(c)));
+    resident_name(world, id, set.unwrap_or(fallback))
 }
 
 pub fn contact_chat_color(line: &ChatLine, world: &World) -> Option<Color32> {
@@ -591,6 +607,28 @@ pub(crate) mod tests {
         for line in &hidden {
             assert_eq!(contact_chat_color(line, &world), None);
         }
+    }
+
+    /// The friends list of People (#4458): the set's own colour is an option
+    /// (FSContactSetsColorizeFriends), its name colour always shows, and a
+    /// name RLVa hides takes neither.
+    #[test]
+    fn a_friends_list_name_takes_the_colour_of_its_contact_set() {
+        let mut world = world();
+        let plain = Color32::PLACEHOLDER;
+        let name = set_color([0.6, 0.2, 0.8, 1.0]);
+        for colorize in [false, true] {
+            assert_eq!(friend_name(&world, &FRIEND, colorize, plain), name, "the name colour of the set");
+        }
+        world
+            .contact_sets
+            .set_visuals("Team", crate::world::contact_sets::Visuals::default());
+        assert_eq!(friend_name(&world, &FRIEND, false, plain), plain, "the option is off");
+        let set = crate::ui::contacts::color32([0.6, 0.2, 0.8, 1.0]);
+        assert_eq!(friend_name(&world, &FRIEND, true, plain), set, "the option is on");
+        assert_eq!(friend_name(&world, &Uuid::from_u128(99), true, plain), plain, "in no set");
+        rlva(&mut world, "@shownames=n");
+        assert_eq!(friend_name(&world, &FRIEND, true, plain), plain, "a hidden name");
     }
 
     /// LLViewerChat::getChatColor applies the keyword colour after the
