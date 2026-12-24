@@ -132,8 +132,9 @@ pub fn second_life_host(url: &str) -> bool {
 const TRUSTED: &[&str] = &[
     // Second Life and Linden Lab
     "secondlife.com",
-    // Linden Lab's own short links (#7128): they only lead to its pages, and
-    // without it the name reads as an imitation of "secondlife"
+    // Linden Lab's own short links (#7128), not a public shortener: they lead
+    // to Second Life's pages and its accounts on other sites. Unlisted, the
+    // name reads as an imitation of "secondlife"
     "second.life",
     "lindenlab.com",
     "tilia-inc.com",
