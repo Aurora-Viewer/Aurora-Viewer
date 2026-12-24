@@ -9159,7 +9159,7 @@ impl App {
             }
             // Search's Destinations chip opens on the guide and its text:
             // the planet and the preview are set after it
-            Mode::Discover | Mode::Place | Mode::Planet | Mode::Earth | Mode::Map => {
+            Mode::Discover | Mode::Place | Mode::Planet | Mode::PlanetNear | Mode::PlanetMap | Mode::Earth | Mode::Map => {
                 if self.unified_search() {
                     self.open_search_destinations(typed(mode));
                 } else {
@@ -9170,6 +9170,10 @@ impl App {
                 let aurora = &mut self.destinations_ui.aurora;
                 match mode {
                     Mode::Planet => aurora.show_planet(),
+                    Mode::PlanetNear | Mode::PlanetMap => {
+                        aurora.show_planet();
+                        aurora.planet.view.zoom = if mode == Mode::PlanetNear { 3.4 } else { 90.0 };
+                    }
                     Mode::Earth => aurora.demo_list = Some(DemoList::Earth),
                     Mode::Map => aurora.demo_list = Some(DemoList::Map),
                     _ => aurora.demo_open = mode == Mode::Place,
@@ -12147,6 +12151,7 @@ impl App {
         images.extend(self.conversation_log_ui.wanted_images.drain());
         images.extend(self.texture_library.wanted_images.drain());
         images.extend(self.worldmap_ui.wanted_images.drain());
+        images.extend(self.destinations_ui.aurora.planet.wanted_images.drain());
         images.extend(self.env_editor.wanted_images.drain());
         images.extend(self.particle_editor.wanted_images.drain());
         images.extend(self.object_export.wanted_images.drain());
@@ -25119,8 +25124,8 @@ impl App {
                 }
                 // Discover's planet, and a list's pins on the world map: the
                 // regions the map knows (the places' missing ones looked
-                // up), the land of the map tiles (this grid's), where the
-                // agent is
+                // up), the land of the map tiles (this grid's) and the tiles
+                // themselves up close, where the agent is, the region's moon
                 let frame = ui::destinations::aurora::lookup::Frame {
                     grid: &crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri),
                     keep: !self.demo,
@@ -25128,6 +25133,9 @@ impl App {
                     in_region: self.world.main_region.is_some() && !self.world.teleporting,
                     me: self.agent_grid(),
                     access: self.world.agent_access(),
+                    map_allowed: !self.world.rlva.has("showworldmap"),
+                    bodies: self.world.sky_bodies,
+                    moon: self.ui_images.get(&self.world.sky_bodies.moon),
                     now: Instant::now(),
                 };
                 let places = &mut self.destinations_ui;

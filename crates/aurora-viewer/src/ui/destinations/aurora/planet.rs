@@ -11,6 +11,9 @@
 //! colour), the regions' live crowds, and where the agent is. A drag turns
 //! it, the wheel zooms, a click picks a place and turns the globe to it;
 //! beside it the picked place (Teleport, Details) and the busiest places.
+//! It stands in the night sky of the world map's globe, with the moon. Seen
+//! close it lights up and becomes the grid's map, flat, down to its streets
+//! (`ground.rs`), with the same places on it.
 //!
 //! The network follows the viewer's own ways. The places drawn are those
 //! whose region is known: the world map's regions, from its own browsing,
@@ -21,16 +24,20 @@
 //! trackURL does for a place shown on it), then the globe turns to it. The
 //! land comes from the world map's level-8 tiles, through its tile cache,
 //! only while the planet is drawn, and is kept per grid in the cache folder
-//! for the next start.
+//! for the next start. The map up close is loaded as the world map loads it.
+
+mod ground;
 
 use super::lookup::{Frame, Squares};
 use super::{Category, Place, guide, teleport};
 use crate::place_search::kept;
-use crate::place_search::planet::{self, CELL, Heat, Land, MAP_H, MAP_W, Spread, TILE_LEVEL, TILE_SPAN, TILES, View};
+use crate::place_search::planet::{self, CELL, Heat, Land, Lens, MAP_H, MAP_W, Spread, TILE_LEVEL, TILE_SPAN, TILES, View, Window};
 use crate::theme::Palette;
+use crate::ui::worldmap::sky::{self, Bodies, Sky};
 use crate::ui::{place_card, widgets};
 use aurora_net::search::AgentAccess;
 use egui::{Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use glam::{DVec2, Quat};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -45,6 +52,8 @@ const MAP_EVERY: Duration = Duration::from_secs(1);
 /// know the people of thousands).
 const MAX_CROWDS: usize = 512;
 const BUSIEST: usize = 8;
+/// The moon's size, as a share of the globe's radius.
+const MOON_SIZE: f32 = 0.2;
 
 /// The category of the guide that holds its events.
 const EVENTS: &str = "events";
@@ -119,6 +128,21 @@ pub struct PlanetUi {
     /// "Show on Earth" was just asked: turn to the first listed place whose
     /// region is known.
     turn_to_list: bool,
+    /// The night sky behind it, and the moon's picture to load.
+    sky: Sky,
+    pub wanted_images: HashSet<uuid::Uuid>,
+    /// The grid's map up close: its tiles, whether it may show, how far it
+    /// had come out in the last frame (0 to 1).
+    ground: ground::Ground,
+    map_shows: bool,
+    light: f32,
+    /// The grid position held by a drag on the map, and what is left of a
+    /// zoom that goes by itself (a double click, `zoom_out`): the wheel's
+    /// points, and where it goes.
+    held: Option<DVec2>,
+    zooming: Option<(f64, DVec2)>,
+    /// The demo's made-up land and map.
+    made_up: bool,
 }
 
 impl Default for PlanetUi {
@@ -157,12 +181,21 @@ impl Default for PlanetUi {
             started: None,
             autofocus: true,
             turn_to_list: false,
+            sky: Sky::default(),
+            wanted_images: HashSet::new(),
+            ground: ground::Ground::default(),
+            map_shows: false,
+            light: 0.0,
+            held: None,
+            zooming: None,
+            made_up: false,
         }
     }
 }
 
 // The planet's colours (the user's mockup, 2026-12-03): content, not chrome.
 const SPACE: Color32 = Color32::from_rgb(7, 11, 24); // theme-guard: content — the planet's space
+const DEEP_SPACE: Color32 = Color32::from_rgb(6, 9, 20); // theme-guard: content — the sky behind the stars
 const VIOLET: Color32 = Color32::from_rgb(148, 98, 255); // theme-guard: content — the planet's violet
 const BLUE: Color32 = Color32::from_rgb(86, 140, 255); // theme-guard: content — the atmosphere's blue
 const CYAN: Color32 = Color32::from_rgb(111, 231, 255); // theme-guard: content — the coasts' cyan
@@ -188,7 +221,8 @@ fn activity(v: f32) -> Color32 {
 
 /// A place's name beside its marker: on a dark glass pill, or on the cards'
 /// solid surface where the skin has no glass (`card_frame`).
-fn label(painter: &egui::Painter, ctx: &egui::Context, p: &Palette, at: Pos2, name: &str, color: Color32) {
+fn label(painter: &egui::Painter, p: &Palette, at: Pos2, name: &str, color: Color32, light: f32) {
+    let ctx = painter.ctx();
     let font = FontId::new(12.5, crate::ui::fonts::semibold(ctx));
     let galley = painter.layout_no_wrap(name.to_owned(), font, p.ink);
     let pin = 14.0;
@@ -197,12 +231,12 @@ fn label(painter: &egui::Painter, ctx: &egui::Context, p: &Palette, at: Pos2, na
         Vec2::new(galley.size().x + pin + 18.0, galley.size().y + 10.0),
     );
     if p.panel_alpha == 255 {
-        let frame = card_frame(ctx, p);
+        let frame = card_frame(ctx, p, light);
         painter.add(frame.paint(pill.shrink(frame.stroke.width)));
     } else {
         let radius = ctx.global_style().visuals.window_corner_radius;
         painter.rect_filled(pill.expand(3.0), radius, alpha(color, 0.08));
-        painter.rect_filled(pill, radius, alpha(SPACE, 0.72));
+        painter.rect_filled(pill, radius, alpha(SPACE, 0.72 + 0.16 * light));
         painter.rect_stroke(
             pill,
             radius,
@@ -216,9 +250,10 @@ fn label(painter: &egui::Painter, ctx: &egui::Context, p: &Palette, at: Pos2, na
 
 /// The legend at the foot of `rect`, under the planet: the activity scale
 /// and the markers' kinds. It keeps to the globe's width: the cards beside
-/// it lie over what is wider.
-fn legend(ui: &egui::Ui, p: &Palette, rect: Rect) {
+/// it lie over what is wider. `light`: see `backing`.
+fn legend(ui: &egui::Ui, p: &Palette, rect: Rect, light: f32) {
     let painter = ui.painter_at(rect);
+    let behind = painter.add(egui::Shape::Noop);
     let font = FontId::proportional(11.0);
     let title = RichText::new(aurora_i18n::tr!("planet-activity"))
         .font(FontId::new(11.5, crate::ui::fonts::semibold(ui.ctx())))
@@ -231,7 +266,9 @@ fn legend(ui: &egui::Ui, p: &Palette, rect: Rect) {
     let half = (low.size().y * 0.5).max(7.0);
     let y = rect.bottom() - 9.0 - half;
     let mut x = rect.left() + 12.0;
-    painter.galley(Pos2::new(x, y - half - 5.0 - title.size().y.max(14.0)), title, p.ink);
+    let top = y - half - 5.0 - title.size().y.max(14.0);
+    let titled = x + title.size().x;
+    painter.galley(Pos2::new(x, top), title, p.ink);
     let w_low = low.size().x;
     painter.galley(Pos2::new(x, y - half), low, p.muted);
     x += w_low + 8.0;
@@ -269,6 +306,96 @@ fn legend(ui: &egui::Ui, p: &Palette, rect: Rect) {
         painter.galley(Pos2::new(x + 14.0, y - half), g, p.muted);
         x += w + 30.0;
     }
+    let used = Rect::from_min_max(
+        Pos2::new(rect.left() + 1.0, top - 5.0),
+        Pos2::new((x - 12.0).max(titled + 12.0).min(rect.right() - 1.0), rect.bottom() - 1.0),
+    );
+    painter.set(behind, backing(ui.ctx(), p, used, light));
+}
+
+/// What goes round the planet, `r` large around `c`: the measuring ring, the
+/// ring of dots, the orbits with their lights.
+fn rings(painter: &egui::Painter, c: Pos2, r: f32, time: f32) {
+    // a point of the sky is hidden behind the planet when it is behind
+    // its middle plane and inside its disc
+    let hidden = |pt: Pos2, z: f32| z < 0.0 && pt.distance(c) < r;
+    let tau = std::f32::consts::TAU;
+    // the measuring ring: ticks every 5°, longer every 30°
+    for i in 0..72 {
+        let a = i as f32 * 5.0_f32.to_radians();
+        let long = i % 6 == 0;
+        let (r0, r1) = (r * 1.07, r * if long { 1.105 } else { 1.085 });
+        let d = Vec2::angled(a);
+        painter.line_segment(
+            [c + d * r0, c + d * r1],
+            Stroke::new(1.0, alpha(BLUE, if long { 0.7 } else { 0.38 })),
+        );
+    }
+    // the outer ring of dots, turning very slowly, every fourth brighter
+    for i in 0..144 {
+        let a = i as f32 / 144.0 * tau + time * 0.01;
+        let pt = c + Vec2::angled(a) * r * 1.17;
+        let bright = if i % 4 == 0 { 0.55 } else { 0.2 };
+        painter.circle_filled(pt, if i % 4 == 0 { 1.4 } else { 0.9 }, alpha(CYAN, bright));
+    }
+    // orbits: tilted circles around the planet, a light running along each
+    // section by section, particles with a tail
+    for (k, (radius, incline, turn, speed)) in [
+        (1.24f32, 73f32, -16f32, 0.035f32),
+        (1.42, 66.0, 22.0, -0.025),
+        (1.13, 80.0, 8.0, 0.05),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (inc, rot) = (incline.to_radians(), turn.to_radians());
+        let point = |t: f32| {
+            // a circle in the plane tipped by `inc` about x, turned by `rot`
+            let (x, y, z) = (t.cos(), t.sin() * inc.cos(), t.sin() * inc.sin());
+            let (xr, yr) = (x * rot.cos() - y * rot.sin(), x * rot.sin() + y * rot.cos());
+            (c + Vec2::new(xr, -yr) * r * radius, z)
+        };
+        let tint = if k == 1 { CYAN } else { VIOLET };
+        // the section that lights up, travelling round
+        let glow_at = (time * speed * 0.6 + k as f32 * 0.37).rem_euclid(1.0) * tau;
+        const N: usize = 180;
+        for i in 0..N {
+            let (t0, t1) = (i as f32 / N as f32 * tau, (i + 1) as f32 / N as f32 * tau);
+            let ((a0, z0), (a1, z1)) = (point(t0), point(t1));
+            if hidden(a0, z0) && hidden(a1, z1) {
+                continue;
+            }
+            let gap = ((t0 - glow_at + tau * 1.5).rem_euclid(tau) - tau * 0.5).abs();
+            let lit = (-gap * gap * 6.0).exp();
+            let fade = 0.28 + 0.34 * ((z0 + 1.0) * 0.5) + 0.5 * lit;
+            painter.line_segment([a0, a1], Stroke::new(1.0 + lit, alpha(tint.lerp_to_gamma(CYAN, lit), fade)));
+        }
+        for j in 0..3 {
+            let head = time * speed * tau + j as f32 * 2.1 + k as f32;
+            // the tail, fading behind the light
+            for tail in (0..10).rev() {
+                let (pt, z) = point(head - tail as f32 * 0.018 * speed.signum());
+                if hidden(pt, z) {
+                    continue;
+                }
+                let f = 1.0 - tail as f32 / 10.0;
+                painter.circle_filled(pt, 0.8 + 1.2 * f, alpha(CYAN, 0.35 * f));
+            }
+            let (pt, z) = point(head);
+            if !hidden(pt, z) {
+                painter.circle_filled(pt, 5.0, alpha(CYAN, 0.18));
+                painter.circle_filled(pt, 1.9, alpha(Color32::WHITE, 0.95)); // theme-guard: content — a light on the orbit
+            }
+        }
+    }
+}
+
+/// Where the moon stands in the first view, and its size: over the right
+/// shoulder of a globe of this `radius`, clear of the card beside it.
+fn moon_at(globe_area: Rect, radius: f32) -> (Pos2, f32) {
+    let size = radius * MOON_SIZE;
+    let across = (radius * 1.02).min(globe_area.width() * 0.5 - size * 0.7);
+    (globe_area.center() + Vec2::new(across, -radius * 0.92), size)
 }
 
 /// The picked place's pin: a glowing drop standing on its spot.
@@ -300,24 +427,25 @@ fn pin(painter: &egui::Painter, at: Pos2, color: Color32, time: f32) {
 
 /// The surface of the planet view's cards: the panels' own
 /// (`widgets::overlay_frame`), with a clearer tint and a faint glowing edge
-/// where the skin has glass. A skin without glass, "Disable glass" and high
+/// where the skin has glass; less clear as the grid's bright map comes out
+/// behind it (`light`, 0 to 1). A skin without glass, "Disable glass" and high
 /// contrast (Preferences › Accessibility) keep it as it is: solid.
-fn card_frame(ctx: &egui::Context, p: &Palette) -> egui::Frame {
+fn card_frame(ctx: &egui::Context, p: &Palette, light: f32) -> egui::Frame {
     let frame = widgets::overlay_frame(ctx, p);
     if p.panel_alpha == 255 {
         return frame;
     }
     frame
-        .fill(p.panel.gamma_multiply(0.42))
+        .fill(p.panel.gamma_multiply(0.42 + 0.48 * light))
         .stroke(Stroke::new(1.0, alpha(p.violet_light, 0.35)))
         .shadow(egui::Shadow::NONE)
 }
 
 /// A floating card of the immersive planet view. Not `widgets::overlay`: its
 /// blur is of the world, which would show in place of the planet's sky
-/// behind the card.
-pub fn glass_card(ui: &egui::Ui, p: &Palette, rect: Rect) {
-    let frame = card_frame(ui.ctx(), p);
+/// behind the card. `light`: `card_frame`.
+pub fn glass_card(ui: &egui::Ui, p: &Palette, rect: Rect, light: f32) {
+    let frame = card_frame(ui.ctx(), p, light);
     let painter = ui.painter();
     let surface = frame.paint(rect.shrink(frame.stroke.width));
     if p.panel_alpha == 255 {
@@ -331,6 +459,23 @@ pub fn glass_card(ui: &egui::Ui, p: &Palette, rect: Rect) {
         [rect.left_top() + Vec2::new(18.0, 0.5), rect.right_top() + Vec2::new(-18.0, 0.5)],
         Stroke::new(1.0, alpha(CYAN, 0.25)),
     );
+}
+
+/// What stands on the sky without a card (the pills, the legend) gets one as
+/// the bright map comes out behind it.
+pub fn backing(ctx: &egui::Context, p: &Palette, rect: Rect, light: f32) -> egui::Shape {
+    if light <= 0.0 {
+        return egui::Shape::Noop;
+    }
+    let frame = card_frame(ctx, p, light);
+    let edge = frame.stroke.width;
+    let faded = |c: Color32| c.gamma_multiply(light);
+    let stroke = Stroke::new(edge, faded(frame.stroke.color));
+    frame
+        .fill(faded(frame.fill))
+        .stroke(stroke)
+        .shadow(egui::Shadow::NONE)
+        .paint(rect.shrink(edge))
 }
 
 /// The land of one grid (`social_history::grid_key`: agni, aditi, or a
@@ -407,6 +552,13 @@ impl PlanetUi {
         }
         self.land_read = true;
         self.tiles_done = self.tiles.len();
+        self.made_up = true;
+        self.map_shows = true;
+    }
+
+    /// How far the grid's bright map had come out in the last frame, 0 to 1.
+    pub fn light(&self) -> f32 {
+        self.light
     }
 
     /// Whether it was drawn since this was last asked (each frame, before or
@@ -427,7 +579,9 @@ impl PlanetUi {
             // what the last seconds found, first; a file still being read
             // is dropped with the rest
             self.save_land_now(Instant::now());
-            let view = self.view;
+            // its planet whole: the spot looked at was the other grid's
+            let mut view = self.view;
+            view.zoom = view.zoom.min(1.0);
             *self = PlanetUi {
                 view,
                 grid: grid.to_owned(),
@@ -498,6 +652,15 @@ impl PlanetUi {
             return;
         }
         self.me = frame.me;
+        self.map_shows = frame.map_allowed && (self.made_up || tiles.enabled());
+        if !frame.bodies.moon.is_nil() {
+            self.wanted_images.insert(frame.bodies.moon);
+        }
+        self.sky.bodies = Bodies {
+            moon: frame.moon.cloned(),
+            moon_scale: frame.bodies.moon_scale,
+            ..Bodies::default()
+        };
         self.read_land();
         // the regions known: land, where the places are, and their people,
         // taken again whenever a reply changed them, or the ratings shown
@@ -568,7 +731,22 @@ impl PlanetUi {
     fn update_spread(&mut self) {
         if self.land.count() != self.spread_land {
             self.spread_land = self.land.count();
-            self.spread = Spread::around(self.land.squares());
+            let spread = Spread::around(self.land.squares());
+            // the map up close stays where it is
+            if self.light > 0.0 && spread != self.spread {
+                self.view.respread(&self.spread, &spread);
+            }
+            self.spread = spread;
+        }
+    }
+
+    /// The map's tiles for the next frame, each frame after `serve`; none is
+    /// held once the planet is no longer drawn.
+    pub fn serve_ground(&mut self, ctx: &egui::Context, tiles: &mut crate::ui::map_tiles::MapTiles, drawn: bool) {
+        if drawn {
+            self.ground.serve(ctx, tiles, self.made_up);
+        } else {
+            self.ground = ground::Ground::default();
         }
     }
 
@@ -589,9 +767,18 @@ impl PlanetUi {
         }
     }
 
+    /// The whole planet again, from however close its map was seen.
+    pub fn zoom_out(&mut self) {
+        if self.light > 0.0 {
+            // the wheel's steps back to zoom 1 (`View::wheel`)
+            self.zooming = Some((-150.0 * self.view.zoom.log2(), DVec2::ZERO));
+        }
+    }
+
     /// "Show on Earth": the listed places are drawn (destinations and
     /// events), and the globe turns to the first one whose region is known.
     pub fn reveal(&mut self) {
+        self.zoom_out();
         self.show_destinations = true;
         self.show_events = true;
         self.map_asked_at = None;
@@ -734,20 +921,10 @@ impl PlanetUi {
         });
     }
 
-    /// The planet: the GPU draws the sky over `rect` and the globe in
-    /// `globe_area` (where it is dragged and zoomed); then its rings, ticks,
-    /// markers and labels. `sky`: stars, nebulae and aurora behind it.
-    #[allow(clippy::too_many_arguments)]
-    pub fn globe(
-        &mut self,
-        ui: &mut egui::Ui,
-        p: &Palette,
-        categories: &[Category],
-        list: &[&Place],
-        rect: Rect,
-        globe_area: Rect,
-        sky: bool,
-    ) {
+    /// The planet: the night sky over `rect` and the globe the GPU draws in
+    /// `globe_area` (where it is dragged and zoomed), or the grid's map up
+    /// close; then its rings, ticks, markers and labels.
+    pub fn globe(&mut self, ui: &mut egui::Ui, p: &Palette, categories: &[Category], list: &[&Place], rect: Rect, globe_area: Rect) {
         let now = Instant::now();
         self.drawn = true;
         let dt = self.last_tick.map_or(0.0, |t| now.duration_since(t).as_secs_f64());
@@ -761,23 +938,58 @@ impl PlanetUi {
         } else {
             self.started.get_or_insert(now).elapsed().as_secs_f32()
         };
+        self.update_spread();
+        let spread = self.spread;
+        let c = globe_area.center();
+        let window = Window {
+            radius: (planet::globe_radius(globe_area.width().min(globe_area.height()) * 1.1) as f64).max(1.0),
+            reach: [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()]
+                .map(|corner| corner.distance(c) as f64)
+                .into_iter()
+                .fold(1.0, f64::max),
+            map: self.map_shows,
+        };
+        self.view.fit(&spread, window);
+        let lens = Lens::new(self.view, spread, window);
+        let from_middle = |at: Pos2| DVec2::new((at.x - c.x) as f64, (at.y - c.y) as f64);
         let resp = ui.interact(globe_area, egui::Id::unique("destinations_planet_globe"), Sense::click_and_drag());
-        if resp.dragged() {
-            let d = resp.drag_delta();
-            self.view.drag(d.x as f64, d.y as f64);
+        if resp.drag_started() {
+            self.zooming = None;
+            // on the map a drag holds what is under the pointer; the globe
+            // is spun
+            let from = ui.input(|i| i.pointer.press_origin()).filter(|_| lens.light > 0.0);
+            self.held = from.and_then(|at| lens.grid_at(from_middle(at)));
         }
-        if resp.drag_stopped() && !still {
+        if resp.dragged() {
+            if let (Some(g), Some(at)) = (self.held, resp.interact_pointer_pos()) {
+                self.view.grab(g, from_middle(at), &spread, window);
+            } else {
+                let d = resp.drag_delta();
+                self.view.drag(d.x as f64, d.y as f64);
+            }
+        }
+        if resp.drag_stopped() && self.held.take().is_none() && !still {
             let v = ui.input(|i| i.pointer.velocity());
             self.view.fling(v.x as f64, v.y as f64);
         }
-        if resp.double_clicked() {
-            self.view.reset();
-        }
         let hover = resp.hover_pos();
-        if resp.hovered() {
-            self.view.wheel(ui.input(|i| i.smooth_scroll_delta.y) as f64);
+        if let Some(at) = hover {
+            let points = ui.input(|i| i.smooth_scroll_delta.y) as f64;
+            self.view.wheel(points, from_middle(at), &spread, window);
         }
-        self.update_spread();
+        if resp.double_clicked() {
+            // the whole planet again; on the map, closer, as the wheel would
+            match hover.filter(|_| lens.flat >= 1.0) {
+                Some(at) => self.zooming = Some((150.0, from_middle(at))),
+                None => self.view.reset(),
+            }
+        }
+        if let Some((left, at)) = self.zooming.take() {
+            let last = still || left.abs() < 1.0;
+            let step = if last { left } else { left * (1.0 - (-10.0 * dt).exp()) };
+            self.view.wheel(step, at, &spread, window);
+            self.zooming = (!last).then_some((left - step, at));
+        }
         // "Show on Earth": the first listed place whose region is known, in
         // front
         if self.turn_to_list
@@ -798,7 +1010,7 @@ impl PlanetUi {
             let (lat, lon) = self.spread.lat_lon(gx, gy);
             self.view.focus(lat, lon);
         }
-        let moving = self.view.tick(dt, still);
+        let moving = self.view.tick(dt, still, lens.light <= 0.0) || self.zooming.is_some();
         // the places of the layers that are on, with whether each is an event
         let event_slugs = events(categories);
         let (shown, is_event): (Vec<&Place>, Vec<bool>) = list
@@ -808,116 +1020,75 @@ impl PlanetUi {
             .unzip();
         let busiest = list.iter().map(|p| p.population).max().unwrap_or(0);
         self.update_map(ui.ctx(), &shown, busiest, now);
-        let spread = self.spread;
         let view = self.view;
-        let c = globe_area.center();
-        let r = view.radius(globe_area.width().min(globe_area.height()) * 1.1);
-        // the sky and the planet itself
-        if let Some((_, map)) = &self.map {
-            aurora_render::planet::paint_in(
-                ui.painter(),
-                rect,
-                egui::Id::unique("destinations_planet"),
-                map.clone(),
-                aurora_render::planet::PlanetParams {
-                    lon0: view.lon0.to_radians() as f32,
-                    tilt: view.tilt.to_radians() as f32,
-                    centre: [
-                        (c.x - rect.left()) / rect.width().max(1.0),
-                        (c.y - rect.top()) / rect.height().max(1.0),
-                    ],
-                    radius: r / rect.height().max(1.0),
-                    time,
-                    heat: self.show_destinations || self.show_events || self.show_crowds,
-                    glow: 1.0,
-                    motion: !still,
-                    sky,
-                },
-            );
-        } else {
-            ui.painter().rect_filled(rect, 0.0, SPACE);
-        }
+        let lens = Lens::new(view, spread, window);
+        let light = lens.light as f32;
+        self.light = light;
+        let r = lens.radius as f32;
         let painter = ui.painter_at(rect);
-        let at = |lat: f64, lon: f64| {
-            let q = view.project(lat, lon);
-            (Pos2::new(c.x + q.x as f32 * r, c.y + q.y as f32 * r), q.z as f32)
+        // the sky and the planet itself, until the map hides them
+        if light < 1.0 {
+            painter.rect_filled(rect, 0.0, DEEP_SPACE);
+            if lens.radius < window.reach {
+                self.paint_sky(&painter, rect, globe_area, window.radius as f32);
+            }
+            if let Some((_, map)) = &self.map {
+                aurora_render::planet::paint_in(
+                    ui.painter(),
+                    rect,
+                    egui::Id::unique("destinations_planet"),
+                    map.clone(),
+                    aurora_render::planet::PlanetParams {
+                        lon0: view.lon0.to_radians() as f32,
+                        tilt: view.tilt.to_radians() as f32,
+                        centre: [
+                            (c.x - rect.left()) / rect.width().max(1.0),
+                            (c.y - rect.top()) / rect.height().max(1.0),
+                        ],
+                        radius: r / rect.height().max(1.0),
+                        time,
+                        heat: self.show_destinations || self.show_events || self.show_crowds,
+                        glow: 1.0,
+                        motion: !still,
+                    },
+                );
+            }
+        }
+        // the grid's map, loaded where the view stays: not what flies past on
+        // the way to a place
+        let arriving = view.target.is_none_or(|(lon, tilt)| {
+            let (gx, gy) = spread.grid_of(tilt, lon);
+            lens.at(DVec2::new(gx, gy)).0.length() < window.reach
+        });
+        self.ground.paint(&painter, rect, c, &lens, arriving, still);
+        let at = |gx: f64, gy: f64| {
+            let (q, facing) = lens.at(DVec2::new(gx, gy));
+            (Pos2::new(c.x + q.x as f32, c.y + q.y as f32), facing as f32)
         };
-        // a point of the sky is hidden behind the planet when it is behind
-        // its middle plane and inside its disc
-        let hidden = |pt: Pos2, z: f32| z < 0.0 && pt.distance(c) < r;
-        let tau = std::f32::consts::TAU;
-        // the measuring ring: ticks every 5°, longer every 30°
-        for i in 0..72 {
-            let a = i as f32 * 5.0_f32.to_radians();
-            let long = i % 6 == 0;
-            let (r0, r1) = (r * 1.07, r * if long { 1.105 } else { 1.085 });
-            let d = Vec2::angled(a);
-            painter.line_segment(
-                [c + d * r0, c + d * r1],
-                Stroke::new(1.0, alpha(BLUE, if long { 0.7 } else { 0.38 })),
-            );
+        if light < 1.0 {
+            let mut fading = painter.clone();
+            fading.multiply_opacity(1.0 - light);
+            rings(&fading, c, r, time);
         }
-        // the outer ring of dots, turning very slowly, every fourth brighter
-        for i in 0..144 {
-            let a = i as f32 / 144.0 * tau + time * 0.01;
-            let pt = c + Vec2::angled(a) * r * 1.17;
-            let bright = if i % 4 == 0 { 0.55 } else { 0.2 };
-            painter.circle_filled(pt, if i % 4 == 0 { 1.4 } else { 0.9 }, alpha(CYAN, bright));
-        }
-        // orbits: tilted circles around the planet, a light running along each
-        // section by section, particles with a tail
-        for (k, (radius, incline, turn, speed)) in [
-            (1.24f32, 73f32, -16f32, 0.035f32),
-            (1.42, 66.0, 22.0, -0.025),
-            (1.13, 80.0, 8.0, 0.05),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let (inc, rot) = (incline.to_radians(), turn.to_radians());
-            let point = |t: f32| {
-                // a circle in the plane tipped by `inc` about x, turned by `rot`
-                let (x, y, z) = (t.cos(), t.sin() * inc.cos(), t.sin() * inc.sin());
-                let (xr, yr) = (x * rot.cos() - y * rot.sin(), x * rot.sin() + y * rot.cos());
-                (c + Vec2::new(xr, -yr) * r * radius, z)
-            };
-            let tint = if k == 1 { CYAN } else { VIOLET };
-            // the section that lights up, travelling round
-            let glow_at = (time * speed * 0.6 + k as f32 * 0.37).rem_euclid(1.0) * tau;
-            const N: usize = 180;
-            for i in 0..N {
-                let (t0, t1) = (i as f32 / N as f32 * tau, (i + 1) as f32 / N as f32 * tau);
-                let ((a0, z0), (a1, z1)) = (point(t0), point(t1));
-                if hidden(a0, z0) && hidden(a1, z1) {
+        // the live crowds: the planet's own picture has them, the map gets
+        // them here
+        if self.show_crowds && light > 0.0 {
+            let most = self.crowds.iter().map(|c| c.2).max().unwrap_or(0);
+            for &(gx, gy, people) in self.crowds.iter() {
+                let (pt, facing) = at(gx as f64 + 0.5, gy as f64 + 0.5);
+                if facing < 0.05 || !rect.expand(40.0).contains(pt) {
                     continue;
                 }
-                let gap = ((t0 - glow_at + tau * 1.5).rem_euclid(tau) - tau * 0.5).abs();
-                let lit = (-gap * gap * 6.0).exp();
-                let fade = 0.28 + 0.34 * ((z0 + 1.0) * 0.5) + 0.5 * lit;
-                painter.line_segment([a0, a1], Stroke::new(1.0 + lit, alpha(tint.lerp_to_gamma(CYAN, lit), fade)));
-            }
-            for j in 0..3 {
-                let head = time * speed * tau + j as f32 * 2.1 + k as f32;
-                // the tail, fading behind the light
-                for tail in (0..10).rev() {
-                    let (pt, z) = point(head - tail as f32 * 0.018 * speed.signum());
-                    if hidden(pt, z) {
-                        continue;
-                    }
-                    let f = 1.0 - tail as f32 / 10.0;
-                    painter.circle_filled(pt, 0.8 + 1.2 * f, alpha(CYAN, 0.35 * f));
-                }
-                let (pt, z) = point(head);
-                if !hidden(pt, z) {
-                    painter.circle_filled(pt, 5.0, alpha(CYAN, 0.18));
-                    painter.circle_filled(pt, 1.9, alpha(Color32::WHITE, 0.95)); // theme-guard: content — a light on the orbit
+                let v = planet::heat_value(people, most) as f32;
+                let size = (lens.scale as f32 * 0.6).clamp(7.0, 40.0) * (0.6 + 0.4 * v);
+                for (share, a) in [(1.0, 0.16), (0.65, 0.2), (0.35, 0.35)] {
+                    painter.circle_filled(pt, size * share, alpha(activity(v), a * light));
                 }
             }
         }
         // the agent
         if let Some((gx, gy)) = self.me {
-            let (lat, lon) = spread.lat_lon(gx, gy);
-            let (pt, z) = at(lat, lon);
+            let (pt, z) = at(gx, gy);
             if z > 0.0 {
                 painter.circle_filled(pt, 9.0, alpha(p.success, 0.25));
                 painter.circle_filled(pt, 4.0, p.success);
@@ -928,19 +1099,24 @@ impl PlanetUi {
         self.marks.clear();
         let mut chosen_at = None;
         let mut hovered_at = None;
-        let mut in_region: HashMap<String, u32> = HashMap::new();
+        let mut in_region: HashMap<String, Vec<Pos2>> = HashMap::new();
         for (place, event) in shown.into_iter().zip(is_event) {
             let Some((gx, gy)) = self.grid_of(place) else { continue };
-            let (lat, lon) = spread.lat_lon(gx, gy);
-            let (mut pt, z) = at(lat, lon);
+            let (mut pt, z) = at(gx, gy);
             if z < 0.05 {
                 continue;
             }
-            let n = in_region.entry(place.region.trim().to_lowercase()).or_insert(0);
-            if *n > 0 {
-                pt += Vec2::angled(*n as f32 * 2.399_963) * 9.0 * (*n as f32).sqrt();
+            // those too near to tell apart; the map up close has each in its
+            // own place
+            let others = in_region.entry(place.region.trim().to_lowercase()).or_default();
+            let n = others.iter().filter(|other| other.distance(pt) < 12.0).count() as f32;
+            others.push(pt);
+            if n > 0.0 {
+                pt += Vec2::angled(n * 2.399_963) * 9.0 * n.sqrt();
             }
-            *n += 1;
+            if !rect.expand(80.0).contains(pt) {
+                continue;
+            }
             let v = planet::heat_value(place.population, busiest) as f32;
             let color = if event { ORANGE } else { activity(v) };
             let a = 0.35 + 0.65 * z;
@@ -952,6 +1128,11 @@ impl PlanetUi {
             painter.circle_filled(pt, core * 4.2, alpha(color, 0.06 * a));
             painter.circle_filled(pt, core * 2.8, alpha(color, 0.12 * a));
             painter.circle_filled(pt, core * 1.8, alpha(color, 0.3 * a));
+            if light > 0.0 {
+                // set off from the bright map
+                painter.circle_filled(pt, core + 2.5, alpha(SPACE, 0.7 * light));
+                painter.circle_filled(pt, core + 1.0, alpha(color, light));
+            }
             painter.circle_filled(pt, core, alpha(color.lerp_to_gamma(Color32::WHITE, 0.5), a)); // theme-guard: content — the hot core
             // rings spreading out, two at once for the busiest
             if v > 0.35 || selected {
@@ -981,18 +1162,18 @@ impl PlanetUi {
             }
             label(
                 &painter,
-                ui.ctx(),
                 p,
                 pt + if strong { Vec2::new(8.0, -26.0) } else { Vec2::ZERO },
                 &name,
                 color,
+                light,
             );
         }
         // the legend, where there is room for it under the globe (not in the
         // narrow window)
         let under = globe_area.expand2(Vec2::new(0.0, 44.0));
         if rect.contains_rect(under) {
-            legend(ui, p, under);
+            legend(ui, p, under, light);
         }
         // a click (not a drag) on a place picks it
         if resp.clicked()
@@ -1008,6 +1189,8 @@ impl PlanetUi {
                 && let Some(place) = list.iter().find(|pl| pl.slug == slug)
             {
                 self.pick(place);
+                // the globe turns to it; the map stays under the pointer
+                self.autofocus = light < 1.0;
             }
         }
         if hover.is_some_and(|h| self.marks.iter().any(|(pt, reach, _)| pt.distance(h) < *reach)) {
@@ -1026,6 +1209,18 @@ impl PlanetUi {
         } else if !still {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
+    }
+
+    /// The night sky behind the globe (the world map's: the real stars and
+    /// the Milky Way), and the region's moon beside it. It turns with the
+    /// user's drags (`View::sky`).
+    fn paint_sky(&mut self, painter: &egui::Painter, rect: Rect, globe_area: Rect, radius: f32) {
+        let (lon, tilt) = self.view.sky;
+        let turn = Quat::from_rotation_x(tilt.to_radians() as f32) * Quat::from_rotation_y(-lon.to_radians() as f32);
+        self.sky.paint(painter, rect, &turn, None);
+        let (at, size) = moon_at(globe_area, radius);
+        let moon = sky::direction(rect, at);
+        self.sky.paint_moon(painter, rect, &turn, moon, size);
     }
 
     /// The side: the picked place, then the busiest ones (or, under
@@ -1133,7 +1328,11 @@ impl PlanetUi {
             self.pick(place);
         }
         ui.add_space(10.0);
-        ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("planet-note")).size(11.0).color(p.muted_dim)).wrap());
+        let note = |text: &str| egui::Label::new(RichText::new(text).size(11.0).color(p.muted_dim)).wrap();
+        if self.map_shows {
+            ui.add(note(aurora_i18n::tr!("planet-note-zoom")));
+        }
+        ui.add(note(aurora_i18n::tr!("planet-note")));
         action
     }
 }
@@ -1155,6 +1354,9 @@ mod tests {
             in_region: true,
             me: None,
             access: ADULT,
+            map_allowed: true,
+            bodies: Default::default(),
+            moon: None,
             now: Instant::now(),
         }
     }
@@ -1403,6 +1605,56 @@ mod tests {
         }
     }
 
+    fn category(key: &str, place: Place) -> Category {
+        Category {
+            key: key.into(),
+            name: key.into(),
+            places: vec![place],
+            feed: crate::destination_guide::Feed::Ready,
+        }
+    }
+
+    const SCREEN: Rect = Rect {
+        min: Pos2::ZERO,
+        max: Pos2::new(900.0, 600.0),
+    };
+
+    /// A context with the viewer's fonts and style.
+    fn styled() -> (egui::Context, Palette) {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+        (ctx, theme.skin_palette())
+    }
+
+    /// A frame of the planet, its layers over it.
+    fn draw(ctx: &egui::Context, p: &Palette, ui: &mut PlanetUi, categories: &[Category], events: Vec<egui::Event>) -> egui::FullOutput {
+        let list: Vec<&Place> = categories.iter().flat_map(|c| &c.places).collect();
+        let input = egui::RawInput {
+            screen_rect: Some(SCREEN),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |u| {
+            ui.globe(u, p, categories, &list, SCREEN, SCREEN.shrink(60.0));
+            let pills = Rect::from_min_size(Pos2::new(10.0, 4.0), Vec2::new(880.0, 32.0));
+            ui.layers(&mut u.new_child(egui::UiBuilder::new().max_rect(pills)), p, &list);
+        });
+        crate::ui::login::test_output(out)
+    }
+
+    /// The pointer goes to `pos`, the button pressed or let go there.
+    fn button(pos: Pos2, pressed: bool) -> Vec<egui::Event> {
+        let button = egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        vec![egui::Event::PointerMoved(pos), button]
+    }
+
     /// The heat is that of the layers that are on, like the markers: the
     /// guide's places, its events, and with "Live crowds" the people the map
     /// counted. A click on a pill shows at once.
@@ -1415,22 +1667,11 @@ mod tests {
                 _ => None,
             }
         }
-        let ctx = egui::Context::default();
-        let theme = crate::theme::Theme::default();
-        theme.apply(&ctx, 1.0);
-        crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
-        let p = theme.skin_palette();
-        let category = |key: &str, place: Place| Category {
-            key: key.into(),
-            name: key.into(),
-            places: vec![place],
-            feed: crate::destination_guide::Feed::Ready,
-        };
+        let (ctx, p) = styled();
         let categories = [
             category("nature", place("garden", "Garden", 40)),
             category(EVENTS, place("concert", "Concert", 40)),
         ];
-        let list: Vec<&Place> = categories.iter().flat_map(|c| &c.places).collect();
         let mut ui = PlanetUi::default();
         ui.land_read = true;
         ui.tiles_done = ui.tiles.len();
@@ -1442,31 +1683,12 @@ mod tests {
         map.agents.insert(squares[2], vec![(squares[2].0 * 256, squares[2].1 * 256, 50)]);
         ui.serve(&mut map, &Squares::default(), &mut MapTiles::new(), &frame(), true);
 
-        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0));
-        let draw = |ui: &mut PlanetUi, events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(rect),
-                events,
-                ..Default::default()
-            };
-            let out = ctx.run_ui(input, |u| {
-                ui.globe(u, &p, &categories, &list, rect, rect.shrink(60.0), true);
-                let pills = Rect::from_min_size(Pos2::new(10.0, 4.0), Vec2::new(880.0, 32.0));
-                ui.layers(&mut u.new_child(egui::UiBuilder::new().max_rect(pills)), &p, &list);
-            });
-            crate::ui::login::test_output(out)
-        };
+        let draw = |ui: &mut PlanetUi, events| draw(&ctx, &p, ui, &categories, events);
         let click = |ui: &mut PlanetUi, label: &str| {
             let out = draw(ui, Vec::new());
             let pos = out.shapes.iter().find_map(|s| find(&s.shape, label)).expect("the pill");
             for pressed in [true, false] {
-                let button = egui::Event::PointerButton {
-                    pos,
-                    pressed,
-                    button: egui::PointerButton::Primary,
-                    modifiers: Default::default(),
-                };
-                draw(ui, vec![egui::Event::PointerMoved(pos), button]);
+                draw(ui, button(pos, pressed));
             }
         };
         // whether the garden, the concert and the crowd are lit up on the
@@ -1507,6 +1729,98 @@ mod tests {
         assert_eq!(lit(&mut ui), [false, true, false]);
     }
 
+    /// Zoomed in, the planet is the grid's map: each place on its square,
+    /// taken along by a drag; a click picks one where it is, a pick in a
+    /// list goes there. Where the world map may not show it stays a globe.
+    #[test]
+    fn the_planet_opens_into_the_map_where_it_may_show() {
+        let (ctx, p) = styled();
+        // Reduce motion: a picked place is turned to at once
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let categories = [
+            category("nature", place("garden", "Garden", 40)),
+            category(EVENTS, place("concert", "Concert", 40)),
+        ];
+        let (garden, concert) = (&categories[0].places[0], &categories[1].places[0]);
+        let mut map = WorldMap::default();
+        map.sims.insert((960, 1000), sim("Garden", 13));
+        map.sims.insert((962, 1001), sim("Concert", 13));
+        let mut ui = PlanetUi::default();
+        // the demo's planet, whose map is made up
+        ui.demo_land(Vec::new());
+        let serve = |ui: &mut PlanetUi, map: &mut WorldMap, map_allowed: bool| {
+            let frame = Frame { map_allowed, ..frame() };
+            ui.serve(map, &Squares::default(), &mut MapTiles::new(), &frame, true);
+        };
+        serve(&mut ui, &mut map, true);
+        let draw = |ui: &mut PlanetUi, events| _ = draw(&ctx, &p, ui, &categories, events);
+        let at = |ui: &PlanetUi, slug: &str| ui.marks.iter().find(|m| m.2 == slug).map(|m| m.0);
+        ui.pick(garden);
+        draw(&mut ui, Vec::new());
+        assert_eq!(ui.light(), 0.0, "the whole planet");
+        // the closest zoom: a region is 512 points large
+        ui.view.zoom = 1e9;
+        draw(&mut ui, Vec::new());
+        assert_eq!(ui.light(), 1.0);
+        let middle = SCREEN.center();
+        assert!(at(&ui, "garden").expect("in view").distance(middle) < 0.1);
+        // four regions wide: the concert is two to the east, one to the north
+        ui.view.zoom *= 0.25;
+        draw(&mut ui, Vec::new());
+        let there = middle + Vec2::new(256.0, -128.0);
+        assert!(at(&ui, "concert").expect("in view").distance(there) < 0.1);
+        // a drag takes the map along
+        let by = Vec2::new(-90.0, 60.0);
+        draw(&mut ui, button(middle, true));
+        for part in [0.3, 0.7, 1.0] {
+            draw(&mut ui, vec![egui::Event::PointerMoved(middle + by * part)]);
+        }
+        draw(&mut ui, button(middle + by, false));
+        assert!(at(&ui, "garden").expect("in view").distance(middle + by) < 0.1);
+        // a click on a place picks it, and the map stays
+        let view = ui.view;
+        for pressed in [true, false] {
+            draw(&mut ui, button(there + by, pressed));
+        }
+        draw(&mut ui, Vec::new());
+        assert_eq!(ui.selected.as_deref(), Some("concert"));
+        assert_eq!((ui.view.lon0, ui.view.tilt, ui.view.zoom), (view.lon0, view.tilt, view.zoom));
+        // picked in a list, it comes to the middle
+        ui.pick(concert);
+        draw(&mut ui, Vec::new());
+        assert!(at(&ui, "concert").expect("in view").distance(middle) < 0.1);
+        // two clicks go closer, as a map does
+        for pressed in [true, false, true, false] {
+            draw(&mut ui, button(middle + Vec2::new(0.0, 150.0), pressed));
+        }
+        assert!((ui.view.zoom / view.zoom - 2.0).abs() < 1e-6, "{}", ui.view.zoom);
+        // "Show on Earth" shows the planet, whole
+        ui.reveal();
+        draw(&mut ui, Vec::new());
+        assert!((ui.view.zoom - 1.0).abs() < 1e-6 && ui.light() == 0.0, "{}", ui.view.zoom);
+        ui.view.zoom = 50.0;
+        draw(&mut ui, Vec::new());
+        assert_eq!(ui.light(), 1.0);
+        // RLVa @showworldmap
+        serve(&mut ui, &mut map, false);
+        draw(&mut ui, Vec::new());
+        assert_eq!(ui.light(), 0.0);
+        assert!(ui.view.zoom <= 4.0);
+    }
+
+    /// Beside the whole globe, in the window, short of the card at its
+    /// right, in the widened window, the narrow one and a low one.
+    #[test]
+    fn the_moon_stands_beside_the_globe() {
+        for (w, h) in [(568.0, 542.0), (340.0, 340.0), (340.0, 250.0), (900.0, 700.0)] {
+            let area = Rect::from_min_size(Pos2::new(244.0, 46.0), Vec2::new(w, h));
+            let radius = planet::globe_radius(w.min(h) * 1.1);
+            let (at, size) = moon_at(area, radius);
+            assert!(area.contains_rect(Rect::from_center_size(at, Vec2::splat(size))), "{w} x {h}");
+            assert!(at.distance(area.center()) > radius + size * 0.5, "{w} x {h}");
+        }
+    }
+
     #[test]
     fn the_busiest_regions_are_the_crowds() {
         let most = MAX_CROWDS as u32 + 100;
@@ -1530,10 +1844,14 @@ mod tests {
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
         let glass = theme.skin_palette();
-        assert!(glass.panel_alpha < 255 && card_frame(&ctx, &glass).fill.a() < 128);
+        assert!(glass.panel_alpha < 255 && card_frame(&ctx, &glass, 0.0).fill.a() < 128);
+        assert!(
+            card_frame(&ctx, &glass, 1.0).fill.a() > 180,
+            "the bright map does not show through the text"
+        );
         let solid = Palette { panel_alpha: 255, ..glass };
         for p in [solid, crate::high_contrast::palette()] {
-            let (card, shared) = (card_frame(&ctx, &p), widgets::overlay_frame(&ctx, &p));
+            let (card, shared) = (card_frame(&ctx, &p, 1.0), widgets::overlay_frame(&ctx, &p));
             assert_eq!(card.fill.a(), 255);
             assert_eq!((card.fill, card.stroke, card.shadow), (shared.fill, shared.stroke, shared.shadow));
         }

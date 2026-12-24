@@ -861,6 +861,7 @@ impl AuroraState {
     fn show_all(&mut self) {
         self.filter.clear();
         self.show_planet();
+        self.planet.zoom_out();
     }
 
     /// Whether the planet shows the places listed, rather than every one.
@@ -1229,7 +1230,7 @@ impl AuroraState {
             ui.add_space(6.0);
             let side = ui.available_width();
             let (rect, _) = ui.allocate_exact_size(Vec2::new(side, side.min(ui.available_height() * 0.6)), Sense::hover());
-            self.planet.globe(ui, p, &guide.categories, &list, rect, rect, true);
+            self.planet.globe(ui, p, &guide.categories, &list, rect, rect);
             ui.add_space(6.0);
             let mut details = None;
             crate::ui::scroll_area::ScrollArea::vertical()
@@ -1601,7 +1602,8 @@ impl AuroraState {
             Pos2::new(right.left() - MARGIN, body.bottom() - 52.0),
         );
         // the sky and the planet, first: everything floats over them
-        self.planet.globe(ui, p, &guide.categories, &list, body, globe_area, true);
+        self.planet.globe(ui, p, &guide.categories, &list, body, globe_area);
+        let light = self.planet.light();
         // the layers and the count, over the top of the globe
         let mut top = ui.new_child(
             egui::UiBuilder::new()
@@ -1611,13 +1613,16 @@ impl AuroraState {
                 ))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
+        let behind = top.painter().add(egui::Shape::Noop);
         self.back_to_list(&mut top, p, cache);
         self.planet.layers(&mut top, p, &list);
+        let row = top.min_rect().expand2(Vec2::new(8.0, 3.0));
+        top.painter().set(behind, planet::backing(ui.ctx(), p, row, light));
         // the cards
-        planet::glass_card(ui, p, left);
+        planet::glass_card(ui, p, left, light);
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(left.shrink2(Vec2::new(8.0, 10.0))));
         r.set_clip_rect(left);
-        planet::glass_card(ui, p, right);
+        planet::glass_card(ui, p, right, light);
         let mut v = ui.new_child(egui::UiBuilder::new().max_rect(right.shrink(14.0)));
         v.set_clip_rect(right);
         let mut details = None;

@@ -5,7 +5,7 @@
 // See NOTICE.md.
 
 //! Demo of the one place search without a grid or a network:
-//! `AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet[-cold]|earth[-cold]|map[-cold]|quick` serves the
+//! `AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet[-cold|-near|-map]|earth[-cold]|map[-cold]|quick` serves the
 //! made-up Destination Guide of `AURORA_DEMO_DESTINATIONS` (its pictures
 //! drawn here), puts the guide's regions on the world map (at made-up grid
 //! squares, a few with people), gives the planet made-up continents, and
@@ -23,6 +23,8 @@
 //!   its Teleport, the other sources, then the guide's cards.
 //! - `place`: Destinations on "lantrn isle", the place previewed.
 //! - `planet`: Destinations on the planet, with every place ("Planet (All)").
+//! - `planet-near`, `planet-map`: the same zoomed in: the grid's map (made up
+//!   here, `map_tile`) as it comes out on the globe, and flat.
 //! - `earth`, `map`: a category (Nature & Beaches), then "Show on Earth" or
 //!   "Legacy map" over its list: its places on the planet, or marked on the
 //!   flat world map.
@@ -51,6 +53,10 @@ pub enum Mode {
     Discover,
     Place,
     Planet,
+    /// The planet zoomed in, its map coming out on the globe.
+    PlanetNear,
+    /// The planet zoomed in to its flat map.
+    PlanetMap,
     /// A category's places on the planet ("Show on Earth").
     Earth,
     /// A category's places on the flat world map ("Legacy map").
@@ -82,6 +88,8 @@ fn parse(value: &str) -> Option<(Mode, bool)> {
         "place" => (Mode::Place, false),
         "planet" => (Mode::Planet, false),
         "planet-cold" => (Mode::Planet, true),
+        "planet-near" => (Mode::PlanetNear, false),
+        "planet-map" => (Mode::PlanetMap, false),
         "earth" => (Mode::Earth, false),
         "earth-cold" => (Mode::Earth, true),
         "map" => (Mode::Map, false),
@@ -101,7 +109,7 @@ pub fn typed(mode: Mode) -> &'static str {
         Mode::Find => "moonfall",
         Mode::Discover => "neonvale",
         Mode::Place => "lantrn isle",
-        Mode::Planet | Mode::Earth | Mode::Map => "",
+        Mode::Planet | Mode::PlanetNear | Mode::PlanetMap | Mode::Earth | Mode::Map => "",
         Mode::Quick => "amberhld",
         Mode::Theme => "ruhiger japanischer Garten",
         Mode::All => "lantern",
@@ -182,6 +190,81 @@ pub fn land_cells() -> Vec<(u32, u32)> {
     out
 }
 
+/// A made-up tile of the world map (its level, and its south-west corner in
+/// regions): the planet's continents from above, with beaches, meadows and
+/// woods, then roads and roofs once they are large enough to show.
+pub fn map_tile(level: u32, x: u32, y: u32) -> egui::ColorImage {
+    const PX: usize = 256;
+    let span = (1u32 << (level - 1)) as f64;
+    let pixel = span / PX as f64;
+    let mut rgb = Vec::with_capacity(PX * PX * 3);
+    for row in 0..PX {
+        // the top row is the north edge
+        let gy = y as f64 + span - (row as f64 + 0.5) * pixel;
+        for column in 0..PX {
+            let gx = x as f64 + (column as f64 + 0.5) * pixel;
+            rgb.extend(ground(gx, gy, pixel).map(|c| c as u8));
+        }
+    }
+    egui::ColorImage::from_rgb([PX, PX], &rgb)
+}
+
+/// The colour of the made-up map at a grid position, `pixel` regions wide.
+fn ground(gx: f64, gy: f64, pixel: f64) -> [f64; 3] {
+    // the world map's sea (`worldmap::OCEAN`)
+    const SEA: [f64; 3] = [29.0, 71.0, 95.0];
+    const SHALLOWS: [f64; 3] = [58.0, 118.0, 134.0];
+    const SAND: [f64; 3] = [206.0, 192.0, 152.0];
+    const MEADOW: [f64; 3] = [118.0, 146.0, 88.0];
+    const WOOD: [f64; 3] = [66.0, 100.0, 60.0];
+    const ROAD: [f64; 3] = [168.0, 162.0, 152.0];
+    const ROOFS: [[f64; 3]; 3] = [[158.0, 92.0, 74.0], [196.0, 196.0, 200.0], [108.0, 104.0, 112.0]];
+    let mix = |a: [f64; 3], b: [f64; 3], t: f64| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t.clamp(0.0, 1.0));
+    // how far inland, 0 at the coasts of `land_cells`, ragged up close
+    let shape = 1.0 + 0.18 * ((gx * 0.05).sin() + (gy * 0.07).cos());
+    let inland = CONTINENTS
+        .iter()
+        .map(|&((x, y), (rx, ry))| shape - ((gx - x) / rx).powi(2) - ((gy - y) / ry).powi(2))
+        .fold(f64::MIN, f64::max)
+        + 0.16 * (noise(gx * 0.12, gy * 0.12) - 0.5)
+        + 0.05 * (noise(gx * 0.9, gy * 0.9) - 0.5);
+    if inland < 0.0 {
+        return mix(SHALLOWS, SEA, -inland * 9.0);
+    }
+    if inland < 0.02 {
+        return SAND;
+    }
+    // a road along every other region, roofs in the lots between
+    let to_road = |v: f64| ((v * 0.5).fract() - 0.5).abs() * 2.0;
+    if pixel < 0.07 && to_road(gx).min(to_road(gy)) < 0.05 {
+        return ROAD;
+    }
+    let lot = |v: f64| (v * 4.0).floor();
+    let built = hash(lot(gx), lot(gy) + 700.0);
+    let inside = |v: f64| ((v * 4.0).fract() - 0.5).abs() < 0.18 + 0.12 * built;
+    if pixel < 0.035 && built < 0.45 && inside(gx) && inside(gy) {
+        return ROOFS[(built * 40.0) as usize % ROOFS.len()];
+    }
+    let woods = noise(gx * 0.3 + 90.0, gy * 0.3) * 0.7 + noise(gx * 2.1, gy * 2.1 + 40.0) * 0.3;
+    mix(MEADOW, WOOD, (woods - 0.4) * 4.0)
+}
+
+/// A number in 0..1 for a pair of whole numbers, always the same.
+fn hash(x: f64, y: f64) -> f64 {
+    ((x * 127.1 + y * 311.7).sin() * 43_758.545_3).rem_euclid(1.0)
+}
+
+/// Smooth noise in 0..1.
+fn noise(x: f64, y: f64) -> f64 {
+    let (i, j) = (x.floor(), y.floor());
+    let ease = |t: f64| t * t * (3.0 - 2.0 * t);
+    let (u, v) = (ease(x - i), ease(y - j));
+    let mix = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let south = mix(hash(i, j), hash(i + 1.0, j), u);
+    let north = mix(hash(i, j + 1.0), hash(i + 1.0, j + 1.0), u);
+    mix(south, north, v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +274,7 @@ mod tests {
         assert_eq!(parse("bar"), Some((Mode::Bar, false)));
         assert_eq!(parse(" planet "), Some((Mode::Planet, false)));
         assert_eq!(parse("map-cold"), Some((Mode::Map, true)));
+        assert_eq!(parse("planet-map"), Some((Mode::PlanetMap, false)));
         assert_eq!(parse("bar-cold"), None);
         assert_eq!(parse("nope"), None);
         assert_eq!(typed(Mode::Typo), "harbormor");
@@ -203,6 +287,26 @@ mod tests {
         for (name, (gx, gy), _, _) in regions() {
             assert!(land.contains(&(gx / cell, gy / cell)), "{name}");
         }
+    }
+
+    /// The made-up map and the planet's made-up land are the same continents,
+    /// and its tiles join: north up, whatever their level.
+    #[test]
+    fn the_made_up_map_has_the_planets_land() {
+        let land = |rgb: [f64; 3]| rgb[1] > rgb[2];
+        for (name, (gx, gy), _, _) in regions() {
+            assert!(land(ground(*gx as f64 + 0.3, *gy as f64 + 0.3, 1.0)), "{name}");
+        }
+        assert!(!land(ground(100.5, 100.5, 1.0)));
+        // the same row of the grid, across a coast, on tiles of two levels
+        let (coarse, fine) = (map_tile(8, 896, 1024), map_tile(7, 896, 1088));
+        let is_land = |c: egui::Color32| c.g() > c.b();
+        let (rows_land, same) = (0..128).fold((0, 0), |(l, s), x| {
+            let (a, b) = (is_land(coarse[(x, 114)]), is_land(fine[(x * 2, 228)]));
+            (l + usize::from(a), s + usize::from(a == b))
+        });
+        assert!((10..118).contains(&rows_land), "land and sea: {rows_land}");
+        assert!(same > 118, "the tiles of two levels show the same land: {same}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The sky behind the world map's globe: the real night sky the world's
-//! sky draws (`aurora_render::stars`, the sky shader's `milky_way` in
+//! The sky behind the world map's globe and Discover's planet: the real night
+//! sky the world's sky draws (`aurora_render::stars`, the sky shader's `milky_way` in
 //! env.wgsl), drawn with egui on a sphere far away.
 //!
 //! - The stars: the real sky's catalogue (Tycho-2 completed from Hipparcos)
@@ -19,7 +19,8 @@
 //! sun and moon textures (asked as interface images, the image only, never
 //! its id); a sun without a texture is a drawn glow, as the world sky's
 //! procedural disc. Seen only when behind the globe, at its rim or past it;
-//! in front, they light its face.
+//! in front, they light its face. Discover's planet has the moon alone, at a
+//! place of its own where it shows (`paint_moon`).
 //!
 //! The sky seen is the far half, behind the globe: a drag reads as the
 //! camera going round the planet, so the sky drifts the other way from the
@@ -320,8 +321,6 @@ impl Sky {
 
     /// The moon then the sun, each where the sky behind the globe has it.
     fn paint_bodies(&self, painter: &egui::Painter, rect: Rect, rot: &Quat, light: &Light) {
-        let c = rect.center();
-        let sky = sky_radius(rect);
         let b = &self.bodies;
         let moon = (b.moon_brightness > 0.0).then_some((
             light.moon,
@@ -331,24 +330,43 @@ impl Sky {
         ));
         let sun = Some((light.sun, b.sun.as_ref(), SUN_SIZE * b.sun_scale.clamp(0.25, 4.0), SUN_GLOW));
         for (dir, tex, size, glow) in [moon, sun].into_iter().flatten() {
-            let Some((at, _)) = far_side(rot, c, sky, dir) else {
-                continue;
-            };
-            if !rect.expand(size).contains(at) {
-                continue;
-            }
-            // a soft glow around it, then its own texture or a drawn disc
-            painter.add(radial(at, size * 1.6, glow.gamma_multiply(0.22)));
-            match tex {
-                Some(t) => {
-                    let r = Rect::from_center_size(at, vec2(size, size));
-                    painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
-                None => {
-                    painter.add(radial(at, size * 0.5, glow));
-                    painter.circle_filled(at, size * 0.16, glow);
-                }
-            }
+            paint_body(painter, rect, rot, dir, tex, size, glow);
+        }
+    }
+
+    /// The moon alone, `size` points across at its usual scale, where the sky
+    /// has `dir` (`direction`): Discover's planet, whose sky shows the moon
+    /// whatever the hour of the region.
+    pub fn paint_moon(&self, painter: &egui::Painter, rect: Rect, rot: &Quat, dir: Vec3, size: f32) {
+        let size = size * self.bodies.moon_scale.clamp(0.5, 2.0);
+        paint_body(painter, rect, rot, dir, self.bodies.moon.as_ref(), size, MOON_GLOW);
+    }
+}
+
+/// The direction of the sky seen at `at` in `rect` while it is not turned.
+pub fn direction(rect: Rect, at: Pos2) -> Vec3 {
+    let v = (at - rect.center()) / sky_radius(rect).max(1.0);
+    Vec3::new(v.x, -v.y, -(1.0 - v.length_sq()).max(0.0).sqrt()).normalize()
+}
+
+/// The sun or the moon where the sky behind the globe has it.
+fn paint_body(painter: &egui::Painter, rect: Rect, rot: &Quat, dir: Vec3, tex: Option<&egui::TextureHandle>, size: f32, glow: Color32) {
+    let Some((at, _)) = far_side(rot, rect.center(), sky_radius(rect), dir) else {
+        return;
+    };
+    if !rect.expand(size).contains(at) {
+        return;
+    }
+    // a soft glow around it, then its own texture or a drawn disc
+    painter.add(radial(at, size * 1.6, glow.gamma_multiply(0.22)));
+    match tex {
+        Some(t) => {
+            let r = Rect::from_center_size(at, vec2(size, size));
+            painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        None => {
+            painter.add(radial(at, size * 0.5, glow));
+            painter.circle_filled(at, size * 0.16, glow);
         }
     }
 }
@@ -478,6 +496,16 @@ mod tests {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 640.0));
         let (at, _) = far_side(&Quat::IDENTITY, rect.center(), sky_radius(rect), d).expect("behind the globe");
         assert!(at.x < rect.center().x && at.y > rect.center().y, "{at:?}");
+    }
+
+    /// Discover's planet puts the moon at a point of its window.
+    #[test]
+    fn a_direction_of_the_sky_is_seen_where_it_was_taken() {
+        let rect = Rect::from_min_size(pos2(40.0, 20.0), vec2(1180.0, 640.0));
+        for at in [pos2(900.0, 110.0), pos2(60.0, 600.0), rect.center()] {
+            let (seen, z) = far_side(&Quat::IDENTITY, rect.center(), sky_radius(rect), direction(rect, at)).expect("behind");
+            assert!(seen.distance(at) < 0.01 && z < 0.0, "{seen:?} for {at:?}");
+        }
     }
 
     #[test]

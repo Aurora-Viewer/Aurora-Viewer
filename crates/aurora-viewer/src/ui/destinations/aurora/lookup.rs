@@ -48,6 +48,12 @@ pub struct Frame<'a> {
     /// ratings the account may see.
     pub me: Option<(f64, f64)>,
     pub access: AgentAccess,
+    /// The grid's map may show on the planet up close (not under RLVa
+    /// @showworldmap, like the world map).
+    pub map_allowed: bool,
+    /// The region's sky, for its moon, and the moon's picture once loaded.
+    pub bodies: crate::world::SkyBodies,
+    pub moon: Option<&'a egui::TextureHandle>,
     pub now: Instant,
 }
 
@@ -88,6 +94,7 @@ impl AuroraState {
         self.planet.set_grid(frame.grid, frame.keep);
         self.look_up_places(ctx, map, guide, frame, on_planet);
         self.planet.serve(map, &self.squares, tiles, frame, on_planet);
+        self.planet.serve_ground(ctx, tiles, on_planet);
     }
 
     /// What the map learnt goes into the list and its pins, and the next

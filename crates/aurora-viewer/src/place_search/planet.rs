@@ -18,10 +18,12 @@
 //!   level-8 tiles (each 128 × 128 regions: a cell is land when its pixels
 //!   are not the map's sea blue) and from the regions the map knows;
 //! - a drag turns it, the wheel zooms, a place picked turns it to the place,
-//!   and left alone it drifts slowly.
+//!   and left alone it drifts slowly;
+//! - seen close it becomes the grid's flat map, north up (`Lens`; the user's
+//!   request, 2026-12-24).
 
 use crate::ui::worldmap::globe::{GRID_CENTER, from_local, to_local};
-use glam::{DVec2, DVec3};
+use glam::{DMat2, DVec2, DVec3};
 
 /// Grid squares per side drawn on the globe.
 pub const GRID: u32 = 2048;
@@ -121,6 +123,19 @@ impl Spread {
     pub fn degrees_per_square(&self) -> f64 {
         self.chart().1.x / REGIONS_PER_DEGREE
     }
+
+    /// The angle (radians) a grid square takes at the middle, the same
+    /// across and up for as large a square: the flat map's scale is the
+    /// ball's radius times this.
+    fn square_angle(&self) -> f64 {
+        let (_, scale) = self.chart();
+        ((scale.x * scale.y).sqrt() / REGIONS_PER_DEGREE).to_radians()
+    }
+
+    /// `g`, kept on the spread part.
+    fn clamp(&self, g: DVec2) -> DVec2 {
+        g.clamp(DVec2::new(self.x0, self.y0), DVec2::new(self.x1, self.y1))
+    }
 }
 
 /// The world map's sea (about 32 / 64 / 96 on the level-8 tiles); anything
@@ -144,7 +159,20 @@ pub struct View {
     /// The turn a released drag keeps, in degrees a second (longitude,
     /// tilt), slowing down.
     pub spin: (f64, f64),
+    /// How the sky behind the globe is turned (longitude, tilt): with the
+    /// drags alone (`SKY_SHARE`). The globe's own turns, its drift and those
+    /// to a place, leave the stars and the moon where they are.
+    pub sky: (f64, f64),
 }
+
+/// The tilt goes this far to the north and south.
+const TILT_MAX: f64 = 70.0;
+/// The share of a drag the sky turns with: the stars are far away, and the
+/// moon stays in view while the globe is looked at from all sides.
+const SKY_SHARE: f64 = 0.25;
+/// The smallest globe, and the largest where the grid's map may not show.
+const ZOOM_OUT: f64 = 0.7;
+const ZOOM_GLOBE: f64 = 4.0;
 
 impl Default for View {
     fn default() -> Self {
@@ -155,6 +183,7 @@ impl Default for View {
             target: None,
             idle: 0.0,
             spin: (0.0, 0.0),
+            sky: (0.0, 0.0),
         }
     }
 }
@@ -173,12 +202,12 @@ pub struct Projected {
     pub z: f64,
 }
 
-impl View {
-    /// The globe's radius for a view of `side` pixels.
-    pub fn radius(&self, side: f32) -> f32 {
-        side * 0.43 * self.zoom as f32
-    }
+/// The globe's radius at zoom 1 in a view of `side` pixels.
+pub fn globe_radius(side: f32) -> f32 {
+    side * 0.43
+}
 
+impl View {
     /// Orthographic projection of a latitude and longitude.
     pub fn project(&self, lat: f64, lon: f64) -> Projected {
         let rad = std::f64::consts::PI / 180.0;
@@ -191,14 +220,41 @@ impl View {
         Projected { x, y: -y, z }
     }
 
-    /// A drag of (dx, dy) pixels.
-    pub fn drag(&mut self, dx: f64, dy: f64) {
-        let k = 0.32 / self.zoom;
-        self.lon0 = wrap180(self.lon0 - dx * k);
-        self.tilt = (self.tilt + dy * k).clamp(-70.0, 70.0);
+    /// The latitude and longitude under a point of the globe (from its
+    /// centre, in units of the radius, y down: the inverse of `project`);
+    /// none off the globe.
+    fn unproject(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let z = 1.0 - x * x - y * y;
+        if z <= 0.0 {
+            return None;
+        }
+        let (z, up) = (z.sqrt(), -y);
+        let (st, ct) = self.tilt.to_radians().sin_cos();
+        let (py, pz) = (ct * up + st * z, ct * z - st * up);
+        Some((py.clamp(-1.0, 1.0).asin().to_degrees(), self.lon0 + x.atan2(pz).to_degrees()))
+    }
+
+    /// Turns by degrees of longitude and tilt, the sky with it.
+    fn turn(&mut self, lon: f64, tilt: f64) {
+        self.lon0 = wrap180(self.lon0 + lon);
+        let tilted = (self.tilt + tilt).clamp(-TILT_MAX, TILT_MAX);
+        self.sky.0 += lon * SKY_SHARE;
+        self.sky.1 += (tilted - self.tilt) * SKY_SHARE;
+        self.tilt = tilted;
+    }
+
+    /// The user took hold of it: no flight, no swing, no drift.
+    fn touched(&mut self) {
         self.target = None;
         self.idle = 0.0;
         self.spin = (0.0, 0.0);
+    }
+
+    /// A drag of (dx, dy) pixels.
+    pub fn drag(&mut self, dx: f64, dy: f64) {
+        let k = 0.32 / self.zoom;
+        self.turn(-dx * k, dy * k);
+        self.touched();
     }
 
     /// A drag let go at `velocity` pixels a second: the globe keeps turning,
@@ -220,24 +276,104 @@ impl View {
 
     /// The wheel, in points (positive zooms in), with the world map's steps:
     /// twice as large for 150 points. A notch comes spread over several
-    /// frames: it zooms as far however many they are.
-    pub fn wheel(&mut self, points: f64) {
-        if points != 0.0 {
-            self.zoom = (self.zoom * (points / 150.0).exp2()).clamp(0.7, 4.0);
-            self.idle = 0.0;
+    /// frames: it zooms as far however many they are. What is seen at `at`
+    /// (pixels from the middle: the pointer) stays there; the middle does
+    /// where `at` is off the globe or at its rim, and on the way to a place.
+    pub fn wheel(&mut self, points: f64, at: DVec2, spread: &Spread, window: Window) {
+        if points == 0.0 {
+            return;
         }
+        let lens = Lens::new(*self, *spread, window);
+        let held = (self.target.is_none() && (lens.flat >= 1.0 || at.length() < lens.radius * 0.85))
+            .then(|| lens.grid_at(at))
+            .flatten();
+        self.zoom = (self.zoom * (points / 150.0).exp2()).clamp(ZOOM_OUT, window.zoom_max(spread));
+        self.idle = 0.0;
+        if let Some(g) = held {
+            self.bring(g, at, spread, window);
+        }
+    }
+
+    /// Keeps the zoom within what the window allows: another size, or the
+    /// grid's map no longer to be shown.
+    pub fn fit(&mut self, spread: &Spread, window: Window) {
+        self.zoom = self.zoom.clamp(ZOOM_OUT, window.zoom_max(spread));
+    }
+
+    /// Turns, or on the flat map moves, so that the grid position `g` is
+    /// seen at `at` (pixels from the middle).
+    pub fn bring(&mut self, g: DVec2, at: DVec2, spread: &Spread, window: Window) {
+        let lens = Lens::new(*self, *spread, window);
+        self.idle = 0.0;
+        if lens.flat >= 1.0 {
+            self.look_at(g - DVec2::new(at.x, -at.y) / lens.scale, spread);
+            return;
+        }
+        // on the globe, and while it flattens: Newton's method on the two
+        // angles, with the slopes measured
+        let seen = |view: &View| Lens::new(*view, *spread, window).at(g).0;
+        for _ in 0..8 {
+            let now = seen(self);
+            if now.distance(at) < NEAR {
+                break;
+            }
+            let step = 1e-3 / self.zoom;
+            let east = View {
+                lon0: self.lon0 + step,
+                ..*self
+            };
+            let north = View {
+                tilt: self.tilt + step,
+                ..*self
+            };
+            let slopes = DMat2::from_cols((seen(&east) - now) / step, (seen(&north) - now) / step);
+            if slopes.determinant().abs() < 1e-6 {
+                break;
+            }
+            let turn = (slopes.inverse() * (at - now)).clamp_length_max(20.0);
+            self.lon0 = wrap180(self.lon0 + turn.x);
+            self.tilt = (self.tilt + turn.y).clamp(-TILT_MAX, TILT_MAX);
+        }
+    }
+
+    /// Puts the grid position `g` in the middle at once.
+    fn look_at(&mut self, g: DVec2, spread: &Spread) {
+        let g = spread.clamp(g);
+        let (lat, lon) = spread.lat_lon(g.x, g.y);
+        (self.lon0, self.tilt) = (lon, lat.clamp(-TILT_MAX, TILT_MAX));
+    }
+
+    /// The user drags the map: the grid position `g` follows the pointer.
+    pub fn grab(&mut self, g: DVec2, at: DVec2, spread: &Spread, window: Window) {
+        self.touched();
+        self.bring(g, at, spread, window);
+    }
+
+    /// The spread part of the grid was made again while its map is shown:
+    /// the same spot stays in the middle, as large as before, and a flight
+    /// goes on to the same place.
+    pub fn respread(&mut self, old: &Spread, new: &Spread) {
+        let moved = |lat: f64, lon: f64| {
+            let (gx, gy) = old.grid_of(lat, lon);
+            let (lat, lon) = new.lat_lon(gx, gy);
+            (lon, lat.clamp(-TILT_MAX, TILT_MAX))
+        };
+        (self.lon0, self.tilt) = moved(self.tilt, self.lon0);
+        self.target = self.target.map(|(lon, tilt)| moved(tilt, lon));
+        self.zoom *= old.square_angle() / new.square_angle();
     }
 
     /// Turn to a place.
     pub fn focus(&mut self, lat: f64, lon: f64) {
-        self.target = Some((lon, lat.clamp(-60.0, 60.0)));
+        self.target = Some((lon, lat.clamp(-TILT_MAX, TILT_MAX)));
         self.idle = 0.0;
     }
 
     /// Advance `dt` seconds: turning to the target, else a slow drift once
-    /// nobody touched it for 6 s. Whether it still moves. `still` (Reduce
-    /// motion): no drift and no swing; a target is reached at once.
-    pub fn tick(&mut self, dt: f64, still: bool) -> bool {
+    /// nobody touched it for 6 s (`drifts`: not on the map). Whether it still
+    /// moves. `still` (Reduce motion): no drift and no swing; a target is
+    /// reached at once.
+    pub fn tick(&mut self, dt: f64, still: bool, drifts: bool) -> bool {
         let dt = dt.clamp(0.0, 0.1);
         self.idle += dt;
         if still {
@@ -252,8 +388,7 @@ impl View {
             };
         }
         if self.spin.0.abs() > 0.5 || self.spin.1.abs() > 0.5 {
-            self.lon0 = wrap180(self.lon0 + self.spin.0 * dt);
-            self.tilt = (self.tilt + self.spin.1 * dt).clamp(-70.0, 70.0);
+            self.turn(self.spin.0 * dt, self.spin.1 * dt);
             let damp = (-3.0 * dt).exp();
             self.spin = (self.spin.0 * damp, self.spin.1 * damp);
             self.idle = 0.0;
@@ -262,19 +397,150 @@ impl View {
         self.spin = (0.0, 0.0);
         if let Some((lon, tilt)) = self.target {
             let d_lon = wrap180(lon - self.lon0);
-            let k = (dt * 4.0).min(1.0);
-            self.lon0 = wrap180(self.lon0 + d_lon * k);
-            self.tilt += (tilt - self.tilt) * k;
-            if d_lon.abs() < 0.05 && (tilt - self.tilt).abs() < 0.05 {
+            let d_tilt = tilt - self.tilt;
+            // there once what is left does not show, at any zoom
+            if d_lon.abs().max(d_tilt.abs()) < 0.05 / self.zoom.max(1.0) {
+                (self.lon0, self.tilt) = (wrap180(lon), tilt);
                 self.target = None;
+            } else {
+                let k = (dt * 4.0).min(1.0);
+                self.lon0 = wrap180(self.lon0 + d_lon * k);
+                self.tilt += d_tilt * k;
             }
             return true;
         }
-        if self.idle > 6.0 {
+        if drifts && self.idle > 6.0 {
             self.lon0 = wrap180(self.lon0 + dt * 2.5);
             return true;
         }
         false
+    }
+}
+
+/// The window the planet is seen through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    /// The globe's radius at zoom 1 (points).
+    pub radius: f64,
+    /// How far the window's farthest corner is from the globe's centre.
+    pub reach: f64,
+    /// The grid's map may show (not under RLVa @showworldmap, nor on a grid
+    /// without a map server).
+    pub map: bool,
+}
+
+/// The flat map at its closest: points per region (the finest tiles, twice
+/// as large).
+const SCALE_MAX: f64 = 512.0;
+/// When the map comes, as a share of the zoom at which the globe's disc
+/// fills the window: its tiles come out on the globe (`LIGHT`), then the
+/// globe flattens (`FLAT`).
+const LIGHT: (f64, f64) = (0.85, 1.5);
+const FLAT: (f64, f64) = (1.25, 2.5);
+/// How near (points) a position is found: what is left grows with the zoom,
+/// a wheel step after the other.
+const NEAR: f64 = 1e-6;
+
+impl Window {
+    fn zoom_max(&self, spread: &Spread) -> f64 {
+        if !self.map {
+            return ZOOM_GLOBE;
+        }
+        // never short of the flat map, in however small a window
+        let whole = self.reach / self.radius * FLAT.1;
+        (SCALE_MAX / (self.radius * spread.square_angle())).max(whole)
+    }
+
+    /// How far a stage has come at `zoom`: 0 to 1, by doublings, eased.
+    fn stage(&self, zoom: f64, (from, to): (f64, f64)) -> f64 {
+        if !self.map {
+            return 0.0;
+        }
+        let fills = self.reach / self.radius;
+        let t = ((zoom / (fills * from)).ln() / (to / from).ln()).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Where the grid is seen in one frame. Whole, the planet is a globe. Closer,
+/// once its disc fills the window, the world map's tiles come out on it
+/// (`light`), and it flattens (`flat`): each grid position goes from where
+/// the globe has it to where the map has it, north up and undistorted, about
+/// the same middle and as large there. The zoom goes on in the flat map.
+#[derive(Debug, Clone, Copy)]
+pub struct Lens {
+    pub view: View,
+    pub spread: Spread,
+    /// The globe's radius (points).
+    pub radius: f64,
+    /// The flat map's points per region.
+    pub scale: f64,
+    pub light: f64,
+    pub flat: f64,
+    /// The grid position in the middle.
+    pub middle: DVec2,
+}
+
+impl Lens {
+    pub fn new(view: View, spread: Spread, window: Window) -> Lens {
+        let radius = window.radius * view.zoom;
+        let (gx, gy) = spread.grid_of(view.tilt, view.lon0);
+        Lens {
+            view,
+            spread,
+            radius,
+            scale: radius * spread.square_angle(),
+            light: window.stage(view.zoom, LIGHT),
+            flat: window.stage(view.zoom, FLAT),
+            middle: DVec2::new(gx, gy),
+        }
+    }
+
+    /// Where a grid position is seen (points from the middle, y down), and
+    /// how much it faces the viewer: 1 in the middle of the globe and
+    /// everywhere on the map, 0 at the rim, below 0 behind the globe.
+    pub fn at(&self, g: DVec2) -> (DVec2, f64) {
+        let d = (g - self.middle) * self.scale;
+        let flat = DVec2::new(d.x, -d.y);
+        if self.flat >= 1.0 {
+            return (flat, 1.0);
+        }
+        let (lat, lon) = self.spread.lat_lon(g.x, g.y);
+        let q = self.view.project(lat, lon);
+        let globe = DVec2::new(q.x, q.y) * self.radius;
+        let facing = if q.z > 0.0 { q.z + (1.0 - q.z) * self.flat } else { q.z };
+        (globe.lerp(flat, self.flat), facing)
+    }
+
+    /// The grid position seen at `at` (points from the middle); none off the
+    /// globe.
+    pub fn grid_at(&self, at: DVec2) -> Option<DVec2> {
+        let flat = self.middle + DVec2::new(at.x, -at.y) / self.scale;
+        if self.flat >= 1.0 {
+            return Some(flat);
+        }
+        let (lat, lon) = self.view.unproject(at.x / self.radius, at.y / self.radius)?;
+        let (gx, gy) = self.spread.grid_of(lat, lon);
+        let mut g = DVec2::new(gx, gy);
+        if self.flat <= 0.0 {
+            return Some(g);
+        }
+        // while it flattens: Newton's method, from between the two
+        g = g.lerp(flat, self.flat);
+        for _ in 0..8 {
+            let now = self.at(g).0;
+            if now.distance(at) < NEAR {
+                break;
+            }
+            const STEP: f64 = 1e-3;
+            let slope = |by: DVec2| (self.at(g + by * STEP).0 - now) / STEP;
+            let slopes = DMat2::from_cols(slope(DVec2::X), slope(DVec2::Y));
+            if slopes.determinant().abs() < 1e-9 {
+                return None;
+            }
+            g += slopes.inverse() * (at - now);
+        }
+        Some(g)
     }
 }
 
@@ -675,10 +941,10 @@ mod tests {
         let mut v = View::default();
         v.fling(500.0, 0.0);
         let start = v.lon0;
-        assert!(v.tick(0.05, false));
+        assert!(v.tick(0.05, false, true));
         assert!(v.lon0 < start, "a drag to the right turns the west in");
         for _ in 0..200 {
-            v.tick(0.05, false);
+            v.tick(0.05, false, true);
         }
         assert_eq!(v.spin, (0.0, 0.0));
         v.zoom = 3.0;
@@ -713,18 +979,207 @@ mod tests {
         v.drag(-10.0, 0.0);
         assert!(v.lon0 < -170.0, "wraps around the date line");
         // a notch of the wheel, in one frame or in twenty
-        v.wheel(50.0);
+        let spread = Spread::default();
+        let closed = Window { map: false, ..WINDOW };
+        let mut wheel = |v: &mut View, points: f64| v.wheel(points, DVec2::ZERO, &spread, closed);
+        wheel(&mut v, 50.0);
         let notch = v.zoom;
         assert!((1.2..1.3).contains(&notch), "{notch}");
         v.zoom = 1.0;
         for _ in 0..20 {
-            v.wheel(2.5);
+            wheel(&mut v, 2.5);
         }
         assert!((v.zoom - notch).abs() < 1e-9);
-        v.wheel(5000.0);
+        // where the grid's map may not show, the globe stays a globe
+        wheel(&mut v, 5000.0);
         assert_eq!(v.zoom, 4.0);
-        v.wheel(-5000.0);
+        let lens = Lens::new(v, spread, closed);
+        assert_eq!((lens.light, lens.flat), (0.0, 0.0));
+        wheel(&mut v, -5000.0);
         assert_eq!(v.zoom, 0.7);
+    }
+
+    /// A widened Discover: the globe's radius at zoom 1, and the window's
+    /// farthest corner.
+    const WINDOW: Window = Window {
+        radius: 255.0,
+        reach: 700.0,
+        map: true,
+    };
+
+    /// A spread part like the main grid's.
+    fn wide() -> Spread {
+        Spread::around([(400.0, 400.0), (1820.0, 1720.0)])
+    }
+
+    /// Closer and closer: the globe, its map lit, then flat: north up, as
+    /// large across as up, the same spot in the middle all the way.
+    #[test]
+    fn the_globe_becomes_the_grids_map() {
+        let spread = wide();
+        let place = DVec2::new(1300.5, 1420.25);
+        let mut v = View::default();
+        let (lat, lon) = spread.lat_lon(place.x, place.y);
+        (v.lon0, v.tilt) = (lon, lat);
+        let mut stages = Vec::new();
+        for notch in 0..40 {
+            let lens = Lens::new(v, spread, WINDOW);
+            let (at, facing) = lens.at(place);
+            assert!(at.length() < 1e-6 && facing > 0.999_999, "{at} at zoom {}", v.zoom);
+            stages.push((lens.light, lens.flat));
+            if notch == 0 {
+                assert_eq!((lens.light, lens.flat), (0.0, 0.0), "the whole globe");
+                assert!(lens.at(DVec2::new(420.0, 420.0)).1 < 0.0, "the far side is behind");
+            }
+            if lens.flat >= 1.0 {
+                let east = lens.at(place + DVec2::X).0;
+                let north = lens.at(place + DVec2::Y).0;
+                assert!((east - DVec2::new(lens.scale, 0.0)).length() < 1e-6, "{east}");
+                assert!((north - DVec2::new(0.0, -lens.scale)).length() < 1e-6, "{north}");
+            }
+            v.wheel(50.0, DVec2::ZERO, &spread, WINDOW);
+        }
+        assert!(stages.windows(2).all(|s| s[0].0 <= s[1].0 && s[0].1 <= s[1].1), "{stages:?}");
+        assert!(stages.iter().any(|s| s.0 > 0.0 && s.1 == 0.0), "lit before it flattens");
+        assert_eq!(stages.last(), Some(&(1.0, 1.0)));
+        let closest = Lens::new(v, spread, WINDOW);
+        assert!((closest.scale - SCALE_MAX).abs() < 1e-6, "{}", closest.scale);
+        // and back out to the globe, over the same spot
+        for _ in 0..40 {
+            v.wheel(-50.0, DVec2::ZERO, &spread, WINDOW);
+        }
+        assert_eq!(v.zoom, 0.7);
+        assert!(wrap180(v.lon0 - lon).abs() < 1e-6 && (v.tilt - lat).abs() < 1e-6);
+    }
+
+    /// The spot under the pointer is the one looked at: it stays there from
+    /// the globe to the closest map.
+    #[test]
+    fn the_wheel_goes_to_what_is_under_the_pointer() {
+        let spread = wide();
+        for at in [DVec2::new(120.0, -90.0), DVec2::new(-150.0, 60.0)] {
+            let mut v = View::default();
+            let held = Lens::new(v, spread, WINDOW).grid_at(at).expect("on the globe");
+            while v.zoom < WINDOW.zoom_max(&spread) {
+                v.wheel(12.5, at, &spread, WINDOW);
+                let seen = Lens::new(v, spread, WINDOW).at(held).0;
+                assert!(seen.distance(at) < 0.5, "{seen} for {at} at zoom {}", v.zoom);
+            }
+        }
+        // off the globe the middle stays
+        let mut v = View::default();
+        let before = (v.lon0, v.tilt);
+        v.wheel(50.0, DVec2::new(400.0, 0.0), &spread, WINDOW);
+        assert_eq!((v.lon0, v.tilt), before);
+    }
+
+    #[test]
+    fn a_point_of_the_window_is_found_on_the_grid_at_every_zoom() {
+        let spread = wide();
+        let mut v = View {
+            lon0: 25.0,
+            tilt: -12.0,
+            ..View::default()
+        };
+        while v.zoom < WINDOW.zoom_max(&spread) {
+            let lens = Lens::new(v, spread, WINDOW);
+            for at in [DVec2::ZERO, DVec2::new(140.0, 90.0), DVec2::new(-60.0, -150.0)] {
+                let g = lens.grid_at(at).expect("on the globe");
+                assert!(lens.at(g).0.distance(at) < 0.1, "{g} for {at} at zoom {}", v.zoom);
+            }
+            v.wheel(37.0, DVec2::ZERO, &spread, WINDOW);
+        }
+        assert!(Lens::new(View::default(), spread, WINDOW).grid_at(DVec2::new(256.0, 0.0)).is_none());
+    }
+
+    /// On the map a drag takes along what is under the pointer; the map ends
+    /// where the spread part of the grid does.
+    #[test]
+    fn a_drag_takes_the_map_along() {
+        let spread = wide();
+        for zoom in [3.0, 4.5, 9.0, 200.0] {
+            let mut v = View { zoom, ..View::default() };
+            let (from, to) = (DVec2::new(40.0, 30.0), DVec2::new(-55.0, 75.0));
+            let held = Lens::new(v, spread, WINDOW).grid_at(from).expect("on the grid");
+            v.focus(20.0, 20.0);
+            v.grab(held, to, &spread, WINDOW);
+            assert!(v.target.is_none(), "the flight ends");
+            let seen = Lens::new(v, spread, WINDOW).at(held).0;
+            assert!(seen.distance(to) < 0.5, "{seen} for {to} at zoom {zoom}");
+        }
+        let mut v = View {
+            zoom: 50.0,
+            ..View::default()
+        };
+        v.grab(DVec2::new(5000.0, 1000.0), DVec2::ZERO, &spread, WINDOW);
+        let middle = Lens::new(v, spread, WINDOW).middle;
+        assert!((middle.x - spread.x1).abs() < 1e-6, "{middle}");
+    }
+
+    /// A place picked on the map comes to its middle, exactly at any zoom,
+    /// and nothing drifts away from it.
+    #[test]
+    fn a_place_is_reached_on_the_map_too() {
+        let spread = wide();
+        let place = DVec2::new(1010.75, 1622.5);
+        let mut v = View {
+            zoom: 600.0,
+            ..View::default()
+        };
+        let (lat, lon) = spread.lat_lon(place.x, place.y);
+        v.focus(lat, lon);
+        for _ in 0..100 {
+            v.tick(0.05, false, false);
+        }
+        assert!(v.target.is_none());
+        assert!(Lens::new(v, spread, WINDOW).at(place).0.length() < 1e-3);
+        v.idle = 60.0;
+        assert!(!v.tick(0.05, false, false), "a map does not drift");
+    }
+
+    /// More land found while the map is shown: the same spot, as large.
+    #[test]
+    fn a_wider_spread_leaves_the_map_as_it_is() {
+        let (old, new) = (wide(), Spread::around([(300.0, 400.0), (1900.0, 1720.0)]));
+        let mut v = View {
+            lon0: 12.0,
+            tilt: 8.0,
+            zoom: 90.0,
+            target: Some((30.0, -10.0)),
+            ..View::default()
+        };
+        let before = Lens::new(v, old, WINDOW);
+        v.respread(&old, &new);
+        let after = Lens::new(v, new, WINDOW);
+        assert!(before.middle.distance(after.middle) < 1e-6);
+        assert!((before.scale / after.scale - 1.0).abs() < 1e-9);
+        let (lon, tilt) = v.target.expect("the flight goes on");
+        let (was, is) = (old.grid_of(-10.0, 30.0), new.grid_of(tilt, lon));
+        assert!((was.0 - is.0).abs() < 1e-6 && (was.1 - is.1).abs() < 1e-6);
+    }
+
+    /// The stars turn with a drag, a share of it, and stand still while the
+    /// globe turns by itself or to a place.
+    #[test]
+    fn the_sky_turns_with_the_drags_alone() {
+        let mut v = View::default();
+        v.focus(20.0, 120.0);
+        for _ in 0..80 {
+            v.tick(0.05, false, true);
+        }
+        v.idle = 10.0;
+        v.tick(0.05, false, true);
+        v.wheel(50.0, DVec2::new(80.0, 20.0), &wide(), WINDOW);
+        assert_eq!(v.sky, (0.0, 0.0));
+        let lon0 = v.lon0;
+        v.drag(100.0, 0.0);
+        assert!((v.sky.0 - (v.lon0 - lon0) * SKY_SHARE).abs() < 1e-9 && v.sky.0 < 0.0);
+        for _ in 0..50 {
+            v.drag(0.0, 100.0);
+        }
+        assert!(v.sky.1 < TILT_MAX * SKY_SHARE + 1e-9, "no further than the globe tilts");
+        v.reset();
+        assert_eq!(v.sky, (0.0, 0.0));
     }
 
     #[test]
@@ -733,15 +1188,15 @@ mod tests {
         v.focus(20.0, 120.0);
         // three seconds: turned, and not yet drifting (that comes after six)
         for _ in 0..60 {
-            v.tick(0.05, false);
+            v.tick(0.05, false, true);
         }
         assert!((v.lon0 - 120.0).abs() < 0.1 && (v.tilt - 20.0).abs() < 0.1);
         assert!(v.target.is_none());
         let before = v.lon0;
         v.idle = 0.0;
-        assert!(!v.tick(0.05, false), "touched lately: still");
+        assert!(!v.tick(0.05, false, true), "touched lately: still");
         v.idle = 10.0;
-        assert!(v.tick(0.05, false));
+        assert!(v.tick(0.05, false, true));
         assert!(v.lon0 > before, "left alone: drifts east");
     }
 
@@ -751,16 +1206,16 @@ mod tests {
         let start = (v.lon0, v.tilt);
         v.idle = 60.0;
         for _ in 0..100 {
-            assert!(!v.tick(0.05, true), "no idle drift, nothing to redraw");
+            assert!(!v.tick(0.05, true, true), "no idle drift, nothing to redraw");
         }
         assert_eq!((v.lon0, v.tilt), start);
         v.fling(800.0, 0.0);
-        assert!(!v.tick(0.05, true), "no swing either");
+        assert!(!v.tick(0.05, true, true), "no swing either");
         assert_eq!(v.lon0, start.0);
         v.focus(20.0, 120.0);
-        assert!(v.tick(0.05, true), "one redraw for the jump");
+        assert!(v.tick(0.05, true, true), "one redraw for the jump");
         assert!((v.lon0 - 120.0).abs() < 1e-9 && (v.tilt - 20.0).abs() < 1e-9);
-        assert!(!v.tick(0.05, true));
+        assert!(!v.tick(0.05, true, true));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // Discover's planet (planet.rs): the grid drawn as a holographic globe, an
-// analytic sphere seen in an orthographic view, in a sky of its own that
-// fills the whole window: layered stars, slow aurora veils and nebulae.
+// analytic sphere seen in an orthographic view. Around it, over the whole
+// window, light alone (alpha 0, added to the night sky the viewer painted
+// behind): the atmosphere, slow aurora veils and nebulae.
 //
 // Ported from MCD Next (the planet view of MCDUnreal/Source/MCDNext/
 // MCDPlanet.cpp, the author's own logic, no Unreal Engine code) and from the
@@ -30,7 +31,7 @@ struct View {
     b: vec4<f32>,
     // globe centre x, y in pixels, map width, map height
     c: vec4<f32>,
-    // motion (1, 0 for reduced motion), pixels per point, sky on (0 / 1), 0
+    // motion (1, 0 for reduced motion), pixels per point, 0, 0
     d: vec4<f32>,
 }
 
@@ -112,30 +113,12 @@ fn line(d: f32, w: f32) -> f32 {
     return 1.0 - smoothstep(0.0, w, abs(d));
 }
 
-// One layer of stars: cells of `size` pixels, one star at most in each.
-fn star_layer(p: vec2<f32>, size: f32, seed: f32, density: f32, t: f32, scale: f32) -> vec3<f32> {
-    let cell = floor(p / size);
-    let h = hash2(cell + seed);
-    if h < 1.0 - density {
-        return vec3<f32>(0.0);
-    }
-    let at = (cell + vec2<f32>(hash2(cell + 3.1 + seed), hash2(cell + 7.7 + seed))) * size;
-    let d = length(p - at) / scale;
-    let k = (h - (1.0 - density)) / density;
-    let big = 0.6 + 1.6 * k * k;
-    // slow, out of step with its neighbours
-    let twinkle = 0.55 + 0.45 * sin(t * (0.35 + h * 0.9) + h * 60.0);
-    let core = 1.0 - smoothstep(0.0, big, d);
-    let halo = exp(-d / (big * 2.5)) * 0.25 * k;
-    let tint = mix(vec3<f32>(0.75, 0.82, 1.0), mix(CYAN, MAGENTA, hash2(cell + 1.3)), 0.35 * k);
-    return tint * (core + halo) * (0.35 + 0.65 * k) * twinkle;
-}
-
-// The sky behind everything: deep space, nebulae, aurora veils and stars.
-fn sky(px: vec2<f32>, t: f32, motion: f32, scale: f32, lon0: f32) -> vec3<f32> {
+// The light of the sky, over the stars: nebulae and aurora veils, space a
+// little brighter towards the top.
+fn sky(px: vec2<f32>, t: f32, motion: f32) -> vec3<f32> {
     let size = view.b.xy;
     let uv = px / size;
-    var col = SPACE * (0.85 + 0.25 * (1.0 - uv.y));
+    var col = SPACE * 0.25 * (1.0 - uv.y);
     // nebulae: soft violet and blue clouds, drifting very slowly
     let n = fbm(uv * vec2<f32>(3.0, 2.2) + vec2<f32>(t * 0.004, 0.0) * motion);
     let n2 = fbm(uv * vec2<f32>(5.0, 3.5) - vec2<f32>(t * 0.006, t * 0.002) * motion + 4.0);
@@ -159,11 +142,6 @@ fn sky(px: vec2<f32>, t: f32, motion: f32, scale: f32, lon0: f32) -> vec3<f32> {
         }
         col += tint * band * rays * fade * (0.16 - fk * 0.035);
     }
-    // stars in three depths, the near ones moving a little with the globe
-    let far = star_layer(px + vec2<f32>(lon0 * 6.0, 0.0) * scale, 19.0 * scale, 0.0, 0.10, t * motion, scale);
-    let mid = star_layer(px + vec2<f32>(lon0 * 14.0, 0.0) * scale, 37.0 * scale, 11.0, 0.18, t * motion, scale);
-    let near = star_layer(px + vec2<f32>(lon0 * 30.0, 0.0) * scale, 83.0 * scale, 23.0, 0.25, t * motion, scale);
-    col += far * 0.7 + mid * 1.0 + near * 1.3;
     return col;
 }
 
@@ -182,10 +160,8 @@ fn fs_planet(in: VOut) -> @location(0) vec4<f32> {
     let r = sqrt(rr);
     let one_px = 1.0 / radius;
 
-    var back = SPACE;
-    if view.d.z > 0.5 {
-        back = sky(px, t, motion, scale, view.a.x);
-    }
+    // outside the globe: light alone
+    var back = sky(px, t, motion);
     // a faint violet haze about the planet
     back += VIOLET * 0.06 * exp(-max(r - 1.0, 0.0) * 1.4);
     // the atmosphere: layers of light from cyan through blue to violet,
@@ -200,7 +176,7 @@ fn fs_planet(in: VOut) -> @location(0) vec4<f32> {
     halo += glint * exp(-outside * 30.0);
     back += rim_color * halo * view.b.w * step(1.0, r);
     if r > 1.0 + one_px {
-        return vec4<f32>(back, 1.0);
+        return vec4<f32>(back, 0.0);
     }
 
     // the sphere: the point under the pixel, turned back to the globe
@@ -305,7 +281,7 @@ fn fs_planet(in: VOut) -> @location(0) vec4<f32> {
     color += BLUE * pow(edge_light, 7.0) * view.b.w * 0.9;
     color += CYAN * pow(edge_light, 14.0) * view.b.w * sun_side * 0.9;
 
-    // a soft edge, one pixel wide
+    // a soft edge, one pixel wide: the globe hides what is behind it
     let edge = 1.0 - smoothstep(1.0 - one_px, 1.0 + one_px, r);
-    return vec4<f32>(mix(back, color, edge), 1.0);
+    return vec4<f32>(mix(back, color, edge), edge);
 }

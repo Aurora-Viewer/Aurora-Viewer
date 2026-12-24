@@ -12217,6 +12217,7 @@ planet-on-map = Lieux sur la carte : { $known } / { $total }
 planet-lookup-tip = Les lieux apparaissent l’un après l’autre, les plus fréquentés d’abord, à mesure que leurs régions sont recherchées ; leur position est gardée pour la prochaine fois. Un lieu dont la grille ne connaît pas la région n’apparaît pas.
 planet-details = Détails
 planet-busiest = Les plus fréquentés en ce moment
+planet-note-zoom = Zoomez de près : la planète s’ouvre sur la carte de la grille.
 planet-note = La grille est plate : la planète n’est qu’une façon de la regarder. Le relief vient des tuiles de la carte du monde, les lieux du guide des destinations de Second Life.
 planet-activity = Activité des destinations
 planet-lower = Faible

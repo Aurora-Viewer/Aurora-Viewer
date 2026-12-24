@@ -34,7 +34,8 @@ pub(crate) mod globe;
 mod overlay;
 mod projection;
 mod sectors;
-mod sky;
+// Discover's planet stands in the same sky, and shows the same map up close
+pub(crate) mod sky;
 
 use super::map_tiles::{MAP_LEVELS, MapTiles, scale_to_level, tile_origin};
 use super::minimap::{MapCamera, TRACK_COLOR, View, draw_directions, draw_self, draw_tracking, text_shadow, to_global};
@@ -51,7 +52,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Ocean under the tiles (#1D475F).
-const OCEAN: Color32 = Color32::from_rgb(0x1D, 0x47, 0x5F);
+pub(crate) const OCEAN: Color32 = Color32::from_rgb(0x1D, 0x47, 0x5F);
 const DOWN_FILL: Color32 = Color32::from_rgba_premultiplied(20, 0, 0, 102);
 /// Labels from this zoom (DRAW_TEXT_THRESHOLD, px per region).
 const DRAW_TEXT_THRESHOLD: f32 = 96.0;
@@ -90,7 +91,7 @@ const MARK_NAMES: usize = 8;
 /// tiles, names and icons at once, and stop a drag where it is let go);
 /// none of the timed ones with "Reduce animations":
 /// - a tile that has just come fades in over this long (seconds);
-const TILE_FADE: f32 = 0.25;
+pub(crate) const TILE_FADE: f32 = 0.25;
 /// - a drag let go faster than this (points a second) carries on, slowing
 ///   with this time constant (seconds; it runs speed × TAU further), up to
 ///   that speed, and stops below the last;
@@ -2080,7 +2081,7 @@ fn draw_level(
 /// The opacity of something `age` seconds old that fades in over `time`
 /// seconds, eased at both ends; whole (exactly 1) once past it, or at once
 /// when `time` is 0.
-fn fade_in(age: f32, time: f32) -> f32 {
+pub(crate) fn fade_in(age: f32, time: f32) -> f32 {
     if time <= 0.0 || age >= time {
         return 1.0;
     }

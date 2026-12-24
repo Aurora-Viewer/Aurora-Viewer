@@ -298,6 +298,9 @@ impl Bench {
             in_region: self.in_region,
             me: self.me,
             access: ADULT,
+            map_allowed: true,
+            bodies: Default::default(),
+            moon: None,
             now: self.start + Duration::from_secs_f64(self.time),
         };
         self.state.serve(&self.ctx, &mut self.map, &mut self.tiles, &self.guide, &frame);

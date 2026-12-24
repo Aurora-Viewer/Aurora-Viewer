@@ -12206,6 +12206,7 @@ planet-on-map = Places on the map: { $known } / { $total }
 planet-lookup-tip = The places appear one after another as their regions are looked up, the busiest first, and are kept for the next time. A place whose region the grid does not know stays out.
 planet-details = Details
 planet-busiest = Busiest right now
+planet-note-zoom = Zoom in close and the planet opens into the grid's map.
 planet-note = The grid is flat: the planet is a way of looking at it. Land from the world map tiles, places from the Second Life Destination Guide.
 planet-activity = Destination activity
 planet-lower = Lower

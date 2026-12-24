@@ -8695,7 +8695,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WEB_BROWSER=<page>` | Toolbar web browser window open at start on this page |
 | `AURORA_DEMO_AVATAR_WELCOME=<page>\|sl` | Avatar Welcome Pack window open at start on this page (`sl`: the Second Life page) |
 | `AURORA_DEMO_DESTINATIONS=compact\|wide\|legacy\|empty\|<page>\|sl` | Destinations window open at start: Aurora's window on a made-up guide, the Legacy web window, or a web page (`sl`: the Second Life guide) |
-| `AURORA_DEMO_PLACE_SEARCH=bar\|menu\|typo\|find\|all\|discover\|theme\|place\|planet[-cold]\|earth[-cold]\|map[-cold]\|quick` | The one place search (MCD Next): the place menu's sections, a typo, Discover, a place, the planet or Ctrl+J, on the made-up guide and regions (`-cold`: most regions still to look up) |
+| `AURORA_DEMO_PLACE_SEARCH=bar\|menu\|typo\|find\|all\|discover\|theme\|place\|planet[-cold\|-near\|-map]\|earth[-cold]\|map[-cold]\|quick` | The one place search (MCD Next): the place menu's sections, a typo, Discover, a place, the planet or Ctrl+J, on the made-up guide and regions (`-cold`: most regions still to look up) |
 | `AURORA_DEMO_MARKETPLACE_LISTINGS=<mode>` | Marketplace listings window open on a simulated SLM server |
 | `AURORA_DEMO_BAN=1\|group\|list\|pass[:<metres>]` | Ban lines: the wall of a parcel that refuses the avatar, for each reason, from the ground or in flight, and that parcel on the mini-map |
 | `AURORA_DEMO_RESTRICTED=1` | Parcel that forbids everything |
@@ -13819,7 +13819,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   place ("No place with these filters."). `legacy`: the Legacy style for
   this run, the guide's web page (below). When the window closes, the log
   says how many pictures it let go (`destination guide: window closed`).
-- **`AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet[-cold]|earth[-cold]|map[-cold]|quick`**: the
+- **`AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet[-cold|-near|-map]|earth[-cold]|map[-cold]|quick`**: the
   one place search ported from MCD Next (`place_search.rs`,
   `ui/place_search.rs`, `demo_place_search.rs`), on the made-up guide of
   `AURORA_DEMO_DESTINATIONS` (no network), its regions put on the world map
@@ -13847,7 +13847,20 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Busiest right now; Legacy map
   opens the flat world map on the picked place). Its two cards and the places'
   names are clear on a glass skin, solid with "Disable glass" or in high contrast. The grid lies on the ball with
-  the world map globe's projection (`AURORA_DEMO_MAP=globe` shows that one).
+  the world map globe's projection (`AURORA_DEMO_MAP=globe` shows that one),
+  in the same night sky (the real stars, the Milky Way), with the region's
+  moon beside it (a plain disc in the demo, whose sky has no moon picture);
+  the sky turns with a drag, more slowly than the globe, and rests while the
+  globe drifts or turns to a place. The wheel goes to what is under the
+  pointer. Once the globe is larger than the window it lights up and becomes
+  the grid's map, then lies flat, north up, down to single regions: the world
+  map's tiles at its levels of detail (made up in the demo), the same places
+  on their squares, the cards and the legend more solid over it. On the map a
+  drag takes it along, a double click goes closer, a click on a place picks
+  it where it is, and one in the lists goes there; the wheel leads back to
+  the globe. Under RLVa @showworldmap, and on a grid without a map server, it
+  stays a globe. `planet-near` and `planet-map` start zoomed in: the map
+  coming out on the globe, and flat.
   `earth`: a category (Nature & Beaches), then "Show on Earth" over its
   list: the planet with that list only (all of it beside the globe, the
   category still marked). `map`: the same with "Legacy map": the world map

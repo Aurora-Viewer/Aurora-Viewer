@@ -12040,6 +12040,7 @@ planet-on-map = マップ上の場所: { $known } / { $total }
 planet-lookup-tip = 場所は、リージョンの位置を調べながら、にぎわっている順に表示されます。見つけた位置は次回のために保存されます。グリッドにリージョンが見つからない場所は表示されません。
 planet-details = 詳細
 planet-busiest = 今にぎわっている場所
+planet-note-zoom = 近くまでズームインすると、プラネットがグリッドの地図に変わります。
 planet-note = グリッドは平らです。プラネットはその眺め方のひとつです。地形はワールドマップのタイル、場所は Second Life の行き先ガイドから。
 planet-activity = 行き先のにぎわい
 planet-lower = 低

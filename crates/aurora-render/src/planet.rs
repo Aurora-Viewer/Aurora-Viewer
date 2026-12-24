@@ -12,6 +12,9 @@
 //! wait. The map (land as a signed distance to the coast, activity, surface
 //! detail) is made by the viewer from the grid and uploaded only when it
 //! changes; a frame only writes the view's uniform and draws one triangle.
+//! Around the globe the target holds light alone (alpha 0: the atmosphere,
+//! nebulae, aurora), which egui adds to what the viewer painted behind it: the
+//! real night sky of the world map's globe (`ui/worldmap/sky.rs`).
 
 use bytemuck::{Pod, Zeroable};
 use std::{
@@ -31,16 +34,14 @@ pub struct PlanetParams {
     /// and its radius as a fraction of the region's height.
     pub centre: [f32; 2],
     pub radius: f32,
-    /// Seconds, for the stars and the breathing of the heat.
+    /// Seconds, for the lights and the breathing of the heat.
     pub time: f32,
     pub heat: bool,
     /// The atmosphere's strength.
     pub glow: f32,
-    /// The lights move (false under Reduce motion: still stars, aurora and
+    /// The lights move (false under Reduce motion: still lights, aurora and
     /// grid).
     pub motion: bool,
-    /// The sky (stars, nebulae, aurora) fills the region; else plain space.
-    pub sky: bool,
 }
 
 /// A planet to draw into the rectangle of an egui callback.
@@ -91,7 +92,7 @@ impl Uniform {
             a: [p.lon0, p.tilt, h * p.radius, p.time],
             b: [w, h, flag(p.heat), p.glow],
             c: [w * p.centre[0], h * p.centre[1], map[0] as f32, map[1] as f32],
-            d: [flag(p.motion), scale, flag(p.sky), 0.0],
+            d: [flag(p.motion), scale, 0.0, 0.0],
         }
     }
 }
@@ -245,12 +246,7 @@ fn draw(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandE
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    r: 0.027,
-                    g: 0.043,
-                    b: 0.094,
-                    a: 1.0,
-                }),
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -448,12 +444,11 @@ mod tests {
             heat: true,
             glow: 1.0,
             motion: true,
-            sky: true,
         };
         let u = Uniform::new(p, [800, 600], [1024, 512], 1.25);
         assert!((u.a[2] - 252.0).abs() < 1e-3, "the radius follows the height");
         assert_eq!(u.c, [400.0, 300.0, 1024.0, 512.0]);
-        assert_eq!(u.d, [1.0, 1.25, 1.0, 0.0]);
+        assert_eq!(u.d, [1.0, 1.25, 0.0, 0.0]);
     }
 
     #[test]
