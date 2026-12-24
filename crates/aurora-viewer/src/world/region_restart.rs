@@ -6,6 +6,9 @@
 //   newview/llviewerregion.cpp, newview/llviewerregion.h
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, restart notices, chat channel,
+//     OpenSim sound) and Ansariel Hiller (FS:Ansariel, optional restart
+//     alert)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

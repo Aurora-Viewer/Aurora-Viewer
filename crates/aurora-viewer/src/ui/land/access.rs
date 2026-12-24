@@ -3,6 +3,8 @@
 //   newview/llfloaterland.cpp, newview/llfloaterland.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, group access kept) and
+//     PanteraPolnocy (FS:PP, ban and access lists to CSV)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -318,7 +320,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                     egui::Frame::new().fill(p.field).show(ui, |ui| {
                         ui.set_width(half);
                         ui.set_min_height(list_h);
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt(("land_list", kind))
                             .max_height(list_h)
                             .auto_shrink([false, false])

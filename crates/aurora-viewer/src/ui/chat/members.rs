@@ -130,7 +130,7 @@ pub(super) fn show(
     for list in [&mut moderators, &mut participants, &mut invited, &mut offline] {
         list.sort_by_key(|m| crate::natural_order::key(&m.name));
     }
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("members", conversation))
         .auto_shrink([false, false])
         .show(ui, |ui| {

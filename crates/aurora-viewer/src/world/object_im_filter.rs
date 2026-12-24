@@ -4,6 +4,7 @@
 //   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, object return notice off)
 //   newview/omnifilter.cpp, newview/omnifilterengine.cpp,
 //   newview/omnifilterengine.h
 //     Copyright (C) 2025, Zi Ree @ Second Life

@@ -29,7 +29,7 @@
 //!
 //! Every shader function of `gi_common.wgsl` has its twin here; the tests
 //! run the passes on the GPU against them. Not drawn yet: the tracer and the
-//! shading's read come with the ray-tracing module (TASKS.md, "Real-time
+//! shading's read come with the ray-tracing module (the AV plan, "Real-time
 //! global illumination").
 
 use crate::compute_modules::ComputeModules;

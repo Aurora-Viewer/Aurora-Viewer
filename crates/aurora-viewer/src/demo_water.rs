@@ -355,6 +355,10 @@ pub fn update(
         } else if mode.contains("sea-high") {
             // from far up, over the lagoon and the open sea beyond
             (Vec3::new(110.0, 60.0, 150.0), Vec3::new(20.0, 140.0, 20.0))
+        } else if mode.contains("sea-mirror") {
+            // low over the open sea, across the waves at the island (taller
+            // here, demo.rs `sea_island`): its reflection broken by them
+            (Vec3::new(2.0, 84.0, 24.0), Vec3::new(24.0, 142.0, 20.5))
         } else if mode.contains("sea-island") {
             // over the lagoon's island, the swell wrapping round it
             (Vec3::new(58.0, 118.0, 34.0), Vec3::new(28.0, 150.0, 19.0))
@@ -952,6 +956,32 @@ pub fn update(
             if let Some(look) = wet_outfit(id + 1, id, outfit.1) {
                 objects.push(look);
             }
+        }
+        if mode.contains("wet-lamp") {
+            // a warm lamp at chest height on the camera's side of the sealed
+            // suit's bather once on the beach, for the wet look at night
+            // (AURORA_DEMO_TOD=4): its sheen and beads catch the lamp, not
+            // only the sun and the sky
+            // (the second bather's row, 1.3 m from where it stands on the sand)
+            let (x, y) = (71.3, 123.0);
+            objects.push(super::prim(
+                99759,
+                Vec3::new(x, y, super::floor_at(70.0, y) + 1.3),
+                Quat::IDENTITY,
+                Vec3::splat(0.12),
+                box_shape,
+                super::te([1.0, 0.85, 0.6, 1.0], 0, true, 0.2),
+                aurora_prim::ExtraParams {
+                    light: Some(aurora_prim::LightParams {
+                        color: [1.0, 0.8, 0.55, 1.0],
+                        radius: 5.0,
+                        cutoff: 0.0,
+                        falloff: 0.5,
+                    }),
+                    ..Default::default()
+                },
+                "",
+            ));
         }
     }
     if mode.contains("sea") {

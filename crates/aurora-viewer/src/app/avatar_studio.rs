@@ -503,7 +503,7 @@ impl App {
                             if self.avatar_studio.animation_editor {
                                 self.ik_editor.open_animation_editor_from_studio(&self.world);
                             } else {
-                                self.ik_editor.close_animation_editor_from_studio();
+                                self.ik_editor.close_animation_editor_by_button(ctx);
                             }
                         }
                         if self.avatar_studio.animation_editor

@@ -3,6 +3,7 @@
 //   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
 //     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, group pinning)
 //   newview/llagent.cpp, newview/llagent.h, llcommon/llassettype.cpp,
 //   llcommon/llassettype.h, newview/llgiveinventory.cpp,
 //   newview/llgiveinventory.h, newview/llgroupmgr.cpp, newview/llgroupmgr.h,
@@ -349,7 +350,7 @@ pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     r.set_clip_rect(right.intersect(ui.clip_rect()));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_notice_view")
         .auto_shrink([false, false])
         .show(&mut r, |ui| {
@@ -439,7 +440,7 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions:
         .collect();
     let now = now();
     let foot = 24.0;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_notices")
         .max_height((ui.available_height() - foot).max(60.0))
         .auto_shrink([false, true])
@@ -845,7 +846,7 @@ fn copy_menu(
         }
         let needle = filter.trim().to_lowercase();
         let full = ticked.len() >= MAX_COPY;
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             let mut heading = None;
             for t in &targets {
                 if !needle.is_empty() && !t.name.to_lowercase().contains(&needle) {

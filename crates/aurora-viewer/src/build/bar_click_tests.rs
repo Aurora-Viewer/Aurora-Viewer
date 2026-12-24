@@ -3,6 +3,7 @@
 //   newview/lltoolmgr.cpp, newview/lltoolmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, build mode checks)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -329,4 +330,30 @@ fn legacy_keeps_its_single_window() {
     assert_eq!(b.tool.tool, Tool::Focus);
     b.button(None);
     assert!(!b.tool.open);
+}
+
+/// The build windows closed by a button or a shortcut open inside the
+/// viewer's window the next time, as with their cross; the ones it leaves
+/// open stay outside.
+#[test]
+fn a_build_window_outside_closed_by_its_button_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let main = egui::Id::unique(ui::INSPECTOR_ID);
+    let focus = egui::Id::unique(ui::TOOL_WINDOWS[0]);
+    let mut b = Bench::new(false);
+    b.button(None);
+    b.button(Some(Tool::Focus));
+    assert!(b.tool.main_open && b.tool.tool_window_open(Tool::Focus));
+    crate::outside::want(&ctx, main, true);
+    crate::outside::want(&ctx, focus, true);
+    let press = |b: &mut Bench, mode| {
+        let Bench { tool, world, settings } = b;
+        ui::user_step(&ctx, tool, |tool| tool.bar_click(mode, true, true, world, settings));
+    };
+    press(&mut b, Some(Tool::Focus));
+    assert!(b.tool.main_open && !b.tool.tool_window_open(Tool::Focus));
+    assert!(crate::outside::wanted(&ctx, main) && !crate::outside::wanted(&ctx, focus));
+    press(&mut b, None);
+    assert!(!b.tool.main_open);
+    assert!(!crate::outside::wanted(&ctx, main));
 }

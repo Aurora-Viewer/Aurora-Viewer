@@ -316,7 +316,7 @@ const ROW_HEIGHT: f32 = 26.0;
 /// `moved` it; the row clicked, if any.
 pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, moved: bool) -> Option<usize> {
     let mut clicked = None;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("location_suggestions")
         .max_height(ROWS * ROW_HEIGHT)
         .auto_shrink([false, true])

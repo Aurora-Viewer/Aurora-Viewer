@@ -99,9 +99,26 @@ impl Default for Material {
         }
     }
 }
+/// How many colours a view gives its guides.
+pub const GUIDE_COLORS: usize = 6;
+/// A part drawn over the model as a guide (the import window's rig
+/// preview), in the view's `guide_colors[color]` so that the window's theme
+/// sets it. Flat, triangles (bubbles) and lines alike. Never lit by the
+/// studio, shadowed, outlined, edged nor counted in the framing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guide {
+    pub color: usize,
+    /// `indices` are pairs of line ends, not triangles.
+    pub lines: bool,
+    /// Drawn over everything, model included. Otherwise drawn under the
+    /// model, before it, so that the model always covers it, even where it
+    /// sits inside the guide (a head in its collision volume).
+    pub on_top: bool,
+}
 #[derive(Clone)]
 pub struct Part {
     pub diagnostic: bool,
+    pub guide: Option<Guide>,
     pub vertices: Arc<[Vertex]>,
     pub indices: Arc<[u32]>,
     pub textures: [Option<Arc<Image>>; 4],
@@ -122,6 +139,8 @@ pub struct View {
     pub background: [f32; 4],
     pub edge_color: [f32; 4],
     pub diagnostic_colors: [[f32; 4]; 2],
+    /// The colours of the guides (`Guide::color`).
+    pub guide_colors: [[f32; 4]; GUIDE_COLORS],
     pub ambient: [f32; 3],
     pub edges: bool,
     pub uv: bool,
@@ -146,6 +165,7 @@ impl Default for View {
             background: [0.0, 0.0, 0.0, 1.0],
             edge_color: [1.0; 4],
             diagnostic_colors: [[1.0; 4]; 2],
+            guide_colors: [[1.0; 4]; GUIDE_COLORS],
             ambient: [0.2; 3],
             edges: false,
             uv: false,
@@ -416,6 +436,9 @@ struct Passes {
     edges: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     floor: wgpu::RenderPipeline,
+    /// [triangles, lines]: neither tests nor writes depth, the order of
+    /// the draws layers them (under the model, then over it)
+    guides: [wgpu::RenderPipeline; 2],
 }
 /// What the studio and the outlines add, one sample a pixel.
 struct Extras {
@@ -688,7 +711,7 @@ impl Pipelines {
 
 impl Passes {
     fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, samples: u32) -> Self {
-        let pipeline = |topology, vertex, entry, depth_write| {
+        let pipeline_with = |topology, vertex, entry, depth_write, compare: Option<wgpu::CompareFunction>, cull| {
             let solid = samples > 1 && depth_write;
             // (the ground and the floor make their own corners)
             let buffers: &[Option<wgpu::VertexBufferLayout>] = if vertex == "vs" { &[Some(VERTEX_LAYOUT)] } else { &[] };
@@ -715,17 +738,17 @@ impl Passes {
                 }),
                 primitive: wgpu::PrimitiveState {
                     topology,
-                    cull_mode: None,
+                    cull_mode: cull,
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(if vertex == "vs_ground" {
+                    depth_compare: Some(compare.unwrap_or(if vertex == "vs_ground" {
                         wgpu::CompareFunction::Always
                     } else {
                         wgpu::CompareFunction::LessEqual
-                    }),
+                    })),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -739,7 +762,22 @@ impl Passes {
                 cache: None,
             })
         };
+        let pipeline = |topology, vertex, entry, depth_write| pipeline_with(topology, vertex, entry, depth_write, None, None);
+        // Flat colours, layered by the order of the draws. Bubbles keep
+        // their front faces only.
+        let always = Some(wgpu::CompareFunction::Always);
         Self {
+            guides: [
+                pipeline_with(
+                    wgpu::PrimitiveTopology::TriangleList,
+                    "vs",
+                    "fs_edge",
+                    false,
+                    always,
+                    Some(wgpu::Face::Back),
+                ),
+                pipeline_with(wgpu::PrimitiveTopology::LineList, "vs", "fs_edge", false, always, None),
+            ],
             triangles: pipeline(wgpu::PrimitiveTopology::TriangleList, "vs", "fs", true),
             blended: pipeline(wgpu::PrimitiveTopology::TriangleList, "vs", "fs", false),
             edges: pipeline(wgpu::PrimitiveTopology::LineList, "vs", "fs_edge", false),
@@ -977,6 +1015,25 @@ fn shadow_matrix(model: &Model, yaw: f32) -> Mat4 {
 }
 
 impl Target {
+    /// The guides under the model (`on_top` false) or over it: their lines
+    /// first, then their triangles (bubbles, dots) over them.
+    fn draw_guides(&self, pass: &mut wgpu::RenderPass<'_>, passes: &Passes, on_top: bool) {
+        for lines in [true, false] {
+            pass.set_pipeline(&passes.guides[usize::from(lines)]);
+            for part in &self.parts {
+                let Some(guide) = self.model.parts[part.source].guide else {
+                    continue;
+                };
+                if guide.on_top != on_top || guide.lines != lines {
+                    continue;
+                }
+                pass.set_bind_group(0, &part.group, &[]);
+                pass.set_vertex_buffer(0, part.vertices.slice(..));
+                pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..part.count, 0, 0..1);
+            }
+        }
+    }
     /// What it draws to: the picture, the samples before it (with
     /// anti-aliasing), the depth.
     fn surfaces(device: &wgpu::Device, size: [u32; 2], samples: u32) -> (wgpu::TextureView, Option<wgpu::TextureView>, wgpu::TextureView) {
@@ -1314,7 +1371,9 @@ impl Target {
                     material.alpha_mode as f32,
                     if view.uv { 1.0 } else { 0.0 },
                 ],
-                edge_color: if source.diagnostic {
+                edge_color: if let Some(guide) = source.guide {
+                    view.guide_colors[guide.color.min(GUIDE_COLORS - 1)]
+                } else if source.diagnostic {
                     view.diagnostic_colors[1]
                 } else {
                     view.edge_color
@@ -1368,7 +1427,7 @@ impl Target {
                 multiview_mask: None,
             });
             pass.set_pipeline(&extras.shadow);
-            for part in &self.parts {
+            for part in self.parts.iter().filter(|p| self.model.parts[p.source].guide.is_none()) {
                 pass.set_bind_group(0, &part.group, &[]);
                 pass.set_vertex_buffer(0, part.vertices.slice(..));
                 pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1420,6 +1479,9 @@ impl Target {
                 pass.draw(0..6, 0..1);
             }
         }
+        // The guides under the model: lines, then the bubbles over them;
+        // the model drawn next covers them all.
+        self.draw_guides(&mut pass, passes, false);
         // Like the world passes, skin/masked faces precede blended cosmetics.
         // A transparent layer must never write depth over the face behind it.
         for blended in [false, true] {
@@ -1428,7 +1490,8 @@ impl Target {
             }
             pass.set_pipeline(if blended { &passes.blended } else { &passes.triangles });
             for part in &self.parts {
-                if (effective_material(&self.model.parts[part.source], &view).alpha_mode == 1) != blended {
+                let source = &self.model.parts[part.source];
+                if source.guide.is_some() || (effective_material(source, &view).alpha_mode == 1) != blended {
                     continue;
                 }
                 pass.set_bind_group(0, &part.group, &[]);
@@ -1440,7 +1503,8 @@ impl Target {
         if view.edges || self.model.parts.iter().any(|p| p.diagnostic) {
             pass.set_pipeline(&passes.edges);
             for part in &self.parts {
-                if !view.edges && !self.model.parts[part.source].diagnostic {
+                let source = &self.model.parts[part.source];
+                if source.guide.is_some() || (!view.edges && !source.diagnostic) {
                     continue;
                 }
                 pass.set_bind_group(0, &part.group, &[]);
@@ -1449,6 +1513,8 @@ impl Target {
                 pass.draw_indexed(0..part.edge_count, 0, 0..1);
             }
         }
+        // The guides over the model.
+        self.draw_guides(&mut pass, passes, true);
         drop(pass);
         if let Some((exact, order)) = exact {
             let shadow = shadow.map_or(&pipeline.no_shadow, |s| &s.group);
@@ -1497,7 +1563,7 @@ impl Target {
             });
             pass.set_pipeline(&extras.mask);
             for part in &self.parts {
-                if highlight.classes.get(part.source).is_none_or(|class| *class == 0) {
+                if self.model.parts[part.source].guide.is_some() || highlight.classes.get(part.source).is_none_or(|class| *class == 0) {
                     continue;
                 }
                 pass.set_bind_group(0, &part.group, &[]);
@@ -1530,7 +1596,12 @@ impl Target {
 }
 
 fn effective_material(source: &Part, view: &View) -> Material {
-    if source.diagnostic {
+    if let Some(guide) = source.guide {
+        Material {
+            color: view.guide_colors[guide.color.min(GUIDE_COLORS - 1)],
+            ..Default::default()
+        }
+    } else if source.diagnostic {
         Material {
             color: view.diagnostic_colors[0],
             alpha_mode: if view.diagnostic_colors[0][3] < 1.0 { 1 } else { 0 },
@@ -1723,6 +1794,7 @@ mod tests {
         let corner = |x: f32, z: f32| Vertex::new([0.0, x, z], [-1.0, 0.0, 0.0], [0.0, 0.0]);
         let part = Part {
             diagnostic: false,
+            guide: None,
             vertices: vec![corner(-0.8, -0.7), corner(0.8, -0.5), corner(0.1, 0.8)].into(),
             indices: vec![0, 1, 2].into(),
             textures: [None, None, None, None],
@@ -1807,6 +1879,130 @@ mod tests {
         assert!(between(SMOOTH) > 20);
     }
 
+    /// A guide under the model is covered by it even where the guide is
+    /// nearer (a head inside its collision volume); one on top covers it.
+    #[test]
+    fn the_model_covers_the_guides_under_it_and_not_those_on_top() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let mut egui = egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, Default::default());
+        const SIZE: u32 = 64;
+        let eye = View {
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 3.0,
+            ..Default::default()
+        }
+        .camera(
+            &Model {
+                parts: Vec::new(),
+                center: Vec3::ZERO,
+                radius: 1.0,
+            },
+            1.0,
+        )
+        .0;
+        let near = 0.5 * eye.x.signum();
+        // a pane facing the camera at `x`, both windings (guides cull)
+        let pane = |x: f32, guide: Option<Guide>| {
+            let corner = |y: f32, z: f32| Vertex::new([x, y, z], [eye.x.signum(), 0.0, 0.0], [0.0, 0.0]);
+            Part {
+                diagnostic: false,
+                guide,
+                vertices: vec![corner(-0.9, -0.9), corner(0.9, -0.9), corner(0.9, 0.9), corner(-0.9, 0.9)].into(),
+                indices: vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].into(),
+                textures: [None, None, None, None],
+                material: Material {
+                    color: [0.0, 0.0, 0.0, 1.0],
+                    emissive: [0.0, 0.0, 0.8],
+                    double_sided: true,
+                    ..Default::default()
+                },
+                skin: None,
+            }
+        };
+        let mut pipeline = Pipelines::new(&device);
+        let mut middle = |parts: Vec<Part>| -> [u8; 4] {
+            let model = Arc::new(Model {
+                parts,
+                center: Vec3::ZERO,
+                radius: 1.0,
+            });
+            let mut target = Target::new(&device, &queue, &mut egui, &mut pipeline, model, [SIZE; 2], 1);
+            let color = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Guide test"),
+                size: wgpu::Extent3d {
+                    width: SIZE,
+                    height: SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            target.color = color.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut view = View {
+                yaw: 0.0,
+                pitch: 0.0,
+                distance: 3.0,
+                background: [0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            };
+            view.guide_colors[0] = [1.0, 0.0, 0.0, 1.0];
+            target.draw(&device, &queue, &mut encoder, &mut pipeline, view, None, None, None);
+            let pixels = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Guide pixels"),
+                size: crate::readback::readback_size(u64::from(SIZE * SIZE * 4)),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                color.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &pixels,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(SIZE * 4),
+                        rows_per_image: Some(SIZE),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: SIZE,
+                    height: SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            pixels.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU work");
+            let data = pixels.slice(..).get_mapped_range().expect("mapped").to_vec();
+            let at = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+            [data[at], data[at + 1], data[at + 2], data[at + 3]]
+        };
+        let guide = |on_top| {
+            Some(Guide {
+                color: 0,
+                lines: false,
+                on_top,
+            })
+        };
+        let alone = middle(vec![pane(near, guide(false))]);
+        assert!(alone[0] > 200 && alone[2] < 40, "the guide shows alone: {alone:?}");
+        let under = middle(vec![pane(0.0, None), pane(near, guide(false))]);
+        assert!(under[2] > under[0] + 40, "the farther model covers the guide under it: {under:?}");
+        let over = middle(vec![pane(0.0, None), pane(-near, guide(true))]);
+        assert!(over[0] > 200 && over[2] < 40, "the guide on top covers the nearer model: {over:?}");
+    }
+
     /// Layers of hair: the nearer is over the farther whichever comes first in
     /// the model, and what is solid hides both.
     #[test]
@@ -1834,6 +2030,7 @@ mod tests {
             let corner = |y: f32, z: f32| Vertex::new([x, y, z], [1.0, 0.0, 0.0], [0.0, 0.0]);
             Part {
                 diagnostic: false,
+                guide: None,
                 vertices: vec![corner(-0.9, -0.9), corner(0.9, -0.9), corner(0.9, 0.9), corner(-0.9, 0.9)].into(),
                 indices: vec![0, 1, 2, 0, 2, 3].into(),
                 textures: [None, None, None, None],
@@ -1976,6 +2173,7 @@ mod tests {
         let mut egui = egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, Default::default());
         let quad = |x, rgba: [u8; 4], mode| Part {
             diagnostic: false,
+            guide: None,
             vertices: [[x, -0.8, -0.8], [x, 0.8, -0.8], [x, 0.8, 0.8], [x, -0.8, 0.8]]
                 .map(|p| Vertex::new(p, [1.0, 0.0, 0.0], [0.5; 2]))
                 .into(),

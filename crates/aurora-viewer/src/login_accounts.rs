@@ -303,13 +303,14 @@ fn catalogue() -> &'static Catalogue {
 /// The thread that tries again what the user's catalogue owes.
 static RETRY: crate::save_retry::OnDemand = crate::save_retry::OnDemand::new("aurora-login-accounts", "account catalogue");
 
-/// A change of the user's catalogue: the list it makes, saved now or later.
-fn change(change: Change) -> Result<Vec<Account>, std::io::Error> {
+/// A change of the user's catalogue: the list it makes, saved now or later
+/// (true: not yet).
+fn change(change: Change) -> Result<(Vec<Account>, bool), std::io::Error> {
     let (accounts, owed) = catalogue().change(change)?;
     if owed {
         RETRY.ask(|| catalogue().flush());
     }
-    Ok(accounts)
+    Ok((accounts, owed))
 }
 
 /// The viewer closing: what the catalogue still owes is tried once more,
@@ -349,7 +350,7 @@ fn queue(what: &'static str, accounts: &mut Vec<Account>, edit: Change) {
     let number = ISSUED.fetch_add(1, Ordering::Relaxed) + 1;
     crate::saves::change(catalogue_path(), move || {
         let answer = match change(edit) {
-            Ok(accounts) => Answer::Saved(accounts),
+            Ok((accounts, _)) => Answer::Saved(accounts),
             Err(error) => {
                 log::warn!("{what}: {error}");
                 Answer::Failed { reorder }
@@ -391,21 +392,39 @@ fn upsert(accounts: &mut Vec<Account>, previous: &(String, String), mut account:
     accounts.insert(position.unwrap_or(accounts.len()).min(accounts.len()), account);
 }
 
+/// What the catalogue made of a scene capture ([`remember_place`]).
+pub enum Remembered {
+    /// On the disk: the catalogue as it is now.
+    Saved(Vec<Account>),
+    /// Kept, the write was refused: the file still names the picture before.
+    Owed,
+    /// The account is not in the catalogue, or it cannot be rewritten.
+    Refused,
+}
+
 /// A scene capture changes only this account's last-place metadata.
-pub fn remember_place(account: &Account, place: LastPlace) -> bool {
-    change(Change::Place {
+pub fn remember_place(account: &Account, place: LastPlace) -> Remembered {
+    let edit = Change::Place {
         account: account.clone(),
         place: place.clone(),
-    })
-    .map(|accounts| {
-        accounts
-            .iter()
-            .any(|current| current.key() == account.key() && current.last_place.as_ref() == Some(&place))
-    })
-    .unwrap_or_else(|_| {
-        log::warn!("last-place metadata not saved");
-        false
-    })
+    };
+    let (accounts, owed) = match change(edit) {
+        Ok(changed) => changed,
+        Err(error) => {
+            log::warn!("last-place metadata not saved: {error}");
+            return Remembered::Refused;
+        }
+    };
+    if !accounts
+        .iter()
+        .any(|current| current.key() == account.key() && current.last_place.as_ref() == Some(&place))
+    {
+        Remembered::Refused
+    } else if owed {
+        Remembered::Owed
+    } else {
+        Remembered::Saved(accounts)
+    }
 }
 
 pub fn remove(accounts: &mut Vec<Account>, account: &Account) {

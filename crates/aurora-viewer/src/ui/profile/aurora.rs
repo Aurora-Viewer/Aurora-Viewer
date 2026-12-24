@@ -7,6 +7,7 @@
 //   newview/lltexturectrl.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, contact sets in profiles)
 //   [Alchemy] newview/llprofileimagectrl.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -471,7 +472,7 @@ fn body(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
         let mut inner = child.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(INSET, 0.0))));
         tabs::web(&mut inner, env, w);
     } else {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("profile-card-body", w.id, w.tab))
             .auto_shrink([false, false])
             .show(&mut child, |ui| match w.tab {

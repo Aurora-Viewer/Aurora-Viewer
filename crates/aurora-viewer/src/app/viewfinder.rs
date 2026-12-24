@@ -35,16 +35,21 @@ impl App {
         self.panels.snapshot && self.photo_style() == PhotoWindowStyle::Aurora
     }
 
-    /// The HUDs show (and take clicks): Preferences' switch and, in
-    /// immersive mode, its button (#1190); a HUD locked by RLVa keeps them
-    /// shown; in the viewfinder the photo's own, so that the screen shows
+    /// HUDs show (and take clicks): every one of them while they are wanted
+    /// (`huds_wanted`), else those RLVa locks, alone (`World::kept_huds`);
+    /// in the viewfinder the photo's own choice, so that the screen shows
     /// what the photo will hold; none while the Director's track plays
     /// with "Hide HUDs" (a HUD locked by RLVa still shows).
     pub(super) fn huds_shown(&self) -> bool {
-        let wanted = self.settings.show_huds && (!self.interface.immersive || self.settings.immersive_huds);
-        (wanted || self.world.rlva_has_locked_hud())
+        (self.huds_wanted() || self.world.rlva_has_locked_hud())
             && (!self.viewfinder_on() || self.settings.snapshot.huds)
             && !self.director_hides_huds()
+    }
+
+    /// The user's choice: Show HUDs and, in immersive mode, its button
+    /// (#1190).
+    pub(super) fn huds_wanted(&self) -> bool {
+        self.settings.show_huds && (!self.interface.immersive || self.settings.immersive_huds)
     }
 
     fn vf_now(&self) -> f64 {
@@ -277,7 +282,7 @@ impl App {
                 self.snapshots.vf.af.manual(d);
             }
             PhotoFocus::Pointer => {
-                let over_ui = self.egui_ctx.is_pointer_over_egui();
+                let over_ui = self.interface_under_cursor();
                 let (x, y) = if self.camera.mouselook() {
                     let (w, h) = renderer.size();
                     (w as f32 * 0.5, h as f32 * 0.5)
@@ -1180,7 +1185,7 @@ impl App {
                 Out::Isolate(o) => self.photo_isolate_out(o, ctx.pixels_per_point()),
                 Out::Preset(o) => self.vf_preset(o, ctx.pixels_per_point()),
                 Out::Poser => {
-                    if self.ik_editor.toggle_poser() {
+                    if self.ik_editor.toggle_poser(ctx) {
                         let window = self.ik_editor.poser_window(&self.settings.poser);
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }

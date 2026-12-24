@@ -411,7 +411,7 @@ impl Preferences {
         Floater::new(Self::WINDOW, aurora_i18n::tr!("script-preferences-title"),
             ctx.content_rect().center() - Vec2::new(255.0, 330.0), Vec2::new(510.0, 660.0))
             .show(ctx, p, &mut self.open, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
                     ui.label(aurora_i18n::tr!("script-preferences-colors"));
                     egui::Grid::new("script_colors").num_columns(4).show(ui, |ui| {
                         for (i, role) in ColorRole::ALL.into_iter().enumerate() {
@@ -557,7 +557,7 @@ impl Help {
             }
             if let Some(entry) = reference::get(&self.keyword, self.lua) {
                 ui.label(RichText::new(&entry.signature).monospace().color(p.teal));
-                egui::ScrollArea::vertical().max_height(225.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(225.0).show(ui, |ui| {
                     ui.label(&entry.tooltip);
                 });
                 ui.hyperlink_to(aurora_i18n::tr!("script-help-wiki"), reference::url(&entry.name, self.lua));

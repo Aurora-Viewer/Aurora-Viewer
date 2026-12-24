@@ -3,6 +3,10 @@
 //   newview/llfloaterinspect.cpp, newview/llfloaterinspect.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, Description column), Ansariel
+//     Hiller (FS:Ansariel, configurable columns), Chalice Yao (PoundLife,
+//     improved inspect figures), Arcane Portal (PoundLife, improved inspect
+//     figures) and Cinder Roxley (original improved inspect code)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

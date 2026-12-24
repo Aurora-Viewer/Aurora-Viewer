@@ -45,6 +45,9 @@ def package(repo, exe, out, version):
     (out / "assets/dictionaries").mkdir(parents=True, exist_ok=True)
     shutil.copy2(exe, out / EXE)
     shutil.copy2(repo / "assets/emoji/LICENSE-OFL.txt", out / "assets/emoji")
+    (out / "assets/fonts").mkdir(parents=True, exist_ok=True)
+    for licence in (repo / "crates/aurora-viewer/assets/fonts").glob("LICENSE-*.txt"):
+        shutil.copy2(licence, out / "assets/fonts")
     dictionaries = repo / "crates/aurora-viewer/assets/dictionaries"
     shutil.copy2(dictionaries / "README.md", out / "assets/dictionaries")
     for folder in dictionaries.iterdir():

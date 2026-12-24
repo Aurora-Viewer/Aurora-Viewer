@@ -18,6 +18,28 @@ def counts(bundle):
 
 
 class LodTests(unittest.TestCase):
+    def test_edit_mode_is_prepared_as_edited_and_stays_in_edit_mode(self):
+        import bmesh
+        self.high.modifiers.clear()
+        self.high.vertex_groups.clear()
+        before = max(abs(c[0]) for face in self.prepare()["levels"][3]["mesh"]["faces"] for c in (v["position"] for v in face["vertices"]))
+        bpy.context.view_layer.objects.active = self.high
+        self.high.select_set(True)
+        bpy.ops.object.mode_set(mode="EDIT")
+        self.assertTrue(aurora_live._import_ready(bpy.context), "Edit Mode does not hold the request back")
+        edit = bmesh.from_edit_mesh(self.high.data)
+        for vertex in edit.verts:
+            vertex.co *= 2.0
+        bmesh.update_edit_mesh(self.high.data)
+        objects = set(bpy.data.objects), set(bpy.data.meshes)
+        bundle = self.prepare()
+        after = max(abs(c[0]) for face in bundle["levels"][3]["mesh"]["faces"] for c in (v["position"] for v in face["vertices"]))
+        self.assertAlmostEqual(after, before * 2.0, places=3)
+        self.assertGreater(counts(bundle)[3], counts(bundle)[0])
+        self.assertEqual(self.high.mode, "EDIT")
+        self.assertEqual((set(bpy.data.objects), set(bpy.data.meshes)), objects)
+        bpy.ops.object.mode_set(mode="OBJECT")
+
     def test_static_lods_need_no_armature_weights_or_temporary_rig(self):
         self.high.modifiers.clear()
         self.high.vertex_groups.clear()

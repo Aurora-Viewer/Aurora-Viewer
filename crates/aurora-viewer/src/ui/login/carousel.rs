@@ -32,7 +32,6 @@ pub(super) fn select(settings: &mut Settings, form: &mut LoginForm, index: usize
     account.apply(settings);
     settings.remember_username = true;
     settings.remember_password = account.remember_password;
-    settings.mfa_hash.clear();
     form.password.clear();
     form.mfa_token.clear();
     form.show_mfa = false;
@@ -174,8 +173,11 @@ pub fn show(
     if form.block_reason.is_some() && !form.busy {
         form.transition = None;
     }
-    if let Some(transition) = &mut form.transition {
-        if transition.draw(&ctx, p, progress) && !form.busy {
+    if let Some(mut transition) = form.transition.take() {
+        // (out of the form while it draws: its Cancel writes to the form)
+        let connect = transition.draw(&ctx, p, progress, form);
+        form.transition = Some(transition);
+        if connect && !form.busy {
             return LoginAction::Login;
         }
         return LoginAction::None;
@@ -207,7 +209,7 @@ pub fn show(
     // answer (success, error, MFA or terms) the identity typed in the Add
     // form is the one sent, challenged and saved, never a saved card's.
     if !form.editing && !form.adding && !form.busy && form.selection_shown_for.as_ref() != Some(&current_key) {
-        if let Some(index) = selection_to_show(settings, form).or_else(|| (!visible.is_empty()).then_some(visible.len() / 2)) {
+        if let Some(index) = first_card(settings, form) {
             if index != index_of(settings, form).unwrap_or(usize::MAX) {
                 select(settings, form, index);
                 current_key = form.accounts[index].key();
@@ -267,7 +269,7 @@ pub fn show(
             ui.set_width(layout.main_width + strip);
             ui.set_max_height(available_height);
             ui.spacing_mut().item_spacing.y = 4.0;
-            let scroll = egui::ScrollArea::vertical()
+            let scroll = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("accounts_content_scroll")
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Never,
@@ -767,7 +769,12 @@ pub fn show(
             form.pending_connect = Some(index);
         } else if form.accounts.get(index).is_some_and(|a| a.uri != settings.login_uri()) {
             form.pending_connect = None;
-        } else if form.block_reason.is_none() && (!form.password.is_empty() || form.stored.is_some()) {
+        } else if form.block_reason.is_none()
+            && (!form.password.is_empty() || form.stored.is_some())
+            // the 2FA authorization still read: the form says so, and logs
+            // in once it is read or a code is typed
+            && !form.mfa_waiting(&(settings.login_uri(), settings.username.trim().to_lowercase()))
+        {
             if let Some((_, chosen)) = cards.iter().find(|(i, _)| *i == index) {
                 form.transition = Some(derez::Transition::new(
                     &ctx,
@@ -781,6 +788,17 @@ pub fn show(
                 form.pending_since = Some(now);
             }
         } else {
+            // the account's password or 2FA authorization still being read
+            // (the store may show its unlock dialog): the form opens with
+            // its notice, and the login asked for starts once the read
+            // finds the password (`LoginForm::auto_login_step`), unless a
+            // password is typed meanwhile or another account shown. None
+            // kept, or refused: the form waits for it, as before.
+            let key = (settings.login_uri(), settings.username.trim().to_lowercase());
+            if form.store_read.as_ref().is_some_and(|read| read.key == key) && form.password.is_empty() {
+                form.auto_login = Some(key);
+                form.auto_login_refused = false;
+            }
             form.editing = true;
         }
     }
@@ -815,7 +833,6 @@ pub(super) fn begin_adding(settings: &mut Settings, form: &mut LoginForm) {
     settings.username.clear();
     settings.remember_username = true;
     settings.remember_password = false;
-    settings.mfa_hash.clear();
     form.password.clear();
     form.stored = None;
     form.stored_for = None;
@@ -836,14 +853,39 @@ fn reveal(form: &mut LoginForm, index: usize, per_page: usize) {
 /// The card to select: when the cards first show, the account of the last
 /// login (FSPanelLogin::addUsersToCombo selects UserLoginInfo,
 /// indra/newview/fspanellogin.cpp), in every layout, never the last account
-/// added; then, or when that account is gone, the one the fields name.
+/// added, unless `--login` named one, which waits for the store there;
+/// then, or when that account is gone, the one the fields name.
 fn selection_to_show(settings: &Settings, form: &LoginForm) -> Option<usize> {
     let first = form.selection_shown_for.is_none() && form.pending_connect.is_none();
     first
-        .then_some(settings.last_login.as_ref())
+        .then_some(form.auto_login.as_ref().or(settings.last_login.as_ref()))
         .flatten()
         .and_then(|last| form.accounts.iter().position(|account| account.key() == *last))
         .or_else(|| index_of(settings, form))
+}
+
+/// The card the cards select, the account the fields name otherwise
+/// (`selection_to_show`), or the middle one.
+fn first_card(settings: &Settings, form: &LoginForm) -> Option<usize> {
+    selection_to_show(settings, form).or_else(|| (!form.accounts.is_empty()).then_some(form.accounts.len() / 2))
+}
+
+/// The card the cards will select when they first show, selected before
+/// the login screen asks the store for its account (`App::sync_remembered_password`):
+/// the account the fields name is not read, opening the store's unlock
+/// dialog, only for the cards to select another one and read it too. The
+/// first draw then finds it selected and centres it. True when it selected.
+pub(super) fn preselect(settings: &mut Settings, form: &mut LoginForm) -> bool {
+    if form.selection_shown_for.is_some() || form.editing || form.adding || form.busy {
+        return false;
+    }
+    match first_card(settings, form) {
+        Some(index) if index != index_of(settings, form).unwrap_or(usize::MAX) => {
+            select(settings, form, index);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn index_of(settings: &Settings, form: &LoginForm) -> Option<usize> {
@@ -1235,6 +1277,107 @@ mod tests {
             draw_fixture(&ctx, &mut settings, &mut form, 8, vec![key(egui::Key::Enter)]);
             assert_eq!(form.pending_connect, Some(last), "Enter logs in the last login ({count} cards)");
             assert_eq!(settings.username, format!("synthetic-{last}"));
+        }
+    }
+
+    /// A card asked to log in while the store still reads its password:
+    /// the form opens with its notice, and the login stays asked for until
+    /// the read answers; without a read waiting, the form just opens.
+    #[test]
+    fn a_card_whose_read_still_waits_keeps_its_login_asked_for() {
+        for waiting in [true, false] {
+            let ctx = Context::default();
+            let (mut settings, mut form) = fixture(1);
+            settings.last_login = Some(form.accounts[0].key());
+            for frame in 0..8 {
+                draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+            }
+            let shown = (settings.login_uri(), settings.username.trim().to_lowercase());
+            form.stored = None;
+            form.store_read = waiting.then(|| super::super::StoreRead {
+                id: 1,
+                key: shown.clone(),
+                password: true,
+                mfa: true,
+            });
+            draw_fixture(&ctx, &mut settings, &mut form, 8, vec![key(egui::Key::Enter)]);
+            assert_eq!(form.pending_connect, Some(0), "Enter asks the login");
+            for frame in 9..30 {
+                draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+            }
+            assert!(form.pending_connect.is_none() && form.transition.is_none());
+            assert!(form.editing, "the form opens");
+            if !waiting {
+                assert!(form.auto_login.is_none(), "nothing to wait for");
+                continue;
+            }
+            assert_eq!(form.auto_login.as_ref(), Some(&shown), "still asked for");
+            // the read answers with the password: the login starts
+            form.store_read = None;
+            form.stored = Some("synthetic-marker".into());
+            assert_eq!(form.auto_login_step(&shown), Some(super::super::AutoLoginStep::Start));
+        }
+    }
+
+    #[test]
+    fn the_account_command_line_login_waits_for_is_selected_and_centred() {
+        // the last login elsewhere, and enough cards to browse
+        let ctx = Context::default();
+        let (mut settings, mut form) = fixture(8);
+        settings.username = "synthetic-6".into();
+        settings.last_login = Some(form.accounts[1].key());
+        form.auto_login = Some(form.accounts[6].key());
+        let mut output = draw_fixture(&ctx, &mut settings, &mut form, 0, vec![]);
+        for frame in 1..8 {
+            output = draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+        }
+        assert_eq!(settings.username, "synthetic-6");
+        assert_centred(&output, &form, 6);
+    }
+
+    #[test]
+    fn the_first_card_is_selected_before_the_store_is_asked_for_an_account() {
+        // The fields name one account, the last login another: the login
+        // screen selects the card before it asks the store, so the store is
+        // asked for one account only, and its unlock dialog opens once.
+        let ctx = Context::default();
+        let (mut settings, mut form) = fixture(8);
+        settings.username = "synthetic-7".into();
+        settings.last_login = Some(form.accounts[2].key());
+        assert!(preselect(&mut settings, &mut form));
+        assert_eq!(settings.username, "synthetic-2");
+        assert!(!preselect(&mut settings, &mut form), "already selected");
+        let mut output = draw_fixture(&ctx, &mut settings, &mut form, 0, vec![]);
+        for frame in 1..8 {
+            output = draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+            assert_eq!(settings.username, "synthetic-2", "the cards keep the account read (frame {frame})");
+        }
+        assert_centred(&output, &form, 2);
+        // shown once: browsing is not pulled back by a later look
+        select(&mut settings, &mut form, 5);
+        assert!(!preselect(&mut settings, &mut form));
+        assert_eq!(settings.username, "synthetic-5");
+
+        // a command line login keeps its account
+        let (mut settings, mut form) = fixture(8);
+        settings.username = "synthetic-6".into();
+        settings.last_login = Some(form.accounts[1].key());
+        form.auto_login = Some(form.accounts[6].key());
+        assert!(!preselect(&mut settings, &mut form));
+        assert_eq!(settings.username, "synthetic-6");
+
+        // nor does it pull an account out of the forms or a login
+        for state in 0..3 {
+            let (mut settings, mut form) = fixture(8);
+            settings.username = "synthetic-7".into();
+            settings.last_login = Some(form.accounts[2].key());
+            match state {
+                0 => form.editing = true,
+                1 => form.adding = true,
+                _ => form.busy = true,
+            }
+            assert!(!preselect(&mut settings, &mut form), "state {state}");
+            assert_eq!(settings.username, "synthetic-7", "state {state}");
         }
     }
 

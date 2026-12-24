@@ -13,6 +13,7 @@
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, select faces with the same texture)
 //   newview/skins/default/xui/en/panel_fs_tools_texture.xml,
 //   newview/skins/default/xui/en/panel_tools_texture.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.

@@ -1,13 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
-//   newview/llmediactrl.h, llui/llview.cpp, llui/llview.h,
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
+//   newview/llmediactrl.h, newview/llurldispatcher.cpp,
+//   newview/llurldispatcher.h, llui/llview.cpp, llui/llview.h,
 //   newview/llviewermedia.cpp, newview/llviewermedia.h,
 //   newview/llviewermediaobserver.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h
+//   newview/llviewerwindow.h, newview/llweb.cpp, newview/llweb.h,
+//   media_plugins/cef/media_plugin_cef.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//   [Firestorm] newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -183,6 +185,16 @@ pub struct WebView {
     accepts_join: bool,
     /// The sign-up commands the page sent, for its window to take.
     pub join_requests: Vec<JoinRequest>,
+    /// The last press or key the resident gave this page, while it may still
+    /// open one new window (`take_gesture`).
+    gesture: Option<Instant>,
+    /// The keys whose press the page got and not yet the release, which it
+    /// gets even once a dialog has the keyboard (`key_target`).
+    held_keys: Vec<winit::keyboard::KeyCode>,
+    /// Search's private browser: the session id is taken out of the
+    /// addresses its new windows hand over (`redact_session`), as out of
+    /// what its address field shows.
+    redact_session: Option<Option<uuid::Uuid>>,
 }
 
 /// A sign-up command (`secondlife:///app/floaterjoin/…`) a page sent: the
@@ -235,6 +247,15 @@ impl WebView {
         self.accepts_join = true;
     }
 
+    /// Search's private browser (`ui/search.rs`): a link its page opens in a
+    /// new window leaves it without the session id (`sid=` or the id itself,
+    /// `world::search::without_session`), like its "Open in browser" button
+    /// and its address field. Given every frame, with the session of the
+    /// moment.
+    pub fn redact_session(&mut self, session: Option<uuid::Uuid>) {
+        self.redact_session = Some(session);
+    }
+
     pub fn navigate(&mut self, url: &str) {
         if self.url != url {
             self.url = url.to_owned();
@@ -255,10 +276,44 @@ impl WebView {
         self.document = None;
         self.folder_commands.clear();
         self.join_requests.clear();
+        self.gesture = None;
+        self.held_keys.clear();
     }
 
     pub fn plugin_mut(&mut self) -> Option<&mut MediaPlugin> {
         self.plugin.as_mut()
+    }
+
+    /// The browser a key is sent to, by the app's key handler, when this
+    /// page has the keyboard (the windows' `focused_web`); the handler then
+    /// says what the page got (`key_sent`). `taken`: a field, a dialog or a
+    /// menu of the interface reads the keyboard (`keyboard_taken`), so the
+    /// key is not the page's and nothing is sent, except the release of a
+    /// key whose press the page got: a dialog that opens while the key is
+    /// down (Enter on a link that opens a window) must not leave it held in
+    /// the page (`key_reaches_page`).
+    pub fn key_target(&mut self, taken: bool, code: winit::keyboard::KeyCode, pressed: bool) -> Option<&mut MediaPlugin> {
+        if !key_reaches_page(&self.held_keys, taken, code, pressed) {
+            return None;
+        }
+        self.plugin.as_mut()
+    }
+
+    /// What the page got of a key given by `key_target`: `sent`, the press
+    /// reached the browser (a key, or an Edit command: not a Cut or a Copy
+    /// the page never gets, `media::keys::edit`). A new press sent (Enter on
+    /// a link) is the resident's activation, like a click (`take_gesture`);
+    /// a key meant for another control never is, even while `focused` is
+    /// still set, nor a repeat or a release.
+    pub fn key_sent(&mut self, code: winit::keyboard::KeyCode, pressed: bool, repeat: bool, sent: bool) {
+        if !pressed {
+            self.held_keys.retain(|&k| k != code);
+        } else if sent && !repeat {
+            self.gesture = Some(Instant::now());
+            if !self.held_keys.contains(&code) {
+                self.held_keys.push(code);
+            }
+        }
     }
 
     /// The browser runs (a page was asked and the plugin started).
@@ -452,6 +507,19 @@ impl WebView {
                 super::context::request(ui.ctx(), clicked_link_action(url));
                 continue;
             }
+            if let MediaEvent::ClickLinkHref { url, target } = &ev {
+                // only in the world, where the warnings and the windows it
+                // opens are drawn (`set_new_windows_open`), and only once
+                // per press on this page: the plugin drops CEF's user
+                // gesture, so a page's script could open them unasked
+                let open = new_windows_open(ui.ctx()) && take_gesture(&mut self.gesture, Instant::now());
+                match new_window_action(url, target, self.redact_session) {
+                    Some(action) if open => super::context::request(ui.ctx(), action),
+                    Some(_) => log::info!("web view: a new window the resident did not ask for is not opened"),
+                    None => {}
+                }
+                continue;
+            }
             match ev {
                 MediaEvent::NavigateComplete { uri, .. } => {
                     // the first page of a new browser may complete twice
@@ -459,25 +527,18 @@ impl WebView {
                         self.load_secs = Some(t.elapsed().as_secs_f32());
                     }
                     if !uri.is_empty() {
-                        self.document = origin(&uri);
+                        commit_document(&mut self.document, &mut self.gesture, &uri);
                         self.location = uri;
                     }
                     self.loading = false;
                 }
                 MediaEvent::NavigateBegin(uri) => {
-                    if !uri.is_empty() {
-                        // a navigation to another origin: the page that is
-                        // leaving no longer speaks for the browser
-                        if origin(&uri) != self.document {
-                            self.document = None;
-                        }
-                        self.location = uri;
-                    }
+                    begin_document(&mut self.document, &mut self.gesture, &mut self.location, uri);
                     self.loading = true;
                 }
                 MediaEvent::LocationChanged(uri) if !uri.is_empty() => {
                     // reported when the navigation commits
-                    self.document = origin(&uri);
+                    commit_document(&mut self.document, &mut self.gesture, &uri);
                     self.location = uri;
                 }
                 MediaEvent::CursorChanged(c) => self.cursor = c,
@@ -566,6 +627,9 @@ impl WebView {
             self.token = next_token();
         }
         let pointer = read_web_pointer(ui, &resp, rect, ui.is_enabled(), self.captured, self.token);
+        // whether a press on this page was held before this frame: only its
+        // own release starts the press's window again (`pointer_gesture`)
+        let was_held = self.captured;
         self.captured = pointer.captured;
         // where the page last saw the pointer, before this frame's move
         let seen = self.last_pos;
@@ -605,6 +669,7 @@ impl WebView {
             if pointer.release {
                 p.mouse_event(MouseEvent::Up, 0, x, y, mods);
             }
+            pointer_gesture(&mut self.gesture, was_held, pointer.press, pointer.release, Instant::now());
             if pointer.double_click {
                 p.mouse_event(MouseEvent::DoubleClick, 0, x, y, mods);
             }
@@ -864,9 +929,430 @@ pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
     }
 }
 
+/// Whether a key goes to the page that has the keyboard: not while the
+/// interface takes it (`taken`, `keyboard_taken`), but the release of a key
+/// the page got the press of (`held`) always does.
+fn key_reaches_page(held: &[winit::keyboard::KeyCode], taken: bool, code: winit::keyboard::KeyCode, pressed: bool) -> bool {
+    !taken || (!pressed && held.contains(&code))
+}
+
+/// A field, a dialog's field or a menu of the interface reads the keyboard:
+/// the keys are not sent to the page that has it (`WebView::key_target`).
+pub fn keyboard_taken(ctx: &egui::Context) -> bool {
+    // a modal dialog (a link warning, the question before the system
+    // browser) takes the keyboard even with no field focused: the Escape
+    // that closes it is not the page's, nor a press on it (`key_target`)
+    ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some())
+}
+
+const NEW_WINDOWS_OPEN: &str = "web_view_new_windows_open";
+
+/// Whether the built-in browsers may open the new windows their pages ask
+/// for this frame: published by the app, true only in the world, where the
+/// link warning and the windows those links open are drawn. A browser shown
+/// before login (the sign-up window's, or any later one) leaves them
+/// unopened without having to say so.
+pub fn set_new_windows_open(ctx: &egui::Context, open: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(NEW_WINDOWS_OPEN), open));
+}
+
+fn new_windows_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(NEW_WINDOWS_OPEN)))
+        .unwrap_or(false)
+}
+
+/// A new document starts loading in the page (navigate_begin:
+/// MediaPluginCEF::onLoadStartCallback, which CEF calls once a navigation
+/// has committed, and not for a navigation within the same document: a
+/// hash, `pushState`). It does not inherit the press the last document was
+/// given, even from the same origin: Chromium ends the transient activation
+/// with the document, so the next page's `onload` `window.open` gets nothing
+/// from the click that led there (`take_gesture`). The plugin sends no
+/// address here (Firestorm, indra/media_plugins/cef/media_plugin_cef.cpp);
+/// another plugin's address to another origin also ends the trust of the
+/// page that is leaving.
+fn begin_document(document: &mut Option<String>, gesture: &mut Option<Instant>, location: &mut String, uri: String) {
+    *gesture = None;
+    if !uri.is_empty() {
+        if origin(&uri) != *document {
+            *document = None;
+        }
+        *location = uri;
+    }
+}
+
+/// The page committed `uri` (location_changed, navigate_complete): its origin
+/// is the document that speaks for the browser from now on. A document of
+/// another origin does not inherit the press the last one was given:
+/// Chromium ends the transient activation when the frame commits another
+/// document, so the next page's `onload` `window.open` gets nothing from the
+/// click that led there (`take_gesture`). A new document of the same origin
+/// ends it too, at its navigate_begin (`begin_document`).
+fn commit_document(document: &mut Option<String>, gesture: &mut Option<Instant>, uri: &str) {
+    let committed = origin(uri);
+    if committed != *document {
+        *gesture = None;
+    }
+    *document = committed;
+}
+
+/// A press on the page starts the time in which it may open one new window;
+/// its own release starts it again, a link following the release, without
+/// giving a second one. A release that ends a press made elsewhere (a drag
+/// from Inventory, a window moved over the page) gives nothing, so it never
+/// makes an old press fresh, and a spent press stays spent.
+fn pointer_gesture(gesture: &mut Option<Instant>, was_held: bool, press: bool, release: bool, now: Instant) {
+    if press {
+        *gesture = Some(now);
+    }
+    if release && (was_held || press) {
+        *gesture = gesture.map(|_| now);
+    }
+}
+
+/// How long after a press (or a key) on a page a new window it opens counts
+/// as asked for: the transient activation of the HTML standard, which
+/// Chromium keeps for 5 seconds.
+const GESTURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a new window the page asks for now follows a press on it, the
+/// press then spent: one window per press, none from a script alone
+/// (`setInterval(() => window.open(…))`) nor from a press too long ago.
+fn take_gesture(gesture: &mut Option<Instant>, now: Instant) -> bool {
+    match gesture.take() {
+        Some(at) => now.saturating_duration_since(at) <= GESTURE_WINDOW,
+        None => false,
+    }
+}
+
+/// LLMediaCtrl::handleMediaEvent, MEDIA_EVENT_CLICK_LINK_HREF (Firestorm,
+/// indra/newview/llmediactrl.cpp; Alchemy's is the same): a link the page
+/// opens in another window (`target="_blank"`, `window.open`), like the
+/// Marketplace's "See in Second Life". A SLURL first (LLURLDispatcher::
+/// dispatch), else LLWeb::loadURL with the target: "_external" in the system
+/// browser, any other in the browser of the user's choice, after the usual
+/// link checks (`CtxAction::OpenNewWindowUrl`).
+///
+/// Stricter than Firestorm, which dispatches every one as "clicked": the
+/// plugin drops CEF's user gesture of a new window (onOpenPopupCallback,
+/// indra/media_plugins/cef/media_plugin_cef.cpp), so a page's script can
+/// open one without a click. `WebView::show` therefore takes only one per
+/// press on the page (`take_gesture`); a teleport link only shows the place
+/// (its window teleports), and an app link (`secondlife:///app/…`: chat,
+/// profiles…) is not run, as a link of the page that was not clicked
+/// (`MediaEvent::clicked_url`). Firestorm's "_internal" (its built-in
+/// browser whatever the choice) follows the browser choice here.
+///
+/// `redact`: Search's session (`WebView::redact_session`), taken out of the
+/// address before anything is decided or handed over.
+fn new_window_action(url: &str, target: &str, redact: Option<Option<uuid::Uuid>>) -> Option<super::context::CtxAction> {
+    use super::context::CtxAction;
+    if url.is_empty() {
+        return None;
+    }
+    let url = match redact {
+        Some(session) => std::borrow::Cow::Owned(crate::world::search::without_session(url, session)),
+        None => std::borrow::Cow::Borrowed(url),
+    };
+    match clicked_link_action(&url) {
+        CtxAction::TeleportToPlace(region, pos) => Some(CtxAction::ShowPlaceInfo(region, pos)),
+        CtxAction::AppLink(_) => {
+            log::info!("web view: an app link opened as a new window is not run");
+            None
+        }
+        CtxAction::OpenUrl(url) => Some(CtxAction::OpenNewWindowUrl {
+            url,
+            external: target == "_external",
+        }),
+        action => Some(action),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn href(url: &str, target: &str) -> Option<super::super::context::CtxAction> {
+        new_window_action(url, target, None)
+    }
+
+    #[test]
+    fn new_window_links_follow_the_clicked_link_rules() {
+        use super::super::context::CtxAction;
+        // the Marketplace's "See in Second Life": a map SLURL in a new window
+        let place = href("https://maps.secondlife.com/secondlife/Aurora%20Plaza/12/34/56", "_blank");
+        assert!(matches!(place, Some(CtxAction::ShowPlaceInfo(region, pos))
+            if region == "Aurora Plaza" && pos == glam::Vec3::new(12.0, 34.0, 56.0)));
+        // a SLURL is dispatched before the target is looked at; with no
+        // proof of a click, a teleport only shows the place
+        let teleport = href("secondlife:///app/teleport/Aurora%20Plaza/12/34/56", "_external");
+        assert!(matches!(teleport, Some(CtxAction::ShowPlaceInfo(region, pos))
+            if region == "Aurora Plaza" && pos == glam::Vec3::new(12.0, 34.0, 56.0)));
+        // and an app command is not run
+        assert!(href("secondlife:///app/chat/42/hello", "_blank").is_none());
+        assert!(href("secondlife:///app/agent/00000000-0000-0000-0000-000000000001/about", "_blank").is_none());
+        // a web page: the browser of the user's choice, or the system one,
+        // through the new windows' own checks (`App::open_new_window_link`)
+        assert!(matches!(href("https://example.org/", "_blank"),
+            Some(CtxAction::OpenNewWindowUrl { url, external: false }) if url == "https://example.org/"));
+        assert!(matches!(
+            href("https://example.org/", ""),
+            Some(CtxAction::OpenNewWindowUrl { external: false, .. })
+        ));
+        assert!(matches!(href("https://example.org/", "_external"),
+            Some(CtxAction::OpenNewWindowUrl { url, external: true }) if url == "https://example.org/"));
+        // nothing to open
+        assert!(href("", "_blank").is_none());
+    }
+
+    /// Review of PR #5705: Search's popups leave without the session, as its
+    /// "Open in browser" button does (`world::search::without_session`).
+    #[test]
+    fn search_new_windows_leave_without_the_session() {
+        use super::super::context::CtxAction;
+        let session = uuid::Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
+        let url = format!("https://search.example/results?q=hats&sid={session}&other={}", session.simple());
+        let action = new_window_action(&url, "_blank", Some(Some(session)));
+        assert!(
+            matches!(&action, Some(CtxAction::OpenNewWindowUrl { url, .. })
+            if !url.contains("sid") && !url.contains(&session.simple().to_string()) && url.contains("q=hats")),
+            "{action:?}"
+        );
+        // a `sid=` is taken out even when the session is not known yet
+        let action = new_window_action("https://search.example/?sid=abc&q=1", "_external", Some(None));
+        assert!(
+            matches!(&action, Some(CtxAction::OpenNewWindowUrl { url, external: true }) if url == "https://search.example/?q=1"),
+            "{action:?}"
+        );
+        // the other browsers hand the address over as the page gave it
+        let action = new_window_action("https://example.org/?sid=abc", "_blank", None);
+        assert!(matches!(&action, Some(CtxAction::OpenNewWindowUrl { url, .. }) if url == "https://example.org/?sid=abc"));
+    }
+
+    /// Review of PR #5705: a page's script cannot open windows by itself.
+    /// One new window per press on the page, and only shortly after it.
+    #[test]
+    fn a_new_window_needs_a_press_and_takes_it() {
+        let now = Instant::now();
+        // a script alone, with no press
+        let mut gesture = None;
+        assert!(!take_gesture(&mut gesture, now));
+        // the Marketplace's "See in Second Life", just clicked
+        let mut gesture = Some(now);
+        assert!(take_gesture(&mut gesture, now + std::time::Duration::from_millis(300)));
+        // a second window (a `setInterval` of `window.open`) needs another press
+        assert!(!take_gesture(&mut gesture, now + std::time::Duration::from_millis(350)));
+        assert_eq!(gesture, None);
+        // a press long ago does not open one
+        let mut gesture = Some(now);
+        assert!(!take_gesture(
+            &mut gesture,
+            now + GESTURE_WINDOW + std::time::Duration::from_millis(1)
+        ));
+        assert_eq!(gesture, None, "spent even when too late");
+    }
+
+    /// Review of PR #5705: a key typed in another control (a text field took
+    /// the keyboard while the page still says it is focused) is neither sent
+    /// to the page nor counted as a press on it, so a page's `window.open`
+    /// loop gets nothing from it; a key the page does get counts once.
+    /// Review of PR #5705: only the release of this page's own press starts
+    /// the press's window again; a release that ends a drag from elsewhere
+    /// never makes an old press fresh, nor gives back a spent one.
+    #[test]
+    fn only_the_pages_own_release_refreshes_its_press() {
+        let t0 = Instant::now();
+        let later = t0 + GESTURE_WINDOW + std::time::Duration::from_secs(1);
+        // a press, then its release a frame later
+        let mut gesture = None;
+        pointer_gesture(&mut gesture, false, true, false, t0);
+        assert_eq!(gesture, Some(t0));
+        pointer_gesture(&mut gesture, true, false, true, later);
+        assert_eq!(gesture, Some(later), "its own release starts the window again");
+        // a press and its release in the same frame
+        let mut gesture = None;
+        pointer_gesture(&mut gesture, false, true, true, t0);
+        assert_eq!(gesture, Some(t0));
+        // an old, unspent press, then a drag from elsewhere ending over the page
+        let mut gesture = Some(t0);
+        pointer_gesture(&mut gesture, false, false, true, later);
+        assert_eq!(gesture, Some(t0), "not refreshed by another press's release");
+        assert!(!take_gesture(&mut gesture, later), "too old to open a window");
+        // a spent press stays spent, even on its own release: a popup on the
+        // press takes it, and a second popup after the release gets nothing
+        let mut gesture = None;
+        pointer_gesture(&mut gesture, false, true, false, t0);
+        assert!(take_gesture(&mut gesture, t0));
+        pointer_gesture(&mut gesture, true, false, true, t0);
+        assert_eq!(gesture, None);
+        assert!(!take_gesture(&mut gesture, t0));
+    }
+
+    /// Review of PR #5705: a click that leads to another origin does not
+    /// lend its press to the next page; a page of the same origin keeps it.
+    /// The plugin's navigate_begin has no address, so the commit decides.
+    #[test]
+    fn a_press_does_not_pass_to_a_page_of_another_origin() {
+        let mut document = origin("https://marketplace.secondlife.com/p/1");
+        let mut gesture = Some(Instant::now());
+        commit_document(&mut document, &mut gesture, "https://marketplace.secondlife.com/p/2#reviews");
+        assert!(gesture.is_some(), "same origin: the press stays");
+        commit_document(&mut document, &mut gesture, "https://example.com/");
+        assert_eq!(gesture, None, "another origin: the press is gone");
+        assert_eq!(document, origin("https://example.com/"));
+        // the first page of a browser (no document yet) starts without a press
+        let (mut document, mut gesture) = (None, Some(Instant::now()));
+        commit_document(&mut document, &mut gesture, "https://example.com/");
+        assert_eq!(gesture, None);
+        assert_eq!(document, origin("https://example.com/"));
+        // a new document of the same origin: navigate_begin, which the CEF
+        // plugin sends without an address, ends the press; the document's
+        // trust stays until the commit says otherwise
+        let mut document = origin("https://example.com/a");
+        let (mut gesture, mut location) = (Some(Instant::now()), "https://example.com/a".to_owned());
+        begin_document(&mut document, &mut gesture, &mut location, String::new());
+        assert_eq!(gesture, None);
+        assert_eq!(document, origin("https://example.com/a"));
+        assert_eq!(location, "https://example.com/a");
+        // with an address to another origin, the leaving page is no longer trusted
+        begin_document(&mut document, &mut gesture, &mut location, "https://other.example/".into());
+        assert_eq!(document, None);
+        assert_eq!(location, "https://other.example/");
+    }
+
+    /// The app's key handler (`App::window_event`) for a page that has the
+    /// keyboard, with a browser that takes what it is given: `sent` is
+    /// false for a Cut or a Copy the page never gets (`media::keys::edit`).
+    /// The test view has no browser, so `key_target` would give none.
+    fn key(page: &mut WebView, taken: bool, code: winit::keyboard::KeyCode, pressed: bool, repeat: bool, sent: bool) -> bool {
+        let reaches = key_reaches_page(&page.held_keys, taken, code, pressed);
+        if reaches {
+            page.key_sent(code, pressed, repeat, sent);
+        }
+        reaches
+    }
+
+    /// Review of PR #5705: a modal dialog takes the keyboard even with no
+    /// field focused, so the Escape that closes the question before the
+    /// system browser is not sent to the page, nor counted as a press on it.
+    #[test]
+    fn a_modal_dialog_takes_the_keyboard_from_the_page() {
+        let ctx = egui::Context::default();
+        let frame = |ctx: &egui::Context, modal: bool| {
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                if modal {
+                    egui::Modal::new(egui::Id::unique("question")).show(ui.ctx(), |ui| ui.label("Open?"));
+                }
+            }));
+        };
+        frame(&ctx, true);
+        assert!(keyboard_taken(&ctx), "the dialog of the last frame has the keyboard");
+        let mut page = WebView {
+            focused: true,
+            ..Default::default()
+        };
+        let escape = winit::keyboard::KeyCode::Escape;
+        assert!(!key(&mut page, keyboard_taken(&ctx), escape, true, false, true));
+        assert_eq!(page.gesture, None, "Escape on the dialog is not a press on the page");
+        assert!(!key(&mut page, keyboard_taken(&ctx), escape, false, false, true), "nor its release");
+        frame(&ctx, false);
+        frame(&ctx, false);
+        assert!(!keyboard_taken(&ctx), "the dialog closed");
+    }
+
+    #[test]
+    fn a_key_for_another_widget_is_not_a_press_on_the_page() {
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("another widget");
+        let frame = |ctx: &egui::Context| {
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut text = String::new();
+                ui.add(egui::TextEdit::singleline(&mut text).id(field));
+            }));
+        };
+        frame(&ctx);
+        assert!(!keyboard_taken(&ctx), "nothing reads the keyboard yet");
+        let mut page = WebView {
+            focused: true,
+            ..Default::default()
+        };
+        let enter = winit::keyboard::KeyCode::Enter;
+        assert!(key(&mut page, keyboard_taken(&ctx), enter, true, false, true));
+        assert!(page.gesture.is_some(), "a key the page gets is a press on it");
+        assert!(key(&mut page, keyboard_taken(&ctx), enter, false, false, true));
+        assert!(take_gesture(&mut page.gesture, Instant::now()));
+        // the text field takes the keyboard; the page keeps its `focused`
+        ctx.memory_mut(|m| m.request_focus(field));
+        frame(&ctx);
+        assert!(keyboard_taken(&ctx), "the field reads the keyboard");
+        assert!(page.focused);
+        assert!(!key(&mut page, keyboard_taken(&ctx), enter, true, false, true));
+        assert_eq!(page.gesture, None, "the field's key is not the page's");
+        // nor does a held key's repeat count, or a release
+        ctx.memory_mut(|m| m.surrender_focus(field));
+        frame(&ctx);
+        assert!(!keyboard_taken(&ctx));
+        key(&mut page, false, enter, true, true, true);
+        key(&mut page, false, enter, false, false, true);
+        assert_eq!(page.gesture, None);
+    }
+
+    /// Review of PR #5705: a dialog that opens while a key is down on the
+    /// page (Enter on a link that opens a window) still lets its release
+    /// through, so the page never keeps the key held; its other keys stay
+    /// the dialog's.
+    #[test]
+    fn a_dialog_lets_the_page_release_its_key() {
+        use winit::keyboard::KeyCode;
+        let mut page = WebView {
+            focused: true,
+            ..Default::default()
+        };
+        assert!(key(&mut page, false, KeyCode::Enter, true, false, true));
+        assert!(take_gesture(&mut page.gesture, Instant::now()));
+        // the dialog opens: its own keys are not the page's
+        assert!(!key(&mut page, true, KeyCode::Enter, true, true, true), "a repeat is the dialog's");
+        assert!(!key(&mut page, true, KeyCode::Tab, true, false, true));
+        assert!(!key(&mut page, true, KeyCode::Tab, false, false, true));
+        assert_eq!(page.gesture, None, "nothing the dialog takes is a press on the page");
+        // the release of the page's key goes to the page, once
+        assert!(key(&mut page, true, KeyCode::Enter, false, false, true));
+        assert_eq!(page.gesture, None, "a release is no press");
+        assert!(!key(&mut page, true, KeyCode::Enter, false, false, true));
+        // a closed browser forgets its keys
+        assert!(key(&mut page, false, KeyCode::KeyA, true, false, true));
+        page.close();
+        assert!(!key(&mut page, true, KeyCode::KeyA, false, false, true));
+    }
+
+    /// Review of PR #5705: a Cut or a Copy the page never gets (Linux under
+    /// X11, `media::keys::page_cuts`) is no press on it, while one it gets
+    /// (an Edit command sent, or any other key) is.
+    #[test]
+    fn a_shortcut_the_page_never_gets_is_no_press() {
+        use winit::keyboard::KeyCode;
+        let mut page = WebView {
+            focused: true,
+            ..Default::default()
+        };
+        assert!(key(&mut page, false, KeyCode::KeyC, true, false, false));
+        assert_eq!(page.gesture, None, "an unsent Copy");
+        assert!(key(&mut page, false, KeyCode::KeyC, false, false, true));
+        assert!(key(&mut page, false, KeyCode::KeyV, true, false, true));
+        assert!(page.gesture.is_some(), "a Paste sent to the page");
+    }
+
+    /// Review of PR #5705: before login (the sign-up window), and until the
+    /// app says it is in the world, the new windows stay unopened.
+    #[test]
+    fn new_windows_open_only_once_the_app_says_so() {
+        let ctx = egui::Context::default();
+        assert!(!new_windows_open(&ctx));
+        set_new_windows_open(&ctx, true);
+        assert!(new_windows_open(&ctx));
+        set_new_windows_open(&ctx, false);
+        assert!(!new_windows_open(&ctx));
+    }
 
     #[test]
     fn custom_scheme_links_require_a_click_gesture() {
@@ -1435,7 +1921,7 @@ mod tests {
                         .fixed_size(egui::vec2(200.0, 120.0))
                         .collapsible(false)
                         .show(ui.ctx(), |ui| {
-                            let out = egui::ScrollArea::vertical().show(ui, |ui| {
+                            let out = crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
                                 for n in 0..200 {
                                     ui.label(format!("Row {n}"));
                                 }

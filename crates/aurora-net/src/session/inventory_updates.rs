@@ -354,6 +354,7 @@ mod tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         };
         let login = Arc::new(LoginResponse {
             agent_id: agent,

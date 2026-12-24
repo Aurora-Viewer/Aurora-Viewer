@@ -16,6 +16,7 @@ aurora-proxy = { version = "0.1.0", path = "../aurora-proxy" }
 aurora-version = { version = "0.1.0", path = "../aurora-version" }
 base64 = "0.23.1"
 crossbeam-channel = "0.5.17"
+flate2 = "1.1.10"
 glam = "0.34.1"
 log = "0.4.34"
 md5 = "0.8.1"
