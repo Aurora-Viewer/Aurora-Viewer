@@ -114,6 +114,9 @@ pub struct Load {
     pub shadow_ms: Option<f32>,
     /// The times are a new measure, not the last ones again.
     pub fresh: bool,
+    /// The card gives times, but none of this place yet (just arrived): not
+    /// known to be fast, so the steps keep the interval's pace.
+    pub unknown: bool,
 }
 
 impl Load {
@@ -130,7 +133,7 @@ impl Load {
     }
 
     fn fast(&self) -> bool {
-        !self.slower_than(GPU_OK_MS, SHADOW_OK_MS)
+        !self.unknown && !self.slower_than(GPU_OK_MS, SHADOW_OK_MS)
     }
 
     fn heavy(&self) -> bool {
@@ -165,6 +168,8 @@ pub struct Readback {
     left: u64,
     /// The last measure of the world's own frames.
     world: (Option<f32>, Option<f32>),
+    /// Waiting for the first measure of the place arrived at.
+    unknown: bool,
 }
 
 impl Readback {
@@ -173,6 +178,9 @@ impl Readback {
     pub fn arrived(&mut self) {
         self.left = self.last + READS_IN_FLIGHT;
         self.world = (None, None);
+        // (a device without timestamps has never given one: the arrival
+        // queue alone paces the steps there)
+        self.unknown = self.last > 0;
     }
 
     /// The [`Load`] of this frame. Its GPU times are not `fresh` when they
@@ -195,12 +203,14 @@ impl Readback {
         let fresh = new && !m.photo && (m.gpu_ms.is_some() || m.shadow_ms.is_some());
         if fresh {
             self.world = (m.gpu_ms, m.shadow_ms);
+            self.unknown = false;
         }
         Load {
             waiting,
             gpu_ms: self.world.0,
             shadow_ms: self.world.1,
             fresh,
+            unknown: self.unknown,
         }
     }
 }
@@ -239,6 +249,16 @@ pub struct Stepping {
 }
 
 impl Stepping {
+    /// An arrival, a border crossed on the way included: the gaps count from
+    /// it (gTeleportArrivalTimer.reset in process_agent_movement_complete),
+    /// and what the place left made heavy says nothing of this one.
+    pub fn arrived(&mut self, now: Instant) {
+        self.changed = now;
+        self.heavy_since = None;
+        self.ceilings = Default::default();
+        self.step_backs = 0;
+    }
+
     /// The wait of a distance found too heavy.
     pub fn ceiling(&self, level: f32) -> Option<Ceiling> {
         self.ceilings.iter().flatten().find(|c| c.level == level).copied()
@@ -430,6 +450,7 @@ mod tests {
             gpu_ms: None,
             shadow_ms: None,
             fresh: false,
+            unknown: false,
         }
     }
 
@@ -443,6 +464,7 @@ mod tests {
             gpu_ms: Some(gpu),
             shadow_ms: Some(shadow),
             fresh: true,
+            unknown: false,
         }
     }
 
@@ -825,6 +847,7 @@ mod tests {
         let mut r = Readback::default();
         r.load(0, world(7, 120.0, 60.0));
         r.arrived();
+        let quiet = || Load { unknown: true, ..quiet() };
         assert_eq!(r.load(0, world(7, 120.0, 60.0)), quiet());
         // its frames still in flight
         for read in 8..=7 + READS_IN_FLIGHT {
@@ -849,6 +872,53 @@ mod tests {
         r.arrived();
         assert_eq!(r.load(0, world(1, 50.0, 4.0)), load(0, 50.0, 4.0));
         assert_eq!(r.load(0, world(2, 51.0, 4.0)), load(0, 51.0, 4.0));
+        // a device that gives no times has none to wait for
+        let mut r = Readback::default();
+        r.arrived();
+        assert!(!r.load(0, none).unknown);
+    }
+
+    #[test]
+    fn until_its_first_measure_a_new_place_is_not_taken_for_a_fast_one() {
+        let t0 = Instant::now();
+        let (s, dd) = start(None, 256.0, t0);
+        let unknown = |waiting| {
+            move |_| Load {
+                waiting,
+                unknown: true,
+                ..quiet()
+            }
+        };
+        // the interval's pace, and the floor's with objects still arriving
+        for (waiting, pace) in [(0, INTERVAL), (WAITING_LIMIT + 1, INTERVAL * FLOOR_INTERVALS)] {
+            assert_eq!(run(s, dd, unknown(waiting), t0, pace - Duration::from_millis(200)).1, 32.0);
+            assert_eq!(run(s, dd, unknown(waiting), t0, pace).1, 64.0);
+        }
+    }
+
+    #[test]
+    fn a_border_crossed_leaves_the_last_regions_load_behind() {
+        let t0 = Instant::now();
+        let (s, _) = start(None, 256.0, t0);
+        let hold = |level| Ceiling {
+            level,
+            until: t0 + CEILING_HOLD,
+            hold: CEILING_HOLD,
+        };
+        let mut s = Stepping {
+            step: 64.0,
+            heavy_since: Some(t0),
+            ceilings: [Some(hold(128.0)), Some(hold(64.0)), None],
+            step_backs: STEP_BACKS_MAX,
+            ..s
+        };
+        let now = t0 + Duration::from_secs(1);
+        s.arrived(now);
+        assert_eq!((s.user, s.step, s.changed), (256.0, 64.0, now), "the climb goes on from its step");
+        // one heavy frame here is not yet a run
+        assert!(matches!(at(s, 64.0, true, false, load(0, 120.0, 60.0), now), Tick::Hold(_)));
+        // and a quiet region climbs at once, past the distance too heavy there
+        assert_eq!(run(s, 64.0, |_| quiet(), now, MIN_GAP).1, 128.0);
     }
 
     /// Between two measures a slow scene keeps its pace: the frames without

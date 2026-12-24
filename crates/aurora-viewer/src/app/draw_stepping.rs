@@ -35,12 +35,11 @@ impl App {
         }
     }
 
-    /// An arrival: the gaps count from it (gTeleportArrivalTimer.reset in
-    /// process_agent_movement_complete).
+    /// An arrival, or a region's border crossed (`Stepping::arrived`).
     pub(super) fn draw_stepping_arrived(&mut self) {
         self.draw_stepping_readback.arrived();
         if let Some(steps) = &mut self.settings.draw_stepping {
-            steps.changed = Instant::now();
+            steps.arrived(Instant::now());
         }
     }
 
