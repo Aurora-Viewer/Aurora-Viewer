@@ -2862,6 +2862,21 @@ app-graphics-start-failed-advice =
     • restart the PC.
 
     Details: { $e }
+app-graphics-start-unlisted =
+    { $count ->
+        [one] Windows shows a graphics card ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. The card's Vulkan driver is probably missing or damaged.
+       *[other] Windows shows graphics cards ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. Their Vulkan drivers are probably missing or damaged.
+    }
+
+    What to try:
+    { $count ->
+        [one] • install the newest driver from the card maker's website ({ $site }), with its “clean installation” choice if it has one: the driver from the computer's maker or from Windows Update may come without Vulkan;
+       *[other] • install the newest driver of each card from its maker's website ({ $site }), with its “clean installation” choice if it has one: the drivers from the computer's maker or from Windows Update may come without Vulkan;
+    }
+    • restart the PC;
+    • if it still fails, turn off the programs that add a virtual screen or draw over games, then start Aurora Viewer again.
+
+    Details: { $e }
 app-graphics-start-log = The log of this start: { $log }
 app-graphics-start-log-session = Aurora Viewer could not write its log. This start's lines are in a copy that may be deleted once this message is closed: { $log }
 app-graphics-start-no-log = Aurora Viewer could not write a log of this start: its logs folder may be read-only, or the disk full.
@@ -5306,6 +5321,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = Could not set
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = Cannot disable scripts. Damage is enabled throughout the region, so scripts must be allowed for weapons to work.
 ui-land-files-could-not-read-the-file = Could not read the file.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Cannot take objects from multiple regions at once
+build-take-no-permitted-objects = Cannot take any objects from this selection
+build-take-properties-unavailable = Take could not be completed because the object permissions were not received. Try again.
+build-take-region-changed = Take could not be completed because the region changed
+build-take-objects-changed = Take could not be completed because an object is no longer available or its permissions or restrictions changed
+build-take-folder-changed = Take could not be completed because the destination folder is no longer available
 build-copy-no-permission = Copy failed because you lack permission to copy the object '{ $name }'.
 build-copy-no-permission-unnamed = Copy failed because you lack permission to copy the object.
 world-groups-could-not-join-the-session-it-no-longer-exists = Could not join the session (it no longer exists).
@@ -6820,6 +6840,9 @@ world-profiles-lifetime-premium = Lifetime Premium
 world-profiles-premium = Premium
 world-profiles-premium-plus = Premium Plus
 ui-context-take = Take
+ui-context-take-not-owned = You do not own all of the objects you are taking.
+ui-context-take-permissions-warning = If you continue, next owner permissions will be applied and may restrict your ability to modify or copy these objects.
+ui-context-take-question = Are you sure you want to take these items?
 world-notifications-take-l-from-your-account = Take L$ from your account
 world-notifications-take-control-of-your-keys = Take control of your keys
 ui-context-take-copy = Take copy
