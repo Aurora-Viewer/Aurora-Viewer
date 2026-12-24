@@ -41,9 +41,12 @@ use uuid::Uuid;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const COOLDOWN: Duration = Duration::from_secs(600);
-/// The consents, and the requests, our bridge's script keeps (`query.lsl`): it
-/// would drop the oldest for one more, whose Stop it would no longer hear.
-const LIMIT: usize = 64;
+/// The residents our bridge's script keeps the consent of (`query.lsl`: 64
+/// list entries, two for each): it would drop the oldest for one more, whose
+/// Stop it would no longer hear.
+const KEPT: usize = 32;
+/// What waits to be asked of the bridge, at most.
+const QUEUE: usize = 128;
 /// Apart for longer than this, two residents meet again: the next use of a
 /// saved permission is told to its owner anew. A teleport together, or a walk
 /// out of sight, is the same meeting.
@@ -322,13 +325,13 @@ impl State {
         self.refused.retain(|_, (at, _)| now.duration_since(*at) < COOLDOWN);
     }
     fn send(&mut self, out: Out) {
-        if self.out.len() < LIMIT * 2 {
+        if self.out.len() < QUEUE {
             self.out.push_back(out);
         }
     }
     pub fn request(&mut self, world: &World, peer: Uuid, now: Instant) -> bool {
         if !nearby(world, peer)
-            || self.crowd() >= LIMIT
+            || self.crowd() >= KEPT
             || self.status(peer) != Status::Ask && self.status(peer) != Status::NoAnswer
             || self.refused.contains_key(&peer)
         {
@@ -343,11 +346,14 @@ impl State {
         self.send(Out::Ask { request: request.id, peer });
         true
     }
-    /// How many residents our bridge's script keeps a request or a consent
-    /// of, or is about to.
+    /// How many residents our bridge's script may keep a request or a consent
+    /// of: those it was told of, or is about to be, and those it has not
+    /// confirmed that it forgot.
     fn crowd(&self) -> usize {
-        let handed = self.holding.values().filter(|h| !self.accepted.contains_key(&h.peer));
-        self.accepted.len() + self.outgoing.len() + handed.count()
+        let asked = self.accepted.keys().chain(self.outgoing.keys()).copied();
+        let on_their_way = self.busy.values().map(|(peer, _)| *peer);
+        let queued = self.out.iter().map(|out| out.peer());
+        asked.chain(on_their_way).chain(queued).collect::<HashSet<_>>().len()
     }
     pub fn status(&self, peer: Uuid) -> Status {
         if let Some(grant) = self.accepted.get(&peer) {
@@ -550,7 +556,7 @@ impl State {
             .people()
             .iter()
             .filter(|p| !self.accepted.contains_key(&p.id) && wanted(&p.id))
-            .take(LIMIT.saturating_sub(self.crowd()))
+            .take(KEPT.saturating_sub(self.crowd()))
             .map(|p| (p.id, Uuid::new_v4()));
         lost.chain(saved).take(HOLDS.saturating_sub(handed.len())).collect()
     }

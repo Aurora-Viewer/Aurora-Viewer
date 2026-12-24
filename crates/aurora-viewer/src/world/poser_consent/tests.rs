@@ -570,18 +570,39 @@ fn the_bridge_is_never_handed_more_residents_than_it_keeps() {
         name: String::new(),
         since: 1,
     });
-    assert!(queries(&mut state, &world, session(10), now).len() == 1, "room for her");
-    state.holding.clear();
-    let mut state = State {
-        saved: std::mem::take(&mut state.saved),
-        ..State::default()
-    };
-    state.sync(&world, now);
-    state.commands(&world, Some(session(10)), now);
-    state.holding.clear();
-    full(&mut state, LIMIT as u128);
+    // (a bridge already known: a new one starts from nothing)
+    state.bridge = Some(session(10).token);
+    full(&mut state, KEPT as u128 - 1);
+    let hold = queries(&mut state, &world, session(10), now);
+    assert!(
+        matches!(hold.as_slice(), [s] if s.peer == peer && s.what == "hold"),
+        "room for one: {hold:?}"
+    );
+    state.reply(hold[0].query, false, now);
+    state.retry.clear();
+    full(&mut state, KEPT as u128);
     assert!(queries(&mut state, &world, session(10), now).is_empty());
     assert!(state.status(peer) == Status::AlwaysWaiting);
+    // someone leaves: there is room once the script forgot them, not before
+    let gone = *state.accepted.keys().next().unwrap();
+    state.cancel(gone);
+    let forget = queries(&mut state, &world, session(10), now);
+    assert!(
+        matches!(forget.as_slice(), [s] if s.peer == gone && s.what == "forget"),
+        "{forget:?}"
+    );
+    state.reply(forget[0].query, true, now);
+    let hold = queries(&mut state, &world, session(10), now);
+    assert!(matches!(hold.as_slice(), [s] if s.peer == peer && s.what == "hold"), "{hold:?}");
+    state.reply(hold[0].query, true, now);
+    // what the script keeps: pairs, in lists of this many entries
+    let lsl = include_str!("../bridge/query.lsl");
+    for list in ["gGranted", "gAsked"] {
+        assert!(lsl.contains(&format!("if (llGetListLength({list}) >= {})", KEPT * 2)), "{list}");
+    }
+    assert!(state.crowd() == KEPT);
+    state.forget_always(peer);
+    full(&mut state, KEPT as u128);
     state.saved.remove(peer);
     assert!(!state.request(&world, peer, now), "nor asked");
 }
@@ -989,6 +1010,13 @@ mod given {
         given.sent(&press("Yes"), now);
         given.heard(&world, &dialog(peer, &["Stop"]), now);
         assert!(given.saved.people().is_empty() && !given.is_empty());
+        // still not in sight: listed, and their Stop button is there
+        given.sync(&world, now);
+        assert_eq!(only(&given, &world, now).standing, Standing::Here);
+        assert!(given.stop(&world, peer, now).is_some());
+        // never seen: they were gone already
+        given.sync(&world, now + Duration::from_secs(30));
+        assert!(given.is_empty());
     }
 }
 #[test]
