@@ -25,7 +25,7 @@ pub(crate) struct Sources<'a> {
 /// The palette's width, wider than a menu so that long paths stay readable.
 const WIDTH: f32 = 520.0;
 
-fn popup_id() -> egui::Id {
+pub(crate) fn popup_id() -> egui::Id {
     egui::Id::unique("command_search")
 }
 
@@ -38,8 +38,27 @@ pub(crate) fn layer() -> egui::LayerId {
 pub(crate) struct CommandSearch {
     open: bool,
     previous_focus: Option<egui::Id>,
+    /// It was opened from the chat bar, which "Shown when typing" puts
+    /// away while it has no keyboard (`ChatUi::bar_shown`): the focus given
+    /// back is the bar's own request then (`take_chat_refocus`).
+    chat_bar: bool,
+    /// The chat bar takes the keyboard back on the next frame drawn.
+    refocus_chat: bool,
     /// The frame it last closed on, by a click outside or a choice.
     closed_frame: Option<u64>,
+}
+
+/// Whether a choice that closed the palette gives the keyboard back to
+/// where it was opened from, as Escape does (`dismiss`): a command or a
+/// preset that acts in place does; Preferences, Teleport and Show on Map
+/// open their own window or question, which keeps it; a click outside
+/// (no choice) leaves the focus where it clicked.
+fn restores_focus(bar: &BarAction, action: Option<&Action>) -> bool {
+    match action {
+        Some(Action::Preferences(..) | Action::Teleport { .. } | Action::ShowOnMap(_)) => false,
+        Some(Action::Environment(_)) => true,
+        None => !matches!(bar, BarAction::None),
+    }
 }
 
 impl CommandSearch {
@@ -47,13 +66,21 @@ impl CommandSearch {
         self.open
     }
 
-    pub(crate) fn toggle(&mut self, ctx: &egui::Context) {
+    /// Opens or dismisses it; `chat_bar`: the chat bar has the keyboard.
+    pub(crate) fn toggle(&mut self, ctx: &egui::Context, chat_bar: bool) {
         if self.open {
             self.dismiss(ctx);
         } else {
             self.previous_focus = ctx.memory(|m| m.focused());
+            self.chat_bar = chat_bar;
             self.open = true;
         }
+    }
+
+    /// The chat bar it was opened from is to take the keyboard back
+    /// (`ChatUi::focus_request`), once.
+    pub(crate) fn take_chat_refocus(&mut self) -> bool {
+        std::mem::take(&mut self.refocus_chat)
     }
 
     pub(crate) fn close(&mut self) {
@@ -71,11 +98,15 @@ impl CommandSearch {
         self.closed_frame == Some(frame)
     }
 
+    /// Closes it and gives the keyboard back to where it was opened from:
+    /// Escape, its key again, or the viewer's window losing the focus.
     pub(crate) fn dismiss(&mut self, ctx: &egui::Context) {
+        let chat_bar = self.chat_bar;
         if let Some(id) = self.previous_focus.take() {
             ctx.memory_mut(|m| m.request_focus(id));
         }
         self.close();
+        self.refocus_chat = chat_bar;
     }
 
     pub(crate) fn show(
@@ -105,13 +136,14 @@ impl CommandSearch {
             });
         });
         if !self.open {
-            // a preset applies in place, as Escape leaves (`dismiss`): the
-            // focus goes back to where the palette was opened from; the
-            // other results open a window or a question that keeps it
             let previous = self.previous_focus.take();
-            if let (Some(Action::Environment(_)), Some(id)) = (&action, previous) {
-                ctx.memory_mut(|m| m.request_focus(id));
+            if restores_focus(&bar, action.as_ref()) {
+                if let Some(id) = previous {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+                self.refocus_chat = self.chat_bar;
             }
+            self.chat_bar = false;
         }
         (bar, action)
     }
@@ -224,5 +256,41 @@ fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, BarAction, restores_focus};
+    use crate::ui::options::Page;
+
+    #[test]
+    fn a_choice_that_acts_in_place_gives_the_keyboard_back() {
+        let preset = Action::Environment(crate::ui::environment::EnvAction::Shared);
+        assert!(restores_focus(&BarAction::None, Some(&preset)));
+        assert!(restores_focus(&BarAction::ToggleFly, None));
+        // their own window or question keeps it
+        assert!(!restores_focus(&BarAction::None, Some(&Action::Preferences(Page::Graphics, 0))));
+        assert!(!restores_focus(&BarAction::None, Some(&Action::ShowOnMap(uuid::Uuid::nil()))));
+        let teleport = Action::Teleport {
+            asset: uuid::Uuid::nil(),
+            name: String::new(),
+        };
+        assert!(!restores_focus(&BarAction::None, Some(&teleport)));
+        // a click outside: where it clicked
+        assert!(!restores_focus(&BarAction::None, None));
+    }
+
+    #[test]
+    fn the_chat_bar_takes_the_keyboard_back_once_after_escape() {
+        let ctx = egui::Context::default();
+        let mut search = super::CommandSearch::default();
+        search.toggle(&ctx, true);
+        search.dismiss(&ctx);
+        assert!(search.take_chat_refocus());
+        assert!(!search.take_chat_refocus());
+        search.toggle(&ctx, false);
+        search.dismiss(&ctx);
+        assert!(!search.take_chat_refocus(), "opened elsewhere");
     }
 }

@@ -122,8 +122,10 @@ impl App {
                 // where the palette opens
                 bound_in(
                     keys.triggered(&input, mods).is_some(),
-                    self.settings.command_search && keys.command_search_key(input, mods),
-                    main_window && (self.command_search.is_open() || self.command_search_reachable()),
+                    self.command_search_enabled() && keys.command_search_key(input, mods),
+                    // an open palette closes on its key while it is drawn
+                    // (`command_search_input`)
+                    main_window && ((self.command_search.is_open() && self.windows_drawn()) || self.command_search_reachable()),
                 )
             }
             _ => false,

@@ -1729,7 +1729,7 @@ pub(crate) mod tests {
         let mut panels = Panels::from_settings(&crate::settings::Settings::default());
         let status = status(false, false);
         let mut search = CommandSearch::default();
-        search.toggle(&ctx);
+        search.toggle(&ctx, false);
         let enter = egui::Event::Key {
             key: egui::Key::Enter,
             physical_key: None,
@@ -1783,7 +1783,7 @@ pub(crate) mod tests {
         let settings = crate::settings::Settings::default();
         let mut panels = Panels::from_settings(&settings);
         let mut search = crate::ui::command_search::CommandSearch::default();
-        search.toggle(&ctx);
+        search.toggle(&ctx, false);
         let status = status(false, false);
         for events in [vec![], vec![], vec![egui::Event::Text(query.to_owned())], vec![]] {
             let input = egui::RawInput {
@@ -1836,6 +1836,46 @@ pub(crate) mod tests {
         palette_frames(frames, sources, hide_location)
     }
 
+    #[test]
+    fn command_search_gives_the_keyboard_back_after_a_command() {
+        // a text field has the keyboard, the palette opens from it and runs
+        // World Map: the field has it again, as after Escape
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        panels.world_map = false;
+        let status = status(false, false);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        let field = egui::Id::new("chat field");
+        let mut draft = String::new();
+        let query = egui::Event::Text(aurora_i18n::tr!("common-world-map").to_owned());
+        let frames = [vec![], vec![], vec![], vec![query], vec![], vec![enter_key()], vec![], vec![]];
+        for (n, events) in frames.into_iter().enumerate() {
+            if n == 1 {
+                assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+                search.toggle(&ctx, true);
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let edit = ui.add(egui::TextEdit::singleline(&mut draft).id(field));
+                if n == 0 {
+                    edit.request_focus();
+                }
+                if search.is_open() {
+                    let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
+                }
+            }));
+        }
+        assert!(panels.world_map && !search.is_open());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+        assert!(search.take_chat_refocus());
+        assert!(draft.is_empty(), "the query stays the palette's");
+    }
+
     /// The palette opened, then these frames of input; what it ran.
     fn palette_frames(
         frames: Vec<Vec<egui::Event>>,
@@ -1849,7 +1889,7 @@ pub(crate) mod tests {
         let mut search = crate::ui::command_search::CommandSearch::default();
         panels.world_map = false;
         panels.minimap = false;
-        search.toggle(&ctx);
+        search.toggle(&ctx, false);
         let mut status = status(false, false);
         status.location_hidden = hide_location;
         let mut result = None;

@@ -51,8 +51,9 @@ impl App {
         if self.command_search.is_open() || self.command_search.closed_on(self.frame_count) {
             return;
         }
-        if matches!(self.screen, Screen::World) && self.windows_drawn() && !self.viewfinder_on() && !self.camera.mouselook() {
-            self.command_search.toggle(&self.egui_ctx);
+        // the click closed the menus open (`command_search_reachable`)
+        if self.command_search_reachable_under_menus() {
+            self.command_search.toggle(&self.egui_ctx, self.chat_ui.has_focus);
             self.down.clear();
             self.check_temp_run();
             self.egui_ctx.request_repaint();
@@ -67,13 +68,7 @@ impl App {
             self.command_search.close();
         }
         let open = self.command_search.is_open();
-        let demo = self.demo.then(crate::ui::command_search::demo_query).flatten();
-        let enabled = match demo {
-            Some("closed") => true,
-            Some("off") => false,
-            _ => self.settings.command_search,
-        };
-        if !enabled && !open {
+        if !self.command_search_enabled() && !open {
             return false;
         }
         let input = Input::key(code);
@@ -98,7 +93,7 @@ impl App {
                 .is_some_and(|keys| keys.contains(&crate::ui::toolbar::shortcuts::block_key("command_search")));
         if open || (requested && self.command_search_can_open(code, event, mods)) {
             if requested || button_key {
-                self.command_search.toggle(&self.egui_ctx);
+                self.command_search.toggle(&self.egui_ctx, self.chat_ui.has_focus);
                 self.down.clear();
                 self.check_temp_run();
                 self.egui_ctx.request_repaint();
@@ -122,6 +117,16 @@ impl App {
     /// recovery (`ctrl_alt_text_in`), so a key that cannot open the palette
     /// (under a modal, in mouselook) still types its character.
     pub(super) fn command_search_reachable(&self) -> bool {
+        self.command_search_reachable_under_menus()
+            && !egui::Popup::is_any_open(&self.egui_ctx)
+            // the menus opened by hand (right-click menus, the text field's,
+            // the mic panel), which egui's own list of popups leaves out
+            && !crate::ui::menu::menu_open_recently(&self.egui_ctx)
+    }
+
+    /// `command_search_reachable` without its open menus: the toolbar's
+    /// button, whose click closed them.
+    fn command_search_reachable_under_menus(&self) -> bool {
         matches!(self.screen, Screen::World)
             && self.windows_drawn()
             && !self.viewfinder_on()
@@ -130,7 +135,18 @@ impl App {
             && !self.web_has_focus()
             && self.media.focus.is_none()
             && self.egui_ctx.memory(|m| m.top_modal_layer().is_none())
-            && !egui::Popup::is_any_open(&self.egui_ctx)
+            // VR keeps the keys from the desktop interface (`window_event`)
+            && !self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged())
+    }
+
+    /// Command Search is on: its setting, or for this run
+    /// `AURORA_DEMO_COMMAND_SEARCH` (`closed` on, `off` off).
+    pub(super) fn command_search_enabled(&self) -> bool {
+        match self.demo.then(crate::ui::command_search::demo_query).flatten() {
+            Some("closed") => true,
+            Some("off") => false,
+            _ => self.settings.command_search,
+        }
     }
 
     fn command_search_can_open(&self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {

@@ -838,9 +838,27 @@ fn popup_at_dyn(
         .style(style(p))
         .open_bool(open)
         .show(noted(&mut *body));
+    // egui lists a popup open by a flag of its own nowhere (`Popup::is_any_open`)
+    if *open && id != super::command_search::popup_id() {
+        let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ctx.data_mut(|d| d.insert_temp(menu_open_id(), now));
+    }
     let hovered = ctx.data(|d| d.get_temp::<RowTrack>(rows_id())).and_then(|t| t.hovered);
     ctx.data_mut(|d| d.remove::<RowTrack>(rows_id()));
     hovered
+}
+
+/// egui temp data: the last frame a menu of `popup_at` was drawn open in.
+fn menu_open_id() -> Id {
+    Id::new("aurora_menu_open")
+}
+
+/// A menu of `popup_at` (a right-click menu, the text field's, the mic
+/// panel; not Command Search) was open in the last frame drawn: keys reach
+/// the viewer before the frame that draws it.
+pub(crate) fn menu_open_recently(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(menu_open_id())).is_some_and(|at| at + 1 >= now)
 }
 
 /// What the left of a row shows.
@@ -2557,6 +2575,27 @@ mod tests {
     fn search_query_splits_on_whitespace() {
         assert!(words("   ").is_empty());
         assert_eq!(words("Go  HOME"), ["go", "home"]);
+    }
+
+    #[test]
+    fn a_menu_open_by_its_flag_is_seen_until_a_frame_after_it_closes() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let frame = |open: bool| {
+            let mut open = open;
+            let _ = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                let _ = popup_at(ui.ctx(), Id::new("menu"), egui::pos2(10.0, 10.0), &mut open, &p, |ui| {
+                    ui.label("row");
+                });
+            }));
+        };
+        assert!(!menu_open_recently(&ctx));
+        frame(true);
+        assert!(menu_open_recently(&ctx));
+        frame(false);
+        assert!(menu_open_recently(&ctx), "keys come before the frame that draws it closed");
+        frame(false);
+        assert!(!menu_open_recently(&ctx));
     }
 
     #[test]

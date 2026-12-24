@@ -22353,6 +22353,11 @@ impl App {
                     }
                     a.command_search = action;
                 }
+                // the chat bar it was opened from ("Shown when typing" puts
+                // it away while it has no keyboard) takes the keyboard back
+                if self.command_search.take_chat_refocus() {
+                    self.chat_ui.focus_request = true;
+                }
                 // AURORA_DEMO_BARS: the mockup's voice (connected; talking
                 // with `voice`) and chat island width, for this run only and
                 // with the islands (Firestorm's bars stay as they were)
@@ -29570,7 +29575,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
-                self.command_search.close();
+                // back where it was opened from, as Escape leaves it: egui
+                // keeps the focus while the window is away
+                self.command_search.dismiss(&self.egui_ctx);
                 if !from_outside {
                     self.own_modifiers = ModifiersState::empty();
                 }
