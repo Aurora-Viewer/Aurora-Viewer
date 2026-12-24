@@ -4221,7 +4221,7 @@ object receives commands, and list/radial menus share visibility and ordering.
 Show Textures on an avatar or attachment opens the same grid;
 changing avatars replaces the inspected bakes without exposing full asset UUIDs.
 
-**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|delete-key|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
 `take-locked` locks the bell and opens Take's mandatory OK/Cancel warning at
 frame 740. `take-other` makes the bell another resident's modifiable and
 transferable object and warns about next-owner permissions. `take-separate`
@@ -4230,9 +4230,13 @@ chooses Take as separate items; both warnings appear in one dialog. Capture
 at frame 780. The `-yes` modes confirm at frame 820; the result at frame 900
 should show the bell gone, and for separate items the crate gone as well.
 Without confirmation both objects stay; Cancel or Escape must leave them in
-the world. On the grid, also verify an unlocked owned object takes immediately,
-locked owned no-copy objects still ask, Take Copy does not ask, and the original
-combined/separate mode and destination are retained. Check both list and pie
+the world. `delete-key` opens the build tools on the bell, locks it and does
+what the Delete key does at frame 740: the question names the locked object,
+and the bell stays, selected, until it is answered yes. Capture at frame 780.
+After it, press Delete yourself: the unlocked crate goes at once, a selection
+of both asks once. On the grid, also verify an unlocked owned object takes
+immediately, locked owned no-copy objects still ask, Take Copy does not ask,
+and the original combined/separate mode and destination are retained. Check both list and pie
 menus. Select an owned object and a non-transferable object owned by another
 resident. Both Take and Take as separate items must ask before sending DeRez;
 OK takes only the owned object and leaves the non-transferable one in the world.

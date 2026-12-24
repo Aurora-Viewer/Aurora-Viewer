@@ -45,8 +45,9 @@
 //     Maxsted, InWorldz viewer), Kadah Coba (FS:KC, Copy Keys, toolbox
 //     expander, new prim defaults), Zi Ree (FS:Zi, attachment spinners),
 //     Cinder Roxley (FS:CR, decimal precision), Beq Janus (FS:Beq, physics
-//     shape in edit), Alexie Birman (patch, rez under land group) and Armin
-//     Weatherwax (AW, OpenSim limits)
+//     shape in edit), Alexie Birman (patch, rez under land group), Armin
+//     Weatherwax (AW, OpenSim limits) and Kitty Barnett (RLVa:KB, what RLVa
+//     keeps from Delete)
 //   newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
@@ -94,6 +95,8 @@ pub mod contents_drop;
 pub mod costs;
 mod cycle;
 pub mod deep_perms;
+#[cfg(test)]
+mod delete_tests;
 pub mod demo;
 pub mod demo_sim;
 pub mod draw;
@@ -886,6 +889,14 @@ pub struct PendingTake {
     waiting_since: Option<Instant>,
     near: Option<Box<TakeNearSurface>>,
     pub warning: crate::ui::context::TakeWarning,
+}
+
+/// A Delete that is waiting for the user's answer: the roots the question
+/// was asked about, and what it warned of (LLSelectMgr::selectDelete).
+#[derive(Debug, Clone)]
+pub struct PendingDelete {
+    roots: Vec<(ObjKey, Uuid)>,
+    pub warning: crate::ui::context::DeleteWarning,
 }
 
 impl PendingTake {
@@ -2640,19 +2651,86 @@ impl BuildTool {
 
     /// Whether `delete` sends anything: objects selected, none of them worn
     /// (the Second Life viewer's, Firestorm's and Alchemy's
-    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise).
+    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise), and
+    /// none that RLVa keeps from it (rlvCanDeleteOrReturn, there too in
+    /// Firestorm and Alchemy).
     pub fn can_delete(&self, world: &World) -> bool {
-        !self.attachment_selected(world) && !self.roots(world).is_empty()
+        let roots = self.roots(world);
+        !self.attachment_selected(world) && !roots.is_empty() && roots.iter().all(|&r| world.rlva_can_delete_or_return(r))
     }
 
-    /// Delete (to the trash): roots only (LLSelectMgr::selectDelete).
+    /// The Delete key: LLSelectMgr::selectDelete (indra/newview/
+    /// llselectmgr.cpp, the same in the Second Life viewer, Firestorm and
+    /// Alchemy) asks first when a selected object is locked, not copyable
+    /// or not ours, else deletes at once. The rights are each root's: a
+    /// child prim answers with its root's (LLViewerObject::permMove,
+    /// permCopy and permYouOwner, indra/newview/llviewerobject.cpp).
+    /// Returns the question; the selection stays while it is open.
+    pub fn request_delete(&mut self, world: &mut World) -> Option<PendingDelete> {
+        if !self.can_delete(world) {
+            return None;
+        }
+        let roots = self.roots(world);
+        let pending = Self::pending_delete(world, &roots);
+        if pending.is_none() {
+            self.delete(world);
+        }
+        pending
+    }
+
+    fn pending_delete(world: &World, roots: &[usize]) -> Option<PendingDelete> {
+        let objects = || roots.iter().filter_map(|&r| world.objects.get(r));
+        let warning = crate::ui::context::DeleteWarning::from_flags(objects().map(|o| o.update_flags))?;
+        Some(PendingDelete {
+            roots: objects().map(|o| (o.key, o.full_id)).collect(),
+            warning,
+        })
+    }
+
+    /// LLSelectMgr::confirmDelete, once the user said yes. Like there, what
+    /// left the selection meanwhile is not deleted; unlike there, neither
+    /// is what the question was not about: what joined the selection, or
+    /// objects that now need a warning it did not give, which are asked
+    /// about again (the returned question).
+    pub fn confirm_delete(&mut self, world: &mut World, pending: &PendingDelete) -> Option<PendingDelete> {
+        if !self.can_delete(world) {
+            return None;
+        }
+        let mut roots = self.roots(world);
+        roots.retain(|&r| world.objects.get(r).is_some_and(|o| pending.roots.contains(&(o.key, o.full_id))));
+        if roots.is_empty() {
+            return None;
+        }
+        if let Some(now) = Self::pending_delete(world, &roots)
+            && !pending.warning.covers(now.warning)
+        {
+            return Some(now);
+        }
+        let units: Vec<ObjKey> = self
+            .selection
+            .iter()
+            .copied()
+            .filter(|key| world.objects.index_of(key).is_some_and(|i| roots.contains(&root_of(world, i))))
+            .collect();
+        self.send_delete(world, &roots);
+        self.drop_selected(world, &units);
+        None
+    }
+
+    /// Delete (to the trash), already confirmed when it has to be: roots
+    /// only (LLSelectMgr::confirmDelete).
     /// The active group goes in DeRezObject, like LLSelectMgr::packDeRezHeader
     /// (indra/newview/llselectmgr.cpp), regardless of the parcel group.
     pub fn delete(&mut self, world: &mut World) {
-        if !self.can_delete(world) {
+        let roots = self.roots(world);
+        if self.attachment_selected(world) || roots.is_empty() {
             return;
         }
-        let roots = self.roots(world);
+        self.send_delete(world, &roots);
+        self.deselect_all(world);
+    }
+
+    fn send_delete(&mut self, world: &mut World, roots: &[usize]) {
         let trash = Self::folder_of_type(world, 14);
         let own = world.agent_id;
         let not_owned = roots
@@ -2664,7 +2742,7 @@ impl BuildTool {
                 })
             })
             .count();
-        for (handle, ids) in self.group_by_region(world, &roots) {
+        for (handle, ids) in self.group_by_region(world, roots) {
             self.send(BuildCmd::DeRez {
                 handle,
                 local_ids: ids,
@@ -2683,7 +2761,6 @@ impl BuildTool {
         } else {
             String::new()
         };
-        self.deselect_all(world);
     }
 
     fn take_seat(world: &World) -> Option<usize> {
