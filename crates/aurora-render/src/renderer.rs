@@ -2179,6 +2179,8 @@ impl PrepassCompare {
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
 const GPU_MARKS: u32 = 62;
+// A frame records the timestamps it wrote in one `u64` (`marks_written`).
+const _: () = assert!(GPU_TIMESTAMPS <= 64);
 /// Where a frame's span timestamps (gpu_outside.rs) are in its readback
 /// buffer: after the frame's timestamps and frame generation's two.
 const SPAN_AT: u64 = GPU_TIMESTAMPS as u64 * 8 + 16;

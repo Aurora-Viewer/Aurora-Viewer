@@ -1712,11 +1712,11 @@ fn the_glow_of_a_layer_is_dimmed_by_those_before_it_on_gpu() {
     assert!(near(&got, &[BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], glow], EXACT), "{got:?}");
     // more glowing layers than a pixel has slots of its own: each dimmed by
     // those before it, in whatever order they come. Each glows its own
-    // amount (all above the faint glow), so the glow of another slot of a
-    // page would not give the same sum
+    // amount (all above the faint glow, the sum below 1), so the glow of
+    // another slot of a page would not give the same sum
     let count = SLOTS as usize * 2;
     let deep: Vec<Layer> = (0..count)
-        .map(|i| glowing(0.03 + 0.02 * i as f32, 0.12, 0.1 + 0.8 * i as f32 / count as f32))
+        .map(|i| glowing(0.02 + 0.01 * i as f32, 0.12, 0.1 + 0.8 * i as f32 / count as f32))
         .collect();
     assert!(deep.iter().all(|l| glow8(l.glow) > FAINT_GLOW));
     let nearest_first: Vec<Layer> = deep.iter().rev().copied().collect();
@@ -1724,6 +1724,8 @@ fn the_glow_of_a_layer_is_dimmed_by_those_before_it_on_gpu() {
     for l in &deep {
         exact = exact * (1.0 - filed(l.alpha)) + filed_glow(l.glow);
     }
+    // the bench draws into Rgba8Unorm, which stops at 1
+    assert!(exact < 1.0, "{exact}");
     for (name, order) in [("farthest first", &deep), ("nearest first", &nearest_first)] {
         assert!((filed_in_order(order)[3] - exact).abs() < 1.0e-4, "{name}");
         for way in EVERY_WAY {
