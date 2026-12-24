@@ -193,6 +193,8 @@ mod preview_mips;
 mod preview_veil;
 pub mod probes;
 pub mod projector_shadows;
+#[cfg(test)]
+mod puddle_tests;
 mod readback;
 mod render_thread;
 mod renderer;
