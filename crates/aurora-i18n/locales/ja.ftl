@@ -2793,6 +2793,15 @@ app-graphics-start-failed-advice =
     ・ＰＣを再起動する。
 
     詳細：{ $e }
+app-graphics-start-unlisted =
+    Windowsはグラフィックカード{ $count }機種（{ $gpu }）を認識していますが、Auroraビューアが描画に使うVulkanはカードを１つも検出していません。カードのVulkanドライバがないか、壊れている可能性があります。
+
+    試すべきこと：
+    ・それぞれのカードのメーカーのウェブサイト（{ $site }）から、最新のドライバをインストールしてください。「クリーンインストール」を選べる場合は選んでください。ＰＣメーカーやWindows UpdateのドライバにはVulkanが含まれていないことがあります。
+    ・ＰＣを再起動してください。
+    ・それでも起動しない場合は、仮想画面を追加するプログラムやゲームの上に描画するプログラムを停止してから、Auroraビューアをもう一度起動してください。
+
+    詳細：{ $e }
 app-graphics-start-log = 今回の起動のログ：{ $log }
 app-graphics-start-log-session = Auroraビューアはログを書き込めませんでした。今回の起動の内容はコピーに残っていますが、このメッセージを閉じると削除されることがあります：{ $log }
 app-graphics-start-no-log = Auroraビューアは今回の起動のログを書き込めませんでした。ログのフォルダが読み取り専用か、ディスクがいっぱいの可能性があります。
@@ -5223,6 +5232,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = 表示名を�
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = スクリプトを無効にできません。このリージョンではダメージが有効なため、武器を使うにはスクリプトを許可する必要があります。
 ui-land-files-could-not-read-the-file = ファイルを読み込めませんでした。
 build-mod-cannot-take-objects-from-multiple-regions-at-once = 複数のリージョンから同時にオブジェクトを取得できません。
+build-take-no-permitted-objects = この選択範囲のオブジェクトは取得できません
+build-take-properties-unavailable = オブジェクトの権限情報を受信できなかったため、取得できませんでした。もう一度お試しください。
+build-take-region-changed = リージョンが変更されたため、オブジェクトを取得できません
+build-take-objects-changed = オブジェクトが存在しないか、権限や制限が変更されたため、取得できません
+build-take-folder-changed = 取得先のフォルダーが利用できなくなったため、オブジェクトを取得できません
 build-copy-no-permission = あなたには、オブジェクト「{ $name }」の複製権限がないため、複製に失敗しました。
 build-copy-no-permission-unnamed = あなたには、オブジェクトの複製権限がないため、複製に失敗しました。
 world-groups-could-not-join-the-session-it-no-longer-exists = セッションに参加できませんでした（すでに存在しません）。
@@ -6725,6 +6739,9 @@ world-profiles-lifetime-premium = 永久プレミアム
 world-profiles-premium = プレミアム
 world-profiles-premium-plus = プレミアム・プラス
 ui-context-take = 取る
+ui-context-take-not-owned = 取ろうとしているオブジェクトの中に、あなたが所有していないものがあります。
+ui-context-take-permissions-warning = 続行すると、次の所有者の権限が適用され、これらのオブジェクトの修正やコピーが制限される場合があります。
+ui-context-take-question = これらのアイテムを取ってもよろしいですか？
 world-notifications-take-l-from-your-account = あなたのアカウントからL$を取得する
 world-notifications-take-control-of-your-keys = あなたのキー操作を制御する
 ui-context-take-copy = コピーを取る
