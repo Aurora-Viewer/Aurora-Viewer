@@ -390,10 +390,21 @@ fn compose_impl(
     } else {
         output.par_chunks_exact_mut(4).for_each(|p| p[3] = 255);
     }
+    // In a neutral picture keep only layers the target garment drives: its
+    // own texture slots, and layers whose alpha parameters it owns (such as
+    // the skirt's parameter-driven fabric alpha).
+    let neutral_layer = |layer: &Layer| {
+        layer.local.is_some()
+            || layer.alphas.iter().any(|param| {
+                defs.owners
+                    .get(&param.id)
+                    .is_some_and(|kind| worn.iter().any(|w| w.value.kind == *kind))
+            })
+    };
     for layer in region
         .layers
         .iter()
-        .filter(|layer| !layer.visibility && (!neutral || layer.local.is_some()))
+        .filter(|layer| !layer.visibility && (!neutral || neutral_layer(layer)))
     {
         let instances: Vec<Option<&Worn>> = if let Some((_, kind)) = layer.local {
             worn.iter().filter(|w| w.value.kind == kind).map(Some).collect()
@@ -486,7 +497,7 @@ fn compose_impl(
     let visibility: Vec<_> = region
         .layers
         .iter()
-        .filter(|layer| layer.visibility && (!neutral || layer.local.is_some()))
+        .filter(|layer| layer.visibility && (!neutral || neutral_layer(layer)))
         .collect();
     if region.clear_alpha || !visibility.is_empty() {
         output.par_chunks_exact_mut(4).for_each(|p| p[3] = 255);
@@ -640,6 +651,35 @@ mod tests {
                 assert_ne!(before, after, "kind {kind}, slot {slot} must visibly change the composite");
             }
         }
+    }
+
+    #[test]
+    fn neutral_compose_preserves_the_garments_parameter_alpha_layer() {
+        let defs = definitions().expect("definitions");
+        let region = defs.regions.iter().find(|region| region.te == 19).expect("skirt region");
+        let tex = Uuid::from_u128(501);
+        let asset = crate::world::inventory::wearable::create(12, "Skirt", Uuid::nil()).expect("asset");
+        let mut value = Wearable::parse(&asset).expect("wearable");
+        value.textures.insert(18, tex);
+        let images = HashMap::from([(tex, solid([255, 255, 255, 255]))]);
+        let render = |length: f32| {
+            let weights = HashMap::from([(858, length), (859, 1.0), (860, 1.0)]);
+            compose_neutral(
+                defs,
+                region,
+                32,
+                &[Worn {
+                    value: value.clone(),
+                    weights: weights.clone(),
+                }],
+                &weights,
+                &images,
+            )
+            .expect("neutral skirt")
+        };
+        let short = render(0.01);
+        let long = render(1.0);
+        assert_ne!(short, long, "skirt length alpha still shapes the neutral picture");
     }
 
     #[test]

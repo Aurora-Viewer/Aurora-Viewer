@@ -62,10 +62,15 @@ pub(super) struct ImageJobs {
     outfit: Option<Uuid>,
     /// The same for an attachable item's automatic picture.
     pub(super) auto_image: Option<Uuid>,
+    /// The auto image session that owns `auto_image`; None for a folder
+    /// upload (or an image editor's own picture).
+    pub(super) auto_image_owner: Option<Uuid>,
     /// A folder's picture being composed from its children's pictures.
     pub(super) folder: Option<super::inventory_folder_image::FolderJob>,
     /// The upload of that composed picture, for its confirmation.
     pub(super) folder_upload: Option<Uuid>,
+    /// The inventory pane that started that folder picture's feedback.
+    pub(super) folder_pane: Uuid,
     /// Locally uploaded wearable bake textures waiting for a renderer to
     /// free them: (texture id, renderer slot). They outlive the auto image
     /// session that made them, so the queue lives here and the auto image
@@ -90,8 +95,10 @@ impl Default for ImageJobs {
             photo: None,
             outfit: None,
             auto_image: None,
+            auto_image_owner: None,
             folder: None,
             folder_upload: None,
+            folder_pane: Uuid::nil(),
             retired_bakes: Vec::new(),
             hd: Default::default(),
         }
@@ -116,11 +123,13 @@ impl ImageJobs {
         self.requests.remove(&request);
         if self.auto_image == Some(request) {
             self.auto_image = None;
+            self.auto_image_owner = None;
         }
     }
     /// Drop the folder picture being composed or uploaded.
     pub(super) fn cancel_folder(&mut self) {
         self.folder = None;
+        self.folder_pane = Uuid::nil();
         if let Some(request) = self.folder_upload.take() {
             self.release_request(request);
         }
@@ -346,12 +355,13 @@ impl App {
     /// An attachable item's picture, confirmed: its pixels go the gallery
     /// snapshot's way, reduced to the free square thumbnail. False when
     /// another image job is still on its way.
-    pub(super) fn item_photo_pixels(&mut self, item: Uuid, (w, h): (u32, u32), pixels: Vec<u8>) -> Option<Uuid> {
+    pub(super) fn item_photo_pixels(&mut self, item: Uuid, (w, h): (u32, u32), pixels: Vec<u8>, owner: Option<Uuid>) -> Option<Uuid> {
         if self.inventory_images.outfit.is_some() || self.inventory_images.auto_image.is_some() {
             return None;
         }
         let request = Uuid::new_v4();
         self.inventory_images.auto_image = Some(request);
+        self.inventory_images.auto_image_owner = owner;
         self.inventory_images.requests.insert(request, item);
         self.prepare_inventory_photo(request, w, h, pixels);
         Some(request)
@@ -403,22 +413,26 @@ impl App {
             return;
         }
         if self.inventory_images.folder_upload == Some(request) {
-            // The folder's picture has no editor window: the result is the
-            // inventory's message, and the shared photo slot is freed.
+            // The folder's picture has no editor window: the result goes to
+            // the pane that started it, and the shared photo slot is freed.
             self.inventory_images.folder_upload = None;
+            let pane = std::mem::take(&mut self.inventory_images.folder_pane);
             if self.inventory_images.auto_image == Some(request) {
                 self.inventory_images.auto_image = None;
+                self.inventory_images.auto_image_owner = None;
             }
-            self.inventory_ui.message = match error {
+            let message = match error {
                 Some(error) => error,
                 None => aurora_i18n::tr!("ui-inventory-auto-image-saved").to_owned(),
             };
+            self.inventory_pane(pane).message = message;
             return;
         }
         if self.inventory_images.auto_image == Some(request) {
             self.inventory_images.auto_image = None;
+            let owner = self.inventory_images.auto_image_owner.take();
             if error.is_some() {
-                self.inventory_auto_image_upload_done(request, error);
+                self.inventory_auto_image_upload_done(owner, request, error);
             }
             return;
         }
@@ -434,11 +448,12 @@ impl App {
         }
         let auto = self.inventory_images.auto_image == Some(request);
         let folder = self.inventory_images.folder_upload == Some(request);
+        let owner = self.inventory_images.auto_image_owner;
         self.finish_inventory_image(request, error.clone());
         // A folder picture's outcome was already reported by
         // `finish_inventory_image`; it has no auto image session to tell.
         if auto && !folder && error.is_none() {
-            self.inventory_auto_image_upload_done(request, None);
+            self.inventory_auto_image_upload_done(owner, request, None);
         }
     }
     /// The item image window's Copy: an id the asset id rule allows went on
@@ -493,6 +508,7 @@ impl App {
                 Ok(Some(Prepared::Photo(pixels))) if outfit || auto => {
                     self.inventory_images.requests.remove(&reply.request);
                     let folder = self.inventory_images.folder_upload == Some(reply.request);
+                    let owner = self.inventory_images.auto_image_owner;
                     let request = Uuid::new_v4();
                     if auto {
                         self.inventory_images.auto_image = Some(request);
@@ -501,11 +517,13 @@ impl App {
                             // confirmation follows the request the encode and
                             // upload run under next.
                             self.inventory_images.folder_upload = Some(request);
+                        } else {
+                            // The auto image session's crop also moves on to
+                            // the encode and upload request: its
+                            // confirmation and logout cancellation follow
+                            // that id.
+                            self.inventory_auto_image_upload_moved(owner, reply.request, request);
                         }
-                        // The auto image session's crop also moves on to the
-                        // encode and upload request: its confirmation and
-                        // logout cancellation follow that id.
-                        self.inventory_auto_image_upload_moved(reply.request, request);
                     } else {
                         self.inventory_images.outfit = Some(request);
                     }

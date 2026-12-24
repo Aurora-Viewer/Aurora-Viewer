@@ -77,6 +77,13 @@ impl ExitPrompt {
         self.open = false;
         Some(action)
     }
+    /// Give the pending answer a new start, after a wait outside the prompt
+    /// (the temporary picture wear being taken off before logout).
+    pub fn restart_wait(&mut self, now: Instant) {
+        if let Some((_, started)) = &mut self.pending {
+            *started = now;
+        }
+    }
     /// Quit confirmed, the viewer waiting for the logout reply to close.
     pub fn quitting(&self) -> bool {
         matches!(self.pending, Some((Action::Quit, _)))

@@ -342,6 +342,9 @@ fn looks_blank(pixels: &[u8]) -> bool {
 }
 
 pub(super) struct Session {
+    /// Identity of this session: a late capture or upload from another
+    /// session is ignored.
+    pub(super) id: Uuid,
     item: Uuid,
     /// The worn attachment's root prim, once it arrives.
     attachment: Option<Uuid>,
@@ -514,6 +517,7 @@ impl App {
         let record = it.clone();
         log::info!("inventory auto image: opened for {item}, worn {was_worn}, wearable {wearable}");
         self.inventory_auto_image = Some(Session {
+            id: Uuid::new_v4(),
             item,
             attachment: None,
             wearable_asset: None,
@@ -683,7 +687,7 @@ impl App {
 
     /// Continue the outfit cleanup of a temporary wear after its session is
     /// over: wait until the wear settles, then take the item off.
-    fn inventory_auto_image_restore_frame(&mut self, now: Instant) {
+    pub(super) fn inventory_auto_image_restore_frame(&mut self, now: Instant) {
         if self.inventory_auto_image_restores.is_empty() {
             return;
         }
@@ -744,8 +748,12 @@ impl App {
     /// The session's chosen shot moved from the crop request to the
     /// encode and upload request: its confirmation and logout cancellation
     /// follow the new id.
-    pub(super) fn inventory_auto_image_upload_moved(&mut self, from: Uuid, to: Uuid) {
+    pub(super) fn inventory_auto_image_upload_moved(&mut self, session: Option<Uuid>, from: Uuid, to: Uuid) {
+        let Some(session) = session else {
+            return;
+        };
         if let Some(s) = &mut self.inventory_auto_image
+            && s.id == session
             && s.upload == Some(from)
         {
             s.upload = Some(to);
@@ -766,11 +774,14 @@ impl App {
     }
 
     /// The picture's pixels, once the renderer has drawn them.
-    pub(super) fn inventory_auto_image_drawn(&mut self, preview: bool, size: (u32, u32), mut pixels: Vec<u8>, cutout: bool) {
+    pub(super) fn inventory_auto_image_drawn(&mut self, session: Uuid, preview: bool, size: (u32, u32), mut pixels: Vec<u8>, cutout: bool) {
         let background = self.settings.auto_image_background;
         let Some(s) = &mut self.inventory_auto_image else {
             return;
         };
+        if s.id != session {
+            return;
+        }
         if preview {
             // Keep the cut-out for the pan centroid, and show the chosen
             // background in the live preview just as in the final shot.
@@ -803,13 +814,16 @@ impl App {
     /// The upload has answered: the window says whether it worked. Only the
     /// session that sent that request is told. A failed picture is not left
     /// with the item worn and the scene isolated.
-    pub(super) fn inventory_auto_image_upload_done(&mut self, request: Uuid, error: Option<String>) {
+    pub(super) fn inventory_auto_image_upload_done(&mut self, session: Option<Uuid>, request: Uuid, error: Option<String>) {
+        let Some(session) = session else {
+            return;
+        };
         let error = error.unwrap_or_default();
         {
             let Some(s) = self.inventory_auto_image.as_mut() else {
                 return;
             };
-            if s.upload != Some(request) {
+            if s.id != session || s.upload != Some(request) {
                 return;
             }
             s.upload = None;
@@ -821,8 +835,9 @@ impl App {
 
     /// The renderer could not draw the photo: say so here, and put the scene
     /// and the outfit back instead of waiting for a shot that never comes.
-    pub(super) fn inventory_auto_image_photo_failed(&mut self, error: &str) {
+    pub(super) fn inventory_auto_image_photo_failed(&mut self, session: Uuid, error: &str) {
         if let Some(s) = &mut self.inventory_auto_image
+            && s.id == session
             && s.shooting
         {
             s.error = error.to_owned();
@@ -1148,22 +1163,30 @@ impl App {
 
     /// Submit the chosen shot, or the next timed preview, at most one a frame.
     fn inventory_auto_image_photo_job(&mut self, renderer: &mut Renderer, now: Instant) {
+        let capturing = self.capture_360.capturing();
         let Some(s) = &mut self.inventory_auto_image else {
             return;
         };
+        let session = s.id;
         if s.shot_wanted {
+            if capturing {
+                // Keep the user's Take pending until the 360° capture frees
+                // the renderer's snapshot slot.
+                return;
+            }
+            let purpose = Purpose::InventoryImage { preview: false, session };
             s.shot_wanted = false;
             s.shooting = true;
-            if !self.photo_job(Purpose::InventoryImage { preview: false }, renderer) {
-                let why = self.snapshots.failure_message(&Purpose::InventoryImage { preview: false });
-                self.inventory_auto_image_photo_failed(&why);
+            if !self.photo_job(purpose.clone(), renderer) {
+                let why = self.snapshots.failure_message(&purpose);
+                self.inventory_auto_image_photo_failed(session, &why);
             }
             return;
         }
         let due = s.preview_at.is_none_or(|at| at.elapsed() >= PREVIEW_EVERY);
         if s.shot.is_none() && !s.shooting && due {
             s.preview_at = Some(now);
-            self.photo_job(Purpose::InventoryImage { preview: true }, renderer);
+            self.photo_job(Purpose::InventoryImage { preview: true, session }, renderer);
         }
     }
 
@@ -1461,8 +1484,8 @@ impl App {
         };
         // Keep the shot in the session: it is the flattened, opaque picture
         // the window keeps showing after the photo part is over.
-        let (item, size, pixels) = (s.item, shot.size, shot.pixels.clone());
-        let upload = self.item_photo_pixels(item, size, pixels);
+        let (session, item, size, pixels) = (s.id, s.item, shot.size, shot.pixels.clone());
+        let upload = self.item_photo_pixels(item, size, pixels, Some(session));
         if let Some(s) = &mut self.inventory_auto_image {
             s.error.clear();
             s.upload = upload;

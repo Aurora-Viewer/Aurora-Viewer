@@ -1308,6 +1308,9 @@ pub struct Scene {
     /// Those bake slots, found for the avatars the apply step of this
     /// frame's sync gives a full sync (`bom_masks_due`); empty outside it.
     bom_ready: FastMap<usize, u64>,
+    /// The materials' generation and PBR toggle the photo isolation last
+    /// classified worn meshes with: a change refreshes every object.
+    photo_bom_state: (u64, bool),
     /// What the lists look for in each object slot (list_index.rs).
     list_index: list_index::ListIndex,
     /// Objects with light parameters (kept by `sync_object`, which sees every
@@ -2166,6 +2169,93 @@ fn shift_display_pose(local: Mat4, out: &mut [[[f32; 4]; 4]]) {
     }
 }
 
+fn display_material_for(pbr_enabled: bool, m: &mut aurora_assets::PbrMaterial) {
+    if !pbr_enabled {
+        m.normal_texture = None;
+        m.metallic_roughness_texture = None;
+        m.emissive_texture = None;
+        m.metallic_factor = 0.0;
+        m.roughness_factor = 1.0;
+        m.emissive_factor = [0.0; 3];
+    }
+}
+
+/// The bake slots one object shows, from its texture entry and the resolved
+/// PBR maps (including face overrides and local appearances).
+fn bom_object_mask_with(world: &World, idx: usize, materials: &meshes::MaterialStreamer, pbr_enabled: bool) -> u64 {
+    let Some(o) = world.objects.get(idx) else {
+        return 0;
+    };
+    let Some(te) = &o.te else {
+        return 0;
+    };
+    let mut mask = 0u64;
+    let mark = |bits: &mut u64, texture: Uuid| {
+        if let Some((slot, _)) = avatar::bake_slot_for(&texture) {
+            *bits |= 1u64 << slot.min(63);
+        }
+    };
+    let material = |bits: &mut u64, fi: usize, mid: Uuid| {
+        let appearance = o.local_appearance(fi);
+        let ov = world
+            .gltf_overrides
+            .get(&o.key)
+            .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
+            .map(|(_, ov)| ov)
+            .filter(|_| o.takes_simulator_override(fi));
+        let status = materials
+            .peek(&mid)
+            .map_or(meshes::MaterialStatus::Pending, meshes::MaterialStatus::Loaded);
+        let mut m = meshes::render_material(&status, ov);
+        if let Some(appearance) = appearance {
+            appearance.apply_pbr(&mut m);
+        }
+        display_material_for(pbr_enabled, &mut m);
+        for id in [
+            m.base_color_texture,
+            m.normal_texture,
+            m.metallic_roughness_texture,
+            m.emissive_texture,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            mark(bits, id);
+        }
+    };
+    // (a local mesh preview draws its own materials: the slow path reads what
+    // is drawn)
+    if o.render.local_appearance.is_empty() && o.render.local_volume.is_none() && te.faces.len() <= u64::BITS as usize {
+        // The decoded entry usually repeats its default over many slots.
+        let mut previous = Uuid::nil();
+        for face in &te.faces {
+            if face.texture != previous {
+                previous = face.texture;
+                mark(&mut mask, previous);
+            }
+        }
+        // visual_material takes the first match, even if it is nil.
+        let mut seen = o.render.blinn_phong_faces;
+        for &(face, mid) in &o.extra.render_materials {
+            if face as usize >= te.faces.len() || seen & (1u64 << face) != 0 {
+                continue;
+            }
+            seen |= 1u64 << face;
+            if !mid.is_nil() {
+                material(&mut mask, face as usize, mid);
+            }
+        }
+    } else {
+        for fi in 0..te.faces.len() {
+            mark(&mut mask, o.visual_texture_face(fi).texture);
+            if let Some(mid) = o.visual_material(fi) {
+                material(&mut mask, fi, mid);
+            }
+        }
+    }
+    mask
+}
+
 impl Scene {
     /// At exit, as `ObjectStore::leak_at_exit`: lets go of what a long
     /// session gathers without freeing it block by block on the main thread
@@ -2211,14 +2301,7 @@ impl Scene {
     /// all its coverage data. Aurora also draws it with diffuse lighting.
     /// Only the resolved copy is simplified, after overrides and previews.
     fn display_material(&self, m: &mut aurora_assets::PbrMaterial) {
-        if !self.pbr_enabled {
-            m.normal_texture = None;
-            m.metallic_roughness_texture = None;
-            m.emissive_texture = None;
-            m.metallic_factor = 0.0;
-            m.roughness_factor = 1.0;
-            m.emissive_factor = [0.0; 3];
-        }
+        display_material_for(self.pbr_enabled, m);
     }
 
     /// LLViewHighlightTransparent / LLPipeline::rebuildDrawInfo: invisible
@@ -2517,6 +2600,7 @@ impl Scene {
             fresh_usage: Default::default(),
             bom_stale: Default::default(),
             bom_ready: Default::default(),
+            photo_bom_state: (u64::MAX, true),
             list_index: Default::default(),
             light_objects: Default::default(),
             light_textures: HashMap::new(),
@@ -4013,6 +4097,9 @@ impl Scene {
         use crate::snapshot::isolate;
         let iso = &world.photo_isolation;
         let types = self.hidden_types;
+        let materials = &self.materials;
+        let pbr_enabled = self.pbr_enabled;
+        let material_state = (materials.generation, pbr_enabled);
         // (hidden, unseen); a HUD is no rendering type: it stays
         let preview = world.has_preview_copy();
         let left_out = |idx: usize, hud: bool| {
@@ -4021,7 +4108,8 @@ impl Scene {
             if (!hud && types.hides_object(world, idx)) || (preview && world.on_ao_preview(idx)) {
                 return (true, false);
             }
-            match isolate::object_view(world, idx) {
+            let bom = |i: usize| bom_object_mask_with(world, i, materials, pbr_enabled) != 0;
+            match isolate::object_view_with(world, idx, bom) {
                 isolate::View::Drawn => (false, false),
                 isolate::View::Unseen => (false, true),
                 isolate::View::Gone => (true, false),
@@ -4036,11 +4124,13 @@ impl Scene {
             || self.hidden_types_applied != types
             || self.studio_visible != world.avatar_studio
             || self.studio_roots != studio_roots
+            || self.photo_bom_state != material_state
         {
             self.photo_isolation_version = iso.version;
             self.hidden_types_applied = types;
             self.studio_visible = world.avatar_studio;
             self.studio_roots = studio_roots;
+            self.photo_bom_state = material_state;
             for (idx, g) in self.gpu.iter_mut().enumerate() {
                 let out = left_out(idx, g.hud);
                 if (g.hidden, g.unseen) != out {
@@ -6251,74 +6341,7 @@ impl Scene {
         };
         let mut mask = 0u64;
         let mut scan = |i: usize| {
-            if let Some(o) = world.objects.get(i)
-                && let Some(te) = &o.te
-            {
-                let mark = |bits: &mut u64, texture: Uuid| {
-                    if let Some((slot, _)) = avatar::bake_slot_for(&texture) {
-                        *bits |= 1u64 << slot.min(63);
-                    }
-                };
-                let material = |bits: &mut u64, fi: usize, mid: Uuid| {
-                    let appearance = o.local_appearance(fi);
-                    let ov = world
-                        .gltf_overrides
-                        .get(&o.key)
-                        .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
-                        .map(|(_, ov)| ov)
-                        .filter(|_| o.takes_simulator_override(fi));
-                    let status = self
-                        .materials
-                        .peek(&mid)
-                        .map_or(meshes::MaterialStatus::Pending, meshes::MaterialStatus::Loaded);
-                    let mut m = meshes::render_material(&status, ov);
-                    if let Some(appearance) = appearance {
-                        appearance.apply_pbr(&mut m);
-                    }
-                    self.display_material(&mut m);
-                    for id in [
-                        m.base_color_texture,
-                        m.normal_texture,
-                        m.metallic_roughness_texture,
-                        m.emissive_texture,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        mark(bits, id);
-                    }
-                };
-                // (a local mesh preview draws its own materials: the slow
-                // path reads what is drawn)
-                if o.render.local_appearance.is_empty() && o.render.local_volume.is_none() && te.faces.len() <= u64::BITS as usize {
-                    // The decoded entry usually repeats its default over many slots.
-                    let mut previous = Uuid::nil();
-                    for face in &te.faces {
-                        if face.texture != previous {
-                            previous = face.texture;
-                            mark(&mut mask, previous);
-                        }
-                    }
-                    // visual_material takes the first match, even if it is nil.
-                    let mut seen = o.render.blinn_phong_faces;
-                    for &(face, mid) in &o.extra.render_materials {
-                        if face as usize >= te.faces.len() || seen & (1u64 << face) != 0 {
-                            continue;
-                        }
-                        seen |= 1u64 << face;
-                        if !mid.is_nil() {
-                            material(&mut mask, face as usize, mid);
-                        }
-                    }
-                } else {
-                    for fi in 0..te.faces.len() {
-                        mark(&mut mask, o.visual_texture_face(fi).texture);
-                        if let Some(mid) = o.visual_material(fi) {
-                            material(&mut mask, fi, mid);
-                        }
-                    }
-                }
-            }
+            mask |= bom_object_mask_with(world, i, &self.materials, self.pbr_enabled);
         };
         for &att in world.objects.children_of(&av.key) {
             if Self::skeleton_owner(world, att).is_some_and(|(_, i)| i != avatar_idx) {

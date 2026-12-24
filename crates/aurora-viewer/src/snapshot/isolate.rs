@@ -361,6 +361,13 @@ pub enum View {
 /// wears: it takes no place among the avatars drawn in full (the scene's
 /// avatar limit), so it casts nothing either.
 pub fn object_view(world: &crate::world::World, index: usize) -> View {
+    object_view_with(world, index, |i| uses_baked_texture(world, i))
+}
+
+/// The same as [`object_view`], with `bom` deciding whether a worn object
+/// shows baked textures: the scene's BOM classification also counts PBR
+/// material maps and face overrides, beyond the legacy texture entry.
+pub fn object_view_with(world: &crate::world::World, index: usize, bom: impl Fn(usize) -> bool) -> View {
     let drawn = |on: bool| if on { View::Drawn } else { View::Gone };
     if world.avatar_studio {
         let Some((root_index, root)) = root_including_huds(world, index, true) else {
@@ -391,7 +398,7 @@ pub fn object_view(world: &crate::world::World, index: usize) -> View {
             return View::Drawn;
         }
         let worn = root_including_huds(world, index, true).is_some_and(|(_, root)| root == own);
-        return if worn && uses_baked_texture(world, index) {
+        return if worn && (uses_baked_texture(world, index) || bom(index)) {
             View::Drawn
         } else {
             View::Gone

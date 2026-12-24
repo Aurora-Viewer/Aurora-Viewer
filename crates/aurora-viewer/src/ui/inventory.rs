@@ -809,15 +809,16 @@ pub(super) fn hosted_panel(ui_id: Uuid) -> bool {
 /// The inventory changes a list window asked for (`range` of this frame's
 /// actions, `InventoryWindow::lists_inventory`) carry its id, so that the
 /// app answers in that window: the folder it created is selected there, on
-/// its own tab, and not in the main window (#4700). Done once every window
-/// is drawn, so that each one still sees the others' changes as
+/// its own tab, and not in the main window (#4700), and a folder picture's
+/// feedback goes to the window that asked for it. Done once every window is
+/// drawn, so that each one still sees the others' changes as
 /// `InvAction::Edit` (one change a frame).
 fn tag_window_edits(w: &InventoryWindow, actions: &mut [InvAction], range: std::ops::Range<usize>) {
     if !w.lists_inventory() {
         return;
     }
     for action in &mut actions[range] {
-        if matches!(action, InvAction::Edit(_)) {
+        if matches!(action, InvAction::Edit(_) | InvAction::FolderImage(_)) {
             let edit = std::mem::replace(action, InvAction::DualPanel);
             *action = InvAction::Panel {
                 editor: w.id,

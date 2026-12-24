@@ -16,6 +16,8 @@ const GAP: u32 = 4;
 
 pub(super) struct FolderJob {
     folder: Uuid,
+    /// The inventory pane that started the picture, for its feedback.
+    editor: Uuid,
     assets: Vec<Uuid>,
     images: HashMap<Uuid, (u32, u32, Vec<u8>)>,
     at: Instant,
@@ -23,7 +25,7 @@ pub(super) struct FolderJob {
 
 impl App {
     /// Make the folder's picture from up to four of its children's pictures.
-    pub(super) fn folder_auto_image(&mut self, folder: Uuid) {
+    pub(super) fn folder_auto_image(&mut self, folder: Uuid, editor: Uuid) {
         if !crate::world::inventory::actions::mutable(&self.world.inventory, folder) {
             return;
         }
@@ -33,17 +35,18 @@ impl App {
         // A folder picture is an inventory edit like any other: wait for the
         // mutation under way (and the undo history's flights) to end.
         if self.inventory_ui.pending.is_some() || self.world.inventory.undo.busy() {
-            self.inventory_ui.message = aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish").to_owned();
+            self.inventory_pane(editor).message = aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish").to_owned();
             return;
         }
         let assets = folder_pictures(&self.world.inventory, folder);
         if assets.is_empty() {
-            self.inventory_ui.message = aurora_i18n::tr!("ui-inventory-auto-image-folder-empty").to_owned();
+            self.inventory_pane(editor).message = aurora_i18n::tr!("ui-inventory-auto-image-folder-empty").to_owned();
             return;
         }
         log::info!("inventory folder image: composing {} child picture(s) for {folder}", assets.len());
         self.inventory_images.folder = Some(FolderJob {
             folder,
+            editor,
             assets,
             images: HashMap::new(),
             at: Instant::now(),
@@ -102,15 +105,17 @@ impl App {
         if order.is_empty() {
             // No child picture arrived before the wait ended: a solid field
             // would be a blank thumbnail, so say why nothing was uploaded.
-            self.inventory_ui.message = aurora_i18n::tr!("ui-inventory-auto-image-folder-timeout").to_owned();
+            self.inventory_pane(job.editor).message = aurora_i18n::tr!("ui-inventory-auto-image-folder-timeout").to_owned();
             return;
         }
         let pixels = collage(&order);
         let folder = job.folder;
-        if let Some(request) = self.item_photo_pixels(folder, (SIDE, SIDE), pixels) {
+        if let Some(request) = self.item_photo_pixels(folder, (SIDE, SIDE), pixels, None) {
             self.inventory_images.folder_upload = Some(request);
+            self.inventory_images.folder_pane = job.editor;
         } else {
-            self.inventory_ui.message = aurora_i18n::tr!("app-inventory-thumbnail-an-edit-is-already-in-progress-or-the-item").to_owned();
+            self.inventory_pane(job.editor).message =
+                aurora_i18n::tr!("app-inventory-thumbnail-an-edit-is-already-in-progress-or-the-item").to_owned();
         }
     }
 }
@@ -132,6 +137,18 @@ pub(super) fn folder_pictures(inv: &crate::world::inventory::Inventory, folder: 
     let mut thumbnails = Vec::new();
     let mut textures = Vec::new();
     for id in entry.items.iter().take(256) {
+        // A link's own thumbnail is its preview; only without one does the
+        // original entry stand in for it.
+        let own_thumbnail = inv.items.get(id).map(|item| item.thumbnail).filter(|thumbnail| !thumbnail.is_nil());
+        if let Some(thumbnail) = own_thumbnail {
+            if !thumbnails.contains(&thumbnail) {
+                thumbnails.push(thumbnail);
+                if thumbnails.len() == 4 {
+                    break;
+                }
+            }
+            continue;
+        }
         let Some(item) = crate::world::inventory::actions::original(inv, *id).and_then(|original| inv.items.get(&original)) else {
             continue;
         };
@@ -295,5 +312,58 @@ mod tests {
             folder_pictures(&inv, folder),
             vec![Uuid::from_u128(21), textures[0], textures[1], textures[2]]
         );
+    }
+
+    #[test]
+    fn a_links_own_thumbnail_is_read_before_its_original() {
+        use crate::world::inventory::{FetchState, Folder, Inventory};
+
+        let [agent, root, folder, link, original] = [1, 2, 3, 4, 5].map(Uuid::from_u128);
+        let mut inv = Inventory {
+            owner: agent,
+            root,
+            ..Default::default()
+        };
+        inv.folders.insert(
+            folder,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: folder,
+                    parent: root,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: vec![link],
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        inv.items.insert(
+            original,
+            aurora_net::inventory::InvItem {
+                id: original,
+                parent: folder,
+                asset_type: 0,
+                asset_id: Uuid::from_u128(20),
+                thumbnail: Uuid::from_u128(21),
+                owner: agent,
+                owner_mask: crate::world::inventory::actions::COPY,
+                ..Default::default()
+            },
+        );
+        inv.items.insert(
+            link,
+            aurora_net::inventory::InvItem {
+                id: link,
+                parent: folder,
+                asset_type: 24,
+                asset_id: original,
+                thumbnail: Uuid::from_u128(22),
+                owner: agent,
+                owner_mask: crate::world::inventory::actions::COPY,
+                ..Default::default()
+            },
+        );
+        assert_eq!(folder_pictures(&inv, folder), vec![Uuid::from_u128(22)]);
     }
 }

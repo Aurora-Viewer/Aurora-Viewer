@@ -1633,6 +1633,9 @@ pub struct App {
     /// Temporary wears made for automatic pictures that still have to be
     /// taken off after their session ended before the wear settled.
     inventory_auto_image_restores: Vec<inventory_auto_image::Restore>,
+    /// A confirmed exit waiting for the temporary picture wear cleanup
+    /// before its logout request goes out.
+    exit_after_restore: Option<ui::exit::Action>,
     /// The outfits' batch portraits, from their window's opening.
     outfit_batch: Option<outfit_batch::Batch>,
     appearance_ui: ui::appearance::AppearanceUi,
@@ -3048,6 +3051,7 @@ impl App {
             outfit_portrait: None,
             inventory_auto_image: None,
             inventory_auto_image_restores: Vec::new(),
+            exit_after_restore: None,
             outfit_batch: None,
             appearance_ui,
             shape_ui: Default::default(),
@@ -8699,6 +8703,15 @@ impl App {
         self.world.status.save_confirmed(Instant::now(), true);
     }
 
+    /// Send the logout request once the temporary picture wears are gone.
+    fn send_logout_request(&mut self) {
+        self.record_inventory_logout();
+        self.want_scene_capture = true;
+        self.release_bridge();
+        self.send_waiting_rights();
+        self.net.send(NetCommand::Logout);
+    }
+
     fn confirm_exit(&mut self, action: ui::exit::Action) {
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
@@ -8711,15 +8724,18 @@ impl App {
         }
         // never leave the grid with an item worn only for a picture
         self.close_inventory_auto_image();
+        if action != ui::exit::Action::Cancel && self.in_world() && !self.demo && !self.inventory_auto_image_restores.is_empty() {
+            // The temporary wear has not settled (or been taken off) yet:
+            // keep processing the grid until cleanup finishes, then logout.
+            log::info!("inventory auto image: waiting for temporary wear cleanup before logout");
+            self.exit_after_restore = Some(action);
+            return;
+        }
         if action == ui::exit::Action::Quit {
             self.hide_windows_for_exit();
         }
         if self.in_world() && !self.demo {
-            self.record_inventory_logout();
-            self.want_scene_capture = true;
-            self.release_bridge();
-            self.send_waiting_rights();
-            self.net.send(NetCommand::Logout);
+            self.send_logout_request();
         }
     }
 
@@ -12754,7 +12770,25 @@ impl App {
         self.resolve_clicks();
         self.frame_profile.lap(Lap::Between);
         let now = Instant::now();
-        if let Some(action) = self.exit_prompt.finish(!self.in_world() || self.demo, now) {
+        if self.exit_after_restore.is_some() {
+            self.inventory_auto_image_restore_frame(now);
+            if self.inventory_auto_image_restores.is_empty() {
+                let action = self.exit_after_restore.take().expect("checked");
+                if action == ui::exit::Action::Quit {
+                    self.hide_windows_for_exit();
+                }
+                if self.in_world() && !self.demo {
+                    self.send_logout_request();
+                }
+                self.exit_prompt.restart_wait(now);
+            }
+        }
+        let exit_action = if self.exit_after_restore.is_some() {
+            None
+        } else {
+            self.exit_prompt.finish(!self.in_world() || self.demo, now)
+        };
+        if let Some(action) = exit_action {
             match action {
                 ui::exit::Action::Quit => {
                     self.shutdown(event_loop);
@@ -19535,10 +19569,15 @@ impl App {
             }
             BarAction::Logout => {
                 self.ik_editor.stop_editing();
-                self.want_scene_capture = true;
-                self.release_bridge();
-                self.send_waiting_rights();
-                self.net.send(NetCommand::Logout);
+                self.close_inventory_auto_image();
+                if self.in_world() && !self.demo && !self.inventory_auto_image_restores.is_empty() {
+                    self.exit_after_restore = Some(ui::exit::Action::Logout);
+                } else {
+                    self.want_scene_capture = true;
+                    self.release_bridge();
+                    self.send_waiting_rights();
+                    self.net.send(NetCommand::Logout);
+                }
                 self.world.system_message(aurora_i18n::tr!("app-logging-out"));
             }
             BarAction::Quit => {
