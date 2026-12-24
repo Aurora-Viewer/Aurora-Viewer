@@ -497,11 +497,12 @@ pub(super) fn row_with_thumbnails(
     if let Some(row) = taken(most) {
         return row;
     }
-    // the widest room whose strip the row still makes room for
+    // the widest room whose strip the row still makes room for: a strip no
+    // wider than the one already there asks for more room, not less
     let (mut fits, mut over) = (0.0_f32, most);
     for _ in 0..12 {
         let mid = (fits + over) / 2.0;
-        if taken(mid).is_some() {
+        if strip(mid) <= there || taken(mid).is_some() {
             fits = mid;
         } else {
             over = mid;
@@ -793,6 +794,34 @@ mod tests {
         let spare = spare_beside_chat(&drawn, &gaps, 0.0, room, 0, Some(1), gap, pad);
         // 22 of the 24 squares, the rest in "+N"
         assert!(strip(spare[0].1 - spare[0].0) >= 22.0 * 28.0, "{spare:?}");
+    }
+
+    /// #3552: a gap after the chat that holds only a lone "+N" is widened for
+    /// the squares the row can give, even when a room the search looks at on
+    /// its way holds no more than that "+N" (rooms 172, 86, then 43 here).
+    #[test]
+    fn a_lone_plus_n_in_the_gap_widens_to_the_squares_that_fit() {
+        let (gap, pad, room) = (4.0, 4.0, 572.0);
+        let layout = |room: f32| {
+            let rest = ((room - 340.0 - gap * 7.0) / 6.0).max(22.0);
+            let mut widths = vec![300.0, 40.0];
+            widths.extend(std::iter::repeat_n(rest, 6));
+            (widths, 0.0)
+        };
+        let gaps = [false, true, false, false, false, false, false, false];
+        // 22 px squares 4 px apart, as `Thumbnails::bar_width`
+        let strip = |room: f32| ((room + 4.0) / 26.0).floor().clamp(0.0, 24.0) * 26.0 - 4.0;
+        let strip = move |room: f32| strip(room).max(0.0);
+        let lone = move |room: f32| strip(room) == 22.0;
+        // the gap of the row as it is: one square, "+N"
+        assert!(lone(40.0 - pad * 2.0));
+        let (widths, lead) = row_with_thumbnails(layout, room, gap, pad, 0, Some(1), &gaps, strip, lone, 345.0);
+        assert_eq!((widths[0], lead), (300.0, 0.0));
+        let drawn = spans(&widths, lead, gap);
+        assert!(drawn[7].1 <= room + 0.5, "{widths:?}");
+        let spare = spare_beside_chat(&drawn, &gaps, 0.0, room, 0, Some(1), gap, pad);
+        // the two squares the row makes room for, and one in the gap it had
+        assert_eq!(strip(spare[0].1 - spare[0].0), 74.0, "{spare:?}");
     }
 
     /// #3552: a gap after the chat that already shows the thumbnails keeps
