@@ -8690,6 +8690,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_COMPACT_WRAP=1\|compact\|aurora\|bubbles\|legacy` | Long nearby chat lines from long names with tags, to see how the Compact style wraps them |
 | `AURORA_DEMO_EMOTES=aurora\|compact[:on]` | A resident's line, emote and line in the nearby chat of a workspace style; `on` groups the emotes with their sender's messages (Aurora style only) |
 | `AURORA_CHAT_USERNAMES=0\|1` | Preferences › Chat › "Show usernames in chat" for this launch, nothing saved |
+| `AURORA_CHAT_NAME_COLORS=0\|1` | Preferences › Appearance › Colors › "Color the names in chat by relation" for this launch, nothing saved |
 | `AURORA_DEMO_TYPING=1` | We type in the nearby chat from our arrival on: typing animation, dots on our plate |
 | `AURORA_DEMO_CONV=bubbles[:busy\|group\|local\|legacy]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
@@ -12261,6 +12262,19 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   conversation and the mention and keyword alerts drop it too. A
   conversation's top bar and the name tags keep it. With Avatars › Names
   showing no username, the switch changes nothing.
+- **`AURORA_CHAT_NAME_COLORS=0|1`**: Preferences › Appearance › Colors ›
+  Emitter › "Color the names in chat by relation" for the run, in any build
+  (nothing saved). `1`: in nearby chat and IMs, in the four chat styles and
+  the lines, pills and cards over the world, our own name, the friends',
+  the blocked residents' and Linden Lab's take the colours of the name
+  tags (Avatars › Name tags › Name colors); anyone else and the objects
+  keep the Emitter colours. A contact set's colour comes first, the names
+  of a conversation's history stay grey (the History window, never greyed,
+  has the colours), and a name RLVa hides has no colour. Compare
+  with `0` on `AURORA_DEMO_EMOTES=aurora` (a friend, the second to talk,
+  in the nearby chat), `AURORA_DEMO_CONV=aurora:im` (a friend's IM) and
+  `AURORA_DEMO_CONV=aurora:local` (ours, and a blocked resident's; the
+  "Nova" there is not the friend of the same name).
 - **`AURORA_DEMO_CONV=bubbles[:busy|group|local|legacy]`**: the Conversations
   window as a messenger, placed at 700 x 560 px. Without a suffix, the
   conversation with an online friend over two days: their bubbles on the

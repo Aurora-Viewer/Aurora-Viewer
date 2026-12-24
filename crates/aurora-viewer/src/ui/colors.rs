@@ -292,7 +292,73 @@ pub fn script_error_color() -> Color32 {
     text(get().chat_errors)
 }
 
-/// Color of a sender's name in the conversation headers.
+/// `AURORA_CHAT_NAME_COLORS=0|1`: "Color the names in chat by relation" for
+/// this launch only, for captures; the settings file is never changed.
+fn chat_names_override() -> Option<bool> {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| match std::env::var("AURORA_CHAT_NAME_COLORS").ok()?.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    })
+}
+
+/// The colour of a sender's name by who they are to us, while "Color the
+/// names in chat by relation" is on (#4152): the name tags' colours, in the
+/// plates' order (`nameplate::Role::of`), so that a resident reads the same
+/// above their head and in the chat. None for anyone else, who keeps the
+/// colour the line gives.
+///
+/// Neither reference viewer has it: Firestorm gives every resident's name
+/// ChatNameColor (FSChatHistory::appendMessage, fschathistory.cpp) and
+/// colours the message by relation or contact set; Alchemy can give the
+/// others' names a colour each, not by relation
+/// (ALAvatarGroups::getChatNameColor). A name RLVa hides gets no colour, in
+/// an IM either, as with Firestorm's option
+/// (LGGContactSets::hasFriendColorThatShouldShow, lggcontactsets.cpp).
+fn relation_name_color(k: &ColorSettings, line: &ChatLine, world: &World) -> Option<Color32> {
+    use super::nameplate::Role;
+    if !k.relation_chat_names || !matches!(line.kind, ChatKind::Local(_) | ChatKind::Im | ChatKind::Own(_)) {
+        return None;
+    }
+    let linden = is_linden_avatar(world, &line.source, &line.from);
+    let r = relation_of(world, &line.source, line.speaker, linden, false);
+    match Role::of(r.own || line.kind.is_own(), r.blocked, r.linden, r.friend) {
+        Role::Resident => None,
+        Role::Own => Some(k.tag_me),
+        Role::Friend => Some(k.tag_friend),
+        Role::Linden => Some(k.tag_linden),
+        Role::Blocked => Some(k.tag_muted),
+    }
+    .map(text)
+}
+
+/// The colour of a sender's name when something gives it one: their contact
+/// set, else the tone of a history line (`tone`), else their relation
+/// (`relation_name_color`). Firestorm greys the names of the history too
+/// (`message_from_log`, FSChatHistory::appendMessage,
+/// indra/newview/fschathistory.cpp).
+pub fn special_name_color(line: &ChatLine, world: &World, tone: Option<Color32>) -> Option<Color32> {
+    let mut k = get();
+    if let Some(on) = chat_names_override() {
+        k.relation_chat_names = on;
+    }
+    special_name_color_in(&k, line, world, tone)
+}
+
+fn special_name_color_in(k: &ColorSettings, line: &ChatLine, world: &World, tone: Option<Color32>) -> Option<Color32> {
+    contact_sender_color(line, world)
+        .or(tone)
+        .or_else(|| relation_name_color(k, line, world))
+}
+
+/// The colour of a sender's name: `special_name_color`, else the senders'
+/// colour.
+pub fn name_color(line: &ChatLine, world: &World, tone: Option<Color32>) -> Color32 {
+    special_name_color(line, world, tone).unwrap_or_else(|| sender_color(line))
+}
+
+/// Color of a sender's name in the conversation headers, whoever they are.
 pub fn sender_color(line: &ChatLine) -> Color32 {
     let k = get();
     match line.kind {
@@ -542,6 +608,94 @@ pub(crate) mod tests {
         assert!(relation(&world, &ME, false, false).own, "our own name is never hidden");
         rlva(&mut world, &format!("@shownames:{FRIEND}=add"));
         assert_eq!(relation(&world, &FRIEND, true, false), friend, "an exception is named again");
+    }
+
+    /// The option of #4152: off, nobody's name takes a relation colour; on,
+    /// the name tags' colours, for the residents' lines only.
+    #[test]
+    fn chat_names_take_the_name_tags_relation_colours() {
+        let on = ColorSettings {
+            relation_chat_names: true,
+            ..Default::default()
+        };
+        assert!(!ColorSettings::default().relation_chat_names, "off by default");
+        let mut world = world();
+        let from = |kind, id: Uuid, name: &str| {
+            let mut line = rlva_line(kind);
+            line.source = id;
+            line.from = name.into();
+            line
+        };
+        let stranger = Uuid::from_u128(99);
+        let local = ChatKind::Local(ChatType::Normal);
+        let color = |world: &World, line: &ChatLine| relation_name_color(&on, line, world);
+        let mine = from(ChatKind::Own(ChatType::Normal), ME, "Me");
+        assert_eq!(color(&world, &mine), Some(text(on.tag_me)));
+        for kind in [local, ChatKind::Im] {
+            assert_eq!(color(&world, &from(kind, FRIEND, "Nova Example")), Some(text(on.tag_friend)));
+            assert_eq!(color(&world, &from(kind, stranger, "Teagan Linden")), Some(text(on.tag_linden)));
+            assert_eq!(color(&world, &from(kind, stranger, "Somebody Else")), None, "the senders' colour");
+            assert_eq!(
+                relation_name_color(&ColorSettings::default(), &from(kind, FRIEND, "Nova Example"), &world),
+                None,
+                "off"
+            );
+        }
+        // an object's line keeps the objects' colour, a friend's object too
+        for kind in [ChatKind::Object(ChatType::Normal), ChatKind::ObjectIm, ChatKind::System] {
+            assert_eq!(relation_name_color(&on, &from(kind, FRIEND, "Nova Example"), &world), None);
+        }
+        // a blocked resident's, and a blocked friend's as on their plate
+        for (id, name) in [(stranger, "Somebody Else"), (FRIEND, "Nova Example")] {
+            let mute = crate::world::mutes::Mute {
+                id,
+                name: name.into(),
+                kind: crate::world::mutes::MuteType::Agent,
+                flags: 0,
+            };
+            world.mutes.add(mute, 0).expect("a resident can be blocked");
+            assert_eq!(color(&world, &from(local, id, name)), Some(text(on.tag_muted)));
+        }
+        // a name RLVa hid when the line came stays plain, in an IM too
+        rlva(&mut world, "@shownames=n");
+        for kind in [local, ChatKind::Im] {
+            let mut line = from(kind, FRIEND, "Teagan Linden");
+            line.speaker = Speaker::Hidden;
+            assert_eq!(relation_name_color(&on, &line, &world), None);
+        }
+    }
+
+    /// A contact set's colour comes before the history's tone and the
+    /// relation, and the tone before the relation.
+    #[test]
+    fn a_contact_set_and_the_history_come_before_the_relation() {
+        let on = ColorSettings {
+            relation_chat_names: true,
+            ..Default::default()
+        };
+        let mut world = world();
+        let set = crate::interface_colors::on_panel(set_color([0.6, 0.2, 0.8, 1.0]));
+        let tone = Some(Color32::from_gray(90));
+        // FRIEND is in the set, the other friend in none
+        let other = Uuid::from_u128(99);
+        world.social.friends.push(crate::world::social::Friend {
+            id: other,
+            online: true,
+            rights_given: 0,
+            rights_has: 0,
+        });
+        let mut line = rlva_line(ChatKind::Im);
+        line.from = "Nova Example".into();
+        assert_eq!(special_name_color_in(&on, &line, &world, tone), Some(set));
+        assert_eq!(special_name_color_in(&on, &line, &world, None), Some(set));
+        line.source = other;
+        assert_eq!(special_name_color_in(&on, &line, &world, tone), tone);
+        assert_eq!(special_name_color_in(&on, &line, &world, None), Some(text(on.tag_friend)));
+        assert_eq!(
+            special_name_color_in(&ColorSettings::default(), &line, &world, None),
+            None,
+            "off: the senders' colour"
+        );
     }
 
     #[test]

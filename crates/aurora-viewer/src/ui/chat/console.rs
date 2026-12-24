@@ -130,9 +130,10 @@ pub(super) fn rows(ctx: &egui::Context, line: &ChatLine, job: BubbleJob) -> usiz
 
 /// The colour of a head's name: the senders' colour of Preferences ›
 /// Emitter (Avatars, ours included, or Objects), as in the Conversations
-/// thread (`thread::name_color`), unless a contact set colours it.
+/// thread (`thread::name_color`), unless a contact set or the relation
+/// colours it.
 fn name_color(line: &ChatLine, world: &World) -> Color32 {
-    crate::ui::colors::contact_sender_color(line, world).unwrap_or_else(|| crate::ui::colors::sender_color(line))
+    crate::ui::colors::name_color(line, world, None)
 }
 
 /// The recent nearby chat in cards (see the module).

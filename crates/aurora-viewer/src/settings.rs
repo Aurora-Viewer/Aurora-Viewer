@@ -2691,6 +2691,10 @@ pub struct ColorSettings {
     // sender names
     pub sender_avatar: Rgba,
     pub sender_object: Rgba,
+    /// The senders' names of nearby chat and IMs in the name tags' relation
+    /// colours (`tag_me`, `tag_friend`…, #4152). Off by default, as the
+    /// closest option of Firestorm (FSContactSetsColorizeChat).
+    pub relation_chat_names: bool,
     // chat mentions
     pub mention_text: Rgba,
     pub mention_residents: Rgba,
@@ -2739,6 +2743,7 @@ impl Default for ColorSettings {
             chat_beyond_range: 0.8,
             sender_avatar: hex(0xC4B5FD),
             sender_object: hex(0x4ADE80),
+            relation_chat_names: false,
             mention_text: hex(0xFCD34D),
             mention_residents: hex(0x8B5CF6),
             mention_me: hex(0x4F46E5),

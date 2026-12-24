@@ -1845,7 +1845,7 @@ fn line_job(
     let body_only = matches!(look, JobLook::Body);
     let compact = matches!(look, JobLook::Compact);
     // a line that holds a keyword takes its colour, name included unless
-    // its contact set colours names (`contact_sender_color` below)
+    // the contact set or the relation colours it (`special_name_color` below)
     let col = if body_only {
         message_color(line, p, world)
     } else {
@@ -1888,7 +1888,7 @@ fn line_job(
             ..Default::default()
         },
     };
-    if let Some(color) = super::colors::contact_sender_color(line, world) {
+    if let Some(color) = super::colors::special_name_color(line, world, None) {
         name_fmt.color = color;
     }
     let text_fmt = message_emphasis(line.kind, emote || ((pill.is_some() || body_only) && line.kind.is_notice())).format(ctx, size, col);
@@ -4161,9 +4161,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         }
                         avatar_pic(ui, p, env.pics.get(&pictured), &name, 20.0);
                     }
-                    let col = super::colors::contact_sender_color(line, world)
-                        .or(tone)
-                        .unwrap_or_else(|| super::colors::sender_color(line));
+                    let col = super::colors::name_color(line, world, tone);
                     let time = header_time(ui, p, hhmm(line.time));
                     let reserve = time.size().x + ui.spacing().item_spacing.x;
                     let emphasis = moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
