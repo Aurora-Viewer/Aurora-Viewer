@@ -99,10 +99,11 @@ impl App {
         // those who allowed posing ("Others look at camera")
         let others = self.panels.snapshot && self.settings.snapshot.look_at_camera_others && self.in_world();
         let consent = &self.world.poser_consent;
+        let turned = &self.world.look_at.photo.others;
         let allowed: Vec<uuid::Uuid> = if others {
             consent
                 .accepted_peers()
-                .filter(|&peer| consent.can_pose(&self.world, peer))
+                .filter(|&peer| consent.can_serve(&self.world, peer, turned.contains(&peer)))
                 .collect()
         } else {
             Vec::new()

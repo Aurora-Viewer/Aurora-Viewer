@@ -2168,6 +2168,37 @@ fn poser_poses_and_exports_a_shape_that_leaves_a_joint_almost_flat() {
 }
 
 #[test]
+fn poser_starts_nothing_on_a_saved_permission_the_bridge_does_not_hold() {
+    let (mut world, mut editor) = fixture();
+    let peer = demo::poser::PEER;
+    world.avatar_poses.insert(peer, world.avatar_poses[&world.agent_id].clone());
+    let mut consent = std::mem::take(&mut world.poser_consent);
+    consent.demo(&world, peer, "consent-always", 450);
+    consent.demo(&world, peer, "consent-always", 480);
+    // our bridge is off: it is not started by a click on the avatar either
+    consent.commands(&world, None, Instant::now());
+    world.poser_consent = consent;
+    editor.pick_subject(&world, peer);
+    assert_eq!(editor.poser.subject, world.agent_id);
+    assert!(editor.poseable_others(&world).is_empty());
+    // it is back, she is posed, and it goes again: what is on goes on
+    let mut consent = std::mem::take(&mut world.poser_consent);
+    // (the ask, the consent handed again, and the frame that sees it held)
+    for _ in 0..3 {
+        consent.demo_bridge(&world, Instant::now());
+    }
+    world.poser_consent = consent;
+    editor.pick_subject(&world, peer);
+    assert_eq!(editor.poser.subject, peer);
+    let mut consent = std::mem::take(&mut world.poser_consent);
+    consent.commands(&world, None, Instant::now());
+    world.poser_consent = consent;
+    editor.pick_subject(&world, world.agent_id);
+    editor.pick_subject(&world, peer);
+    assert_eq!(editor.poser.subject, peer);
+}
+
+#[test]
 fn poser_upload_keeps_both_subjects_and_prepares_the_next_without_restarting() {
     let (mut world, mut editor) = fixture();
     let peer = demo::poser::PEER;

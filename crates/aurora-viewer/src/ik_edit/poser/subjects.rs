@@ -208,16 +208,27 @@ impl Editor {
                 .objects
                 .avatars()
                 .map(|(_, o)| o.full_id)
-                .filter(|id| *id != world.agent_id && allowed(world, *id)),
+                .filter(|id| *id != world.agent_id && self.may_pick(world, *id)),
         );
         ids.sort_unstable();
         ids.dedup();
         ids.retain(|id| *id != self.poser.subject);
         ids
     }
+    /// Whether the poser may turn to `id`: `allowed`, and for a resident who
+    /// is not posed yet, a consent our bridge holds now
+    /// (`poser_consent::State::can_serve`).
+    fn may_pick(&self, world: &World, id: Uuid) -> bool {
+        let resident = || {
+            let object = world.objects.index_of_uuid(&id).and_then(|i| world.objects.get(i));
+            id != world.agent_id && object.is_some_and(|o| o.is_avatar())
+        };
+        let on = self.poser.sessions.contains_key(&id);
+        allowed(world, id) && (on || !resident() || world.poser_consent.can_serve(world, id, false))
+    }
     pub(super) fn pick_subject(&mut self, world: &World, id: Uuid) {
         // without a frame the poser window shows nothing (`show_poser`)
-        if !allowed(world, id) || !has_frame(world, id) {
+        if !self.may_pick(world, id) || !has_frame(world, id) {
             return;
         }
         // a Ctrl + click in the world names it as the menu does
