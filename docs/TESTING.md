@@ -2462,7 +2462,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_SLIDESHOW=1[,<s>][,net=<ms>][,mbps=<m>][,crowd=<n>][,preload]` | A panel whose texture a script changes every few seconds, its pictures downloaded from a local server |
 | `AURORA_DEMO_BOM_REZZED=1\|pbr` | Ground BOM placeholders, or PBR BOM maps on a ground box and an attachment |
 | `AURORA_DEMO_OBJECT_MENU=<mode>` | Object actions, scene menu customization/notecards, object profile and pathfinding readers |
-| `AURORA_DEMO_OBJECT_EXPORT=collada\|obj` | Object › Save as › Collada / OBJ on a linked lamp, its rights and texture files |
+| `AURORA_DEMO_OBJECT_EXPORT=collada\|obj\|gltf` | Object › Save as › Collada / OBJ / glTF on a linked lamp, its rights and texture files |
 | `AURORA_DEMO_OBJECT_EXPORT_FILE=<path>` | With the above: Save as writes that file without the file dialog |
 
 **Beacon details.** `AURORA_DEMO_BEACONS=1` adds seven labelled sources, including an invisible scripted cube. `lines`, `highlights` and `off` isolate the two render modes; `hidden-particles` keeps the source marker while hiding emitted particles. `parcels` frames the terrain boundaries and ownership colours. `owned` opens My land with an offline parcel and group contributions. `guides` adds a light prim and turns on Bounding boxes for lights, Region corners and Chat range spheres: look for the white bounds and the yellow radius box of the light, the whisper, say and shout rings around the avatar (hidden by the ground and objects in front of them), and the labelled amber beacons of the region's far corners. Check each source switch, Scripted versus Touch, width, both master switches off, and closing/reopening the floater without losing the active filters. The grid check compares real sound/particle/media sources, linked children, attachments, neighbouring parcels and the personal holdings list with the Legacy Viewer.
@@ -4479,7 +4479,7 @@ The lock applies to the whole linkset, survives reattachment/relogin for
 ordinary inventory HUDs, and is stored per account in `hud_locks.json`.
 Temporary attachments without a stable inventory item keep an instance lock.
 
-**`AURORA_DEMO_OBJECT_EXPORT=collada|obj`** — at frame 600 a garden lamp of
+**`AURORA_DEMO_OBJECT_EXPORT=collada|obj|gltf`** — at frame 600 a garden lamp of
 four linked prims of ours stands ahead, a little to the right: a tiled base
 (our own texture, its bottom face fully transparent), a post, a violet ring
 another resident created, and a globe with a texture we bought. At frame 700
@@ -4490,8 +4490,10 @@ save". Capture at frame 860. With `AURORA_DEMO_OBJECT_EXPORT_FILE=<path>`,
 Save as runs at frame 900 without the dialog: the log says "3/4 prims, 1/3
 textures, saving", then "object export: 3 prims, 858 triangles, 3 materials"
 and "saved"; `<path>` (and its `.mtl` for OBJ) and `Garden_tiles.png` are
-written beside it, and a notification names the file. Import the file in
-Blender: the lamp stands upright on its base (Collada is Z up, OBJ Y up),
+written beside it, and a notification names the file. With `gltf`, the
+tiles are fetched first ("Saving textures") and written inside `<path>`
+(a single `.glb`, nothing beside it). Import the file in
+Blender: the lamp stands upright on its base (Collada is Z up, OBJ and glTF Y up),
 the tiles on the base, the globe and the post in their face colours. On the grid, the human compares with the Legacy Viewer's Save as ›
 Collada on an object of their own (prim, sculpt and mesh) and on a bought one
 (nothing exportable), and checks that a texture they did not upload, or have
@@ -6587,7 +6589,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
 | `AURORA_DEMO_LOD_FILE=<path>` | With `AURORA_DEMO_LOD_REPAIR=field`: the mesh of the rows is this glTF or COLLADA file of the tester's, in place of the knot |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
-| `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
+| `AURORA_DEMO_PLANTS=1`, `far`, `dense` or `hedge[,<turn>]` | Linden trees and grass: every species near or far along the start view, a forest, or pines close to the eye that the view turns past |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
 | `AURORA_DEMO_BLEND_SHADOWS=1`, `behind`, `heads`, `heads-opaque` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), a nearly opaque pane before a shadow, heads with a blended or opaque cheek, or 400 greenhouse panes |
 | `AURORA_DEMO_FEET=opaque` or `blend` | A shoe on each foot of our avatar and of the crowd, and two blocks on the ground (contact shadows) |
@@ -7219,7 +7221,7 @@ both open states and the selection count. Capture at frame 620.
   and `sd0` to `sd2` of `perf summary`).
 - **`AURORA_DEMO_FOLIAGE=1`**: a 2.5 m panel of thin blades and small
   `AURORA_ALPHA_COVERAGE=0` the 10 and 20 m panels thin out; with the
-- **`AURORA_DEMO_PLANTS=1|near|far|dense`**: Linden trees and grass
+- **`AURORA_DEMO_PLANTS=1|near|far|dense|hedge`**: Linden trees and grass
   (`scene/plants.rs`), best from `AURORA_DEMO_POS="80,100"`. `1` (or
   `near`): the 21 tree species in three rows 26, 42 and 58 m along the
   start view, species 0 to 6 in the nearest row from left to right (the
@@ -7234,7 +7236,16 @@ both open states and the selection count. Capture at frame 620.
   textures are not fetched: stand-ins drawn under their ids (bark on the
   left half, leaves in the top right quarter, grass blades from the bottom
   edge), only with this scenario. Close-ups: `AURORA_DEMO_CAMERA=close,790,185,80`
-  on the tree behind the palm, capture at frame 760.
+  on the tree behind the palm, capture at frame 760. `hedge[,<turn>]`: 14
+  small pines two metres from the eye before a pale lit plate, the view
+  turning past them from frame 690 for 40 frames, by `<turn>` thousandths
+  of a radian a frame (11 by default): what the ground keeps of the gaps
+  between the needles it was seen through. With ray tracing on,
+  `AURORA_AA=6` (in this scene DLSS's Ray Reconstruction smooths the dots
+  away), `AURORA_FPS_LIMIT=60`, `AURORA_DEMO_SUN=116,40` and
+  `AURORA_CAPTURE_FRAMES=700,710,720,729,744`, the plate beside the pines
+  has no dark dot from frame 720 on (`AURORA_RT_AB=gap,off` shows them,
+  below).
 - **`AURORA_DEMO_SOFT_SHADOWS=1|near|slope`**: things standing on a pale receiving plate (level whatever the terrain) in the sun to see how
   the penumbra of a shadow grows with the distance of its caster
   (`demo_soft_shadows.rs`), from `AURORA_DEMO_POS="132,126"`: a pergola
@@ -16687,6 +16698,13 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_MESH_BODY=1,creased` (its details). The reflections keep
     the test: they read the normals once the blended faces before a
     surface drew theirs (rt_reflect.wgsl `face_normal`).
+  - `gap`: a pixel seen between nearer things (the ground through the
+    needles of a tree close to the eye) takes its normal from its own
+    surface, or faces the eye where no pixel beside it tells one
+    (rt_view.wgsl `normal_at`, `axis_step`). It took it from the needles as
+    before: its rays started under the ground, met it at once, and the
+    ground kept a dark dot in the place of each gap for half a second. To
+    see with `AURORA_DEMO_PLANTS=hedge` (below).
 
   The ambient occlusion's name:
   - `around`: where GTAO's history is shorter than a still pixel's (the
