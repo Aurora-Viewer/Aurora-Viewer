@@ -48,14 +48,17 @@ impl Imports {
     /// Loads the files dropped since the last frame into the import window's
     /// batch. While another selection is read, an upload runs or its
     /// confirmation waits, the window opens on it and the files wait their
-    /// turn, as the picker's buttons do.
+    /// turn, as the picker's buttons do. A toolbar quick import holds them
+    /// too, from its question to the end of its upload, without the window:
+    /// its answer must start its own upload, never one mixed with these.
     pub fn load_dropped(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, options: import_texture::Options) {
         if self.dropped.paths.is_empty() {
             return;
         }
-        if self.busy() || self.pending_files.is_some() || self.confirm {
+        let quick = self.quick.is_some();
+        if quick || self.busy() || self.pending_files.is_some() || self.confirm {
             // once: a window the user closes meanwhile stays closed
-            if !std::mem::replace(&mut self.dropped.shown, true) {
+            if !quick && !std::mem::replace(&mut self.dropped.shown, true) {
                 self.open_window(ctx);
                 log::info!("dropped files wait for the import under way: {}", self.dropped.paths.len());
             }
