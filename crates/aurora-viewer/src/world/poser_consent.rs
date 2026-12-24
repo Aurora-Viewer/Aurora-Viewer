@@ -14,6 +14,8 @@
 //! says no), so the rules here are Aurora's own:
 //! - it can be used only once our bridge confirmed that it holds it again
 //!   (`PoseAction::Hold`), so that their Stop is heard from the first second;
+//!   a bridge that lost it (restarted, taken off) has [`UNHEARD`] to hold it
+//!   again before what it allows ends;
 //! - the first time it is used at a meeting, the bridge tells them so, with a
 //!   Stop button (`in_use`); a meeting ends after [`MEETING`] apart;
 //! - their Stop deletes it for good, posed or not.
@@ -39,6 +41,8 @@ use uuid::Uuid;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const COOLDOWN: Duration = Duration::from_secs(600);
+/// The consents, and the requests, our bridge's script keeps (`query.lsl`): it
+/// would drop the oldest for one more, whose Stop it would no longer hear.
 const LIMIT: usize = 64;
 /// Apart for longer than this, two residents meet again: the next use of a
 /// saved permission is told to its owner anew. A teleport together, or a walk
@@ -46,11 +50,18 @@ const LIMIT: usize = 64;
 const MEETING: Duration = Duration::from_secs(600);
 /// Before a consent our bridge did not take is handed to it again.
 const HOLD_RETRY: Duration = Duration::from_secs(5);
+/// What a saved permission allows goes on this long while our bridge does not
+/// hold it: the time its script takes to restart.
+const UNHEARD: Duration = Duration::from_secs(30);
+/// A query with no reply this late never has one: far past the HTTP timeout.
+const BUSY: Duration = Duration::from_secs(120);
 /// A resident who types `who` again sooner than this has their answer.
 const WHO_PAUSE: Duration = Duration::from_secs(5);
 /// Our name in that answer, in bytes: a longer one is given as the user name
 /// alone, 63 bytes at most.
 const NAME_BYTES: usize = 128;
+/// How far nearby chat carries, and so `stop` and `who` typed there.
+pub const CHAT_RANGE: f32 = 20.0;
 /// The consents handed to the bridge at once: its script answers one query
 /// after the other.
 const HOLDS: usize = 4;
@@ -70,8 +81,8 @@ pub enum Status {
     Accepted,
     /// They answered "Yes, always", now or at an earlier meeting.
     Always,
-    /// The same, not usable yet: our bridge has not confirmed that it would
-    /// hear their Stop.
+    /// The same, not to be used now: our bridge has not confirmed that it
+    /// would hear their Stop.
     AlwaysWaiting,
     Refused,
     NoAnswer,
@@ -92,6 +103,13 @@ enum Out {
     Who { request: Uuid, peer: Uuid },
     Forget { request: Uuid, peer: Uuid },
 }
+impl Out {
+    fn peer(self) -> Uuid {
+        match self {
+            Self::Ask { peer, .. } | Self::Tell { peer, .. } | Self::Who { peer, .. } | Self::Forget { peer, .. } => peer,
+        }
+    }
+}
 /// A consent in force in this region.
 #[derive(Clone, Copy)]
 struct Grant {
@@ -101,6 +119,8 @@ struct Grant {
     always: bool,
     /// It served since they came: its end is worth a notice.
     used: bool,
+    /// A saved permission our bridge does not hold, and since when.
+    unheard: Option<Instant>,
 }
 /// A consent handed to our bridge, until it answers.
 #[derive(Clone, Copy)]
@@ -126,6 +146,11 @@ pub struct State {
     held: HashSet<Uuid>,
     /// By the id of the bridge query.
     holding: HashMap<Uuid, Holding>,
+    /// The bridge queries without a reply yet, by their id: about whom, and
+    /// since when. It is asked one thing at a time about a resident: each
+    /// query is an HTTP request of its own, and a consent handed to it that
+    /// arrived after its end would be held for good.
+    busy: HashMap<Uuid, (Uuid, Instant)>,
     /// Not handed to the bridge again before then.
     retry: HashMap<Uuid, Instant>,
     /// Who knows that their saved permission serves at this meeting, and when
@@ -181,12 +206,18 @@ pub fn dialog() -> PoseDialog {
     let channel = POSE_STOP_CHANNEL.to_string();
     let always = tr!("poser-consent-dialog-always").to_string();
     PoseDialog {
-        question: tr!("poser-consent-dialog-ask", channel = channel.clone(), always = always.clone()).to_string(),
+        question: tr!(
+            "poser-consent-dialog-ask",
+            channel = channel.clone(),
+            always = always.clone(),
+            meters = CHAT_RANGE as i32
+        )
+        .to_string(),
         yes: tr!("poser-consent-dialog-yes").to_string(),
         always,
         no: tr!("poser-consent-dialog-no").to_string(),
         granted: tr!("poser-consent-dialog-granted", channel = channel.clone()).to_string(),
-        always_granted: tr!("poser-consent-dialog-always-granted", channel = channel).to_string(),
+        always_granted: tr!("poser-consent-dialog-always-granted", channel = channel, meters = CHAT_RANGE as i32).to_string(),
         stop: tr!("poser-consent-dialog-stop").to_string(),
         stopped: tr!("poser-consent-dialog-stopped").to_string(),
     }
@@ -214,7 +245,8 @@ fn own_name(world: &World) -> String {
 }
 /// The notice that a saved permission is in use.
 fn again() -> String {
-    aurora_i18n::tr!("poser-consent-dialog-again", channel = POSE_STOP_CHANNEL.to_string()).to_string()
+    let channel = POSE_STOP_CHANNEL.to_string();
+    aurora_i18n::tr!("poser-consent-dialog-again", channel = channel, meters = CHAT_RANGE as i32).to_string()
 }
 /// The answer to a resident who asks who may pose them: we do, until one of
 /// us leaves the region or, after "Yes, always", at every meeting.
@@ -296,7 +328,7 @@ impl State {
     }
     pub fn request(&mut self, world: &World, peer: Uuid, now: Instant) -> bool {
         if !nearby(world, peer)
-            || self.outgoing.len() >= LIMIT
+            || self.crowd() >= LIMIT
             || self.status(peer) != Status::Ask && self.status(peer) != Status::NoAnswer
             || self.refused.contains_key(&peer)
         {
@@ -311,9 +343,19 @@ impl State {
         self.send(Out::Ask { request: request.id, peer });
         true
     }
+    /// How many residents our bridge's script keeps a request or a consent
+    /// of, or is about to.
+    fn crowd(&self) -> usize {
+        let handed = self.holding.values().filter(|h| !self.accepted.contains_key(&h.peer));
+        self.accepted.len() + self.outgoing.len() + handed.count()
+    }
     pub fn status(&self, peer: Uuid) -> Status {
         if let Some(grant) = self.accepted.get(&peer) {
-            if grant.always { Status::Always } else { Status::Accepted }
+            match (grant.always, grant.unheard) {
+                (false, _) => Status::Accepted,
+                (true, None) => Status::Always,
+                (true, Some(_)) => Status::AlwaysWaiting,
+            }
         } else if self.outgoing.contains_key(&peer) {
             Status::Pending
         } else if self.saved.contains(peer) {
@@ -419,6 +461,7 @@ impl State {
                         id: r.id,
                         always,
                         used: false,
+                        unheard: None,
                     },
                 );
                 // the bridge holds what it just heard, and told them how to
@@ -462,45 +505,77 @@ impl State {
             }
         }
     }
-    /// The consents our bridge should hold and does not: the saved ones of
-    /// the residents in this region, and any its script forgot (it was
-    /// reset, or the bridge worn again). As (resident, request).
+    /// The saved permissions our bridge does not hold, now that we know
+    /// whether it is there (`listening`): not usable, and what they allow
+    /// ends after [`UNHEARD`]. A plain Yes goes on, as it was given: for as
+    /// long as both are here.
+    fn end_unheard(&mut self, listening: bool, now: Instant) {
+        let mut ended = Vec::new();
+        for (peer, grant) in &mut self.accepted {
+            if !grant.always || (listening && self.held.contains(peer)) {
+                grant.unheard = None;
+            } else if now.duration_since(*grant.unheard.get_or_insert(now)) >= UNHEARD {
+                ended.push((*peer, grant.used));
+            }
+        }
+        for (peer, used) in ended {
+            log::info!("poser: a saved posing permission ended, the bridge does not hold it");
+            self.cancel(peer);
+            if used {
+                self.notice = Some("poser-consent-ended");
+            }
+        }
+    }
+    /// The consents our bridge should hold and does not: any its script
+    /// forgot (it was reset, or the bridge worn again), then the saved ones
+    /// of the residents in this region, while it has room. As (resident,
+    /// request).
     fn missing(&self, world: &World, now: Instant) -> Vec<(Uuid, Uuid)> {
         let handed: HashSet<Uuid> = self.holding.values().map(|h| h.peer).collect();
-        self.accepted
+        let wanted = |peer: &Uuid| {
+            !self.held.contains(peer)
+                && !handed.contains(peer)
+                && !self.is_busy(*peer)
+                && !self.outgoing.contains_key(peer)
+                && self.retry.get(peer).is_none_or(|at| now >= *at)
+                && present(world, *peer)
+        };
+        let lost = self
+            .accepted
             .iter()
-            .map(|(peer, grant)| (*peer, Some(grant.id)))
-            .chain(
-                self.saved
-                    .people()
-                    .iter()
-                    .filter(|p| !self.accepted.contains_key(&p.id))
-                    .map(|p| (p.id, None)),
-            )
-            .filter(|(peer, _)| {
-                !self.held.contains(peer)
-                    && !handed.contains(peer)
-                    && !self.outgoing.contains_key(peer)
-                    && self.retry.get(peer).is_none_or(|at| now >= *at)
-                    && present(world, *peer)
-            })
-            .take(HOLDS.saturating_sub(handed.len()))
-            .map(|(peer, id)| (peer, id.unwrap_or_else(Uuid::new_v4)))
-            .collect()
+            .filter(|(peer, _)| wanted(peer))
+            .map(|(peer, grant)| (*peer, grant.id));
+        let saved = self
+            .saved
+            .people()
+            .iter()
+            .filter(|p| !self.accepted.contains_key(&p.id) && wanted(&p.id))
+            .take(LIMIT.saturating_sub(self.crowd()))
+            .map(|p| (p.id, Uuid::new_v4()));
+        lost.chain(saved).take(HOLDS.saturating_sub(handed.len())).collect()
+    }
+    fn is_busy(&self, peer: Uuid) -> bool {
+        self.busy.values().any(|(about, _)| *about == peer)
     }
     /// What our bridge is asked to do now; its answers come back through
     /// [`Self::reply`].
     pub fn commands(&mut self, world: &World, endpoint: Option<Endpoint>, now: Instant) -> Vec<NetCommand> {
-        let Some(endpoint) = endpoint else { return Vec::new() };
-        if self.bridge != Some(endpoint.token) {
+        if let Some(endpoint) = &endpoint
+            && self.bridge != Some(endpoint.token)
+        {
             self.bridge = Some(endpoint.token);
             self.held.clear();
             self.holding.clear();
+            self.busy.clear();
             self.retry.clear();
         }
+        self.end_unheard(endpoint.is_some(), now);
+        let Some(endpoint) = endpoint else { return Vec::new() };
+        self.busy.retain(|_, (_, at)| now.duration_since(*at) < BUSY);
         let mut commands = Vec::new();
-        let mut query = |request, target, action| {
+        let mut query = |busy: &mut HashMap<Uuid, (Uuid, Instant)>, request, target, action| {
             let id = Uuid::new_v4();
+            busy.insert(id, (target, now));
             commands.push(NetCommand::BridgeQuery {
                 request: id,
                 endpoint: endpoint.clone(),
@@ -509,15 +584,22 @@ impl State {
             id
         };
         for out in std::mem::take(&mut self.out) {
+            if self.is_busy(out.peer()) {
+                self.out.push_back(out);
+                continue;
+            }
             match out {
                 Out::Ask { request, peer } => {
-                    query(request, peer, PoseAction::Ask(Box::new(dialog())));
+                    query(&mut self.busy, request, peer, PoseAction::Ask(Box::new(dialog())));
                 }
                 Out::Forget { request, peer } => {
-                    query(request, peer, PoseAction::Forget);
+                    query(&mut self.busy, request, peer, PoseAction::Forget);
                 }
                 Out::Tell { request, peer } => {
-                    let sent = query(request, peer, PoseAction::Hold(hold(again())));
+                    if !self.accepted.contains_key(&peer) {
+                        continue;
+                    }
+                    let sent = query(&mut self.busy, request, peer, PoseAction::Hold(hold(again())));
                     let tells = Holding {
                         peer,
                         id: request,
@@ -528,7 +610,7 @@ impl State {
                 Out::Who { request, peer } => {
                     let Some(grant) = self.accepted.get(&peer) else { continue };
                     let notice = who(own_name(world), grant.always);
-                    let sent = query(request, peer, PoseAction::Hold(hold(notice)));
+                    let sent = query(&mut self.busy, request, peer, PoseAction::Hold(hold(notice)));
                     let answers = Holding {
                         peer,
                         id: request,
@@ -539,7 +621,7 @@ impl State {
             }
         }
         for (peer, id) in self.missing(world, now) {
-            let sent = query(id, peer, PoseAction::Hold(hold(String::new())));
+            let sent = query(&mut self.busy, id, peer, PoseAction::Hold(hold(String::new())));
             self.holding.insert(sent, Holding { peer, id, tells: false });
         }
         commands
@@ -548,6 +630,7 @@ impl State {
     /// the consents handed to it. From here on it hears the resident's Stop,
     /// so their saved permission can serve.
     pub fn reply(&mut self, request: Uuid, taken: bool, now: Instant) -> bool {
+        self.busy.remove(&request);
         let Some(Holding { peer, id, tells }) = self.holding.remove(&request) else {
             return false;
         };
@@ -568,6 +651,7 @@ impl State {
                     id,
                     always: true,
                     used: false,
+                    unheard: None,
                 },
             );
         }

@@ -3081,7 +3081,6 @@ impl App {
     }
 
     fn send_from(&mut self, mut cmd: NetCommand, actor: uuid::Uuid) {
-        self.world.poser_given.sent(&cmd, Instant::now());
         // a link's original confirmed gone is not read again this session,
         // one given up after its attempts only after its pause
         // (`Inventory::drop_broken`): on a huge inventory, hundreds of dead
@@ -3199,6 +3198,8 @@ impl App {
         } else {
             cmd
         };
+        // (after RLVa: what it stopped was not said)
+        self.world.poser_given.sent(&cmd, Instant::now());
         if let Some(flags) = self.native_anchor.observe(&cmd, self.world.agent.seated, Instant::now()) {
             let release = self.native_anchor.command(flags);
             self.send(release);

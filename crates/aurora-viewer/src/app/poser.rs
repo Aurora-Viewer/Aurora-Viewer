@@ -402,7 +402,7 @@ impl App {
         let mut consent = std::mem::take(&mut self.world.poser_consent);
         consent.sync(&self.world, now);
         let mut given = std::mem::take(&mut self.world.poser_given);
-        given.sync(&self.world);
+        given.sync(&self.world, now);
         self.world.poser_given = given;
         // whoever is posed, is Person B or looks at the camera for a photo
         let posed = self.ik_editor.poser_subjects().chain(self.world.couple_partner);
@@ -425,9 +425,10 @@ impl App {
                 let name = crate::world::poser_consent::name(&self.world, peer);
                 log::info!("demo poser: {name} would read (frame {}): {notice}", self.frame_count);
             }
-        }
-        for command in consent.commands(&self.world, self.bridge_runtime.query_endpoint(), now) {
-            self.net.send(command);
+        } else {
+            for command in consent.commands(&self.world, self.bridge_runtime.query_endpoint(), now) {
+                self.net.send(command);
+            }
         }
         self.world.poser_consent = consent;
     }

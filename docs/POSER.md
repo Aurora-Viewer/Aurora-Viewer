@@ -371,7 +371,10 @@ are Aurora's own.
 - **At the next meeting**, the viewer has the bridge hold the permission again
   as soon as both are in the region, without a word to the resident. Their row
   shows **Always**, greyed until the bridge has confirmed it: before that,
-  their Stop would not be heard, so they cannot be posed.
+  their Stop would not be heard, so they cannot be posed. A bridge that loses
+  the permission meanwhile (its script restarts, it is taken off) greys the row
+  again, and a pose already on ends if the bridge does not hold it again within
+  30 seconds.
 - **The first time it is used** at a meeting (posed, Person B of the animation
   editor, or turned to the camera by "Others look at camera"), the bridge tells
   them so in a dialog with a **Stop** button. A meeting ends after 10 minutes
@@ -392,10 +395,13 @@ region, or every meeting), and a **Stop** button that takes it back from them
 alone. `/2525 stop` takes it back from everyone within 20 m. The words said
 after "Yes, always" name the command.
 
-- No answer means that nobody near them has their consent. The bridge listens
-  on the channel only while it holds one, and answers no one else.
-- A poser who is away, or whose bridge is off, does not answer. They cannot
-  pose them either: they have to be within 50 m, with a bridge that hears Stop.
+- The bridge listens on the channel only while it holds a consent, and answers
+  no one else. No answer usually means that nobody near them has theirs, but it
+  proves nothing: a poser farther than 20 m, one whose bridge is off, or one who
+  answered less than 5 seconds ago does not answer. Come closer, wait a few
+  seconds and type it again.
+- A poser who is away does not answer, and cannot pose them either: they have
+  to be within 50 m.
   Telling a resident on any viewer of everyone would need data of our own on
   the grid, or messages between viewers. On Aurora, their own viewer remembers
   what they answered: the list below.
@@ -406,6 +412,9 @@ after "Yes, always" name the command.
 
 A bridge that restarts in the middle of a session (taken off and worn again,
 repaired) is handed every consent in force the same way, a plain Yes included.
+The viewer asks its bridge one thing at a time about each resident, so that a
+Stop is never overtaken by a consent still on its way, and hands it no more than
+the 64 residents its script keeps.
 
 ### Who may pose me: the "Can pose me" list
 
@@ -477,7 +486,8 @@ Offline demos use `AURORA_DEMO=1` and `AURORA_DEMO_POSER=` with `self`, `frame`,
 `connected`, `camera`, `scale`, `hands`, `face`, `misc`, `physics`, `library`, `settings`, `arm`, `bvh`, `bvh-move`, `animesh`,
 `consent-accept`, `consent-always`, `consent-saved`, `consent-given`, `consent-refuse`,
 `consent-timeout` or `consent-withdraw`.
-Capture frame 620. The synthetic answers exercise the real consent state
+Capture frame 620, or 485 for the lists of `consent-saved` and `consent-given`.
+The synthetic answers exercise the real consent state
 machine; they are not a substitute for the real dialog between two
 residents.
 
