@@ -18,8 +18,9 @@
 //! (Family, Clubbing and Shop, a nickname and a non-friend, a row under the
 //! pointer), `recent` (four residents met lately) and `blocked` (a resident
 //! blocked in full, one for voice and text, an object for its sounds;
-//! `friends-legacy` and `sets-legacy`: these two in Firestorm's look;
 //! `blocked-empty`: nobody blocked, the server's "emptymutelist" answer).
+//! `friends-legacy` and `sets-legacy`: the Friends and Contact sets tabs in
+//! Firestorm's look.
 
 use super::{DEMO_LOUP, HANDLE, IDLE_ANIM, floor_at, prim, shape, te};
 use crate::world::radar::{ANIM_AGENT_SIT_GROUND, ANIM_AGENT_TYPE};
@@ -406,7 +407,8 @@ fn every_badge(state: &mut State) {
 fn legacy_tab() -> bool {
     static TAB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TAB.get_or_init(|| {
-        std::env::var("AURORA_DEMO_PEOPLE").is_ok_and(|v| matches!(v.split(':').next(), Some("friends-legacy" | "sets-legacy")))
+        std::env::var("AURORA_DEMO_PEOPLE")
+            .is_ok_and(|v| matches!(v.split(':').next().map(str::trim), Some("friends-legacy" | "sets-legacy")))
     })
 }
 

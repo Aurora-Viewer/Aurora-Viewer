@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h, newview/llnetmap.cpp,
 //   newview/llnetmap.h, newview/llviewerchat.cpp, newview/llviewerchat.h,
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
@@ -93,14 +93,16 @@ pub fn resident_name(world: &World, id: &Uuid, fallback: Color32) -> Color32 {
 }
 
 /// A friend's name in a friends list: the name colour of their contact
-/// sets, else, with `colorize` (FSContactSetsColorizeFriends), the colour of
-/// their set (LLAvatarListItem::setNameInternal under
-/// setUseContactSetColors), else `fallback`.
+/// sets (Aurora's own, whatever the option says), else, with `colorize`
+/// (FSContactSetsColorizeFriends), the colour of their set (Firestorm's
+/// LLAvatarListItem::setNameInternal under setUseContactSetColors,
+/// indra/newview/llavatarlistitem.cpp), else `fallback`.
 pub fn friend_name(world: &World, id: &Uuid, colorize: bool, fallback: Color32) -> Color32 {
     let set = (colorize && world.rlva_can_name(*id))
         .then(|| world.contact_sets.color_to_show(id, |id| world.social.is_friend(id)))
         .flatten()
-        .map(|c| crate::interface_colors::on_panel(crate::ui::contacts::color32(c)));
+        .map(|c| crate::colorblind::adapt(crate::ui::contacts::color32(c), crate::colorblind::current()))
+        .map(crate::interface_colors::on_panel);
     resident_name(world, id, set.unwrap_or(fallback))
 }
 

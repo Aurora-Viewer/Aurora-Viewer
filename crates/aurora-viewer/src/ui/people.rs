@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
 //     Copyright (c) 2014 Ansariel Hiller
 //     originally LGPL 2.1 only
@@ -25,13 +25,21 @@
 //   newview/llgroupactions.cpp, newview/llgroupactions.h,
 //   newview/llgrouplist.cpp, newview/llgrouplist.h, newview/llgroupmgr.cpp,
 //   newview/llgroupmgr.h, newview/llnetmap.cpp, newview/llnetmap.h,
-//   newview/llpanelblockedlist.cpp, newview/llpanelblockedlist.h,
-//   newview/llpanelpeople.cpp, newview/llpanelpeople.h
+//   newview/llpanelblockedlist.cpp, newview/llpanelblockedlist.h
 //     Copyright (C) 2001-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llpanelpeople.cpp, newview/llpanelpeople.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, contact sets in People) and
+//     PanteraPolnocy (FS:PP, friend colours by contact set)
+//   [Firestorm] newview/skins/default/xui/en/menu_people_friends_view.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Firestorm] newview/skins/default/xui/en/panel_people.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Cinder Roxley (contact sets tab)
 //   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -51,8 +59,9 @@
 //! Conversations workspace, under two pills (`friends_pane`). In the Legacy
 //! look (Preferences › Aurora, `Settings::classic_people`) Near you is the
 //! radar table (`radar.rs`), Contact sets, the last tab as in Firestorm
-//! (panel_people.xml), is the panel of the contacts (`contacts::sets_tab`),
-//! and the other tabs keep their simple lists below.
+//! (panel_people.xml), is the panel of the contacts (`contacts::sets_tab`:
+//! the same buttons in both places, always visible, where LLPanelPeople has
+//! three menus), and the other tabs keep their simple lists below.
 
 use super::Panels;
 use super::contacts::{self, ContactsAction, ContactsSettings, ContactsUi};
