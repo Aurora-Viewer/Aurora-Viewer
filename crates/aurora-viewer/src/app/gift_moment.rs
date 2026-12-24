@@ -126,6 +126,7 @@ impl App {
             strength: 0.62,
             waves,
             wrap: gifts.then(|| [light.side(), light.from.z - light.feet.z]),
+            clock: ctx.input(|i| i.time % 3600.0) as f32,
         };
         let painter = ctx.layer_painter(egui::LayerId::background());
         aurora_render::ui_pulse::paint(&painter, ctx.content_rect(), pulse);

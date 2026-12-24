@@ -58,6 +58,29 @@ pub struct Pulse {
     /// Where the light of gifts came from, its side (`GiftLight::side`) and
     /// its height above the feet (m): each wave is one's, with the light that winds around the resident on its way.
     pub wrap: Option<[f32; 2]>,
+    /// Seconds, for the mist they all share.
+    pub clock: f32,
+}
+
+/// The part of a surface of `size` points where the pulses around `feet` can
+/// be: the whole of it from inside them.
+fn seen(view_proj: Mat4, feet: Vec3, size: egui::Vec2) -> Rect {
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
+    // (as far as the shader looks)
+    let far = REACH + 1.5;
+    let mut found = Rect::NOTHING;
+    for corner in 0..8u8 {
+        let side = |bit: u8| if corner & bit == 0 { -far } else { far };
+        let clip = view_proj * (feet + Vec3::new(side(1), side(2), side(4))).extend(1.0);
+        if clip.w <= 0.05 {
+            return screen;
+        }
+        found.extend_with(egui::pos2(
+            (clip.x / clip.w * 0.5 + 0.5) * size.x,
+            (0.5 - clip.y / clip.w * 0.5) * size.y,
+        ));
+    }
+    found.intersect(screen)
 }
 
 /// Draw `pulse` in `rect`, over the view and under what comes next.
@@ -222,12 +245,18 @@ impl UiPulse {
         depth: &wgpu::TextureView,
         view_proj: Mat4,
         size: [u32; 2],
+        pixels_per_point: f32,
     ) {
         let mut slots = self.locals.iter_mut();
         for p in primitives {
             let Some((shown, pulse)) = pulse_of(&p.primitive) else {
                 continue;
             };
+            let part = seen(view_proj, pulse.feet, egui::vec2(size[0] as f32, size[1] as f32) / pixels_per_point);
+            if !part.is_positive() {
+                hide(p);
+                continue;
+            }
             let Some(slot) = slots.next() else {
                 hide(p);
                 continue;
@@ -254,13 +283,13 @@ impl UiPulse {
                 slot[0] = [r, g, b, wave.time];
                 slot[1] = [r2, g2, b2, 0.0];
             }
-            let wrap = pulse.wrap.map_or([0.0; 4], |[side, high]| [1.0, side, high, 0.0]);
+            let [winds, side, high] = pulse.wrap.map_or([0.0; 3], |[side, high]| [1.0, side, high]);
             let locals = Locals {
                 to_world: view_proj.inverse().to_cols_array_2d(),
                 feet: pulse.feet.extend(pulse.height).to_array(),
                 screen: [size[0] as f32, size[1] as f32, pulse.strength, REACH],
                 waves,
-                wrap,
+                wrap: [winds, side, high, pulse.clock],
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&locals));
             // (a few seconds of frames: not kept, the depth may be made again)
@@ -283,7 +312,7 @@ impl UiPulse {
                 bind_group,
             };
             p.primitive = Primitive::Callback(egui_wgpu::Callback::new_paint_callback(shown, draw));
-            p.clip_rect = p.clip_rect.intersect(shown);
+            p.clip_rect = p.clip_rect.intersect(shown).intersect(part);
         }
     }
 }
@@ -312,6 +341,25 @@ mod tests {
     }
 
     #[test]
+    fn only_the_part_of_the_view_around_the_resident_is_drawn() {
+        let eye = Vec3::new(-20.0, 0.0, 1.5);
+        let camera = |eye: Vec3, toward: Vec3| {
+            glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1)
+                * glam::camera::rh::view::look_to_mat4(eye, toward, Vec3::Z)
+        };
+        let size = egui::vec2(1600.0, 1000.0);
+        let part = seen(camera(eye, Vec3::X), Vec3::ZERO, size);
+        assert!(
+            part.contains(egui::pos2(800.0, 500.0)) && part.area() < 0.5 * size.x * size.y,
+            "{part:?}"
+        );
+        // among them: anywhere; behind the camera or beside the view: nothing
+        // there to draw, or the whole when it cannot be told
+        assert_eq!(seen(camera(Vec3::new(1.0, 0.0, 1.5), Vec3::X), Vec3::ZERO, size).size(), size);
+        assert!(!seen(camera(eye, Vec3::X), Vec3::new(0.0, 60.0, 0.0), size).is_positive());
+    }
+
+    #[test]
     fn a_pulse_that_ended_is_not_drawn_and_a_frame_without_the_renderer_hides_it() {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(10.0, 10.0));
@@ -324,6 +372,7 @@ mod tests {
                 colours: [[1.0; 3]; 2],
             }],
             wrap: None,
+            clock: 0.0,
         };
         let mut output = ctx.run_ui(Default::default(), |_| {
             for time in [-0.1, 1.0, LASTS] {

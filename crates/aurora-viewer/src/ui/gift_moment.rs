@@ -667,14 +667,7 @@ impl GiftMomentUi {
                     edge: if has_picture { progress(up.into(), 0.8, 0.2) * fade } else { 0.0 },
                     look: [self.glint.angle, self.glint.near],
                 };
-                // the whole screen while a spark crosses it, the line's
-                // surroundings once it waits
-                let around = if spark > 0.0 {
-                    screen
-                } else {
-                    Rect::from_min_max(line - vec2(half * 1.9, unit * 0.8), line + vec2(half * 1.9, unit * 0.62)).intersect(screen)
-                };
-                ui_moment::paint(&over, around, moment);
+                ui_moment::paint(&over, moment);
                 if !open {
                     return;
                 }

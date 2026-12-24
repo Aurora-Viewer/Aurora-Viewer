@@ -595,12 +595,7 @@ impl TeleportMomentUi {
                         edge: self.pictured * progress(up.into(), 0.8, 0.2) * fade,
                         look: [self.glint.angle, self.glint.near],
                     };
-                    let around = if spark > 0.0 {
-                        screen
-                    } else {
-                        Rect::from_min_max(line - vec2(half * 1.9, unit * 0.8), line + vec2(half * 1.9, unit * 0.62)).intersect(screen)
-                    };
-                    ui_moment::paint(&over, around, moment);
+                    ui_moment::paint(&over, moment);
                 }
                 if open {
                     let sink = HEIGHT + GAP;

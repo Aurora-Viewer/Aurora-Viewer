@@ -22556,7 +22556,7 @@ impl Backend {
             // the meshes kept from frame to frame: drawn from buffers of
             // their own, uploaded when they change and not every frame
             self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
-            self.ui_moment.resolve(&self.device, &self.queue, &mut ui.primitives, scale);
+            self.ui_moment.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
             self.ui_pulse.resolve(
                 &self.device,
                 &self.queue,
@@ -22564,6 +22564,7 @@ impl Backend {
                 &self.targets.depth_ss,
                 unjittered_vp,
                 size,
+                scale,
             );
             // (not under a modal, whose blur already covers the view)
             if self.ui_blur.is_none()

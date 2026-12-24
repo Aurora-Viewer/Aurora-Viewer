@@ -25,15 +25,51 @@ struct Locals {
     second: vec4<f32>,
     // the picture: middle, half its width, its radius (points)
     picture: vec4<f32>,
-    // where the light on its edge looks, how near the pointer is
+    // where the light on its edge looks, how near the pointer is, then the
+    // surface's size (points)
     look: vec4<f32>,
+    // what is drawn of the line and round it, and of the spark: the corners
+    // (points)
+    stage_box: vec4<f32>,
+    spark_box: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> l: Locals;
+// What the pixels of a frame share, worked out once for all of them
+// (`fs_table`): a row for each sheet of the northern lights, along the line;
+// then the light of the spark's trail, a texel for each step
+@group(0) @binding(1) var table: texture_2d<f32>;
+@group(0) @binding(2) var table_sampler: sampler;
+
+// the surface wants linear colours
+override LINEAR: bool = false;
+
+const TABLE: f32 = 512.0;
+const SHEETS: u32 = 3u;
+const TRAIL: i32 = 30;
+
+// a place of the surface, in points
+fn placed(at: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(at / l.look.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+}
+
+// a corner of a square, from 0 to 1 (a strip of two triangles)
+fn corner(i: u32) -> vec2<f32> {
+    return vec2<f32>(f32(i & 1u), f32(i >> 1u));
+}
 
 @vertex
-fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+fn vs_table(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(corner(i) * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@vertex
+fn vs_stage(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return placed(mix(l.stage_box.xy, l.stage_box.zw, corner(i)));
+}
+
+@vertex
+fn vs_spark(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return placed(mix(l.spark_box.xy, l.spark_box.zw, corner(i)));
 }
 
 fn hash(q: vec2<f32>) -> f32 {
@@ -97,24 +133,77 @@ fn way(t: f32) -> vec2<f32> {
 // One sheet of the northern lights, standing on the line. Where it turns
 // edge-on to the eye its folds are bright, and dark between; fine rays stand
 // in them, each as tall as its fold is bright, green at the line, then blue,
-// then violet. `a` is where the ray at this pixel leaves the line. The light
-// of its colours, and how much of it there is.
-fn sheet(x: f32, y: f32, time: f32, tall: f32, gain: f32, seed: f32, drift: f32, scale: f32, along: f32) -> vec4<f32> {
-    // the rays spread a little as they rise, as seen from below
-    let fan = x / (1.0 + 0.55 * y);
-    let a = fan + 0.045 * sin(fan * 7.0 * scale + seed + time * drift * 5.0) + 0.036 * y * sin(y * 6.0 + seed * 2.0 + time * 0.25);
-    let turn = a * 13.0 * scale + seed * 5.0 + time * drift * 6.0 + 1.1 * sin(a * 5.0 + seed - time * drift * 4.0);
+// then violet.
+struct Sheet {
+    tall: f32,
+    gain: f32,
+    seed: f32,
+    drift: f32,
+    scale: f32,
+}
+
+fn sheet_of(k: u32) -> Sheet {
+    switch k {
+        case 0u: { return Sheet(0.14, 1.0, 1.0, 0.05, 1.0); }
+        case 1u: { return Sheet(0.2, 0.55, 4.7, -0.035, 0.8); }
+        default: { return Sheet(0.1, 0.55, 9.1, 0.06, 1.35); }
+    }
+}
+
+// how far from the middle a ray of a pixel can leave the line
+fn rays_reach() -> f32 {
+    return l.stage.w + 0.09;
+}
+
+// What a sheet has where a ray leaves the line at `a`, the same all along
+// the ray: its fold, its rays, how long they are, and how it is turned.
+fn rays_at(k: u32, a: f32) -> vec4<f32> {
+    let s = sheet_of(k);
+    let time = l.scale.z;
+    let turn = a * 13.0 * s.scale + s.seed * 5.0 + time * s.drift * 6.0 + 1.1 * sin(a * 5.0 + s.seed - time * s.drift * 4.0);
     let fold = pow(0.5 + 0.5 * sin(turn), 2.2);
-    let rays = 0.55 * noise(vec2<f32>(a * 46.0 * scale + seed * 13.0 + time * drift * 9.0, time * 0.3 + seed))
-        + 0.45 * noise(vec2<f32>(a * 105.0 * scale + time * drift * 14.0, time * 0.45 + seed * 2.0));
-    let long = noise(vec2<f32>(a * 17.0 * scale + seed * 3.0 + time * drift * 3.0, time * 0.12 + seed));
-    let height = tall * (0.35 + 0.55 * fold + 0.75 * long * (0.35 + 0.65 * fold)) * l.stage.x
+    let rays = 0.55 * noise(vec2<f32>(a * 46.0 * s.scale + s.seed * 13.0 + time * s.drift * 9.0, time * 0.3 + s.seed))
+        + 0.45 * noise(vec2<f32>(a * 105.0 * s.scale + time * s.drift * 14.0, time * 0.45 + s.seed * 2.0));
+    let long = noise(vec2<f32>(a * 17.0 * s.scale + s.seed * 3.0 + time * s.drift * 3.0, time * 0.12 + s.seed));
+    return vec4<f32>(fold, rays, long, sin(turn * 0.5));
+}
+
+@fragment
+fn fs_table(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let row = u32(at.y);
+    if row < SHEETS {
+        return rays_at(row, (at.x / TABLE * 2.0 - 1.0) * rays_reach());
+    }
+    let f = floor(at.x) / f32(TRAIL - 1);
+    if f > 1.0 {
+        return vec4<f32>(0.0);
+    }
+    let w = 1.0 - f;
+    return vec4<f32>(mix(vec3<f32>(1.0), aurora(0.18 + f * 0.75), smoothstep(0.0, 0.3, f)) * w * w, 0.0);
+}
+
+// The light of a sheet's colours at a pixel, and how much of it there is.
+fn sheet(k: u32, x: f32, y: f32, along: f32) -> vec4<f32> {
+    let s = sheet_of(k);
+    let time = l.scale.z;
+    // the rays spread a little as they rise, as seen from below; `a` is
+    // where the ray at this pixel leaves the line
+    let fan = x / (1.0 + 0.55 * y);
+    let a = fan + 0.045 * sin(fan * 7.0 * s.scale + s.seed + time * s.drift * 5.0)
+        + 0.036 * y * sin(y * 6.0 + s.seed * 2.0 + time * 0.25);
+    let ray = textureSampleLevel(table, table_sampler, vec2<f32>(a / rays_reach() * 0.5 + 0.5, (f32(k) + 0.5) / f32(SHEETS + 1u)), 0.0);
+    let fold = ray.x;
+    let height = s.tall * (0.35 + 0.55 * fold + 0.75 * ray.z * (0.35 + 0.65 * fold)) * l.stage.x
         * (0.3 + 0.7 * smoothstep(0.0, 0.85, along)) + 0.0001;
     let up = y / height;
+    // (nothing is left of it there)
+    if up > 6.0 {
+        return vec4<f32>(0.0);
+    }
     // (a bright hem where it leaves the line)
-    let amount = (0.1 + 1.25 * fold) * (0.45 + rays) * exp(-pow(up, 1.15) * 1.25) * (1.0 + 1.3 * exp(-y / 0.012)) * gain;
+    let amount = (0.1 + 1.25 * fold) * (0.45 + ray.y) * exp(-pow(up, 1.15) * 1.25) * (1.0 + 1.3 * exp(-y / 0.012)) * s.gain;
     let high = clamp(up / 2.1, 0.0, 1.0);
-    let across = clamp(x / l.stage.w * 0.5 + 0.5 + 0.2 * sin(turn * 0.5), 0.0, 1.0);
+    let across = clamp(x / l.stage.w * 0.5 + 0.5 + 0.2 * ray.w, 0.0, 1.0);
     let low = mix(vec3<f32>(0.16, 0.95, 0.5), vec3<f32>(0.22, 0.92, 0.8), across);
     let top = mix(vec3<f32>(0.6, 0.3, 0.98), vec3<f32>(0.98, 0.4, 0.72), across);
     var colour = mix(mix(low, vec3<f32>(0.32, 0.5, 1.0), smoothstep(0.05, 0.5, high)), top, smoothstep(0.4, 0.95, high));
@@ -125,17 +214,105 @@ fn sheet(x: f32, y: f32, time: f32, tall: f32, gain: f32, seed: f32, drift: f32,
 
 // the northern lights: three sheets, one behind the other. They leave the
 // line all along it, as bright as it is there, and nothing goes under it
-fn curtain(x: f32, y: f32, time: f32) -> vec4<f32> {
+fn curtain(x: f32, y: f32) -> vec4<f32> {
     let along = clamp(1.0 - abs(x) / (l.stage.w * (1.0 + 0.25 * y)), 0.0, 1.0);
     if along <= 0.0 || l.stage.x <= 0.0 {
         return vec4<f32>(0.0);
     }
-    return (sheet(x, y, time, 0.14, 1.0, 1.0, 0.05, 1.0, along)
-        + sheet(x, y, time, 0.2, 0.55, 4.7, -0.035, 0.8, along)
-        + sheet(x, y, time, 0.1, 0.55, 9.1, 0.06, 1.35, along)) * smoothstep(0.0, 0.7, along);
+    return (sheet(0u, x, y, along) + sheet(1u, x, y, along) + sheet(2u, x, y, along)) * smoothstep(0.0, 0.7, along);
 }
 
-fn lit(px: vec2<f32>) -> vec4<f32> {
+// Light laid over what is there, with what it takes from it.
+fn laid(added: vec3<f32>, cover: f32, shade: f32) -> vec4<f32> {
+    let light = 1.0 - exp(-added * l.stage.z * 1.25);
+    let a = 1.0 - (1.0 - shade) * (1.0 - clamp(cover * l.stage.z + max(light.r, max(light.g, light.b)) * 0.32, 0.0, 1.0));
+    let c = light + vec3<f32>(0.02, 0.026, 0.062) * a;
+    if !LINEAR {
+        return vec4<f32>(c, a);
+    }
+    // the sRGB transfer function, which the surface applies back
+    let low = c / 12.92;
+    let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return vec4<f32>(select(high, low, c < vec3<f32>(0.04045)), a);
+}
+
+// Specks of light floating up off the line: each wanders on its own, the
+// near ones larger, softer and quicker than the far ones.
+struct Speck {
+    @builtin(position) position: vec4<f32>,
+    // from its middle (points), and its size
+    @location(0) away: vec2<f32>,
+    @location(1) @interpolate(flat) size: f32,
+    @location(2) @interpolate(flat) light: vec3<f32>,
+}
+
+// how far its light goes, for its size
+const SPECK_REACH: f32 = 10.4;
+
+@vertex
+fn vs_speck(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Speck {
+    let k = i32(n);
+    let time = l.scale.z;
+    let unit = l.scale.y;
+    let near = lattice(vec2<i32>(k, 3));
+    let life = time * (0.022 + 0.03 * near) + lattice(vec2<i32>(k, 2));
+    let age = fract(life);
+    // somewhere new each time it leaves the line
+    let which = vec2<i32>(k, i32(floor(life)));
+    let phase = lattice(which + vec2<i32>(100, 0)) * 6.2831853;
+    let start = (lattice(which + vec2<i32>(200, 0)) * 2.0 - 1.0) * l.stage.w * 0.82;
+    let sway = 0.016 * sin(time * 0.31 + phase) + 0.009 * sin(time * 0.73 + phase * 2.3);
+    var at = vec2<f32>(start * (1.0 + 0.2 * age) + sway * (0.3 + age), -age * (0.17 + 0.2 * near) - 0.004 * sin(time * 0.57 + phase));
+    // (they give way to the pointer a little, the near ones more)
+    at += (l.centre.zw - l.centre.xy) / unit * -0.03 * near;
+    let breath = 0.7 + 0.3 * sin(time * (0.5 + 0.6 * near) + phase * 3.0);
+    let shown = smoothstep(0.0, 0.14, age) * (1.0 - smoothstep(0.55, 1.0, age)) * breath * (0.85 - 0.4 * near);
+    var v: Speck;
+    v.size = 1.0 + 1.9 * near * near;
+    v.away = (corner(i) * 2.0 - 1.0) * v.size * SPECK_REACH;
+    v.light = mix(vec3<f32>(1.0), aurora(lattice(which + vec2<i32>(400, 0))), 0.35) * shown * l.stage.x;
+    v.position = placed(l.centre.xy + at * unit + v.away);
+    return v;
+}
+
+@fragment
+fn fs_speck(v: Speck) -> @location(0) vec4<f32> {
+    let away = length(v.away) / v.size;
+    // (its glow ends where its square does)
+    let glow = max(exp(-away / 2.6) - exp(-SPECK_REACH / 2.6), 0.0);
+    return laid(v.light * (exp(-away * away) + 0.16 * glow), 0.0, 0.0);
+}
+
+@fragment
+fn fs_spark(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = position.xy / l.scale.x;
+    let unit = l.scale.y;
+    // the way it goes, as seen from here: from + s * (go + s * turn)
+    let from_here = (l.flight.xy - px) / unit;
+    let go = 2.0 * (l.bend.xy - l.flight.xy) / unit;
+    let turn = (l.flight.xy - 2.0 * l.bend.xy + l.flight.zw) / unit;
+    var light = vec3<f32>(0.0);
+    for (var k = 0; k < TRAIL; k++) {
+        let f = f32(k) / f32(TRAIL - 1);
+        let s = l.bend.z - f * 0.34;
+        if s < 0.0 {
+            break;
+        }
+        let d = from_here + s * (go + s * turn);
+        light += textureLoad(table, vec2<i32>(k, i32(SHEETS)), 0).rgb * (0.000035 / (dot(d, d) + 0.000028 + f * 0.00012));
+    }
+    light *= 0.115;
+    let e = from_here + l.bend.z * (go + l.bend.z * turn);
+    light += vec3<f32>(0.00006 / (dot(e, e) + 0.00003)) * 0.7;
+    light += vec3<f32>(0.72, 0.86, 1.0) * 0.6 * exp(-abs(e.y) * 420.0) * exp(-abs(e.x) * 18.0);
+    // (what little is left of it ends before its box does)
+    let inside = min(px - l.spark_box.xy, l.spark_box.zw - px) / unit;
+    return laid(light * l.bend.w * smoothstep(0.0, 0.08, min(inside.x, inside.y)), 0.0, 0.0);
+}
+
+@fragment
+fn fs_stage(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = position.xy / l.scale.x;
     let unit = l.scale.y;
     let time = l.scale.z;
     let gain = l.scale.w;
@@ -148,32 +325,11 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
     if rise > 0.001 {
         let y = -u.y;
         if y > 0.0 {
-            let c = curtain(u.x, y, time);
+            let c = curtain(u.x, y);
             light += c.rgb * 0.48 * gain;
             // (they take from what is behind: on a white wall light alone
             // would not show)
             cover += (1.0 - exp(-c.a * 1.2)) * 0.5 * gain;
-        }
-        // specks of light floating up off the line: each wanders on its own,
-        // the near ones larger, softer and quicker than the far ones
-        for (var k = 0; k < 18; k++) {
-            let near = lattice(vec2<i32>(k, 3));
-            let life = time * (0.022 + 0.03 * near) + lattice(vec2<i32>(k, 2));
-            let age = fract(life);
-            // somewhere new each time it leaves the line
-            let which = vec2<i32>(k, i32(floor(life)));
-            let phase = lattice(which + vec2<i32>(100, 0)) * 6.2831853;
-            let start = (lattice(which + vec2<i32>(200, 0)) * 2.0 - 1.0) * half_line * 0.82;
-            let sway = 0.016 * sin(time * 0.31 + phase) + 0.009 * sin(time * 0.73 + phase * 2.3);
-            var at = vec2<f32>(start * (1.0 + 0.2 * age) + sway * (0.3 + age), -age * (0.17 + 0.2 * near) - 0.004 * sin(time * 0.57 + phase));
-            // (they give way to the pointer a little, the near ones more)
-            at += (l.centre.zw - l.centre.xy) / unit * -0.03 * near;
-            let away = length(u - at) * unit;
-            let size = 1.0 + 1.9 * near * near;
-            let speck = exp(-away * away / (size * size)) + 0.16 * exp(-away / (size * 2.6));
-            let breath = 0.7 + 0.3 * sin(time * (0.5 + 0.6 * near) + phase * 3.0);
-            let shown = smoothstep(0.0, 0.14, age) * (1.0 - smoothstep(0.55, 1.0, age)) * breath * (0.85 - 0.4 * near);
-            light += mix(vec3<f32>(1.0), aurora(lattice(which + vec2<i32>(400, 0))), 0.35) * speck * shown * rise;
         }
     }
     if split > 0.0 {
@@ -200,36 +356,22 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
         let half = vec2<f32>(l.picture.z, l.first.w);
         let q = abs(px - l.picture.xy) - half + l.picture.w;
         let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - l.picture.w;
-        let away = (px - l.picture.xy) / half;
-        let around = fract((atan2(away.y, away.x) - l.look.x) / 6.2831853 + 0.25);
         // a thin rim a little outside it, only where the light falls, and
         // what it sheds
-        let rim = smoothstep(1.2, 1.9, d) * (1.0 - smoothstep(2.4, 3.1, d));
-        light += edge_light(around, vec3<f32>(0.0)) * rim * l.shade.w;
-        light += edge_light(around, vec3<f32>(0.0)) * exp(-max(d - 3.0, 0.0) / 9.0) * smoothstep(0.0, 2.0, d)
-            * (0.2 + 0.32 * l.look.y) * l.shade.w;
-    }
-    if l.bend.w > 0.001 {
-        for (var k = 0; k < 30; k++) {
-            let f = f32(k) / 29.0;
-            let s = l.bend.z - f * 0.34;
-            if s < 0.0 {
-                break;
-            }
-            let r = length(px - way(s)) / unit;
-            let w = 1.0 - f;
-            light += mix(vec3<f32>(1.0), aurora(0.18 + f * 0.75), smoothstep(0.0, 0.3, f)) * w * w
-                * (0.000035 / (r * r + 0.000028 + f * 0.00012)) * 0.115 * l.bend.w;
+        if d > 0.0 && d < 63.0 {
+            let away = (px - l.picture.xy) / half;
+            let around = fract((atan2(away.y, away.x) - l.look.x) / 6.2831853 + 0.25);
+            let rim = smoothstep(1.2, 1.9, d) * (1.0 - smoothstep(2.4, 3.1, d));
+            let shed = exp(-max(d - 3.0, 0.0) / 9.0) * smoothstep(0.0, 2.0, d) * (0.2 + 0.32 * l.look.y);
+            light += edge_light(around, vec3<f32>(0.0)) * (rim + shed) * l.shade.w;
         }
-        let e = (px - way(l.bend.z)) / unit;
-        let r = length(e);
-        light += vec3<f32>(0.00006 / (r * r + 0.00003)) * 0.7 * l.bend.w;
-        light += vec3<f32>(0.72, 0.86, 1.0) * l.bend.w * 0.6 * exp(-abs(e.y) * 420.0) * exp(-abs(e.x) * 18.0);
     }
     // the shade: cast by the line, deepest right under it, a little wider
     // than it (a long name is), with no edge of its own
     let w = half_line * mix(0.2, 1.05, rise);
-    let across = exp(-pow(abs(u.x) / w, 2.0));
+    // (nothing is left of it at the sides of the box)
+    let side = (l.stage_box.z - l.centre.x) / unit / w;
+    let across = max(exp(-u.x * u.x / (w * w)) - exp(-side * side), 0.0) / (1.0 - exp(-side * side));
     var down = 0.0;
     if u.y > 0.0 {
         let d = max(u.y - l.shade.x * 0.45, 0.0) / (l.shade.x * 0.7);
@@ -243,23 +385,5 @@ fn lit(px: vec2<f32>) -> vec4<f32> {
     }
     var shade = across * down * smoothstep(0.0, 0.35, rise);
     shade += (hash(px * 1.7 + time) - 0.5) / 160.0 * step(0.004, shade);
-    let fade = l.stage.z;
-    light = 1.0 - exp(-light * fade * 1.25);
-    shade = clamp(shade * fade, 0.0, 1.0);
-    let a = 1.0 - (1.0 - shade) * (1.0 - clamp(cover * fade + max(light.r, max(light.g, light.b)) * 0.32, 0.0, 1.0));
-    return vec4<f32>(light + vec3<f32>(0.02, 0.026, 0.062) * a, a);
-}
-
-@fragment
-fn fs_gamma(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    return lit(at.xy / l.scale.x);
-}
-
-@fragment
-fn fs_linear(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    // the sRGB transfer function, which the surface applies back
-    let c = lit(at.xy / l.scale.x);
-    let low = c.rgb / 12.92;
-    let high = pow((c.rgb + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return vec4<f32>(select(high, low, c.rgb < vec3<f32>(0.04045)), c.a);
+    return laid(light, cover, clamp(shade * l.stage.z, 0.0, 1.0));
 }

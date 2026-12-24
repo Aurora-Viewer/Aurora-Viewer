@@ -20,7 +20,7 @@ struct Locals {
     waves: array<Wave, 4>,
     // x: they are the light of gifts, which winds around the resident on its
     // way (1; 0: waves alone), y the side it came from, z how high above the
-    // feet it touched them
+    // feet it touched them; w: seconds, for what drifts
     wrap: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> l: Locals;
@@ -114,13 +114,41 @@ fn mist(p: vec3<f32>, time: f32) -> Mist {
     return m;
 }
 
+// The mist of a pixel, the same for every wave over it: worked out for the
+// first that needs it.
+var<private> still: Mist;
+var<private> still_known: bool = false;
+var<private> whirled: Mist;
+var<private> whirled_known: bool = false;
+
+fn mist_here(s: Spot) -> Mist {
+    if !still_known {
+        still = mist(s.p, l.wrap.w);
+        still_known = true;
+    }
+    return still;
+}
+
+// the one the bands leave on the ground, whose whirl goes on in it
+fn mist_whirled(s: Spot, from_axis: f32) -> Mist {
+    if !whirled_known {
+        let whirl = 1.5 * log(from_axis + 0.35) - l.wrap.w * 0.55;
+        let c = cos(whirl);
+        let n = sin(whirl);
+        let q = vec3<f32>(s.apart.x * c - s.apart.y * n, s.apart.x * n + s.apart.y * c, s.apart.z);
+        whirled = mist(q * vec3<f32>(1.25, 1.25, 1.0) + 5.0, l.wrap.w);
+        whirled_known = true;
+    }
+    return whirled;
+}
+
 // The light of a pulse on a surface: a ragged edge of light that wisps
 // trail from, uncovering in places the grid things rez in (`rez_hologram` in
 // object.wgsl) on the darkened surface. Its way is one line, down the body
 // and out from the feet, and it only ever slows down along it: it never
 // stops at the feet. Alpha: how much of the surface is covered.
 // `t`: how much of its time is over (0 to 1); `gone`: how far it is on its way.
-fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32, t: f32, gone: f32) -> vec4<f32> {
+fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, t: f32, gone: f32) -> vec4<f32> {
     if t >= 1.0 {
         return vec4<f32>(0.0);
     }
@@ -129,10 +157,11 @@ fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32, t: f32, gone: f
     let body = (1.0 - smoothstep(0.7, 1.1, length(s.apart.xy))) * smoothstep(0.0, 0.25, s.apart.z);
     let ground = 1.0 - body;
     let at = top + mix(length(s.apart), -s.apart.z, body);
-    if abs(gone - at) > 3.0 {
+    // (its tongues go no farther ahead)
+    if gone - at > 3.0 || gone - at < -1.1 {
         return vec4<f32>(0.0);
     }
-    let m = mist(s.p, time);
+    let m = mist_here(s);
     // more and more ragged on its way
     let bays = mix(0.35, clamp(0.35 + (gone - top) * 0.6, 0.35, 1.4), ground);
     let behind = gone - at + m.wide * bays + m.fine * mix(0.14, 0.3, ground);
@@ -159,7 +188,7 @@ fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32, t: f32, gone: f
 fn sweep(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
     let t = time / SWEEP;
     let way = l.feet.w + 0.25 + l.screen.w;
-    return wave(s, first, second, time, t, way * (1.0 - pow(max(1.0 - t, 0.0), 2.2)));
+    return wave(s, first, second, t, way * (1.0 - pow(max(1.0 - t, 0.0), 2.2)));
 }
 
 // The light a gift winds around who receives it (gift_wrap.wgsl), where it
@@ -194,20 +223,16 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32>
     let head = wrap_head(time, 0.0);
     let gone = 0.25 + tall * (1.0 - wrap_start(0.0) * wrap_height(head))
         + wrap_round(0.0) * tall * smoothstep(0.6, 1.1, head) + wrap_beyond(head);
-    light += wave(s, first, second, time, time / WRAP_LASTS, gone) * mix(0.9, 0.7 * wrap_gathered(min(head, 1.0)) * wrap_dawn(time), body);
+    light += wave(s, first, second, time / WRAP_LASTS, gone) * mix(0.9, 0.7 * wrap_gathered(min(head, 1.0)) * wrap_dawn(time), body);
     // the flash, on what is around the place it touched
     let source = vec3<f32>(cos(l.wrap.y) * 0.45, sin(l.wrap.y) * 0.45, l.wrap.z);
     let ray = source - s.apart;
     let lit = wrap_flash(time) * exp(-dot(ray, ray) / (0.12 * tall * tall)) * (0.25 + 0.75 * max(dot(s.n, normalize(ray)), 0.0));
     light += vec4<f32>(mix(first, vec3<f32>(1.0), 0.25) * lit * 0.5, 0.0);
-    if ground > 0.0 && head > 0.6 {
-        let far = wrap_round(0.0) * tall + 0.15 + wrap_beyond(head);
-        // the whirl of the bands goes on in it
-        let whirl = 1.5 * log(from_axis + 0.35) - time * 0.55;
-        let c = cos(whirl);
-        let n = sin(whirl);
-        let q = vec3<f32>(s.apart.x * c - s.apart.y * n, s.apart.x * n + s.apart.y * c, up);
-        let m = mist(q * vec3<f32>(1.25, 1.25, 1.0) + 5.0, time);
+    let far = wrap_round(0.0) * tall + 0.15 + wrap_beyond(head);
+    // (its tongues go no farther than that)
+    if ground > 0.0 && head > 0.6 && from_axis < far + 1.1 {
+        let m = mist_whirled(s, from_axis);
         let behind = far - from_axis + m.wide * 1.3 + m.fine * 0.35;
         let here = smoothstep(-0.25, 0.55, behind) * exp(-max(behind - 0.5, 0.0) / 0.95);
         let left = smoothstep(0.6, 0.95, head) * (1.0 - smoothstep(0.5, 0.98, time / WRAP_LASTS + m.wide * 0.25));
