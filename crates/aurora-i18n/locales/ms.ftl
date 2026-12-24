@@ -4715,6 +4715,8 @@ build-ui-features-convex-hull = Selongsong cembung
 build-ui-features-physics-none-root-hint = Hanya prim anak dalam set pautan boleh menggunakan bentuk fizik Tiada: prim akar, atau prim tunggal, kekal sebagai Prim atau Selongsong cembung.
 common-environment = Persekitaran
 ui-environment-shared-environment = Persekitaran Berkongsi
+ui-environment-lighting-closed-for-shared = Pencahayaan peribadi ditutup: kembali ke persekitaran berkongsi kawasan atau petak.
+ui-environment-shared-environment-pick-tip = Kembalikan langit, air dan kitaran hari kepada persekitaran berkongsi kawasan atau petak
 ui-options-shared-environment-region-parcel-eep-day-cycle = Persekitaran berkongsi = kitaran hari EEP kawasan / petak
 ui-bars-shared-environments-region = Persekitaran berkongsi (kawasan)
 common-sending-to-destination = Menghantar ke destinasi...
@@ -7933,6 +7935,8 @@ follow-title = Diikuti
 follow-distance = Jarak sasaran
 follow-teleport-if-stuck = Teleport jika terperangkap
 follow-teleport-if-stuck-tip = Apabila dihalang, teleport ke sebelah sasaran dan teruskan mengikuti. Apabila dimatikan, berhenti mengikuti.
+follow-teleport-if-stuck-blocked = Teleport terus dinyahaktifkan di kawasan destinasi.
+follow-teleport-if-stuck-stopped = Berhenti mengikuti: teleport terus dinyahaktifkan di kawasan destinasi.
 follow-recovering = Menyambung semula selepas teleport…
 ui-context-go-to-avatar = Pergi ke
 ui-context-stop-following = Berhenti mengikuti
