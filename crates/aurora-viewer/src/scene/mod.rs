@@ -1279,6 +1279,17 @@ pub struct Scene {
     /// Exact picking tests done since the hover search last took them
     /// (profile).
     exact_tests: hover::ExactTests,
+    /// Depth of `AURORA_HOVER_CHECK` reference searches (hover.rs, picking.rs):
+    /// while above 0 their exact tests stay linear, every triangle in turn,
+    /// never through a hierarchy and never asking for one to be built.
+    linear_depth: std::sync::atomic::AtomicU32,
+    /// A demo benchmark asked for its pick build admission pause to end
+    /// when the current build release completes
+    /// (`request_restore_pick_slots`, picking.rs): whether one is
+    /// pending, and how many already-queued build releases complete
+    /// before the one it is tied to.
+    restore_pick_slots_pending: std::sync::atomic::AtomicBool,
+    restore_pick_slots_skip: std::sync::atomic::AtomicU32,
     /// Slots of removed objects whose GPU state is still to be released,
     /// oldest first, and whether a slot is among them.
     removals: VecDeque<usize>,
@@ -2496,6 +2507,9 @@ impl Scene {
             hover: Default::default(),
             hud_own: Vec::new(),
             exact_tests: Default::default(),
+            linear_depth: std::sync::atomic::AtomicU32::new(0),
+            restore_pick_slots_pending: std::sync::atomic::AtomicBool::new(false),
+            restore_pick_slots_skip: std::sync::atomic::AtomicU32::new(0),
             removals: VecDeque::new(),
             removal_pending: Vec::new(),
             system_bounds: Vec::new(),
