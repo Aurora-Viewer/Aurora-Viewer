@@ -1644,7 +1644,7 @@ impl Viewfinder {
             .order(Order::Foreground)
             .fade_in(false)
             .pivot(Align2::RIGHT_CENTER)
-            .fixed_pos(Pos2::new(screen.right() - 20.0, screen.center().y))
+            .fixed_pos(Pos2::new(screen.right() - DOCK_MARGIN, screen.center().y))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
@@ -2289,6 +2289,20 @@ enum Face<'a> {
 
 /// The side of a dock button.
 pub(crate) const DOCK_SIDE: f32 = 44.0;
+/// The dock's distance from the right edge.
+const DOCK_MARGIN: f32 = 20.0;
+
+/// The room the viewfinder's controls leave free at the top right, where
+/// the scripted objects' windows unroll over it
+/// (`notifications::ToastEnv::room`): left of the dock, under the top bar
+/// and the histogram (52 + 62 points from the top), above the hints and the
+/// bottom bar.
+pub(crate) fn notices_room(screen: Rect) -> Rect {
+    let right = screen.right() - DOCK_MARGIN - DOCK_SIDE - 12.0;
+    let top = screen.top() + 122.0;
+    let bottom = (screen.bottom() - 220.0).max(top + DOCK_SIDE);
+    Rect::from_min_max(Pos2::new(screen.left(), top), Pos2::new(right.max(screen.left()), bottom))
+}
 
 /// The face of the dock's buttons, shared by everything of photo mode that
 /// sits over the world like them (the reel's tray, its quick view): the
@@ -2646,6 +2660,22 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
 #[cfg(test)]
 mod framing_switch_tests {
     use super::*;
+
+    /// The scripted objects' windows unroll left of the dock and under the
+    /// top bar and the histogram, above the hints, whatever the window's size.
+    #[test]
+    fn the_notices_room_keeps_clear_of_the_dock_and_the_bars() {
+        for size in [Vec2::new(1600.0, 900.0), Vec2::new(1280.0, 720.0), Vec2::new(200.0, 120.0)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let room = notices_room(screen);
+            let dock_left = screen.right() - DOCK_MARGIN - DOCK_SIDE;
+            assert!(room.right() < dock_left || room.right() == screen.left(), "{size:?}: {room:?}");
+            assert!(room.top() >= 122.0 && room.bottom() > room.top(), "{size:?}: {room:?}");
+            assert!(room.left() >= screen.left() && room.right() >= room.left(), "{size:?}: {room:?}");
+        }
+        let room = notices_room(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0)));
+        assert_eq!(room, Rect::from_min_max(Pos2::new(0.0, 122.0), Pos2::new(1524.0, 680.0)));
+    }
 
     #[test]
     fn a_click_on_the_top_bars_switch_turns_the_kept_framing_off_then_on() {
