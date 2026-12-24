@@ -546,8 +546,11 @@ pub struct Camera {
     dt: f32,
     initialized: bool,
     /// The photo window's free camera (or an agent's shot via `set_free_view`),
-    /// paired with its owner flag so clearing `free` always clears ownership.
+    /// paired with its owner flag and generation id so clearing or replacing
+    /// `free` never lets a stale release drop a newer owner's slot.
     free: Option<FreeSlot>,
+    next_free_slot_id: u64,
+    saved_user_free: Option<FreeCamera>,
     pub flycam: Option<crate::joystick::flycam::Flycam>,
     /// Lens retained when flycam stops, until a reset or avatar movement.
     flycam_lens: Option<(f32, f32)>,
@@ -599,6 +602,7 @@ pub struct Camera {
 struct FreeSlot {
     camera: FreeCamera,
     for_agent: bool,
+    slot_id: u64,
 }
 
 /// A view imposed on the camera for a frame (`Camera::fixed_view`).
@@ -701,6 +705,8 @@ impl Default for Camera {
             dt: 0.0,
             initialized: false,
             free: None,
+            next_free_slot_id: 1,
+            saved_user_free: None,
             flycam: None,
             flycam_lens: None,
             fixed_view: None,
@@ -1016,6 +1022,7 @@ impl Camera {
         self.clear_avatar_pan();
         // mouselook ends the free camera (the flycam's toggle the other way)
         self.free = None;
+        self.saved_user_free = None;
         self.clear_flycam();
         // the view keeps its direction: the avatar turns to it, unless a
         // script holds left and right (#3450): LLAgentCamera::changeCameraTo-
@@ -1576,6 +1583,7 @@ impl Camera {
     /// switchToPreset) never reads ResetViewTurnsAvatar, which only
     /// handle_reset_view (Escape, indra/newview/llviewermenu.cpp) does.
     pub fn reset_controls_view(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        self.saved_user_free = None;
         if self.free.take().is_some() {
             self.smoothing_stop = true;
         }
@@ -1663,6 +1671,7 @@ impl Camera {
         // The photo free camera draws in place of the follow camera. Leaving
         // it up made Escape a no-op, and ending it without this reset
         // glided back to the last shot (#5098).
+        self.saved_user_free = None;
         if self.free.take().is_some() {
             self.smoothing_stop = true;
         }
@@ -1745,6 +1754,12 @@ impl Camera {
     /// The camera leaves the avatar where it is, looking where it looks
     /// (moveFlycam's reset); mouselook ends first, like toggleFlycam's
     /// changeCameraToDefault.
+    fn alloc_free_slot_id(&mut self) -> u64 {
+        let id = self.next_free_slot_id;
+        self.next_free_slot_id = self.next_free_slot_id.wrapping_add(1).max(1);
+        id
+    }
+
     pub fn start_free(&mut self, agent: &mut AgentState, s: &CameraSettings) {
         self.clear_flycam();
         if self.free.is_some() {
@@ -1753,28 +1768,40 @@ impl Camera {
         if self.mouselook() {
             self.change_to_default(agent, s);
         }
+        self.saved_user_free = None;
+        let slot_id = self.alloc_free_slot_id();
         self.free = Some(FreeSlot {
             camera: FreeCamera::from_view(self.position, self.target),
             for_agent: false,
+            slot_id,
         });
     }
 
     /// An agent's inspection shot: the free camera put exactly at `eye`
     /// looking at `focus`, at once (no glide). It wins over a script's or an
     /// experience's camera (llSetCameraParams), which a third-person view
-    /// gives way to every frame. end_free hands the view back.
-    pub fn set_free_view(&mut self, eye: Vec3, focus: Vec3, agent: &mut AgentState, s: &CameraSettings) {
+    /// gives way to every frame. `end_agent_free` hands the view back (and
+    /// restores a user-owned free camera if one was active before).
+    pub fn set_free_view(&mut self, eye: Vec3, focus: Vec3, agent: &mut AgentState, s: &CameraSettings) -> u64 {
         self.clear_flycam();
         if self.mouselook() {
             self.change_to_default(agent, s);
         }
+        if let Some(existing) = self.free
+            && !existing.for_agent
+        {
+            self.saved_user_free = Some(existing.camera);
+        }
+        let slot_id = self.alloc_free_slot_id();
         self.free = Some(FreeSlot {
             camera: FreeCamera::from_view(eye, focus),
             for_agent: true,
+            slot_id,
         });
         self.position = eye;
         self.target = focus;
         self.anim = None;
+        slot_id
     }
 
     /// Back to the avatar, gliding from where the free camera was.
@@ -1783,7 +1810,31 @@ impl Camera {
         self.free.is_some_and(|slot| slot.for_agent)
     }
 
+    /// Releases an agent-owned free camera only if `expected_slot` matches the
+    /// active slot. Restores any previously active user-owned free camera.
+    pub fn end_agent_free(&mut self, expected_slot: u64, s: &CameraSettings) -> bool {
+        if !self.free.is_some_and(|slot| slot.for_agent && slot.slot_id == expected_slot) {
+            return false;
+        }
+        if let Some(user_cam) = self.saved_user_free.take() {
+            let slot_id = self.alloc_free_slot_id();
+            self.free = Some(FreeSlot {
+                camera: user_cam,
+                for_agent: false,
+                slot_id,
+            });
+            self.position = user_cam.position;
+            self.target = user_cam.position + user_cam.forward();
+            self.smoothing_stop = true;
+            self.anim = None;
+        } else {
+            self.end_free(s);
+        }
+        true
+    }
+
     pub fn end_free(&mut self, s: &CameraSettings) {
+        self.saved_user_free = None;
         if self.free.take().is_some() {
             // the smoothing restarts from here, not from before the flight
             self.smoothing_stop = true;
@@ -1923,6 +1974,7 @@ impl Camera {
         self.clear_flycam();
         // a free camera stays in the region it left
         self.free = None;
+        self.saved_user_free = None;
         self.focus_on_avatar = true;
         self.focus_object = None;
         self.focus_geom = None;
@@ -9570,5 +9622,32 @@ mod tests {
         cam.start_free(&mut agent, &s);
         assert!(cam.free().is_some());
         assert!(!cam.free_for_agent(), "new non-agent free camera must not inherit agent ownership");
+    }
+
+    #[test]
+    fn agent_free_camera_restores_user_free_and_ignores_stale_slot() {
+        let mut cam = Camera::default();
+        let mut agent = AgentState::default();
+        let s = CameraSettings::default();
+        cam.set_view(Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 2.0, 3.0), &mut agent, &s);
+        cam.start_free(&mut agent, &s);
+        let user_pos = cam.free().expect("user free camera").position;
+        assert!(!cam.free_for_agent());
+
+        let slot1 = cam.set_free_view(Vec3::new(10.0, 20.0, 30.0), Vec3::new(15.0, 20.0, 30.0), &mut agent, &s);
+        assert!(cam.free_for_agent());
+        let slot2 = cam.set_free_view(Vec3::new(40.0, 50.0, 60.0), Vec3::new(45.0, 50.0, 60.0), &mut agent, &s);
+        assert_ne!(slot1, slot2);
+        assert!(!cam.end_agent_free(slot1, &s), "stale slot must not release newer agent shot");
+        assert!(cam.free_for_agent());
+
+        assert!(cam.end_agent_free(slot2, &s), "matching slot releases agent shot");
+        assert!(!cam.free_for_agent(), "restored free camera must belong to user");
+        let restored = cam.free().expect("saved user free camera restored");
+        assert!(restored.position.abs_diff_eq(user_pos, 1e-4));
+
+        // Stale slot must also never end a user-owned free camera.
+        assert!(!cam.end_agent_free(slot2, &s));
+        assert!(cam.free().is_some());
     }
 }

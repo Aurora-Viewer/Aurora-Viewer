@@ -427,6 +427,7 @@ fn run_headless() -> anyhow::Result<()> {
     aurora_render::pipeline_cache::flush(std::time::Duration::from_secs(2));
     saves::wait(std::time::Duration::from_secs(5));
     drop(app);
+    world::tphistory::finish_writes();
     Ok(())
 }
 

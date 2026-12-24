@@ -1177,15 +1177,18 @@ fn preserve(dir: &Path, exit_code: u32) -> anyhow::Result<()> {
 }
 
 fn recover() {
-    if crate::cli::get().headless {
-        return;
-    }
-    recover_in(&root(), |dir| {
+    let show_dialogs = !crate::cli::get().headless;
+    recover_in_mode(&root(), show_dialogs, |dir| {
         let _ = spawn_helper(dir, "--crash-show");
     });
 }
 
-fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
+#[cfg(test)]
+fn recover_in(root: &Path, show: impl FnMut(&Path)) {
+    recover_in_mode(root, true, show);
+}
+
+fn recover_in_mode(root: &Path, show_dialogs: bool, mut show: impl FnMut(&Path)) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten() {
         let dir = entry.path();
@@ -1202,6 +1205,12 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             // outlives the viewer on Linux, and on Windows it could not
             // start. Nobody else will ever clean it.
             let _ = std::fs::remove_dir_all(&dir);
+            continue;
+        }
+        if !show_dialogs {
+            // Headless runs still clean up completed sessions above, but leave
+            // reportable crashes untouched (without recovery-attempted) so a
+            // later windowed launch can offer recovery.
             continue;
         }
         // At most one recovery attempt per session, even if the dialog itself
@@ -2416,5 +2425,27 @@ mod tests {
         std::fs::write(dir.join("native.txt"), "Exception 0xC0000005\n").unwrap();
         assert!(trace(&dir).contains("0xC0000005"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn headless_recovery_cleans_completed_sessions_without_suppressing_crashes() {
+        let root = std::env::temp_dir().join(format!("aurora-crash-headless-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+
+        let clean = test_session(&root, u32::MAX, 1, &["normal"]);
+        let crashed = test_session(&root, u32::MAX - 1, 1, &["failed"]);
+        std::fs::write(crashed.join("panic.txt"), b"boom").unwrap();
+
+        let mut shown = Vec::new();
+        recover_in_mode(&root, false, |dir| shown.push(dir.to_owned()));
+        assert!(shown.is_empty(), "headless mode must not launch crash dialogs");
+        assert!(!clean.exists(), "completed non-reportable session should be cleaned up");
+        assert!(crashed.exists(), "reportable crash session must be preserved");
+        assert!(
+            !crashed.join("recovery-attempted").exists(),
+            "headless run must not mark recovery-attempted on reportable crash"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

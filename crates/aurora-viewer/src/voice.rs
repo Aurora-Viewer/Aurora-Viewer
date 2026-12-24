@@ -181,6 +181,9 @@ pub struct Voice {
     /// The avatar's and the camera's last global positions that were places
     /// in the agent's region ([`held_place`]).
     last_place: Option<(DVec3, DVec3)>,
+    /// Explicit local mutes requested via MCP so periodic `apply_blocks`
+    /// syncs preserve them.
+    mcp_muted: HashSet<Uuid>,
 }
 
 impl Voice {
@@ -582,7 +585,7 @@ impl Voice {
         let links = self.session.iter_mut().map(|(_, link)| link).chain(self.neighbours.values_mut());
         for link in links.filter(|link| link.connected()) {
             for p in &participants {
-                let want = blocked(&p.agent_id);
+                let want = blocked(&p.agent_id) || self.mcp_muted.contains(&p.agent_id);
                 if want != link.muted.contains(&p.agent_id) {
                     link.session.set_user_mute(p.agent_id, want);
                     if want {
@@ -689,6 +692,11 @@ impl Voice {
 
     /// Locally mute or unmute a resident in the active session (and neighbour links).
     pub fn set_user_mute(&mut self, id: Uuid, mute: bool) {
+        if mute {
+            self.mcp_muted.insert(id);
+        } else {
+            self.mcp_muted.remove(&id);
+        }
         let apply = |link: &mut Link| {
             link.session.set_user_mute(id, mute);
             if mute {
@@ -721,7 +729,7 @@ impl Voice {
 
     /// Check if a resident is locally muted.
     pub fn is_muted(&self, id: &Uuid) -> bool {
-        self.links().any(|link| link.muted.contains(id))
+        self.mcp_muted.contains(id) || self.links().any(|link| link.muted.contains(id))
     }
 
     /// Get a resident's current volume setting.

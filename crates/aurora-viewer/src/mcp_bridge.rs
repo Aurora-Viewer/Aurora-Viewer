@@ -375,9 +375,10 @@ struct McpWalk {
 /// Main-thread state for the Model Context Protocol (MCP) bridge.
 #[derive(Default)]
 pub struct McpBridge {
-    /// The MCP camera holds the free camera (set_free_view): release and the
-    /// lease's rollback end it rather than leave the view parked.
-    camera_free: bool,
+    /// The MCP camera holds the free camera (`set_free_view`) with this slot id:
+    /// release and the lease's rollback end only this matching slot rather than
+    /// a newer user-owned or agent-owned free camera.
+    camera_free_slot: Option<u64>,
     /// MCP microphone transmission intent bound to the lease that started it,
     /// kept separate from pointer-held `mic_button_held` and human toggle
     /// `mic_on`, and cleared immediately when the lease ends or is taken back.
@@ -2473,10 +2474,11 @@ impl App {
                 };
                 match command {
                     CameraCommand::FollowAvatar | CameraCommand::Release => {
-                        if std::mem::take(&mut self.mcp_bridge.camera_free) {
-                            self.camera.end_free(&self.settings.camera);
+                        if let Some(slot_id) = self.mcp_bridge.camera_free_slot.take() {
+                            self.camera.end_agent_free(slot_id, &self.settings.camera);
+                        } else if self.camera.free().is_none() {
+                            self.camera.handle_reset_view(&mut self.world.agent, &self.settings.camera);
                         }
-                        self.camera.handle_reset_view(&mut self.world.agent, &self.settings.camera);
                     }
                     CameraCommand::FocusObject {
                         object_id,
@@ -2494,17 +2496,17 @@ impl App {
                         let horiz = dist * pitch.cos();
                         let dz = dist * pitch.sin();
                         let eye = focus + Vec3::new(horiz * yaw.cos(), horiz * yaw.sin(), dz);
-                        self.camera.set_free_view(eye, focus, &mut self.world.agent, &self.settings.camera);
-                        self.mcp_bridge.camera_free = true;
+                        let slot_id = self.camera.set_free_view(eye, focus, &mut self.world.agent, &self.settings.camera);
+                        self.mcp_bridge.camera_free_slot = Some(slot_id);
                     }
                     CameraCommand::ManualTransform { position, focus, fov_deg } => {
-                        self.camera.set_free_view(
+                        let slot_id = self.camera.set_free_view(
                             Vec3::from_array(position),
                             Vec3::from_array(focus),
                             &mut self.world.agent,
                             &self.settings.camera,
                         );
-                        self.mcp_bridge.camera_free = true;
+                        self.mcp_bridge.camera_free_slot = Some(slot_id);
                         if let Some(fov) = fov_deg {
                             let rad = fov.clamp(10.0, 140.0).to_radians();
                             self.settings.camera.fov = rad;
@@ -2518,7 +2520,7 @@ impl App {
                     } => {
                         let current_dist = (self.camera.position - self.camera.target).length().max(0.5);
                         let new_dist = (current_dist + zoom_delta).max(0.5);
-                        if self.mcp_bridge.camera_free {
+                        if self.mcp_bridge.camera_free_slot.is_some() {
                             // orbit the shot itself, around what it looks at
                             let target = self.camera.target;
                             let off = self.camera.position - target;
@@ -2526,7 +2528,8 @@ impl App {
                             let pitch = (off.z / off.length().max(1e-4)).clamp(-1.0, 1.0).asin() + delta_pitch_deg.to_radians();
                             let pitch = pitch.clamp(-1.5, 1.5);
                             let eye = target + new_dist * Vec3::new(pitch.cos() * yaw.cos(), pitch.cos() * yaw.sin(), pitch.sin());
-                            self.camera.set_free_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                            let slot_id = self.camera.set_free_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                            self.mcp_bridge.camera_free_slot = Some(slot_id);
                         } else {
                             self.camera.demo_orbit(
                                 delta_yaw_deg.to_radians(),
@@ -2548,8 +2551,8 @@ impl App {
                         let horiz = dist * pitch.cos();
                         let dz = dist * pitch.sin();
                         let eye = focus + Vec3::new(horiz * yaw.cos(), horiz * yaw.sin(), dz);
-                        self.camera.set_free_view(eye, focus, &mut self.world.agent, &self.settings.camera);
-                        self.mcp_bridge.camera_free = true;
+                        let slot_id = self.camera.set_free_view(eye, focus, &mut self.world.agent, &self.settings.camera);
+                        self.mcp_bridge.camera_free_slot = Some(slot_id);
                     }
                 }
                 self.mcp_bridge.last_offscreen_render = None;
@@ -5327,11 +5330,11 @@ impl App {
                     focus,
                     fov,
                 } => {
-                    if std::mem::take(&mut self.mcp_bridge.camera_free) {
-                        // the shot ends: the view goes back to the avatar (or the
-                        // script's camera), not to a parked copy of it
-                        self.camera.end_free(&self.settings.camera);
-                    } else {
+                    if let Some(slot_id) = self.mcp_bridge.camera_free_slot.take() {
+                        // Release only the matching agent-owned slot; restores a
+                        // saved user-owned free camera if one was active before.
+                        self.camera.end_agent_free(slot_id, &self.settings.camera);
+                    } else if self.camera.free().is_none() {
                         self.camera.set_view(
                             Vec3::from_array(position),
                             Vec3::from_array(focus),
@@ -8371,15 +8374,26 @@ impl App {
         })))
     }
 
+    pub(super) fn clear_mcp_camera_free_slot(&mut self) {
+        self.mcp_bridge.camera_free_slot = None;
+    }
+
     fn handle_mcp_voice_set_user_volume(&mut self, avatar_uuid_str: &str, volume: f32) -> Result<ViewerResponse, McpError> {
         let id = Uuid::parse_str(avatar_uuid_str.trim()).map_err(|e| McpError::InvalidParams(format!("invalid avatar UUID: {e}")))?;
+        let clamped = volume.clamp(0.0, 1.0);
 
-        self.voice.set_user_volume(id, volume);
+        self.world.calls.set_volume(id, clamped);
+        self.volumes_save_at = Some(Instant::now() + std::time::Duration::from_millis(500));
+        let p2p_peer = self.world.calls.active.as_ref().and_then(|c| match c.kind {
+            crate::world::calls::CallKind::P2p { other } => Some(other),
+            _ => None,
+        });
+        self.voice.apply_volumes(&self.world.calls.volumes, p2p_peer);
 
         Ok(ViewerResponse::Json(json!({
             "ok": true,
             "avatar_uuid": id.to_string(),
-            "volume": volume,
+            "volume": clamped,
             "status": "volume_updated",
         })))
     }

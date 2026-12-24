@@ -3258,7 +3258,12 @@ LUT_3D_SIZE {n}
                 self.flush_build();
             } else if self.camera.free().is_some() {
                 self.snapshots.ui.free.on = false;
-                self.photo_free_camera();
+                if self.camera.free_for_agent() {
+                    self.camera.end_free(&self.settings.camera);
+                    self.clear_mcp_camera_free_slot();
+                } else {
+                    self.photo_free_camera();
+                }
             } else if self.camera.mouselook() {
                 self.toggle_mouselook();
             } else {
@@ -3280,7 +3285,12 @@ LUT_3D_SIZE {n}
                 return false;
             }
             self.snapshots.ui.free.on = false;
-            self.photo_free_camera();
+            if self.camera.free_for_agent() {
+                self.camera.end_free(&self.settings.camera);
+                self.clear_mcp_camera_free_slot();
+            } else {
+                self.photo_free_camera();
+            }
             return true;
         }
         false

@@ -45,7 +45,11 @@ impl App {
         // Drain MCP commands first so mutations (camera_set, avatar_walk_to,
         // setting_set) reach the network controls in this same tick.
         self.update_mcp_bridge(None);
-        self.step_headless_world(dt, still, frozen, world_now)
+        let running = self.step_headless_world(dt, still, frozen, world_now);
+        if matches!(self.screen, Screen::Login) {
+            self.maybe_init_cli_autologin();
+        }
+        running
     }
 
     /// Steps world perception, locomotion, network controls, and timers without rendering.

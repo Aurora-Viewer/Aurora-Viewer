@@ -21617,6 +21617,20 @@ impl App {
         }
     }
 
+    pub(super) fn maybe_init_cli_autologin(&mut self) {
+        if !self.demo && self.frame_count <= 2 && crate::cli::get().autologin && self.login_form.auto_login.is_none() {
+            self.sync_remembered_password();
+            let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+            self.login_form.editing = false;
+            self.login_form.show_mfa = false;
+            self.login_form.error = None;
+            self.login_form.auto_login = Some(key);
+            self.login_form.auto_login_refused = false;
+            self.sync_remembered_password();
+            self.command_line_login();
+        }
+    }
+
     fn draw_ui(&mut self, ui: &mut egui::Ui, projector: &ui::hud::Projector, renderer: &Renderer) -> UiActions {
         ui.ctx()
             .data_mut(|data| data.insert_temp(egui::Id::unique("vr-active"), renderer.vr_engaged()));
@@ -21740,17 +21754,7 @@ impl App {
                     self.login_form.error = None;
                     self.start_login();
                 }
-                if !self.demo && self.frame_count <= 2 && crate::cli::get().autologin && self.login_form.auto_login.is_none() {
-                    self.sync_remembered_password();
-                    let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
-                    self.login_form.editing = false;
-                    self.login_form.show_mfa = false;
-                    self.login_form.error = None;
-                    self.login_form.auto_login = Some(key);
-                    self.login_form.auto_login_refused = false;
-                    self.sync_remembered_password();
-                    self.command_line_login();
-                }
+                self.maybe_init_cli_autologin();
                 if self.demo_mfa_challenge.is_some_and(|at| std::time::Instant::now() >= at)
                     && std::env::var("AURORA_DEMO_LOGIN").as_deref() == Ok("next-server")
                 {

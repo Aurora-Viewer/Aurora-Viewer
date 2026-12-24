@@ -15863,7 +15863,7 @@ impl Backend {
                 tex.width() != self.config.width || tex.height() != self.config.height || tex.format() != self.config.format
             });
             if stale {
-                self.headless_offscreen = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+                let desc = wgpu::TextureDescriptor {
                     label: Some("headless_offscreen"),
                     size: wgpu::Extent3d {
                         width: self.config.width,
@@ -15876,7 +15876,17 @@ impl Backend {
                     format: self.config.format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
-                }));
+                };
+                let bytes = u64::from(self.config.width)
+                    * u64::from(self.config.height)
+                    * u64::from(self.config.format.block_copy_size(None).unwrap_or(4));
+                match crate::gpu_alloc::try_texture(&self.device, &desc, &wgpu::TextureViewDescriptor::default(), bytes, false) {
+                    Ok((tex, _)) => self.headless_offscreen = Some(tex),
+                    Err(err) => {
+                        log::warn!("headless offscreen texture allocation failed: {err}");
+                        self.headless_offscreen = None;
+                    }
+                }
             }
             self.headless_offscreen.clone().map(FrameTarget::Offscreen)
         };
