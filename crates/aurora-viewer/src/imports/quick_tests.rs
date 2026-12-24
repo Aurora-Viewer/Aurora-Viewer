@@ -750,9 +750,60 @@ fn an_unreadable_file_being_reloaded_stays_when_a_batch_is_retired() {
 }
 
 #[test]
+fn the_window_upload_takes_its_unreadable_rows_a_quick_import_none() {
+    let mut f = fixture(10);
+    f.imports.choice = Choice::Bulk;
+    let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    let broken_id = broken.id;
+    f.imports.entries = vec![texture("a.png", 16), broken];
+    f.frame();
+    f.imports.start_confirmed(&f.world, &f.inventory, &f.prefs, &f.prices);
+    assert!(f.imports.busy(), "the window's upload starts");
+    assert_eq!(f.imports.left_out, [broken_id]);
+    // a quick import's upload records none
+    let mut f = fixture(10);
+    let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    f.imports.entries.push(broken);
+    f.pick(Choice::Texture, vec![texture("b.png", 16)]);
+    f.answer(Answer::Upload(None));
+    assert!(f.imports.busy());
+    assert!(f.imports.left_out.is_empty());
+}
+
+#[test]
+fn a_reload_that_fails_after_the_upload_keeps_its_row() {
+    let mut f = fixture(10);
+    f.imports.choice = Choice::Bulk;
+    let mut broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    // Reload pressed before Upload all: the state `load_again` makes
+    broken.reloading = true;
+    broken.status = Status::Preparing;
+    let broken_id = broken.id;
+    let uploaded = texture("a.png", 16);
+    let uploaded_id = uploaded.id;
+    f.imports.entries = vec![uploaded, broken];
+    f.imports.start_confirmed(&f.world, &f.inventory, &f.prefs, &f.prices);
+    assert!(f.imports.busy());
+    assert!(f.imports.left_out.is_empty(), "a row reloading is not left out");
+    // a.png goes up while the reload still reads
+    f.imports.current = None;
+    f.imports.queue.clear();
+    for entry in f.imports.entries.iter_mut().filter(|entry| entry.id == uploaded_id) {
+        entry.status = Status::Done(Uuid::new_v4());
+    }
+    f.frame();
+    // then the reload fails: its row and its new error stay
+    f.imports.tx.send(Worker::Reloaded(broken_id, Err("still unreadable".into()))).expect("reloaded");
+    f.frame();
+    f.frame();
+    let row = f.imports.entries.iter().find(|entry| entry.id == broken_id).expect("kept");
+    assert!(matches!(row.status, Status::Error(_)));
+}
+
+#[test]
 fn an_unreadable_file_stays_when_another_upload_ends() {
     let mut f = fixture(0);
-    // a toolbar quick import (or a LiveMesh row) the file had no part in
+    // a toolbar quick import the file had no part in
     let uploaded = texture("other.png", 16);
     let unreadable = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
     let unreadable_id = unreadable.id;

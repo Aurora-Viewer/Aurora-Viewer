@@ -1091,8 +1091,9 @@ pub struct Imports {
     /// Files dragged onto a window from the system (`files::Dropped`).
     dropped: files::Dropped,
     /// The files that could not be read, shown beside the window's upload
-    /// under way and left out of it (`start`): they leave with it once it is
-    /// over, if it uploaded anything. Rows of other loads stay.
+    /// under way and left out of it (`start`), whichever load they came
+    /// from: they leave with it once it is over, if it uploaded anything. A
+    /// toolbar quick import records none, and a row reloading is not one.
     left_out: Vec<Uuid>,
     /// The upload under way retired rows (`poll`).
     retire_unreadable: bool,
@@ -1717,11 +1718,12 @@ impl Imports {
         self.message.clear();
     }
     /// The rows of the window that could not be read: an upload of the
-    /// window leaves them out.
+    /// window leaves them out. A row reloading may still read: its result,
+    /// even a failure, stays to be seen.
     pub(super) fn unreadable_rows(&self) -> Vec<Uuid> {
         self.entries
             .iter()
-            .filter(|entry| entry.source.is_none() && !entry.local && self.choice.accepts(entry))
+            .filter(|entry| entry.source.is_none() && !entry.local && !entry.reloading && self.choice.accepts(entry))
             .map(|entry| entry.id)
             .collect()
     }
@@ -1981,11 +1983,13 @@ impl Imports {
         // others) can never upload: it leaves with the upload it was left out
         // of once that is over and sent something, never while the rest of
         // it is still going (its row says why it was left out until then).
-        // Rows of other loads, and a row the user reloads, stay.
+        // A toolbar quick import's upload, and a row the user reloads, leave
+        // them. A reloading row shows Preparing (`load_again`): its own
+        // reload is not the upload.
         let uploading = self
             .entries
             .iter()
-            .any(|entry| matches!(entry.status, Status::Preparing | Status::Uploading));
+            .any(|entry| !entry.reloading && matches!(entry.status, Status::Preparing | Status::Uploading));
         if !self.left_out.is_empty() && !self.busy() && !uploading {
             let left_out = std::mem::take(&mut self.left_out);
             if std::mem::take(&mut self.retire_unreadable) {
