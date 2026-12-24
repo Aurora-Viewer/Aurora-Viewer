@@ -8344,7 +8344,6 @@ photo-vf-help-adjust = Gözünüzü ayırmadan ayarlayın
 photo-vf-help-wheel = Tekerlek
 photo-vf-help-wheel-text = Kameranın yakınlaştırması, vizörün dışındaki gibi (tek başına Ctrl veya Shift kamera yüksekliklerini korur)
 photo-vf-help-alt-shift-wheel = Alt + Shift + tekerlek
-photo-vf-help-alt-shift-wheel-text = Diyafram (f/1.4 ile f/22 arası)
 photo-vf-help-alt-wheel = Alt + tekerlek
 photo-vf-help-alt-wheel-text = Alt çubuğun altı çizili değeri (başta odak uzaklığı). Bir değere tıklamak altını çizer, üzerinde sürüklemek veya tekerleği çevirmek onu değiştirir; mesafe elle odağa geçer
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + tekerlek
