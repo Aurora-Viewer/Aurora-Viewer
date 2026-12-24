@@ -4365,14 +4365,16 @@ impl App {
         self.create_landmark_ui = Default::default();
         self.call_invite_ui = Default::default();
         // nicknames and names to block being typed (each resident's sheet)
-        self.people_ui = Default::default();
+        self.people_ui.session_ended();
         self.contacts_people_ui = Default::default();
         // the region's changes, its messages and the questions asked
         self.region_ui = Default::default();
         self.sim_console_input = Default::default();
-        // a question of the build tools (Abandon land, Divide…), and the
-        // land it is about
+        // a question of the build tools (Abandon land, Divide…), the land it
+        // is about, and what was asked too late to be sent: the next session
+        // may be in the same region
         self.build.ui.confirm = None;
+        self.build.out.clear();
         self.build.land = Default::default();
     }
 

@@ -417,6 +417,16 @@ impl PeopleUi {
         self.radar_selected.iter().copied().chain(sheet)
     }
 
+    /// The window for the next session: nothing of this one's residents nor
+    /// of what was typed about them. The width the sheet took is given back
+    /// when it is shown next (`nearby::fit_window`).
+    pub fn session_ended(&mut self) {
+        *self = PeopleUi {
+            sheet_grown: self.sheet_grown,
+            ..Default::default()
+        };
+    }
+
     /// Return from a person's sheet to the list, as its cross does.
     pub fn close_sheet(&mut self) {
         nearby::close_sheet(self);
