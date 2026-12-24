@@ -23,7 +23,11 @@ struct Present {
 @group(0) @binding(0) var<uniform> pr: Present;
 // the real frame, with its interface
 @group(0) @binding(1) var real_tex: texture_2d<f32>;
-// the generated frame, and the scene of the real frame before its interface
+// the generated frame, and the scene of the real frame before its interface;
+// or, the world labels moved onto the generated frame (fg_labels.rs), that
+// frame with them and the real frame's image right after its labels: the
+// labels are then the generated frame's, the rest of the interface the real
+// frame's
 @group(0) @binding(2) var gen_tex: texture_2d<f32>;
 @group(0) @binding(3) var scene_tex: texture_2d<f32>;
 

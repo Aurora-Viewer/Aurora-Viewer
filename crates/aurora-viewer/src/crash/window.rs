@@ -56,7 +56,7 @@ pub fn show(dir: &Path, record: super::Record, summary: super::summary::Summary)
             aurora_i18n::tr!("crash-reason-thread")
         } else if dir.join("panic.txt").metadata().is_ok_and(|m| m.len() > 0) {
             aurora_i18n::tr!("crash-reason-rust")
-        } else if dir.join("oom.txt").metadata().is_ok_and(|m| m.len() > 0) {
+        } else if dir.join("oom.txt").metadata().is_ok_and(|m| m.len() > 0) && !super::ended_window_refused(dir) {
             aurora_i18n::tr!("crash-reason-oom")
         } else if dir.join("native.txt").metadata().is_ok_and(|m| m.len() > 0) {
             aurora_i18n::tr!("crash-reason-native")
@@ -274,7 +274,7 @@ impl Recovery {
                     .inner_margin(12.0)
                     .corner_radius(radius)
                     .show(ui, |ui| {
-                        egui::ScrollArea::both()
+                        crate::ui::scroll_area::ScrollArea::both()
                             .id_salt("crash-trace")
                             .auto_shrink([false, false])
                             .max_height(height)
@@ -397,7 +397,7 @@ impl Recovery {
             .inner_margin(12.0)
             .corner_radius(radius)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("crash-preview")
                     .auto_shrink([false, false])
                     .max_height(height)

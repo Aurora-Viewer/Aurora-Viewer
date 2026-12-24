@@ -394,10 +394,17 @@ fn spec(group: &Uuid) -> Option<Spec> {
     let founder = super::search::founder(group)?;
     let mut members = Vec::new();
     let mut pairs = Vec::new();
+    // AURORA_DEMO_LAND: the parcel group's officers hold the demo
+    // officer's land powers, for About Land's officers' view
+    let officer = if *group == DEMO_GROUP1 && super::land::scenario().is_some() {
+        DEFAULT_OFFICER | super::land::OFFICER_POWERS
+    } else {
+        DEFAULT_OFFICER
+    };
     let mut roles = vec![
         role(Uuid::nil(), "Everyone", member_title, "", DEFAULT_MEMBER),
         role(OWNERS, "Owners", founder_title, "", u64::MAX),
-        role(OFFICERS, "Officers", officer_title, "", DEFAULT_OFFICER),
+        role(OFFICERS, "Officers", officer_title, "", officer),
     ];
     if *group == DEMO_GROUP1 {
         roles.push(role(BUILDERS, "Builders", builder_title, "", DEFAULT_MEMBER));

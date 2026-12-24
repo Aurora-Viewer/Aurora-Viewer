@@ -166,7 +166,7 @@ impl Editor {
             .collect();
         const COLS: usize = 8;
         let icon_height = ui.available_height().clamp(64.0, 290.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("button_icon_picker", &button.command))
             .max_height(icon_height)
             .show_rows(ui, 34.0, names.len().div_ceil(COLS), |ui, rows| {
