@@ -3,9 +3,11 @@
 //   newview/llviewermedia.cpp, newview/llviewermedia.h,
 //   newview/llviewerobject.cpp, newview/llviewerobject.h,
 //   newview/llviewerparcelmedia.cpp, newview/llvovolume.cpp,
-//   newview/llvovolume.h
+//   newview/llvovolume.h, newview/pipeline.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by shadoskill (Second Life viewer PR #6015: page alpha
+//     kept in updateMediaImage, alpha pool of LLPipeline)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

@@ -10,6 +10,9 @@
 //   media_plugins/cef/media_plugin_cef.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by shadoskill (Second Life viewer PR #6015: transparent
+//     canvas in media_plugin_cef.cpp, transparent_background in the texture
+//     params, LLViewerMediaImpl::isTransparentAt)
 //   newview/skins/default/xui/en/mime_types.xml,
 //   newview/skins/default/xui/en/mime_types_linux.xml,
 //   newview/skins/default/xui/en/mime_types_mac.xml

@@ -9,6 +9,8 @@
 //   media_plugins/cef/media_plugin_cef.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by shadoskill (Second Life viewer PR #6015: transparent
+//     CEF canvas, premultiplied page pixels composited over white)
 //   [Firestorm] newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
 //     originally LGPL 2.1 only

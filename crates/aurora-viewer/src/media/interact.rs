@@ -1,10 +1,19 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by shadoskill (Second Life viewer PR #6015: click, hover
+//     and wheel pass-through on fully transparent page pixels)
 //   newview/llviewermediafocus.cpp, newview/llviewermediafocus.h,
 //   newview/llvovolume.cpp, newview/llvovolume.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llviewermedia.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by shadoskill (Second Life viewer PR #6015:
+//     LLViewerMediaImpl::isTransparentAt)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
