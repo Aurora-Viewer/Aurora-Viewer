@@ -120,6 +120,15 @@ fn loaded(inv: &Inventory, id: Uuid) -> bool {
     inv.folders.get(&id).is_some_and(|f| f.state == FetchState::Fetched)
 }
 
+/// The folder and all its subfolders are loaded: what is counted in them is
+/// what they hold.
+fn tree_loaded(inv: &Inventory, id: Uuid) -> bool {
+    fn walk(inv: &Inventory, id: Uuid, seen: &mut HashSet<Uuid>) -> bool {
+        !seen.insert(id) || loaded(inv, id) && subfolders(inv, id).iter().all(|c| walk(inv, *c, seen))
+    }
+    walk(inv, id, &mut HashSet::new())
+}
+
 /// count_descendants_items.
 pub fn count_items(inv: &Inventory, id: Uuid) -> usize {
     fn walk(inv: &Inventory, id: Uuid, seen: &mut HashSet<Uuid>) -> usize {
@@ -748,7 +757,14 @@ impl MarketplaceData {
                 self.set_version_folder(inv, root, listing, Uuid::nil());
                 continue;
             }
-            if !version.is_nil() && loaded(inv, version) && self.activation_state(version) && count_items(inv, version) == 0 {
+            // The stock is in subfolders, which load after the version folder.
+            // The reference viewers look at the version folder alone
+            // (isCategoryComplete), and would unlist a listing whose stock is
+            // still on its way.
+            if !version.is_nil() && !tree_loaded(inv, version) {
+                continue;
+            }
+            if !version.is_nil() && self.activation_state(version) && count_items(inv, version) == 0 {
                 log::info!("SLM: unlist a listing whose version folder is empty");
                 self.alerts.push(Alert::VersionEmpty);
                 self.activate_listing(inv, root, listing, false);

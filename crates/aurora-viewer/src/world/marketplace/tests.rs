@@ -439,6 +439,32 @@ fn reconcile_keeps_slm_in_step_with_the_inventory() {
     assert_eq!(data.take_requests(Instant::now()), vec![SlmRequest::Delete { id: 7 }]);
 }
 
+/// The version folder is loaded and its stock folder is not: it only looks
+/// empty, and the listing stays on sale with its stock.
+#[test]
+fn reconcile_waits_for_the_stock_folders() {
+    let mut inv = inventory();
+    let root = id(LISTINGS_ROOT);
+    let mut data = merchant_with(&inv, vec![listing(7, 10, 11, true, 3)]);
+    let stock = std::mem::take(&mut inv.folders.get_mut(&id(13)).unwrap().items);
+    for state in [FetchState::Unknown, FetchState::Fetching] {
+        inv.folders.get_mut(&id(13)).unwrap().state = state;
+        data.reconcile(&inv, root);
+        assert!(data.take_alerts().is_empty());
+        assert!(data.take_requests(Instant::now()).is_empty());
+    }
+    // loaded with its items: nothing to change
+    let folder = inv.folders.get_mut(&id(13)).unwrap();
+    folder.items = stock;
+    folder.state = FetchState::Fetched;
+    data.reconcile(&inv, root);
+    assert!(data.take_requests(Instant::now()).is_empty());
+    // loaded and really empty: unlisted
+    inv.folders.get_mut(&id(13)).unwrap().items.clear();
+    data.reconcile(&inv, root);
+    assert_eq!(data.take_alerts(), vec![Alert::VersionEmpty]);
+}
+
 #[test]
 fn reconcile_waits_for_a_complete_parent_chain() {
     let mut inv = inventory();
