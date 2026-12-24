@@ -384,9 +384,6 @@ impl WorldMapUi {
     /// on to the globe; on the globe they run down to it seen whole.
     fn zoom_step(&mut self, step: f32) {
         self.zoom_chosen();
-        if let Some(g) = &mut self.globe {
-            g.cancel_flight();
-        }
         if self.globe.is_none() && step < 0.0 && self.target_zoom <= self.zoom_min + 1e-3 {
             self.globe_pending = true;
         }
@@ -399,12 +396,22 @@ impl WorldMapUi {
         self.zoom_pivot = None;
     }
 
+    /// The side column's slider.
+    fn zoom_to(&mut self, zoom: f32) {
+        self.zoom_chosen();
+        self.target_zoom = zoom;
+        self.zoom_pivot = None;
+    }
+
     /// The resident chose a zoom (the buttons, the wheel, the slider, a
     /// region of the search): it is kept, and a list is no longer followed.
-    /// A flight of the globe sets the zoom too, but chooses none.
+    /// A flight of the globe, which sets the zoom too but chooses none, ends.
     fn zoom_chosen(&mut self) {
         self.follow_marks = false;
         self.scale_before_marks = None;
+        if let Some(g) = &mut self.globe {
+            g.cancel_flight();
+        }
     }
 
     fn can_zoom_in(&self) -> bool {
@@ -778,9 +785,6 @@ impl WorldMapUi {
             if scroll != 0.0 {
                 input.touched = true;
                 self.zoom_chosen();
-                if let Some(g) = &mut self.globe {
-                    g.cancel_flight();
-                }
                 if scroll < 0.0 && self.globe.is_none() && self.target_zoom <= zoom_min + 1e-3 && self.zoom <= zoom_min + 0.01 {
                     // zooming out past the widest flat view: the globe
                     self.globe = Some(self.new_globe(world, cam, false));
@@ -1701,9 +1705,7 @@ impl WorldMapUi {
             )
             .changed()
         {
-            self.zoom_chosen();
-            self.target_zoom = z;
-            self.zoom_pivot = None;
+            self.zoom_to(z);
         }
     }
 
@@ -3108,9 +3110,10 @@ mod focus_tests {
     #[test]
     fn a_flight_to_a_list_cut_short_chooses_no_zoom() {
         type Move = fn(&mut Bench);
-        let moves: [(&str, Move); 2] = [
+        let moves: [(&str, Move); 3] = [
             ("our position", |b| b.map.center_on_me(&b.world)),
             ("the zoom button", |b| b.map.zoom_step(1.0)),
+            ("the zoom slider", |b| b.map.zoom_to(b.map.target_zoom + 0.6)),
         ];
         for (what, moved) in moves {
             let mut bench = Bench::new(WorldMapStyle::Aurora);
@@ -3129,9 +3132,11 @@ mod focus_tests {
             }
             assert_eq!(in_flight, 5, "{what}: on its way");
             moved(&mut bench);
+            let chosen = bench.map.target_zoom;
             for _ in 0..80 {
                 bench.frame(true, vec![]);
             }
+            assert!((bench.map.zoom - chosen).abs() < 0.01, "{what}: {} {chosen}", bench.map.zoom);
             let last = bench.settings.world_scale;
             assert_ne!(last, 128.0, "{what}");
             bench.frame(false, vec![]);
