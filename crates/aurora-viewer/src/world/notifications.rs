@@ -590,6 +590,10 @@ impl Notification {
     ///   that never fades into the well. Neither is offered again by
     ///   itself: the teleport would have to be started over, and the
     ///   periodic check tells of a version once.
+    /// - The cost question of a group invitation whose Accept was pressed
+    ///   (JoinGroupCanAfford, alertmodal): the resident is in the middle of
+    ///   answering it, and the invitation it replaced would be lost. The
+    ///   invitation itself (JoinGroup, a stored notification) is cleared.
     ///
     /// One deliberate difference: a script's permission question
     /// (ScriptQuestion) is a stored toast there, which "Close all" cancels;
@@ -609,6 +613,7 @@ impl Notification {
                     | Data::RegionRestart
                     | Data::MaturityChange { .. }
                     | Data::Update { .. }
+                    | Data::Group { confirming: true, .. }
             )
     }
 
@@ -1833,6 +1838,26 @@ mod tests {
         assert_eq!(outcome("Lune"), Some(Outcome::Read));
         assert_eq!(outcome("Join"), Some(Outcome::Ignored));
         assert_eq!(outcome("Notice"), Some(Outcome::Ignored));
+    }
+
+    #[test]
+    fn clear_all_keeps_the_cost_question_of_a_group_being_joined() {
+        let mut n = Notifications::default();
+        let invitation = |group: u128, fee: i32| Data::Group {
+            group: Uuid::from_u128(group),
+            tx: Uuid::from_u128(2),
+            offline: false,
+            fee,
+            confirming: false,
+        };
+        let paid = n.push(Kind::Group, "Join Aurora Builders", "", invitation(4, 50));
+        n.push(Kind::Group, "Join Aurora Friends", "", invitation(5, 50));
+        // Accept was pressed on the first one only
+        let question = n.ask_group_fee(paid).expect("an invitation with a fee asks");
+        n.clear_all();
+        let left: Vec<u64> = n.list.iter().map(|x| x.id).collect();
+        assert_eq!(left, vec![question]);
+        assert!(!n.clearable());
     }
 
     #[test]
