@@ -181,6 +181,9 @@ pub(super) struct Capture360 {
     serial: u64,
     saving: Option<crossbeam_channel::Receiver<Saved>>,
     dialog: Option<crossbeam_channel::Receiver<Option<PathBuf>>>,
+    /// Its title as it was when it opened (a language changed since does
+    /// not change the window's title, which the photo window raises).
+    dialog_title: &'static str,
     demo: Option<Demo>,
     demo_read: bool,
     demo_inventory_asked: bool,
@@ -193,6 +196,11 @@ impl Capture360 {
     /// world holds still meanwhile (LLFloater360Capture::freezeWorld).
     pub fn capturing(&self) -> bool {
         self.stage.is_some()
+    }
+
+    /// The title of its Save as dialog, while it is open.
+    pub fn open_dialog_title(&self) -> Option<&'static str> {
+        self.dialog.is_some().then_some(self.dialog_title)
     }
 
     /// Work that keeps the photo window's shutter busy.
@@ -318,7 +326,7 @@ impl App {
         if self.capture_360.wanted.is_some() || self.photo_busy() {
             return;
         }
-        self.snapshots.message = None;
+        self.snapshots.empty_line();
         self.snapshots.message_item = None;
         self.snapshots.message_profile = false;
         self.capture_360.wanted = Some(dest);
@@ -788,16 +796,17 @@ impl App {
     /// "Save as…" in 360°: the save dialog with the proposed name for the
     /// quality chosen, in the photos' folder; the capture follows its answer.
     pub(super) fn capture_360_ask_path(&mut self, renderer: &Renderer) {
-        if self.capture_360.busy() || self.photo_busy() {
+        if self.photo_dialog_busy(super::snapshot::Asker::Photo) || self.capture_360.busy() || self.photo_busy() {
             return;
         }
         let name = self.capture_360_disk_name(renderer);
         let folder = self.settings.snapshot.folder();
         let (tx, rx) = crossbeam_channel::bounded(1);
+        let title = aurora_i18n::tr!("capture-360-save-dialog");
         let spawned = std::thread::Builder::new().name("aurora-360-dialog".into()).spawn(move || {
             let path = rfd::FileDialog::new()
                 .set_directory(&folder)
-                .set_title(aurora_i18n::tr!("capture-360-save-dialog"))
+                .set_title(title)
                 .set_file_name(name)
                 .add_filter(aurora_i18n::tr!("photo-images"), &["jpg", "jpeg"])
                 .save_file();
@@ -808,6 +817,7 @@ impl App {
             return;
         }
         self.capture_360.dialog = Some(rx);
+        self.capture_360.dialog_title = title;
     }
 
     /// The proposed file name of a disk panorama at the quality chosen, with

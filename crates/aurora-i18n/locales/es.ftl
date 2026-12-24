@@ -4866,7 +4866,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Abrir í
 ui-profile-this-user-has-no-picks = Este usuario no tiene destacados
 ui-profile-this-user-has-no-classified-listings = Este usuario no tiene anuncios clasificados
 ui-inventory-controls-library = Biblioteca
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = La cámara puede ir más allá de la distancia de dibujo, bajo el suelo y más cerca de los objetos
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Tras un teleporte dentro de la región, la cámara vuelve detrás de su avatar. Si se desactiva, se queda donde está.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = La cámara sigue a su avatar con retardo: los valores altos la mueven de forma más suave y lenta (1 por defecto, 0 = ninguno)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = La cámara sigue al objeto enfocado cuando se mueve.
@@ -6665,10 +6664,6 @@ appearance-xml-export-failed = No se pudo guardar el archivo de apariencia.
 appearance-xml-export-refused = Para exportar se necesitan permisos de modificación sobre este ítem.
 appearance-xml-export-mine = Exportar mi apariencia en XML…
 appearance-xml-saved = Apariencia guardada en { $file }.
-appearance-xml-left-out = { $count ->
-    [one] Se omitió { $count } ítem puesto: para exportarlo se necesitan permisos de modificación.
-   *[other] Se omitieron { $count } ítems puestos: para exportarlos se necesitan permisos de modificación.
-    }
 common-unmute = Desbloquear
 ui-options-restore-default-shortcuts = Restaurar los atajos predeterminados
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restaurar el entorno local (cielo, agua y ciclo del día seleccionados) en el próximo inicio de sesión
@@ -7540,7 +7535,6 @@ login-photo-quality-off = Aurora se cerró inesperadamente la última vez mientr
 login-photo-quality-off-ok = Aceptar
 login-photo-quality-off-back-on = Volver a activar
 login-camera-limits-title = Límites de la cámara reactivados
-login-camera-limits = Como en el Legacy Viewer, la cámara vuelve a mantenerse dentro de la distancia de dibujo y se detiene ante paredes y objetos. Para volver a desactivarlo: Preferencias › Cámara › Comportamiento, «Cámara sin restricciones» y «Desactivar colisiones de la cámara».
 login-camera-limits-ok = Aceptar
 login-camera-limits-preferences = Preferencias de cámara
 common-teleport-2 = Teleportar
@@ -7898,7 +7892,6 @@ photo-section-resolution = Resolución
 photo-section-destination = Destino
 photo-section-in-image = En la imagen
 photo-section-camera = Cámara
-photo-section-file = Archivo y carpeta
 photo-aspect-window = Ventana
 photo-resolution-window = Ventana
 photo-resolution-custom = Personalizada
