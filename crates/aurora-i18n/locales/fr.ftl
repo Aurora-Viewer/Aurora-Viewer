@@ -4671,6 +4671,8 @@ build-ui-features-convex-hull = Enveloppe convexe
 build-ui-features-physics-none-root-hint = Seules les primitives enfants d'un groupe lié peuvent prendre la forme physique Aucun : la primitive racine, ou une primitive seule, garde Prim ou Enveloppe convexe.
 common-environment = Environnement
 ui-environment-shared-environment = Environnement partagé
+ui-environment-lighting-closed-for-shared = L'éclairage personnel a été fermé : retour à l'environnement partagé de la région ou de la parcelle.
+ui-environment-shared-environment-pick-tip = Ramener le ciel, l'eau et le cycle journalier à l'environnement partagé de la région ou de la parcelle
 ui-options-shared-environment-region-parcel-eep-day-cycle = Environnement partagé = cycle EEP de la région / parcelle
 ui-bars-shared-environments-region = Environnements partagés (région)
 common-sending-to-destination = Envoi vers la destination…
@@ -7868,6 +7870,8 @@ follow-title = Suivi
 follow-distance = Distance de suivi
 follow-teleport-if-stuck = Se téléporter en cas de blocage
 follow-teleport-if-stuck-tip = En cas de blocage, se téléporter près de la cible et reprendre le suivi. Sinon, arrêter le suivi.
+follow-teleport-if-stuck-blocked = La téléportation directe est désactivée dans la région de destination.
+follow-teleport-if-stuck-stopped = Suivi arrêté : la téléportation directe est désactivée dans la région de destination.
 follow-recovering = Reprise après téléportation…
 ui-context-go-to-avatar = Rejoindre
 ui-context-stop-following = Arrêter de suivre

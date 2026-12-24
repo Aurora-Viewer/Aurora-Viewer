@@ -4665,6 +4665,8 @@ build-ui-features-convex-hull = Convex hull
 build-ui-features-physics-none-root-hint = Only the child prims of a linkset can use the physics shape None: the root prim, or a prim on its own, keeps Prim or Convex hull.
 common-environment = Environment
 ui-environment-shared-environment = Shared environment
+ui-environment-lighting-closed-for-shared = Personal lighting was closed: back to the region's or parcel's shared environment.
+ui-environment-shared-environment-pick-tip = Return sky, water and day cycle to the region's or parcel's shared environment
 ui-options-shared-environment-region-parcel-eep-day-cycle = Shared environment = region / parcel EEP day cycle
 ui-bars-shared-environments-region = Shared environments (region)
 common-sending-to-destination = Sending to destination…
@@ -7857,6 +7859,8 @@ follow-title = Following
 follow-distance = Target distance
 follow-teleport-if-stuck = Teleport if stuck
 follow-teleport-if-stuck-tip = When blocked, teleport beside the target and resume following. When off, stop following instead.
+follow-teleport-if-stuck-blocked = Direct teleport is disabled in the destination region.
+follow-teleport-if-stuck-stopped = Follow stopped: direct teleport is disabled in the destination region.
 follow-recovering = Resuming after teleport…
 ui-context-go-to-avatar = Go to
 ui-context-stop-following = Stop following
