@@ -578,9 +578,9 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 // shows its pie over them (app.rs, `delete_key`). The Second
                 // Life viewer's, Firestorm's and Alchemy's handle_object_delete
                 // (indra/newview/llviewermenu.cpp) close the pie and context
-                // menus once the delete is sent; their Delete is greyed out
-                // when nothing can go (LLSelectMgr::canDoDelete), and then
-                // closes nothing.
+                // menus once the delete is sent or asked about; their Delete is
+                // greyed out when nothing can go (LLSelectMgr::canDoDelete),
+                // and then closes nothing.
                 let deletes = command == Shortcut::Delete && tool.can_delete(world);
                 tool_floaters::user_step(ctx, tool, |tool| command.run(tool, world, s));
                 if deletes {

@@ -53,7 +53,7 @@
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
 //     Firestorm port)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 //   newview/app_settings/settings.xml,
@@ -62,7 +62,11 @@
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, default build
 //     preferences of new objects)
-//   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
+//   [Second Life viewer] newview/llselectmgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
+//   newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kadah Coba (Alchemy commit, worn child spinners)
@@ -2649,19 +2653,25 @@ impl BuildTool {
         self.contents_changed(from);
     }
 
-    /// Whether `delete` sends anything: objects selected, none of them worn
-    /// (the Second Life viewer's, Firestorm's and Alchemy's
-    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise), and
-    /// none that RLVa keeps from it (rlvCanDeleteOrReturn, there too in
-    /// Firestorm and Alchemy).
+    /// Whether the Delete key does anything: objects selected, none of them
+    /// worn, and at least one that is ours, modifiable or no one's (the
+    /// Second Life viewer's, Firestorm's and Alchemy's
+    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise). None may
+    /// be one that RLVa keeps from it (rlvCanDeleteOrReturn,
+    /// indra/newview/rlvcommon.cpp, there too in Firestorm and Alchemy).
     pub fn can_delete(&self, world: &World) -> bool {
         let roots = self.roots(world);
-        !self.attachment_selected(world) && !roots.is_empty() && roots.iter().all(|&r| world.rlva_can_delete_or_return(r))
+        !self.attachment_selected(world)
+            && roots
+                .iter()
+                .filter_map(|&r| world.objects.get(r))
+                .any(|o| crate::ui::context::deletable(o.update_flags))
+            && roots.iter().all(|&r| world.rlva_can_delete_or_return(r))
     }
 
     /// The Delete key: LLSelectMgr::selectDelete (indra/newview/
-    /// llselectmgr.cpp, the same in the Second Life viewer, Firestorm and
-    /// Alchemy) asks first when a selected object is locked, not copyable
+    /// llselectmgr.cpp) asks the same question in the Second Life viewer,
+    /// Firestorm and Alchemy when a selected object is locked, not copyable
     /// or not ours, else deletes at once. The rights are each root's: a
     /// child prim answers with its root's (LLViewerObject::permMove,
     /// permCopy and permYouOwner, indra/newview/llviewerobject.cpp).
@@ -2687,17 +2697,18 @@ impl BuildTool {
         })
     }
 
-    /// LLSelectMgr::confirmDelete, once the user said yes. Like there, what
-    /// left the selection meanwhile is not deleted; unlike there, neither
-    /// is what the question was not about: what joined the selection, or
-    /// objects that now need a warning it did not give, which are asked
-    /// about again (the returned question).
+    /// LLSelectMgr::confirmDelete (indra/newview/llselectmgr.cpp), once the
+    /// user said yes. Like there, what left the selection meanwhile is not
+    /// deleted; unlike there, neither is what the question was not about:
+    /// what joined the selection, or objects that now need a warning it did
+    /// not give, which are asked about again (the returned question).
     pub fn confirm_delete(&mut self, world: &mut World, pending: &PendingDelete) -> Option<PendingDelete> {
         if !self.can_delete(world) {
             return None;
         }
+        let asked: HashSet<(ObjKey, Uuid)> = pending.roots.iter().copied().collect();
         let mut roots = self.roots(world);
-        roots.retain(|&r| world.objects.get(r).is_some_and(|o| pending.roots.contains(&(o.key, o.full_id))));
+        roots.retain(|&r| world.objects.get(r).is_some_and(|o| asked.contains(&(o.key, o.full_id))));
         if roots.is_empty() {
             return None;
         }
@@ -2706,11 +2717,12 @@ impl BuildTool {
         {
             return Some(now);
         }
+        let deleted: HashSet<usize> = roots.iter().copied().collect();
         let units: Vec<ObjKey> = self
             .selection
             .iter()
             .copied()
-            .filter(|key| world.objects.index_of(key).is_some_and(|i| roots.contains(&root_of(world, i))))
+            .filter(|key| world.objects.index_of(key).is_some_and(|i| deleted.contains(&root_of(world, i))))
             .collect();
         self.send_delete(world, &roots);
         self.drop_selected(world, &units);

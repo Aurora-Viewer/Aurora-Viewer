@@ -285,10 +285,7 @@ impl ObjectFacts {
             take_copy: has(root, flags::OBJECT_COPY),
             pay: has(clicked, flags::TAKES_MONEY) || has(parent, flags::TAKES_MONEY),
             buy: for_sale && !you_own && has(root, flags::OBJECT_ANY_OWNER),
-            // you can delete what you own or may modify, or what no one owns
-            delete: family
-                .iter()
-                .any(|&f| has(f, flags::OBJECT_MODIFY) || has(f, flags::OBJECT_YOU_OWNER) || !has(f, flags::OBJECT_ANY_OWNER)),
+            delete: family.iter().any(|&f| deletable(f)),
             unlink: family.len() > 1 && has(root, flags::OBJECT_MODIFY),
             ..ObjectFacts::default()
         }
@@ -1832,6 +1829,13 @@ impl TakeWarning {
         }
         format!("{}\n\n{}", lines.join("\n"), aurora_i18n::tr!("ui-context-take-question"))
     }
+}
+
+/// You can delete what you own or may modify, or what no one owns
+/// (LLObjectSelection::getFirstDeleteableObject,
+/// indra/newview/llselectmgr.cpp).
+pub fn deletable(flags: u32) -> bool {
+    flags & (flags::OBJECT_MODIFY | flags::OBJECT_YOU_OWNER) != 0 || flags & flags::OBJECT_ANY_OWNER == 0
 }
 
 /// What LLSelectMgr::selectDelete asks about before deleting: something

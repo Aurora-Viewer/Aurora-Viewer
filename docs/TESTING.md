@@ -4230,13 +4230,9 @@ chooses Take as separate items; both warnings appear in one dialog. Capture
 at frame 780. The `-yes` modes confirm at frame 820; the result at frame 900
 should show the bell gone, and for separate items the crate gone as well.
 Without confirmation both objects stay; Cancel or Escape must leave them in
-the world. `delete-key` opens the build tools on the bell, locks it and does
-what the Delete key does at frame 740: the question names the locked object,
-and the bell stays, selected, until it is answered yes. Capture at frame 780.
-After it, press Delete yourself: the unlocked crate goes at once, a selection
-of both asks once. On the grid, also verify an unlocked owned object takes
-immediately, locked owned no-copy objects still ask, Take Copy does not ask,
-and the original combined/separate mode and destination are retained. Check both list and pie
+the world. On the grid, also verify an unlocked owned object takes immediately,
+locked owned no-copy objects still ask, Take Copy does not ask, and the original
+combined/separate mode and destination are retained. Check both list and pie
 menus. Select an owned object and a non-transferable object owned by another
 resident. Both Take and Take as separate items must ask before sending DeRez;
 OK takes only the owned object and leaves the non-transferable one in the world.
@@ -4253,6 +4249,11 @@ open. The original selection policy still applies when the confirmation is answe
 property replies while Area Search is active and through cache trimming.
 For a reachable clicked surface, verify that the delayed Take respects the
 original menu selection policy and revalidates it at confirmation.
+`delete-key` opens the build tools on the bell, locks it and asks at frame 740
+what the Delete key asks: the question names the locked object, and the bell
+stays, selected, until it is answered yes. Capture at frame 780. Then answer
+Cancel and try the key itself: Delete asks again about the bell, the unlocked
+crate selected alone goes at once, and a selection of both asks once.
 
 `profile` opens the bell's actual demo ObjectProperties in the directly editable
 General form: name/description, group and share/deed, everyone/next-owner rights,

@@ -4,6 +4,12 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/llselectmgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, what RLVa keeps from Delete)
+//   [Firestorm] newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
 //   [Alchemy] newview/llselectmgr.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -19,10 +25,10 @@
 //! about (indra/newview/llselectmgr.cpp): locked, not copyable or not ours.
 
 use super::*;
-use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_MOVE, OBJECT_YOU_OWNER};
+use crate::ui::context::flags::{OBJECT_ANY_OWNER, OBJECT_COPY, OBJECT_GROUP_OWNED, OBJECT_MODIFY, OBJECT_MOVE, OBJECT_YOU_OWNER};
 use std::sync::Arc;
 
-const OURS: u32 = OBJECT_MOVE | OBJECT_COPY | OBJECT_MODIFY | OBJECT_YOU_OWNER;
+const OURS: u32 = OBJECT_MOVE | OBJECT_COPY | OBJECT_MODIFY | OBJECT_YOU_OWNER | OBJECT_ANY_OWNER;
 /// Two linksets of two prims, and a lone prim.
 const A: u32 = 99610;
 const A_CHILD: u32 = 99611;
@@ -141,7 +147,31 @@ fn one_locked_object_makes_a_mixed_selection_ask_once_for_all() {
     }
 }
 
+/// LLObjectSelection::getFirstDeleteableObject: ours, modifiable or no one's.
+#[test]
+fn what_nobody_lets_us_delete_is_not_asked_about() {
+    let theirs = OBJECT_MOVE | OBJECT_COPY | OBJECT_ANY_OWNER;
+    for (flags, asks) in [
+        (theirs, false),
+        (theirs | OBJECT_GROUP_OWNED, false),
+        (theirs | OBJECT_MODIFY, true),
+        (theirs | OBJECT_GROUP_OWNED | OBJECT_MODIFY, true),
+        (OBJECT_MOVE | OBJECT_COPY, true),
+    ] {
+        let (mut world, mut tool) = fixture(&[C]);
+        set_flags(&mut world, C, flags);
+        assert_eq!(tool.request_delete(&mut world).is_some(), asks, "{flags:#x}");
+        assert!(tool.out.is_empty());
+    }
+    // one deletable object is enough, like the menus' Delete
+    let (mut world, mut tool) = fixture(&[A, C]);
+    set_flags(&mut world, C, theirs);
+    assert!(tool.request_delete(&mut world).is_some());
+}
+
 /// LLViewerObject::permMove and the others of a child answer with its root's.
+/// With Edit linked, deleting the whole linkset of a selected child is
+/// Aurora's own: the reference viewers send nothing then.
 #[test]
 fn a_linkset_answers_with_its_root() {
     for unit in [A, A_CHILD] {
