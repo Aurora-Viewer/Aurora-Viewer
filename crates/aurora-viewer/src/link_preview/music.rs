@@ -143,7 +143,9 @@ impl Music {
                 (kind, embed)
             }
             Provider::YouTubeMusic => {
-                let playlist = query("list").filter(|value| id(value, 12, 128, b"-_"))?;
+                // a mix (`RD…`) is made for its listener and has no page of
+                // its own: its link stays the track's video card
+                let playlist = query("list").filter(|value| id(value, 12, 128, b"-_") && !value.starts_with("RD"))?;
                 let embed = match path.as_slice() {
                     ["playlist"] => format!("https://www.youtube-nocookie.com/embed/videoseries?list={playlist}&autoplay=1"),
                     ["watch"] => {
@@ -178,6 +180,21 @@ impl Music {
                 }
             }
             Provider::SoundCloud => {
+                // the site's own pages, and an artist's lists
+                let site = ["you", "discover", "search", "pages", "charts", "stream", "settings"];
+                let lists = [
+                    "tracks",
+                    "albums",
+                    "likes",
+                    "reposts",
+                    "popular-tracks",
+                    "followers",
+                    "following",
+                    "comments",
+                ];
+                if path.first().is_some_and(|part| site.contains(part)) || (path.len() == 2 && lists.contains(&path[1])) {
+                    return None;
+                }
                 let kind = match path.as_slice() {
                     [artist, track] if id(artist, 1, 100, b"-_") && id(track, 1, 100, b"-_") && *track != "sets" => Kind::Track,
                     [artist, "sets", set] if id(artist, 1, 100, b"-_") && id(set, 1, 100, b"-_") => Kind::Playlist,
@@ -245,6 +262,17 @@ impl Music {
 
     /// `allowed`: whether the permission behind this load still stands.
     pub async fn metadata(&self, client: &reqwest::Client, allowed: &AtomicBool) -> Result<Info, Failure> {
+        // the link names a track of a playlist: show that track
+        if let Some((video, _)) = self.youtube()
+            && video.id != "videoseries"
+        {
+            let about = super::fetch_video(client, &video).await?;
+            return Ok(Info {
+                title: about.title,
+                detail: Some(about.channel).filter(|channel| !channel.is_empty()),
+                cover: about.thumbnail,
+            });
+        }
         let page = self.public_page().ok_or(Failure::Unavailable)?;
         // Suno streams collection share tags into the body. Keep the same
         // bounded read, but do not stop at </head> for those pages.
@@ -287,6 +315,7 @@ impl Music {
             _ => head.await,
         };
         let title = data.title.ok_or(Failure::Unavailable)?;
+        // the artwork hosts are the provider's own, a fixed list (`artwork_url`)
         let cover = match data.artwork {
             Some(url) if allowed.load(Ordering::Relaxed) => super::fetch_picture_sized(client, url.as_str(), 96).await.ok(),
             _ => None,
@@ -318,12 +347,15 @@ impl Music {
 
     /// YouTube Music takes the videos' player, with the volume and subtitles
     /// kept; the others their provider's, on an origin of its own.
-    pub fn player_page(&self, original: &str, options: &PlayerOptions) -> String {
+    pub fn player_page(&self, options: &PlayerOptions) -> String {
         if let Some((video, list)) = self.youtube() {
             return video.playlist_page(&list, options);
         }
+        // the public address, without the share's tracking: the server reads
+        // one short request
         music_server()
-            .and_then(|port| Url::parse_with_params(&format!("http://127.0.0.1:{port}/music"), [("url", original)]).ok())
+            .zip(self.public_page())
+            .and_then(|(port, page)| Url::parse_with_params(&format!("http://127.0.0.1:{port}/music"), [("url", page.as_str())]).ok())
             .map_or_else(|| self.embed.to_string(), String::from)
     }
 }
@@ -535,6 +567,19 @@ mod tests {
         }
     }
     use crate::link_preview::{Load, Place, Sender, Settings, Start, Target, decide, target};
+
+    #[test]
+    fn youtube_mixes_and_soundcloud_site_pages_are_not_music_cards() {
+        for url in [
+            "https://music.youtube.com/watch?v=jNQXAC9IVRw&list=RDAMVMjNQXAC9IVRw",
+            "https://soundcloud.com/you/likes",
+            "https://soundcloud.com/erasedtapes/tracks",
+            "https://soundcloud.com/pages/privacy",
+            "https://soundcloud.com/discover/sets/charts-top",
+        ] {
+            assert_eq!(Music::of(&Url::parse(url).unwrap()), None, "{url}");
+        }
+    }
 
     #[test]
     fn spotify_page_requests_playback_and_keeps_a_manual_player_fallback() {

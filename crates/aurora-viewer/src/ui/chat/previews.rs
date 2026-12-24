@@ -228,6 +228,8 @@ pub struct Previews {
     pub settings: lp::Settings,
     /// The conversation drawn (set before its lines are).
     pub place: Place,
+    /// Who sent the line whose cards are drawn.
+    from: lp::Sender,
     /// Demo mode: the pictures are made here (`link_preview::demo`).
     pub demo: bool,
     /// Set by the app every frame; no player without it.
@@ -274,6 +276,7 @@ impl Default for Previews {
         Previews {
             settings: lp::Settings::default(),
             place: Place::Im,
+            from: lp::Sender::Resident,
             demo: false,
             web: None,
             hide_site: None,
@@ -954,6 +957,7 @@ pub(super) fn cards(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, text:
             continue;
         };
         let k = key(line, &url);
+        pv.from = sender(line);
         ui.add_space(4.0);
         card(ui, p, pv, k, &url, &target, start);
     }
@@ -1416,6 +1420,7 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         Some(Entry::Failed(_)) => (label.as_str(), aurora_i18n::tr!("ui-chat-preview-music-details-unavailable"), None),
         _ => (label.as_str(), "", None),
     };
+    let failed = matches!(cached, Some(Entry::Failed(_)));
     let note = if here && pv.web.as_ref().is_some_and(|web| web.volume <= 0.0) {
         aurora_i18n::tr!("ui-chat-preview-music-muted")
     } else {
@@ -1434,9 +1439,16 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     let mut stop = false;
     let mut show_details = false;
     let mut always_details = false;
-    let offer_consent = !can_load && pv.settings.load == lp::Load::Trusted && !pv.settings.music_details.contains(&music.provider);
+    // the permission changes nothing for an object's line, or for a site
+    // already trusted
+    let offer_consent = !can_load
+        && pv.from == lp::Sender::Resident
+        && pv.settings.load == lp::Load::Trusted
+        && !pv.settings.music_details.contains(&music.provider)
+        && crate::link_trust::classify(url) == crate::link_trust::Trust::Unknown;
     let blur_cover = pv.place == Place::Group && pv.settings.blur_groups && !pv.revealed.contains(&k);
     let mut reveal_cover = false;
+    let mut retry = false;
     let resp = ui.vertical(|ui| {
         compact_card(
             ui,
@@ -1450,6 +1462,10 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                     // one line: an album's description can be long
                     ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).truncate())
                         .on_hover_text(note);
+                    if failed {
+                        let label = aurora_i18n::tr!("ui-chat-preview-music-show-details");
+                        retry = ui.add(egui::Link::new(RichText::new(label).size(11.5))).clicked();
+                    }
                 } else {
                     let label = aurora_i18n::tr!("ui-chat-preview-music-show-details");
                     show_details = ui
@@ -1499,7 +1515,7 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         if let Some(v) = demo_video_volume() {
             options.volume = v;
         }
-        web.navigate(&music.player_page(url, &options));
+        web.navigate(&music.player_page(&options));
         // YouTube Music follows the choice of the YouTube videos
         let window = music.provider == lp::MusicProvider::YouTubeMusic && pv.settings.player == lp::Player::Window;
         pv.playing = Some(Playing {
@@ -1531,6 +1547,12 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         if resp.inner && ui.is_visible() {
             super::view::reveal_player(ui, rect, closing);
         }
+    }
+    if retry {
+        // asked by a click now: the next pass loads it again
+        pv.cache.remove(url);
+        pv.asked.insert(k);
+        ui.ctx().request_repaint();
     }
     if stop {
         pv.playing = None;

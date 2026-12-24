@@ -52,7 +52,8 @@ const MAX_REDIRECTS: usize = 5;
 pub enum Load {
     /// None: every preview waits for a click.
     Never,
-    /// Links to trusted sites and recognized metadata-only music catalogs.
+    /// Links to the trusted sites (`link_trust.rs`), and the music providers
+    /// the resident allowed (`Settings::music_details`).
     #[default]
     Trusted,
     /// Any link that does not hide its destination.
@@ -600,11 +601,12 @@ fn in_domain(host: &str, domain: &str) -> bool {
     !domain.is_empty() && (host == domain || host.strip_suffix(&domain).is_some_and(|sub| sub.ends_with('.')))
 }
 
-/// A YouTube video id: 11 letters, digits, `-` or `_`.
+/// A YouTube playlist id: 12 to 128 letters, digits, `-` or `_`.
 fn playlist_id(s: &str) -> bool {
     (12..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// A YouTube video id: 11 letters, digits, `-` or `_`.
 fn video_id(s: &str) -> Option<String> {
     (s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| s.to_owned())
 }
@@ -1864,7 +1866,7 @@ mod tests {
             subtitles: Some("de".into()),
             ..PlayerOptions::default()
         };
-        let page = music.player_page("unused", &options);
+        let page = music.player_page(&options);
         for part in ["/videoseries", "vol=30", "cc=de", &format!("&list={list}")] {
             assert!(page.contains(part), "{part} in {page}");
         }

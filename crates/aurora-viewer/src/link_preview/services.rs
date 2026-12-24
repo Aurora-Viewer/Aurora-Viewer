@@ -478,8 +478,7 @@ pub(super) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-/// The picture a page announces for itself: its `og:image`, or
-/// `twitter:image` when it has none.
+/// The name and value of each `meta` tag of a page.
 pub(super) fn meta_tags(html: &str) -> impl Iterator<Item = (&str, String)> {
     html.split('<').skip(1).filter_map(|tag| {
         let tag = tag.split('>').next().unwrap_or("");
@@ -491,6 +490,8 @@ pub(super) fn meta_tags(html: &str) -> impl Iterator<Item = (&str, String)> {
     })
 }
 
+/// The picture a page announces for itself: its `og:image`, or
+/// `twitter:image` when it has none.
 pub(super) fn from_head(service: Service, html: &str) -> Option<String> {
     let mut twitter = None;
     for (key, content) in meta_tags(html) {
