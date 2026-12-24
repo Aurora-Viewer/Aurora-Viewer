@@ -36,21 +36,19 @@ fn bare() -> Features {
 /// What wgpu's Metal backend offers that the renderer takes when it is there
 /// (`open_device`), on top of the bindless pages. The depth test before the
 /// fragment shader (`SHADER_EARLY_DEPTH_TEST`) is never on Metal: the
-/// renderer's builders then leave its attributes out of the modules.
+/// renderer's builders then leave its attributes out of the modules. What
+/// Metal offers and the renderer does not take (subgroups, clip distances,
+/// arrays of buffers) is left out too: its device would refuse a shader
+/// that needs it.
 fn metal() -> Features {
     bare()
-        | Features::BUFFER_BINDING_ARRAY
         | Features::PARTIALLY_BOUND_BINDING_ARRAY
-        | Features::STORAGE_RESOURCE_BINDING_ARRAY
         | Features::DUAL_SOURCE_BLENDING
         | Features::PRIMITIVE_INDEX
         | Features::SHADER_BARYCENTRICS
         | Features::DEPTH_CLIP_CONTROL
-        | Features::CLIP_DISTANCES
         | Features::FLOAT32_BLENDABLE
         | Features::TEXTURE_COMPRESSION_BC
-        | Features::SUBGROUP
-        | Features::SUBGROUP_BARRIER
 }
 
 /// [`metal`] on a device that has ray queries (`rt_shadows::FEATURES`).
@@ -73,7 +71,8 @@ fn capabilities(features: Features) -> naga::valid::Capabilities {
 /// builds its source for a device with some features.
 struct Module {
     name: &'static str,
-    /// Files of `src/shaders` this module is made of (for the coverage test).
+    /// Files of `src/shaders` this module is made of (for the coverage test:
+    /// a part several modules share is named in one of them at least).
     files: &'static [&'static str],
     /// Needs the ray queries of the traced passes: checked on the sets with them.
     ray: bool,
@@ -154,6 +153,7 @@ fn modules() -> Vec<Module> {
     let none = ShaderPaths::NONE;
     let scene_files: &[&str] = &[
         "common.wgsl",
+        "shadow_plane.wgsl",
         "water_spectrum.wgsl",
         "object.wgsl",
         "env.wgsl",
@@ -214,7 +214,10 @@ fn modules() -> Vec<Module> {
         module("ssao", &["ssao_kernel.wgsl", "ssao.wgsl"], |_| crate::SSAO_SHADER.to_owned()),
         plain!("gtao.wgsl"),
         plain!("contact_shadows_filter.wgsl"),
-        plain!("soft_shadows.wgsl"),
+        // (its lookup is the shading's: joined to it as the pass does)
+        module("soft shadows", &["soft_shadows.wgsl", "shadow_plane.wgsl"], |_| {
+            crate::soft_shadows::source().to_owned()
+        }),
         plain!("shadow_merge.wgsl"),
         plain!("probe_filter.wgsl"),
         plain!("smaa.wgsl"),
@@ -285,6 +288,8 @@ fn modules() -> Vec<Module> {
             format!("{}\n{}", include_str!("shaders/hiz_test.wgsl"), include_str!("shaders/cull.wgsl"))
         }),
         plain!("far_terrain_cull.wgsl"),
+        // the skinning's matrices, worked out once for every view
+        plain!("skin_products.wgsl"),
         // contact shadows: Bend's and the variants, and a photo's sample counts
         module("contact shadows, Bend", &["contact_shadows.wgsl"], |_| {
             crate::contact_shadows::variant_source(crate::contact_shadows::Variant::Bend)
