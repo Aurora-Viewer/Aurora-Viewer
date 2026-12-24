@@ -536,6 +536,8 @@ pub fn land_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
 /// avatar stands on. While a selection waits for its parcel, neither: the
 /// parcel sent would be the avatar's (LLViewerParcelMgr::startReleaseLand
 /// refuses PARCEL_RESULT_NO_DATA, and a selection over several parcels).
+/// Only a whole parcel is abandoned: the server takes all of it, whatever
+/// part is selected (CannotReleaseLandPartialSelection).
 pub(super) fn parcel_rights(tool: &BuildTool, world: &World) -> (bool, bool) {
     let Some((handle, parcel)) = parcel_shown(tool, world) else {
         return (false, false);
@@ -543,7 +545,13 @@ pub(super) fn parcel_rights(tool: &BuildTool, world: &World) -> (bool, bool) {
     let region = world.regions.get(&handle).and_then(|r| r.info.as_deref());
     let (divide, release) = crate::world::land::panel_rights(parcel, &world.agent_rights(), region);
     let several = parcel.request_result == aurora_net::land::PARCEL_RESULT_MULTIPLE;
-    (divide, release && !several)
+    (divide, release && !several && whole_parcel(tool, parcel))
+}
+
+/// Whether the land selected is all of `parcel`; nothing selected stands for
+/// the parcel under the avatar.
+fn whole_parcel(tool: &BuildTool, parcel: &aurora_net::ParcelInfo) -> bool {
+    tool.land.selection.is_none() || (tool.land.selection_area() - parcel.area as f32).abs() < 1.0
 }
 
 fn parcel_shown<'a>(tool: &'a BuildTool, world: &'a World) -> Option<(u64, &'a std::sync::Arc<aurora_net::ParcelInfo>)> {
@@ -577,7 +585,7 @@ pub fn parcel_panel(
     super::common::section(ui, p, aurora_i18n::tr!("build-ui-tools-parcel-information"));
     match parcel.as_ref() {
         Some(pi) => {
-            let whole = tool.land.selection.is_none() || (sel_area - pi.area as f32).abs() < 1.0;
+            let whole = whole_parcel(tool, pi);
             let public = pi.owner_id.is_nil();
             let for_sale = pi.flags & aurora_net::parcel_flags::FOR_SALE != 0;
             if !public && for_sale && whole {
@@ -692,6 +700,7 @@ pub fn parcel_panel(
                 may_release,
                 egui::Button::new(RichText::new(aurora_i18n::tr!("common-abandon-land")).size(12.0)),
             )
+            .on_disabled_hover_text(aurora_i18n::tr!("build-ui-tools-abandon-whole-parcel"))
             .clicked()
         {
             tool.ui.confirm = release_target(tool, world).map(|(handle, local_id)| Confirm::Release(handle, local_id));
@@ -891,9 +900,15 @@ mod tests {
     #[test]
     fn abandoning_waits_for_the_selected_parcel() {
         let (mut world, mut tool, _) = fixture(PARCEL_RESULT_SUCCESS);
+        // the fixture's parcel, all of it, then a part of a larger one
+        let area = tool.land.selection_area() as i32;
+        Arc::make_mut(&mut tool.land.parcel.as_mut().unwrap().1).area = area;
+        assert!(parcel_rights(&tool, &world).1);
+        Arc::make_mut(&mut tool.land.parcel.as_mut().unwrap().1).area = area + 16;
+        assert!(!parcel_rights(&tool, &world).1, "a part of the parcel");
+        assert_eq!(release_target(&tool, &world), None);
         let mine = tool.land.parcel.as_ref().unwrap().1.clone();
         world.parcel = Some(mine);
-        assert!(parcel_rights(&tool, &world).1);
         tool.land.parcel = None;
         assert_eq!(parcel_rights(&tool, &world), (false, false), "the reply is on its way");
         tool.land.selection = None;

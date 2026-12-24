@@ -2137,6 +2137,7 @@ ui-land-dialogs-warning-clicking-sell-to-anyone-makes-your-land-available = { "�
 build-land-lower = 低くする
 build-ui-floaters-abandon = 放棄
 build-ui-floaters-abandon-this-parcel-it-will-return-to-the-region = この区画を放棄してしまってもよろしいですか？区画はリージョンの所有者に戻ります。
+build-ui-tools-abandon-whole-parcel = 放棄できるのは、あなたの区画全体だけです。区画全体を選択するか、先に分割してください。
 common-abandon-land = 土地の放棄
 ui-inventory-dialogs-discard-changes = 変更を破棄
 common-away = 一時退席中
