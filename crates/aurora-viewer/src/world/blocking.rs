@@ -1,10 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
+//   [Second Life viewer] newview/llaudiosourcevo.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llimprocessing.cpp, newview/llimprocessing.h,
 //   newview/llmutelist.cpp, newview/llmutelist.h, llui/llnotifications.cpp,
 //   llui/llnotifications.h, newview/llscriptfloater.cpp,
@@ -390,14 +393,30 @@ impl World {
         *id != self.agent_id && self.mutes.is_muted_id(id)
     }
 
-    /// Object sounds of a blocked owner / object (process_sound_trigger,
-    /// process_attached_sound).
+    fn wearer_blocked(&self, object: &Uuid) -> bool {
+        self.mutes.len() != 0
+            && self
+                .objects
+                .index_of_uuid(object)
+                .and_then(|idx| self.objects.attachment_avatar(idx))
+                .is_some_and(|wearer| self.mutes.is_muted_id(&wearer))
+    }
+
+    /// Object sounds of a blocked owner, object or wearer. The Second Life
+    /// viewer's LLAudioSourceVO::updateMute checks the wearer separately from
+    /// the packet owner, which can be absent from an attachment update.
     pub fn sound_blocked(&self, object: &Uuid, owner: &Uuid) -> bool {
         self.mutes.is_muted_id(object)
             || self.root_muted(object, 0)
             || (!owner.is_nil() && self.mutes.sounds_muted(owner))
+            || self.wearer_blocked(object)
             || self.anti_spam.is_blocked(super::anti_spam::Queue::Sound, *object)
             || self.anti_spam.is_blocked(super::anti_spam::Queue::Sound, *owner)
+    }
+
+    /// Block the prim, its owner, or the avatar wearing it.
+    pub fn prim_media_blocked(&self, object: &Uuid) -> bool {
+        self.mutes.len() != 0 && (self.object_blocked(object, "") || self.wearer_blocked(object))
     }
 
     /// is_sound_blacklisted (indra/newview/llviewermessage.cpp): flags distinguish

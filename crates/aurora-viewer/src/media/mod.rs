@@ -196,6 +196,8 @@ pub struct MediaImpl {
     /// Own volume (media controls), 0..1.
     pub volume: f32,
     pub muted: bool,
+    /// Object media suppressed by the block list, separate from its own mute.
+    blocked: bool,
     /// Prim media: entry this impl was made from.
     pub entry: Option<MediaEntry>,
     /// Parcel media: placeholder texture.
@@ -250,6 +252,7 @@ impl MediaImpl {
             priority: Priority::Unloaded,
             volume: 1.0,
             muted: false,
+            blocked: false,
             entry: None,
             media_id: Uuid::nil(),
             status: MediaStatus::None,

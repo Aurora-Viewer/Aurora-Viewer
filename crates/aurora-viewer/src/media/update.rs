@@ -317,7 +317,7 @@ impl MediaManager {
         }
         // stamped by `note_shown` before the visits
         let shown = self.recently_shown.contains_key(&o.full_id);
-        let avatar = attachment_avatar(world, idx);
+        let avatar = world.objects.attachment_avatar(idx);
         let on_other_avatar = avatar.is_some_and(|a| a != world.agent_id);
         let on_own_avatar = !world.agent_id.is_nil() && avatar == Some(world.agent_id);
         let e = self.objects.entry(o.full_id).or_default();
@@ -436,6 +436,10 @@ impl MediaManager {
                 continue;
             }
             let from_self = om.changed_by == world.agent_id && !om.changed_by.is_nil();
+            // LLViewerMediaImpl::calculateInterest / isForcedUnloaded:
+            // blocked prim media is unloaded. A worn prim's avatar is known
+            // even when its object update carries no owner ID.
+            let blocked = world.prim_media_blocked(id);
             // LLVOVolume::hasMediaPermission / LLViewerObject::permYouOwner:
             // use the root's simulator flag. ObjectUpdate.OwnerID is only
             // reliable for sounds/particles and may be null on owned HUDs.
@@ -458,6 +462,7 @@ impl MediaManager {
                 let may_navigate = entry.may_navigate(you_own);
                 let may_control = entry.may_control(you_own);
                 if let Some(m) = self.impls.iter_mut().find(|m| m.key == key) {
+                    m.blocked = blocked;
                     m.may_navigate = may_navigate;
                     m.may_control = may_control;
                     if m.entry.as_ref() != Some(entry) {
@@ -480,6 +485,7 @@ impl MediaManager {
                     continue;
                 }
                 let mut m = MediaImpl::new(key, entry.url().to_string(), String::new());
+                m.blocked = blocked;
                 m.width = entry.width_pixels as i32;
                 m.height = entry.height_pixels as i32;
                 m.auto_scale = entry.auto_scale;
@@ -525,7 +531,7 @@ impl MediaManager {
         let objects = &self.objects;
         for m in &mut self.impls {
             m.filter_hold = false;
-            if !m.wanted {
+            if !m.wanted || m.blocked {
                 continue;
             }
             let source = match m.key {
@@ -630,7 +636,7 @@ impl MediaManager {
                 let (w, h) = m.plugin.as_ref().map(|p| p.full_size()).unwrap_or((1024, 1024));
                 m.interest < (w.max(1) * h.max(1)) as f32 / 4.0
             };
-            let mut p = if !m.wanted || m.filter_hold || m.failed.is_some() || !f.settings.enabled || total >= max_instances {
+            let mut p = if !m.wanted || m.blocked || m.filter_hold || m.failed.is_some() || !f.settings.enabled || total >= max_instances {
                 Priority::Unloaded
             } else if !is_parcel && m.interest <= 0.0 && Some(m.key) != focus {
                 // not visible
@@ -1093,18 +1099,6 @@ fn trusted_by_filter(objects: &HashMap<Uuid, ObjMedia>, key: MediaKey, settings:
         }
 }
 
-/// Root avatar of an attachment.
-fn attachment_avatar(world: &World, mut idx: usize) -> Option<Uuid> {
-    for _ in 0..16 {
-        let o = world.objects.get(idx)?;
-        if o.is_avatar() {
-            return Some(o.full_id);
-        }
-        idx = world.objects.parent_of(o)?;
-    }
-    None
-}
-
 /// mimeDiscoveryCoro: headers-only request following redirects; the type
 /// up to ';', "text/html" when absent or on failure.
 fn probe_mime(rt: &tokio::runtime::Handle, http: reqwest::Client, url: String) -> crossbeam_channel::Receiver<String> {
@@ -1133,7 +1127,7 @@ impl MediaImpl {
     /// LLViewerMediaImpl::updateVolume: retain per-source mute, volume and
     /// distance attenuation when the global audio override changes.
     fn output_volume(&self, channel_volume: f32) -> f32 {
-        if self.muted {
+        if self.muted || self.blocked {
             return 0.0;
         }
         let mut volume = channel_volume * self.volume;
@@ -1265,23 +1259,57 @@ mod tests {
     fn reconcile(m: &mut MediaManager, w: &World) {
         let view = CullView::new(Mat4::IDENTITY, Vec3::ZERO, 720.0, 1.0);
         let settings = MediaSettings::default();
-        m.reconcile_prims(
-            w,
-            &MediaFrame {
-                view: &view,
-                camera: Vec3::ZERO,
-                ear: Vec3::ZERO,
-                settings: &settings,
-                autoplay: true,
-                channel_volume: 1.0,
-                agent_speed: 0.0,
-                window_focused: true,
-                gaming_mode: false,
-                net: None,
-                cache_dir: std::path::Path::new(""),
-                language: "en",
-            },
-        );
+        let frame = MediaFrame {
+            view: &view,
+            camera: Vec3::ZERO,
+            ear: Vec3::ZERO,
+            settings: &settings,
+            autoplay: true,
+            channel_volume: 1.0,
+            agent_speed: 0.0,
+            window_focused: true,
+            gaming_mode: false,
+            net: None,
+            cache_dir: std::path::Path::new(""),
+            language: "en",
+        };
+        m.reconcile_prims(w, &frame);
+        m.assign_priorities(&frame);
+    }
+
+    #[test]
+    fn a_blocked_prim_media_owner_silences_existing_playback_without_changing_its_volume() {
+        let (mut w, screen) = world();
+        w.mutes.reset(w.agent_id);
+        let idx = w.objects.index_of_uuid(&screen).expect("screen");
+        let owner = Uuid::from_u128(9010);
+        w.objects.get_mut(idx).expect("media prim").owner_id = owner;
+        let mut m = MediaManager::default();
+        m.demo_entry(screen, 0, "https://example.invalid/home");
+        track(&mut m, &mut w);
+        reconcile(&mut m, &w);
+        let key = MediaKey::Prim { object: screen, face: 0 };
+        let medium = m.impls.iter_mut().find(|m| m.key == key).expect("media");
+        medium.wanted = true;
+        medium.volume = 0.5;
+        medium.interest = 100.0;
+        reconcile(&mut m, &w);
+        let medium = m.find(&key).expect("media");
+        assert_ne!(medium.priority, Priority::Unloaded);
+        assert_eq!(medium.output_volume(1.0), 0.5);
+
+        w.block(owner, "Demo Resident", crate::world::mutes::MuteType::Agent).unwrap();
+        reconcile(&mut m, &w);
+        let medium = m.find(&key).expect("media");
+        assert!(medium.wanted, "the block does not reset the source's controls");
+        assert_eq!(medium.priority, Priority::Unloaded);
+        assert_eq!(medium.output_volume(1.0), 0.0);
+
+        w.unblock(owner, "Demo Resident", 0);
+        reconcile(&mut m, &w);
+        let medium = m.find(&key).expect("media");
+        assert_ne!(medium.priority, Priority::Unloaded);
+        assert_eq!(medium.output_volume(1.0), 0.5);
     }
 
     #[test]

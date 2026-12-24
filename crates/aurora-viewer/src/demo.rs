@@ -4380,8 +4380,8 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
         }
         // block list: Violet Wolf, an object, a name and the chat of group 2
         aurora_net::NetCommand::RequestMuteList { .. } => {
-            // AURORA_DEMO_PEOPLE's tabs: their own block list
-            if people::server_empty_mute_list() {
+            // The worn-speaker test starts with Violet Wolf audible.
+            if people::server_empty_mute_list() || std::env::var("AURORA_DEMO_SOUND").as_deref() == Ok("worn-speaker") {
                 return vec![NetEvent::MuteList(aurora_net::MuteListSource::ServerEmpty)];
             }
             if let Some(text) = people::mute_list() {
@@ -8729,6 +8729,43 @@ pub fn sound_events(chime: Uuid) -> Vec<NetEvent> {
             handle: HANDLE,
             position: glam::Vec3::new(140.0, 130.0, 25.0),
             gain: 0.8,
+        },
+    ]
+}
+
+/// The offline block test: a loop on Violet Wolf's attachment without an
+/// owner ID in either update. The avatar's parent link identifies the wearer.
+pub fn worn_speaker_events(chime: Uuid) -> Vec<NetEvent> {
+    let mut wearer = action_avatar(false);
+    wearer.local_id = 9093;
+    wearer.full_id = DEMO_LOUP;
+    wearer.position = Vec3::new(134.0, 132.0, floor_at(134.0, 132.0) + 0.9);
+    wearer.name_values = "FirstName STRING RW SV Violet\nLastName STRING RW SV Wolf".into();
+    let mut speaker = prim(
+        9094,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        Vec3::splat(0.3),
+        wearer.volume,
+        te([0.2, 0.2, 0.3, 1.0], 0, false, 0.0),
+        ExtraParams::default(),
+        "",
+    );
+    speaker.parent_id = wearer.local_id;
+    speaker.owner_id = Uuid::nil();
+    let object = speaker.full_id;
+
+    vec![
+        NetEvent::ObjectUpdates {
+            handle: HANDLE,
+            objects: vec![wearer, speaker],
+        },
+        NetEvent::AttachedSound {
+            object,
+            sound: chime,
+            owner: Uuid::nil(),
+            gain: 1.0,
+            flags: 1,
         },
     ]
 }

@@ -1891,6 +1891,60 @@ mod tests {
     }
 
     #[test]
+    fn blocking_a_wearer_stops_an_ownerless_loop_on_a_linked_attachment() {
+        let mut world = hud_world();
+        world.mutes.reset(world.agent_id);
+        let (event, _, _) = crate::demo::media_screen();
+        let aurora_net::NetEvent::ObjectUpdates { handle, mut objects } = event else {
+            panic!("expected a demo object");
+        };
+        let mut speaker = objects.remove(0);
+        let mut wearer = speaker.clone();
+        wearer.pcode = aurora_prim::params::LL_PCODE_LEGACY_AVATAR;
+        wearer.full_id = Uuid::from_u128(9010);
+        wearer.local_id = 9010;
+        wearer.texture_entry = None;
+        let mut attachment = speaker.clone();
+        attachment.full_id = Uuid::from_u128(9011);
+        attachment.local_id = 9011;
+        attachment.parent_id = wearer.local_id;
+        attachment.position = Vec3::ZERO;
+        attachment.owner_id = Uuid::nil();
+        speaker.parent_id = attachment.local_id;
+        speaker.position = Vec3::ZERO;
+        speaker.owner_id = Uuid::nil();
+        let wearer_id = wearer.full_id;
+        let speaker_id = speaker.full_id;
+        for object in [wearer, attachment, speaker] {
+            world.objects.upsert(handle, object);
+        }
+
+        let now = Instant::now();
+        let idx = world.objects.index_of_uuid(&speaker_id).expect("speaker");
+        let (pos, _, _) = Scene::object_transform(&world, idx, now, 0).expect("worn speaker position");
+        let listener = Listener {
+            pos: pos + Vec3::X,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-block-worn-speaker"));
+        let clip = Uuid::from_u128(9012);
+        sounds.insert(clip, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, speaker_id, clip, 1.0, FLAG_LOOP);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&speaker_id].playing.is_some());
+
+        world
+            .block(wearer_id, "Demo Resident", crate::world::mutes::MuteType::Agent)
+            .unwrap();
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert!(!sounds.sources.contains_key(&speaker_id), "the running loop stops");
+    }
+
+    #[test]
     fn directly_muted_object_stops_without_muting_unrelated_objects_of_the_same_owner() {
         use crate::world::mutes::{Mute, MuteType};
         let mut world = hud_world();
