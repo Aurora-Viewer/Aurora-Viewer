@@ -1229,6 +1229,22 @@ impl Manip {
                     let sdir = d.start_hit_offset.normalize_or(Vec3::X);
                     if let Some(t_now) = ray_line_closest_t(o, dir, d.anchor, sdir) {
                         let mut f = (t_now / d.snap_offset.max(0.01)).clamp(0.01, 100.0);
+                        d.in_snap = false;
+                        if s.snap {
+                            let unit = s.grid_resolution.max(0.001) / s.max_subdivision();
+                            let b = d.bounds;
+                            let k = if b.half.x >= b.half.y && b.half.x >= b.half.z {
+                                0
+                            } else if b.half.y >= b.half.z {
+                                1
+                            } else {
+                                2
+                            };
+                            let size = 2.0 * b.half[k] * f;
+                            let snapped = round_to(size, unit).max(unit);
+                            f = snapped / (2.0 * b.half[k]).max(1e-6);
+                            d.in_snap = true;
+                        }
                         let (mut lo, mut hi) = (0.0f32, f32::MAX);
                         for m in &d.movers {
                             let mn = m.scale.min_element().max(1e-6);
@@ -1245,12 +1261,22 @@ impl Manip {
                 Part::Face(i, _) => {
                     let sdir = d.start_hit_offset.normalize_or(d.bounds.rotation * unit(i));
                     if let Some(t_now) = ray_line_closest_t(o, dir, d.anchor, sdir) {
-                        let f = (t_now / d.snap_offset.max(0.01)).clamp(0.01, 100.0);
+                        let size = (2.0 * d.bounds.half[i]).max(1e-6);
+                        let raw_f = (t_now / d.snap_offset.max(0.01)).clamp(0.01, 100.0);
+                        let mut new_size = size * raw_f;
+                        d.in_snap = false;
+                        if s.snap {
+                            let unit = s.grid_resolution.max(0.001) / s.max_subdivision();
+                            new_size = round_to(new_size, unit).max(unit);
+                            d.in_snap = true;
+                        }
+                        new_size = d.limits.clamp(new_size);
+                        let f = new_size / size;
                         let mut fac = Vec3::ONE;
                         fac[i] = f;
                         d.factor = fac;
                         d.changed = true;
-                        lock_point = d.anchor + sdir * t_now.max(0.01);
+                        lock_point = d.anchor + sdir * (d.snap_offset.max(0.01) * f).max(0.01);
                     }
                 }
                 Part::Free | Part::Roll => {}

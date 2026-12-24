@@ -95,6 +95,7 @@ struct UdpPeer {
     last_seen: Instant,
     last_tx: Instant,
     is_v6: bool,
+    avatar_id: Option<Uuid>,
 }
 
 struct TcpTx {
@@ -174,6 +175,7 @@ struct TcpPeer {
     rx_len: usize,
     tx: TcpTx,
     authenticated: bool,
+    avatar_id: Option<Uuid>,
 }
 
 struct SharedState {
@@ -495,6 +497,7 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                                 rx_len: 0,
                                 tx: TcpTx::default(),
                                 authenticated: false,
+                                avatar_id: None,
                             },
                         );
                     }
@@ -521,11 +524,25 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                                 if is_new && udp_peers.len() + tcp_peers.len() >= MAX_PEERS {
                                     continue;
                                 }
+                                let existing_avatar = udp_peers.get(&src).and_then(|p| p.avatar_id);
+                                let id_claimed_elsewhere = !pkt.avatar_id.is_nil()
+                                    && (pkt.avatar_id == local_id
+                                        || udp_peers
+                                            .iter()
+                                            .any(|(&other_src, p)| other_src != src && p.avatar_id == Some(pkt.avatar_id))
+                                        || tcp_peers.values().any(|p| p.avatar_id == Some(pkt.avatar_id)));
+                                let id_mismatch = !pkt.avatar_id.is_nil() && existing_avatar.is_some_and(|id| id != pkt.avatar_id);
+                                if id_claimed_elsewhere || id_mismatch {
+                                    continue;
+                                }
                                 let should_ack = match udp_peers.get_mut(&src) {
                                     Some(info) => {
                                         info.region = pkt.region;
                                         info.last_seen = now;
                                         info.is_v6 = is_v6;
+                                        if info.avatar_id.is_none() && !pkt.avatar_id.is_nil() {
+                                            info.avatar_id = Some(pkt.avatar_id);
+                                        }
                                         now.duration_since(info.last_tx) >= HOST_ACK_COOLDOWN
                                     }
                                     None => {
@@ -537,6 +554,7 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                                                 last_seen: now,
                                                 last_tx: past(now, HOST_ACK_COOLDOWN),
                                                 is_v6,
+                                                avatar_id: (!pkt.avatar_id.is_nil()).then_some(pkt.avatar_id),
                                             },
                                         );
                                         true
@@ -600,6 +618,16 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
             if tcp_dead.contains(&src) {
                 continue;
             }
+            let other_claimed: Vec<Uuid> = udp_peers
+                .values()
+                .filter_map(|p| p.avatar_id)
+                .chain(
+                    tcp_peers
+                        .iter()
+                        .filter(|&(&other_src, _)| other_src != src)
+                        .filter_map(|(_, p)| p.avatar_id),
+                )
+                .collect();
             let Some(peer) = tcp_peers.get_mut(&src) else {
                 continue;
             };
@@ -630,6 +658,16 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                             let rx_now = Instant::now();
                             match classify_packet(&frame, room_hash) {
                                 DecodeResult::Valid(pkt) => {
+                                    if !pkt.avatar_id.is_nil() {
+                                        let id_taken = pkt.avatar_id == local_id || other_claimed.contains(&pkt.avatar_id);
+                                        let id_changed = peer.avatar_id.is_some_and(|id| id != pkt.avatar_id);
+                                        if id_taken || id_changed {
+                                            continue;
+                                        }
+                                        if peer.avatar_id.is_none() {
+                                            peer.avatar_id = Some(pkt.avatar_id);
+                                        }
+                                    }
                                     if !peer.authenticated {
                                         log::info!("VR Sync TCP peer joined: {src}");
                                         peer.authenticated = true;
@@ -822,9 +860,23 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
     }
 }
 
+fn bind_join_udp_for(addr: SocketAddr) -> std::io::Result<UdpSocket> {
+    let bind_ip: SocketAddr = if addr.is_ipv6() {
+        "[::]:0".parse::<SocketAddr>().expect("valid IPv6 unspecified")
+    } else {
+        SocketAddr::from(([0, 0, 0, 0], 0))
+    };
+    // proxy-guard: opt-in peer-to-peer VR sync room UDP client socket
+    let sock = UdpSocket::bind(bind_ip)?;
+    let _ = sock.set_read_timeout(Some(READ_TIMEOUT));
+    Ok(sock)
+}
+
 fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedState>>) {
     let room_hash = hash_room(&config.room);
     let mut socket: Option<UdpSocket> = None;
+    let mut candidates: Vec<SocketAddr> = Vec::new();
+    let mut cand_idx: usize = 0;
     let mut host_addr: Option<SocketAddr> = None;
     let now_init = Instant::now();
     let mut started_at = now_init;
@@ -852,32 +904,35 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
         let now = Instant::now();
         if host_addr.is_none() && now.duration_since(last_resolve) >= RESOLVE_RETRY {
             last_resolve = now;
-            match resolve_join_addr(&config.host, config.port) {
-                Ok(addr) => {
-                    let bind_ip: SocketAddr = if addr.is_ipv6() {
-                        "[::]:0".parse::<SocketAddr>().expect("valid IPv6 unspecified")
-                    } else {
-                        SocketAddr::from(([0, 0, 0, 0], 0))
-                    };
-                    // proxy-guard: opt-in peer-to-peer VR sync room UDP client socket
-                    match UdpSocket::bind(bind_ip) {
-                        Ok(s) => {
-                            let _ = s.set_read_timeout(Some(READ_TIMEOUT));
-                            log::info!(
-                                "VR Sync client targeting {addr} from {}",
-                                s.local_addr().map_or_else(|_| "?".into(), |a| a.to_string())
-                            );
-                            socket = Some(s);
-                            host_addr = Some(addr);
-                            started_at = now;
-                            last_send_err = None;
-                            last_tcp_err = None;
-                            room_mismatch = false;
-                            shared.lock().status = aurora_i18n::tr!("vr-sync-status-waiting", addr = addr.to_string());
+            match resolve_join_addrs(&config.host, config.port) {
+                Ok(addrs) => {
+                    candidates = addrs;
+                    cand_idx = 0;
+                    let mut bound = None;
+                    for (i, &addr) in candidates.iter().enumerate() {
+                        match bind_join_udp_for(addr) {
+                            Ok(s) => {
+                                bound = Some((i, addr, s));
+                                break;
+                            }
+                            Err(err) => {
+                                shared.lock().status = aurora_i18n::tr!("vr-sync-status-socket-failed", err = err.to_string());
+                            }
                         }
-                        Err(err) => {
-                            shared.lock().status = aurora_i18n::tr!("vr-sync-status-socket-failed", err = err.to_string());
-                        }
+                    }
+                    if let Some((i, addr, s)) = bound {
+                        cand_idx = i;
+                        log::info!(
+                            "VR Sync client targeting {addr} from {}",
+                            s.local_addr().map_or_else(|_| "?".into(), |a| a.to_string())
+                        );
+                        socket = Some(s);
+                        host_addr = Some(addr);
+                        started_at = now;
+                        last_send_err = None;
+                        last_tcp_err = None;
+                        room_mismatch = false;
+                        shared.lock().status = aurora_i18n::tr!("vr-sync-status-waiting", addr = addr.to_string());
                     }
                 }
                 Err(err) => {
@@ -891,6 +946,7 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
             (st.local_avatar_id, st.region, st.own_pose)
         };
 
+        let mut rotate_candidate = false;
         if let (Some(target), Some(sock)) = (host_addr, socket.as_ref()) {
             let mut drop_tcp = false;
             if let Some(stream) = tcp_stream.as_mut() {
@@ -1059,6 +1115,9 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
                         };
                         log::info!("VR Sync TCP fallback to {target} failed: {msg}");
                         last_tcp_err = Some(msg);
+                        if candidates.len() > 1 {
+                            rotate_candidate = true;
+                        }
                     }
                 }
             }
@@ -1136,6 +1195,25 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
             }
         } else {
             std::thread::sleep(Duration::from_millis(25));
+        }
+
+        if rotate_candidate && candidates.len() > 1 {
+            let now = Instant::now();
+            for step in 1..candidates.len() {
+                let next_idx = (cand_idx + step) % candidates.len();
+                let next_addr = candidates[next_idx];
+                if let Ok(next_sock) = bind_join_udp_for(next_addr) {
+                    cand_idx = next_idx;
+                    host_addr = Some(next_addr);
+                    socket = Some(next_sock);
+                    started_at = now;
+                    last_tcp_attempt = None;
+                    last_send_err = None;
+                    room_mismatch = false;
+                    log::info!("VR Sync client rotating to next resolved address {next_addr}");
+                    break;
+                }
+            }
         }
     }
 
@@ -1233,7 +1311,7 @@ pub fn hash_room(room: &str) -> u64 {
     hash
 }
 
-pub fn resolve_join_addr(host: &str, default_port: u16) -> Result<SocketAddr, String> {
+pub fn resolve_join_addrs(host: &str, default_port: u16) -> Result<Vec<SocketAddr>, String> {
     let raw = host.trim();
     let trimmed = raw
         .strip_prefix("udp://")
@@ -1248,7 +1326,7 @@ pub fn resolve_join_addr(host: &str, default_port: u16) -> Result<SocketAddr, St
         return Err(aurora_i18n::tr!("vr-sync-err-enter-host").to_owned());
     }
     if let Ok(addr) = trimmed.parse::<SocketAddr>() {
-        return Ok(addr);
+        return Ok(vec![addr]);
     }
     let candidate = if trimmed.contains(':') && !trimmed.starts_with('[') && trimmed.matches(':').count() > 1 {
         format!("[{trimmed}]:{default_port}")
@@ -1259,14 +1337,31 @@ pub fn resolve_join_addr(host: &str, default_port: u16) -> Result<SocketAddr, St
     } else {
         format!("{trimmed}:{default_port}")
     };
-    let mut addrs: Vec<SocketAddr> = candidate
+    let resolved = candidate
         .to_socket_addrs() // proxy-guard: opt-in peer-to-peer VR sync room host address lookup
-        .map_err(|e| aurora_i18n::tr!("vr-sync-err-resolve", host = trimmed, err = e.to_string()))?
-        .collect();
-    if let Some(v4) = addrs.iter().copied().find(SocketAddr::is_ipv4) {
-        return Ok(v4);
+        .map_err(|e| aurora_i18n::tr!("vr-sync-err-resolve", host = trimmed, err = e.to_string()))?;
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    for addr in resolved {
+        let bucket = if addr.is_ipv4() { &mut v4 } else { &mut v6 };
+        if !bucket.contains(&addr) {
+            bucket.push(addr);
+        }
     }
-    addrs.pop().ok_or_else(|| aurora_i18n::tr!("vr-sync-err-no-addr", host = trimmed))
+    v4.extend(v6);
+    if v4.is_empty() {
+        Err(aurora_i18n::tr!("vr-sync-err-no-addr", host = trimmed))
+    } else {
+        Ok(v4)
+    }
+}
+
+#[cfg(test)]
+pub fn resolve_join_addr(host: &str, default_port: u16) -> Result<SocketAddr, String> {
+    resolve_join_addrs(host, default_port)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| aurora_i18n::tr!("vr-sync-err-no-addr", host = host.trim()))
 }
 
 fn detect_lan_ip() -> Option<IpAddr> {

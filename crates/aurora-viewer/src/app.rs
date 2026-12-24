@@ -731,6 +731,8 @@ pub struct App {
     vr_world_since: Option<Instant>,
     vr_ui_prev_primary: bool,
     vr_ui_prev_secondary: bool,
+    vr_ui_primary_canceled: bool,
+    vr_ui_secondary_canceled: bool,
     vr_ui_last_uv: Option<[f32; 2]>,
     vr_ui_last_seq: u64,
     vr_ui_move_stick: [f32; 2],
@@ -2550,6 +2552,8 @@ impl App {
             vr_at_start: crate::cli::get().vr,
             vr_ui_prev_primary: false,
             vr_ui_prev_secondary: false,
+            vr_ui_primary_canceled: false,
+            vr_ui_secondary_canceled: false,
             vr_ui_last_uv: None,
             vr_ui_last_seq: 0,
             vr_ui_move_stick: [0.0; 2],
@@ -14230,7 +14234,9 @@ impl App {
                 ctrl: self.ctrl,
                 alt: self.alt,
             };
-            if !(self.vr_camera.is_some() && self.build.manip.drag.is_some() && self.vr_world_primary_down) {
+            if self.vr_camera.is_some() && self.build.manip.drag.is_some() && self.vr_world_primary_down {
+                self.build.update_maintenance(&mut self.world, &self.settings.build);
+            } else {
                 self.build.update(
                     &mut self.world,
                     &self.settings.build,
@@ -15810,6 +15816,7 @@ impl App {
             let phys_primary = vr_ui.primary_down || vr_ui.world_primary_down;
             if !phys_primary {
                 self.vr_primary_owner = None;
+                self.vr_ui_primary_canceled = false;
             } else if self.vr_primary_owner.is_none() {
                 self.vr_primary_owner = Some(if ui_owns {
                     VrPressOwner::Ui
@@ -15822,6 +15829,7 @@ impl App {
             let phys_secondary = vr_ui.secondary_down || vr_ui.world_secondary_down;
             if !phys_secondary {
                 self.vr_secondary_owner = None;
+                self.vr_ui_secondary_canceled = false;
             } else if self.vr_secondary_owner.is_none() {
                 self.vr_secondary_owner = Some(if ui_owns {
                     VrPressOwner::Ui
@@ -15863,8 +15871,8 @@ impl App {
                 if let Some(uv) = vr_ui.pointer_uv {
                     let pos = uv_to_pos(uv);
                     raw.events.push(egui::Event::PointerMoved(pos));
-                    let ui_primary = allow_ui_primary && !kb_suppressed && vr_ui.primary_down;
-                    let ui_secondary = allow_ui_secondary && vr_ui.secondary_down;
+                    let ui_primary = allow_ui_primary && !kb_suppressed && !self.vr_ui_primary_canceled && vr_ui.primary_down;
+                    let ui_secondary = allow_ui_secondary && !self.vr_ui_secondary_canceled && vr_ui.secondary_down;
                     if ui_primary != self.vr_ui_prev_primary {
                         if ui_primary {
                             self.vr_keyboard.invalidate_word_buffer();
@@ -15898,6 +15906,12 @@ impl App {
                     self.vr_ui_last_uv = Some(uv);
                     self.vr_ui_last_seq = vr_ui.seq;
                 } else {
+                    if self.vr_ui_prev_primary && vr_ui.primary_down {
+                        self.vr_ui_primary_canceled = true;
+                    }
+                    if self.vr_ui_prev_secondary && vr_ui.secondary_down {
+                        self.vr_ui_secondary_canceled = true;
+                    }
                     release_held(
                         &mut raw.events,
                         self.vr_ui_last_uv.map(uv_to_pos),
@@ -15907,6 +15921,12 @@ impl App {
                     self.vr_ui_last_uv = None;
                 }
             } else {
+                if self.vr_ui_prev_primary && vr_ui.primary_down {
+                    self.vr_ui_primary_canceled = true;
+                }
+                if self.vr_ui_prev_secondary && vr_ui.secondary_down {
+                    self.vr_ui_secondary_canceled = true;
+                }
                 release_held(
                     &mut raw.events,
                     self.vr_ui_last_uv.map(uv_to_pos),
@@ -16202,6 +16222,8 @@ impl App {
                 });
                 self.vr_ui_prev_secondary = false;
             }
+            self.vr_ui_primary_canceled = false;
+            self.vr_ui_secondary_canceled = false;
             self.vr_ui_last_uv = None;
             self.vr_ui_last_seq = 0;
         }
@@ -16911,7 +16933,13 @@ impl App {
             .take()
             .and_then(|image| self.cursor_shown.cursor(event_loop, &image));
         let icon = full.platform_output.cursor_icon;
-        // no input method in a masked password field (#4383)
+        // no input method or VR keyboard word prediction in a masked password field (#4383)
+        let masked_password = full
+            .platform_output
+            .ime
+            .as_ref()
+            .is_some_and(|ime| ime.purpose == egui::IMEPurpose::Password);
+        self.vr_keyboard.set_masked_password(masked_password);
         crate::ui::password_ime::apply(&mut full.platform_output);
         gfx.egui_state
             .handle_platform_output_with_event_loop(&gfx.window, event_loop, full.platform_output);

@@ -2099,7 +2099,7 @@ impl Scene {
         now: Instant,
         among: Option<&[usize]>,
         mode: FacePick,
-        skip_own_attachments: bool,
+        skip_own: bool,
     ) -> Option<Vec3> {
         let mut nearest = far;
         let mut found = false;
@@ -2109,7 +2109,7 @@ impl Scene {
                 || g.hud
                 || o.extra.reflection_probe.is_some()
                 || o.click_action == crate::interaction::code::IGNORE
-                || (skip_own_attachments && self.agent_idx.is_some() && g.owner_avatar == self.agent_idx)
+                || (skip_own && (self.is_own_attachment(g) || Some(idx) == self.agent_idx))
             {
                 continue;
             }

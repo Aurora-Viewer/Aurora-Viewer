@@ -3165,6 +3165,63 @@ struct StInit {
     scene_groups: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
 }
 
+/// Process-wide unique shadow atlas generation counter so replacing a VR eye
+/// backend (e.g. `remake_refused`) never reuses a generation already adopted by
+/// the sibling eye.
+fn next_shadow_gen() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Retained 2D HUD attachment geometry, debug, and selection feedback lists
+/// rendered onto the curved VR panel after stripping them from the stereo eyes.
+struct VrHudDrawLists {
+    view: Option<crate::HudView>,
+    opaque: Vec<DrawCmd>,
+    blend: Vec<DrawCmd>,
+    debug_red: Vec<DrawCmd>,
+    debug_blue: Vec<DrawCmd>,
+    select_child: Vec<DrawCmd>,
+    select_root: Vec<DrawCmd>,
+    select_outline_child: Vec<DrawCmd>,
+    select_outline_root: Vec<DrawCmd>,
+    select_faces: Vec<DrawCmd>,
+    select_pattern: Vec<DrawCmd>,
+    selection_occlusion: bool,
+}
+
+impl VrHudDrawLists {
+    fn take_from(lists: &mut DrawLists) -> Self {
+        Self {
+            view: lists.hud_view,
+            opaque: std::mem::take(&mut lists.hud_opaque),
+            blend: std::mem::take(&mut lists.hud_blend),
+            debug_red: std::mem::take(&mut lists.hud_debug_red),
+            debug_blue: std::mem::take(&mut lists.hud_debug_blue),
+            select_child: std::mem::take(&mut lists.hud_select_child),
+            select_root: std::mem::take(&mut lists.hud_select_root),
+            select_outline_child: std::mem::take(&mut lists.hud_select_outline_child),
+            select_outline_root: std::mem::take(&mut lists.hud_select_outline_root),
+            select_faces: std::mem::take(&mut lists.hud_select_faces),
+            select_pattern: std::mem::take(&mut lists.hud_select_pattern),
+            selection_occlusion: lists.selection_occlusion,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.opaque.is_empty()
+            && self.blend.is_empty()
+            && self.debug_red.is_empty()
+            && self.debug_blue.is_empty()
+            && self.select_child.is_empty()
+            && self.select_root.is_empty()
+            && self.select_outline_child.is_empty()
+            && self.select_outline_root.is_empty()
+            && self.select_faces.is_empty()
+            && self.select_pattern.is_empty()
+    }
+}
+
 #[derive(Clone)]
 struct SharedShadow {
     view: wgpu::TextureView,
@@ -8118,7 +8175,7 @@ impl Backend {
             records_key: scene.records_key,
             masks_made: cull.masks().1,
             shadow_view,
-            shadow_gen: 1,
+            shadow_gen: next_shadow_gen(),
             shared_shadow_gen: None,
             last_shadow: None,
             shadow_buffers,
@@ -12664,7 +12721,7 @@ impl Backend {
             let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
             let maps = crate::projector_shadows::atlas_maps(count, shelter);
             self.shadow_view = Self::make_shadow_atlas(&self.device, res, maps);
-            self.shadow_gen = self.shadow_gen.wrapping_add(1);
+            self.shadow_gen = next_shadow_gen();
             self.shadow_dims = crate::projector_shadows::atlas_size(res, maps);
             self.shadow_size = res;
             self.shadow_count = count;
@@ -14652,11 +14709,7 @@ impl Backend {
             }
             None => (None, None),
         };
-        let vr_hud_view = packet.lists.hud_view;
-        let vr_hud_opaque = std::mem::take(&mut packet.lists.hud_opaque);
-        let vr_hud_blend = std::mem::take(&mut packet.lists.hud_blend);
-        let vr_hud_debug_red = std::mem::take(&mut packet.lists.hud_debug_red);
-        let vr_hud_debug_blue = std::mem::take(&mut packet.lists.hud_debug_blue);
+        let vr_huds = VrHudDrawLists::take_from(&mut packet.lists);
         let vr_hud_scene = packet.scene.clone();
         let vr_hud_params = packet.params.clone();
         packet.lists.strip_hud_attachments();
@@ -14865,11 +14918,7 @@ impl Backend {
                     Some(center_vp),
                     &vr_hud_scene,
                     &vr_hud_params,
-                    vr_hud_view,
-                    &vr_hud_opaque,
-                    &vr_hud_blend,
-                    &vr_hud_debug_red,
-                    &vr_hud_debug_blue,
+                    &vr_huds,
                 );
                 {
                     let mut pass = encoder
@@ -15341,7 +15390,7 @@ impl Backend {
             // (the size the settings ask for stays recorded: no frame's
             // settings make the full atlas again before the remake)
             self.shadow_view = Self::make_shadow_atlas(&device, 512, 0);
-            self.shadow_gen = self.shadow_gen.wrapping_add(1);
+            self.shadow_gen = next_shadow_gen();
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
             self.shadow_merge.atlas_changed(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             let _ = self.make_targets_now(false, Some((1, 1)));
@@ -15363,19 +15412,12 @@ impl Backend {
         center_viewport: Option<[f32; 4]>,
         scene: &SceneGpu,
         params: &FrameParams,
-        hud_view: Option<crate::HudView>,
-        hud_opaque: &[DrawCmd],
-        hud_blend: &[DrawCmd],
-        hud_debug_red: &[DrawCmd],
-        hud_debug_blue: &[DrawCmd],
+        huds: &VrHudDrawLists,
     ) -> bool {
-        let Some(view) = hud_view else {
+        let Some(view) = huds.view else {
             return false;
         };
-        if width == 0
-            || height == 0
-            || (hud_opaque.is_empty() && hud_blend.is_empty() && hud_debug_red.is_empty() && hud_debug_blue.is_empty())
-        {
+        if width == 0 || height == 0 || huds.is_empty() {
             return false;
         }
         let (masks, masks_made) = self.cull.masks();
@@ -15472,10 +15514,51 @@ impl Backend {
                 }
             }
         };
-        draw_list(&mut pass, &self.pipelines.hud_opaque, hud_opaque);
-        draw_list(&mut pass, &self.pipelines.hud_blend, hud_blend);
-        draw_list(&mut pass, &self.pipelines.hud_debug_red, hud_debug_red);
-        draw_list(&mut pass, &self.pipelines.hud_debug_blue, hud_debug_blue);
+        draw_list(&mut pass, &self.pipelines.hud_opaque, &huds.opaque);
+        draw_list(&mut pass, &self.pipelines.hud_blend, &huds.blend);
+        draw_list(&mut pass, &self.pipelines.hud_debug_red, &huds.debug_red);
+        draw_list(&mut pass, &self.pipelines.hud_debug_blue, &huds.debug_blue);
+        // Render HUD selection feedback (wireframes/outlines, selected face mask,
+        // and face crosshair pattern) onto the VR panel.
+        let [native, barycentric] = &self.pipelines.hud_select_wire;
+        let (preferred, fallback) = if huds.selection_occlusion {
+            (barycentric, native)
+        } else {
+            (native, barycentric)
+        };
+        if let Some([child_pipe, root_pipe]) = preferred.as_ref().or(fallback.as_ref()) {
+            let has_wire = !huds.select_child.is_empty()
+                || !huds.select_root.is_empty()
+                || !huds.select_outline_child.is_empty()
+                || !huds.select_outline_root.is_empty()
+                || !huds.select_faces.is_empty();
+            if has_wire {
+                if !huds.selection_occlusion {
+                    if let Some([vx, vy, vw, vh]) = center_viewport {
+                        let cvw = vw.clamp(1.0, (width as f32 - vx).max(1.0));
+                        let cvh = vh.clamp(1.0, (height as f32 - vy).max(1.0));
+                        pass.set_viewport(vx, vy, cvw, cvh, 0.0, 0.0);
+                    } else {
+                        crate::selection::selection_viewport(&mut pass, [width, height], false);
+                    }
+                }
+                draw_list(&mut pass, child_pipe, &huds.select_child);
+                draw_list(&mut pass, root_pipe, &huds.select_root);
+                draw_list(&mut pass, child_pipe, &huds.select_outline_child);
+                draw_list(&mut pass, root_pipe, &huds.select_outline_root);
+                draw_list(&mut pass, root_pipe, &huds.select_faces);
+                if !huds.selection_occlusion {
+                    if let Some([vx, vy, vw, vh]) = center_viewport {
+                        let cvw = vw.clamp(1.0, (width as f32 - vx).max(1.0));
+                        let cvh = vh.clamp(1.0, (height as f32 - vy).max(1.0));
+                        pass.set_viewport(vx, vy, cvw, cvh, 0.0, 1.0);
+                    } else {
+                        crate::selection::selection_viewport(&mut pass, [width, height], true);
+                    }
+                }
+            }
+        }
+        draw_list(&mut pass, &self.pipelines.selection_pattern, &huds.select_pattern);
         true
     }
 

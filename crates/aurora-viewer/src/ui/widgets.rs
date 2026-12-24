@@ -2103,6 +2103,10 @@ impl<'a> Floater<'a> {
         title_draft_end(ctx, window_id, self.title_rename.as_ref(), title_draft, title_finished);
         if close {
             *open = false;
+            if vr_active && self.goes_outside() {
+                crate::outside::want(ctx, window_id, false);
+                ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
+            }
             // LLFloater::closeFloater: "Always unminimize before trying to
             // close", the window opens again expanded
             unminimize_quietly(ctx, self.id);

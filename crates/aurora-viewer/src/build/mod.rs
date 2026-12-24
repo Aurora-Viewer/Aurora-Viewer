@@ -3289,8 +3289,10 @@ impl BuildTool {
 
     // ---- per frame
 
-    /// Mouse, drags and land brush, once per frame (before the UI).
-    pub fn update(&mut self, world: &mut World, s: &BuildSettings, scene: Option<&Scene>, cursor: (f32, f32), over_ui: bool, mods: Mods) {
+    /// Per-frame maintenance shared by desktop and VR drags: region-origin
+    /// tracking, object rekeys (region crossings), permissions/link steps, and
+    /// reference-grid updates, without running the desktop mouse manip solver.
+    pub fn update_maintenance(&mut self, world: &mut World, s: &BuildSettings) -> (Instant, f32, bool) {
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -3313,7 +3315,7 @@ impl BuildTool {
         if !self.open || self.replacement_active() {
             self.settle_copies(world, s);
             self.sync_hud_zoom(world);
-            return;
+            return (now, dt, false);
         }
         self.prune(world, s, now);
         self.pick_up_created(world, s);
@@ -3326,6 +3328,15 @@ impl BuildTool {
         } else {
             bounds_of(world, &self.grid_objects, false, now)
         };
+        (now, dt, true)
+    }
+
+    /// Mouse, drags and land brush, once per frame (before the UI).
+    pub fn update(&mut self, world: &mut World, s: &BuildSettings, scene: Option<&Scene>, cursor: (f32, f32), over_ui: bool, mods: Mods) {
+        let (now, dt, active) = self.update_maintenance(world, s);
+        if !active {
+            return;
+        }
         match self.tool {
             Tool::Edit => {
                 let mode = self.effective_mode(mods);
@@ -4133,6 +4144,11 @@ impl BuildTool {
         if !mode.is_manip() && self.manip.drag.is_none() {
             return None;
         }
+        // Keep region-origin and rekeyed object keys up to date before solving
+        // the VR drag even if `update_maintenance` was skipped by a caller.
+        self.follow_frame(world.main_origin());
+        let rekeys = world.take_rekeyed();
+        self.follow_rekeyed(world, &rekeys);
         let now = Instant::now();
         let mut cmds = Vec::new();
         let hit = self.manip.vr_update_ray(

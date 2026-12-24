@@ -46,6 +46,7 @@ pub struct VrKeyboard {
     pub caps: bool,
     pub scale: f32,
     current_word: String,
+    masked_password: bool,
     last_focus: Option<egui::Id>,
     dismissed_for: Option<egui::Id>,
     was_wants_keyboard: bool,
@@ -67,6 +68,7 @@ impl Default for VrKeyboard {
             caps: false,
             scale: DEFAULT_SCALE,
             current_word: String::new(),
+            masked_password: false,
             last_focus: None,
             dismissed_for: None,
             was_wants_keyboard: false,
@@ -96,9 +98,20 @@ impl VrKeyboard {
     /// Closing it manually keeps it closed for that field until focus moves
     /// away or to a different field.
     pub fn update_auto_open(&mut self, ctx: &egui::Context) {
+        let masked = ctx.output(|o| o.ime.as_ref().is_some_and(|ime| ime.purpose == egui::IMEPurpose::Password));
+        self.set_masked_password(masked);
         let wants = ctx.text_edit_focused();
         let focused = ctx.memory(|m| m.focused());
         self.update_auto_open_state(wants, focused);
+    }
+
+    /// Suppress word buffering and prediction while a masked password field is
+    /// focused (mirroring `password_ime::apply`).
+    pub fn set_masked_password(&mut self, masked: bool) {
+        self.masked_password = masked;
+        if masked {
+            self.invalidate_word_buffer();
+        }
     }
 
     fn update_auto_open_state(&mut self, wants_keyboard: bool, focused: Option<egui::Id>) {
@@ -311,7 +324,9 @@ impl VrKeyboard {
         };
         let mut buf = [0u8; 4];
         self.pending.push(Event::Text(ch.encode_utf8(&mut buf).to_owned()));
-        if ch.is_ascii_alphabetic() || ch == '\'' {
+        if self.masked_password {
+            self.current_word.clear();
+        } else if ch.is_ascii_alphabetic() || ch == '\'' {
             if self.current_word.len() < 32 {
                 self.current_word.push(ch);
             }
@@ -325,7 +340,7 @@ impl VrKeyboard {
 
     /// Return up to 3 prefix-matched word predictions matching the typed casing.
     pub fn suggestions(&self) -> Vec<String> {
-        if self.current_word.is_empty() {
+        if self.masked_password || self.current_word.is_empty() {
             return Vec::new();
         }
         let lower_prefix = self.current_word.to_ascii_lowercase();
@@ -365,6 +380,11 @@ impl VrKeyboard {
 
     /// Emit the remaining suffix of `word` plus a trailing space and clear the word buffer.
     pub fn accept_suggestion(&mut self, word: &str) {
+        if self.masked_password {
+            self.current_word.clear();
+            self.shift = false;
+            return;
+        }
         let prefix_len = self.current_word.len();
         if word.len() > prefix_len && word.is_char_boundary(prefix_len) {
             self.pending.push(Event::Text(format!("{} ", &word[prefix_len..])));
@@ -1132,6 +1152,33 @@ mod tests {
             Vec2::new(1000.0, 1000.0),
             None,
         );
+        assert!(kb.pending.is_empty());
+    }
+
+    #[test]
+    fn vr_keyboard_suppresses_word_buffer_and_suggestions_for_masked_passwords() {
+        let mut kb = VrKeyboard {
+            open: true,
+            ..Default::default()
+        };
+        kb.set_masked_password(true);
+        kb.press_char('p', 'P');
+        kb.press_char('a', 'A');
+        kb.press_char('s', 'S');
+        kb.press_char('s', 'S');
+        assert!(kb.current_word.is_empty());
+        assert!(kb.suggestions().is_empty());
+        // Characters still reach the focused field.
+        let typed: String = kb
+            .pending
+            .drain(..)
+            .filter_map(|e| match e {
+                Event::Text(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(typed, "pass");
+        kb.accept_suggestion("password");
         assert!(kb.pending.is_empty());
     }
 }

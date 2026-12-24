@@ -220,11 +220,13 @@ impl App {
     }
 
     pub(super) fn open_vr_world_menu(&mut self, picked: Option<usize>, point: Vec3, ray: (Vec3, Vec3), menu_pos: egui::Pos2) {
+        let now = Instant::now();
         self.object_menu_pick(picked, Some(ray), None, Vec::new(), false);
         self.object_menu.near = picked
             .filter(|_| point.is_finite() && point.distance(self.world.agent.position) <= 1.5)
             .and_then(|idx| self.world.objects.get(linkset_root(&self.world, idx)))
             .map(|root| root.key);
+        self.object_menu.near_take_surface = picked.and_then(|idx| crate::build::TakeNearSurface::capture(&self.world, idx, point, now));
         self.open_world_menu_for(picked, point, menu_pos);
     }
 

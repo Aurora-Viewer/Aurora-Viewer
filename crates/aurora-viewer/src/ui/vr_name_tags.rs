@@ -33,8 +33,9 @@ struct TagEntry {
     head_pos: Vec3,
     distance: f32,
     name: Option<String>,
-    subtitle: Option<String>,
+    sub_lines: Vec<String>,
     bubble_lines: Vec<String>,
+    bubble_typing: bool,
     bubble_opacity: f32,
     name_color: Color32,
     border_color: Color32,
@@ -132,9 +133,11 @@ pub fn build_batch(
         };
         let name = (show_name || chatting).then_some(raw_name).filter(|n| !n.trim().is_empty());
         let mut bubble_lines: Vec<String> = Vec::new();
+        let mut bubble_typing = false;
         let mut bubble_opacity = 0.0_f32;
         if chatting && let Some(b) = bubbles.as_ref() {
             bubble_opacity = b.opacity.clamp(0.0, 1.0);
+            bubble_typing = b.typing && if own { b.own_typing } else { world.is_typing_nearby(&o.full_id) };
             let all_lines: Vec<String> = b
                 .chat
                 .lines(&o.full_id, b.now)
@@ -143,36 +146,38 @@ pub fn build_batch(
                 .collect();
             let start = all_lines.len().saturating_sub(MAX_BUBBLE_ROWS);
             bubble_lines.extend(all_lines[start..].iter().cloned());
-            if bubble_lines.is_empty() {
-                bubble_lines.push("...".to_owned());
-            }
         }
-        if name.is_none() && bubble_lines.is_empty() {
+        if name.is_none() && bubble_lines.is_empty() && !bubble_typing {
             continue;
         }
         let typing = settings.typing_in_name_tags && !own && world.is_typing_nearby(&o.full_id);
-        let subtitle = if !show_name {
-            None
-        } else if typing {
-            Some(aurora_i18n::tr!("radar-col-typing").into())
-        } else if let Some(user) = username.filter(|u| !u.is_empty()) {
-            Some(user)
-        } else {
-            o.group_title()
+        let mut sub_lines: Vec<String> = Vec::new();
+        if show_name {
+            if typing {
+                sub_lines.push(format!("({})", aurora_i18n::tr!("radar-col-typing")));
+            }
+            if let Some(title) = o
+                .group_title()
                 .filter(|_| named && world.group_titles.shows(own))
                 .filter(|t| !t.trim().is_empty())
-        };
+            {
+                sub_lines.push(title);
+            }
+            if let Some(user) = username.filter(|u| !u.trim().is_empty()) {
+                sub_lines.push(user);
+            }
+        }
         let is_linden = named && super::colors::is_linden(&legacy);
         let role = super::nameplate::Role::of(own, blocked, is_linden, friend);
         let name_color = role.name_color(p, &super::colors::get());
         let border_color = if blocked {
-            p.danger.gamma_multiply(0.85)
+            p.danger
         } else if is_linden {
-            p.indigo_light.gamma_multiply(0.85)
+            p.indigo_light
         } else if friend {
-            p.teal.gamma_multiply(0.85)
+            p.teal
         } else {
-            p.muted_dim.gamma_multiply(0.85)
+            p.muted_dim
         };
         let dist_alpha = (1.0 - (dist - 40.0) / 24.0).clamp(0.45, 1.0);
         let alpha = dist_alpha * vis_alpha;
@@ -180,8 +185,9 @@ pub fn build_batch(
             head_pos,
             distance: dist,
             name,
-            subtitle,
+            sub_lines,
             bubble_lines,
+            bubble_typing,
             bubble_opacity,
             name_color,
             border_color,
@@ -206,7 +212,7 @@ pub fn build_batch(
         bubble_size: Option<egui::Vec2>,
         height_mult: f32,
         name_galley: Option<std::sync::Arc<egui::Galley>>,
-        sub_galley: Option<std::sync::Arc<egui::Galley>>,
+        sub_galleys: Vec<std::sync::Arc<egui::Galley>>,
         bubble_galleys: Vec<std::sync::Arc<egui::Galley>>,
     }
 
@@ -219,19 +225,33 @@ pub fn build_batch(
     ctx.fonts_mut(|fonts| {
         for entry in entries {
             let name_color = entry.name_color.gamma_multiply(entry.alpha);
-            let name_galley = entry
-                .name
-                .as_ref()
-                .map(|n| fonts.layout_no_wrap(n.clone(), name_font.clone(), name_color));
-            let sub_galley = entry.subtitle.as_ref().map(|sub| {
-                let sub_color = p.muted.gamma_multiply(entry.alpha);
-                fonts.layout_no_wrap(sub.clone(), sub_font.clone(), sub_color)
+            let name_galley = entry.name.as_ref().map(|n| {
+                super::bidi::layout(
+                    fonts,
+                    LayoutJob::simple(n.clone(), name_font.clone(), name_color, f32::INFINITY),
+                    super::bidi::Base::Auto,
+                )
+                .galley
             });
+            let sub_color = p.muted.gamma_multiply(entry.alpha);
+            let sub_galleys: Vec<std::sync::Arc<egui::Galley>> = entry
+                .sub_lines
+                .iter()
+                .map(|sub| {
+                    super::bidi::layout(
+                        fonts,
+                        LayoutJob::simple(sub.clone(), sub_font.clone(), sub_color, f32::INFINITY),
+                        super::bidi::Base::Auto,
+                    )
+                    .galley
+                })
+                .collect();
             let bubble_color = p.ink.gamma_multiply(entry.alpha);
             let mut bubble_galleys: Vec<std::sync::Arc<egui::Galley>> = Vec::new();
+            let room = MAX_BUBBLE_ROWS.saturating_sub(usize::from(entry.bubble_typing));
             let mut used_rows = 0usize;
             for line in entry.bubble_lines.iter().rev() {
-                if used_rows >= MAX_BUBBLE_ROWS {
+                if used_rows >= room {
                     break;
                 }
                 let mut job = LayoutJob::single_section(
@@ -244,29 +264,41 @@ pub fn build_batch(
                 );
                 job.wrap = TextWrapping {
                     max_width: MAX_CELL_W - CELL_PAD_X * 2.0,
-                    max_rows: MAX_BUBBLE_ROWS - used_rows,
+                    max_rows: room - used_rows,
                     ..Default::default()
                 };
-                let galley = fonts.layout_job(job);
+                let galley = super::bidi::layout(fonts, job, super::bidi::Base::Auto).galley;
                 used_rows += galley.rows.len().max(1);
                 bubble_galleys.push(galley);
             }
             bubble_galleys.reverse();
+            if entry.bubble_typing {
+                let dots = super::bidi::layout(
+                    fonts,
+                    LayoutJob::simple("...".to_owned(), sub_font.clone(), bubble_color, f32::INFINITY),
+                    super::bidi::Base::Auto,
+                )
+                .galley;
+                bubble_galleys.push(dots);
+            }
 
-            let tag_size = if name_galley.is_some() || sub_galley.is_some() {
+            let tag_size = if name_galley.is_some() || !sub_galleys.is_empty() {
                 let mut w = name_galley.as_ref().map_or(0.0, |g| g.size().x);
-                if let Some(g) = &sub_galley {
+                for g in &sub_galleys {
                     w = w.max(g.size().x);
                 }
                 let mut h = 0.0_f32;
+                let mut first = true;
                 if let Some(g) = &name_galley {
                     h += g.size().y;
+                    first = false;
                 }
-                if let Some(g) = &sub_galley {
-                    if name_galley.is_some() {
+                for g in &sub_galleys {
+                    if !first {
                         h += 2.0;
                     }
                     h += g.size().y;
+                    first = false;
                 }
                 Some(egui::vec2(
                     (w + CELL_PAD_X * 2.0).clamp(MIN_CELL_W, MAX_CELL_W).ceil(),
@@ -327,7 +359,7 @@ pub fn build_batch(
                 bubble_size,
                 height_mult,
                 name_galley,
-                sub_galley,
+                sub_galleys,
                 bubble_galleys,
             });
         }
@@ -343,7 +375,14 @@ pub fn build_batch(
     let inv_h = 1.0 / atlas_h as f32;
 
     let corner = ctx.global_style().visuals.window_corner_radius;
-    let mut shapes: Vec<ClippedShape> = Vec::with_capacity(packed.len() * 5);
+    // Honor the skin's surface opacity separately from visibility fading: an
+    // opaque skin (`panel_alpha == 255`) stays fully opaque at full visibility.
+    let surface_alpha = if p.panel_alpha == 255 {
+        1.0
+    } else {
+        f32::from(p.panel_alpha) / 255.0
+    };
+    let mut shapes: Vec<ClippedShape> = Vec::with_capacity(packed.len() * 6);
     let mut quads: Vec<VrNameTagQuad> = Vec::with_capacity(packed.len());
     for item in packed {
         let clip = item.rect;
@@ -351,8 +390,10 @@ pub fn build_batch(
         let mut section_y = item.rect.top();
         if let Some(tag_size) = item.tag_size {
             let tag_rect = Rect::from_min_size(Pos2::new((cx - tag_size.x * 0.5).round(), section_y), tag_size);
-            let bg = p.panel.gamma_multiply(0.85 * item.entry.alpha);
-            let border = item.entry.border_color.gamma_multiply(item.entry.alpha);
+            let bg = p.panel.gamma_multiply(surface_alpha * item.entry.alpha);
+            let usual_border = Stroke::new(1.5, item.entry.border_color.gamma_multiply(surface_alpha));
+            let base_stroke = super::widgets::border_stroke(p, usual_border);
+            let stroke = Stroke::new(base_stroke.width, base_stroke.color.gamma_multiply(item.entry.alpha));
             shapes.push(ClippedShape {
                 clip_rect: clip,
                 shape: Shape::rect_filled(tag_rect, corner, bg),
@@ -360,7 +401,7 @@ pub fn build_batch(
             });
             shapes.push(ClippedShape {
                 clip_rect: clip,
-                shape: Shape::rect_stroke(tag_rect.shrink(1.0), corner, Stroke::new(1.5, border), egui::StrokeKind::Inside),
+                shape: Shape::rect_stroke(tag_rect.shrink(1.0), corner, stroke, egui::StrokeKind::Inside),
                 transform_after_tessellation: Default::default(),
             });
             let mut y = tag_rect.top() + CELL_PAD_Y;
@@ -373,8 +414,9 @@ pub fn build_batch(
                     transform_after_tessellation: Default::default(),
                 });
             }
-            if let Some(sub) = item.sub_galley {
+            for sub in item.sub_galleys {
                 let sub_pos = Pos2::new(cx - sub.size().x * 0.5, y);
+                y += sub.size().y + 2.0;
                 shapes.push(ClippedShape {
                     clip_rect: clip,
                     shape: Shape::galley(sub_pos, sub, p.ink),
@@ -390,6 +432,19 @@ pub fn build_batch(
                 shapes.push(ClippedShape {
                     clip_rect: clip,
                     shape: Shape::rect_filled(bubble_rect, corner, bubble_bg),
+                    transform_after_tessellation: Default::default(),
+                });
+            }
+            let bubble_stroke = super::widgets::border_stroke(p, Stroke::NONE);
+            if bubble_stroke.width > 0.0 {
+                shapes.push(ClippedShape {
+                    clip_rect: clip,
+                    shape: Shape::rect_stroke(
+                        bubble_rect.shrink(1.0),
+                        corner,
+                        Stroke::new(bubble_stroke.width, bubble_stroke.color.gamma_multiply(item.entry.alpha)),
+                        egui::StrokeKind::Inside,
+                    ),
                     transform_after_tessellation: Default::default(),
                 });
             }
