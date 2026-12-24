@@ -691,6 +691,16 @@ fn frames_per_second(cx: &mut Cx) {
             tr!("ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing"),
             &field!(vsync),
         );
+        // (only where the driver has the slow path it leaves: elsewhere it
+        // would tear for nothing. Greyed with vsync, which wins)
+        cx.where_supported(cx.st.direct_present, |cx| {
+            cx.also_greyed(cx.s.vsync);
+            cx.experimental().wide().toggle(
+                tr!("ui-options-direct-present"),
+                tr!("ui-options-direct-present-tip"),
+                &field!(direct_present),
+            );
+        });
         cx.wide().toggle(
             tr!("ui-options-borderless-fullscreen"),
             tr!("ui-options-borderless-fullscreen-help"),

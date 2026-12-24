@@ -2317,6 +2317,7 @@ pub(crate) mod tests {
             dlss_folder: None,
             metalfx: Default::default(),
             metalfx_fg: Default::default(),
+            direct_present: false,
         };
         let input = egui::RawInput {
             screen_rect: Some(screen),
