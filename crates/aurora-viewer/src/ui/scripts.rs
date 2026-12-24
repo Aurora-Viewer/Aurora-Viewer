@@ -2453,7 +2453,7 @@ print(\"bye\")"
     /// pixels, its width grew for as long as a side or a corner was held.
     #[test]
     fn every_edge_and_corner_follows_the_pointer_both_ways_at_any_interface_scale() {
-        // (left, top, right, bottom: -1 or 1 on the axis the grip moves)
+        // (x: -1 left, 1 right; y: -1 top, 1 bottom; 0: that axis stays)
         const GRIPS: [(f32, f32); 8] = [
             (-1.0, 0.0),
             (1.0, 0.0),

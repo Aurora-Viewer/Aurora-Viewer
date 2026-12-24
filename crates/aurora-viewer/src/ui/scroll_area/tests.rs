@@ -921,11 +921,12 @@ fn a_reveal_during_a_glide_wins() {
 }
 
 /// Content that fills the room it is given never widens the area, whatever
-/// the scale and the margins around it (#7113). The three ways to show one.
+/// the scale and the margins around it (#7113). The three ways to show one,
+/// with Aurora's bars as in the viewer.
 #[test]
 fn content_as_wide_as_its_room_stays_in_the_area_at_every_scale() {
     for percent in 75..=200 {
-        let ctx = egui::Context::default();
+        let ctx = Bench::build(ScrollBars::default(), 0, |_| {}).ctx;
         ctx.set_zoom_factor(percent as f32 / 100.0);
         for _ in 0..4 {
             crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -950,6 +951,27 @@ fn content_as_wide_as_its_room_stays_in_the_area_at_every_scale() {
                 }
             }));
         }
+    }
+}
+
+/// A room narrower than the bar's strip leaves the view less than nothing:
+/// egui is never asked for a negative width, which it asserts against in the
+/// builds with debug assertions (the merge queue's).
+#[test]
+fn a_room_narrower_than_its_bar_is_drawn() {
+    let ctx = Bench::build(ScrollBars::default(), 0, |_| {}).ctx;
+    for _ in 0..4 {
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            for width in [0.0, 1.0, 4.0, 12.0] {
+                let room = egui::Rect::from_min_size(egui::pos2(15.0, 15.0), egui::vec2(width, 100.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                    ScrollArea::vertical().id_salt(width as u32).auto_shrink(false).show(ui, |ui| {
+                        assert!(ui.max_rect().width() >= 0.0, "{width}: {:?}", ui.max_rect());
+                        ui.allocate_exact_size(egui::vec2(1.0, 500.0), egui::Sense::hover());
+                    });
+                });
+            }
+        }));
     }
 }
 

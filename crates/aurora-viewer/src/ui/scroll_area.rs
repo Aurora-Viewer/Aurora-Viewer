@@ -1,3 +1,27 @@
+// `ScrollArea::show_rows` is adapted from egui's own (`containers/scroll_area.rs`,
+// egui 0.37), MIT OR Apache-2.0, used here under MIT
+// (https://github.com/emilk/egui):
+//
+// Copyright (c) Emil Ernerfeldt and the egui contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 //! Aurora's scroll area: egui's `ScrollArea`, with the scroll bars of
 //! Preferences › Accessibility › Scrolling (`crate::scroll_bars`) drawn and
 //! driven here, on stock egui.
@@ -191,8 +215,9 @@ impl ScrollArea {
         self.show_viewport(ui, |ui, _| add_contents(ui))
     }
 
-    /// Only the rows in view are drawn. Here rather than with egui's own
-    /// `show_rows`, which does not say how wide the view is (`fit_view`).
+    /// Only the rows in view are drawn. Adapted from egui 0.37's
+    /// `ScrollArea::show_rows` (notice at the top of this file), which does
+    /// not say how wide the view is (`fit_view`).
     pub fn show_rows<R>(
         self,
         ui: &mut Ui,
@@ -342,10 +367,12 @@ impl ScrollArea {
 /// comes out up to a pixel wider than the view. Content that fills it (a
 /// wrapped script) then widens the area, and with it the window. While an
 /// edge of a window is dragged, `widgets::resize` takes a window wider than
-/// asked for one that reached its least width, and puts it back on whole
-/// pixels: the next pass was again too wide, and the window grew for as long
-/// as the edge was held (#7113).
+/// asked for one that reached its least width, and `Floater::show` puts it
+/// back on whole pixels: the next pass was again too wide, and the window
+/// grew for as long as the edge was held (#7113).
 fn fit_view(ui: &mut Ui, view: Vec2, enabled: Vec2b) {
+    // (below zero in a room narrower than the bar's strip)
+    let view = view.max(Vec2::ZERO);
     let room = ui.max_rect().size();
     if !enabled.x && room.x > view.x {
         ui.set_max_width(view.x);
