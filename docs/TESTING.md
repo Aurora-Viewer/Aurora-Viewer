@@ -18952,7 +18952,8 @@ What the inventory must show with these scenarios:
   contact shadow), and under ray tracing the traced sun alone still
   shades it. Rigged clothing on its own texture and worn rigid
   attachments (hair, glasses) still receive it; a mesh head on its own
-  skin texture, with no bake placeholder, still takes it too.
+  skin texture, with no bake placeholder, still takes it too, and a face
+  whose bake a media texture replaces keeps its contact shadows.
   **`AURORA_CONTACT_SOFT=0`**:
   the mask reaches the shading as the pass wrote it, without the 5 × 5
   softening over each surface nor the edges that widen with the distance to
