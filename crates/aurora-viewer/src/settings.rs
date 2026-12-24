@@ -2494,6 +2494,11 @@ pub struct Settings {
     /// Rebindable keyboard / mouse controls.
     #[serde(default = "legacy_keybindings")]
     pub keybinds: crate::keybinds::KeyBindings,
+    /// A copy of Command Search's two keys, written with every save. An
+    /// Aurora from before the palette writes its own whole shortcut table,
+    /// without it, when a shortcut is changed there, but keeps this value,
+    /// from which the keys come back (`sanitized`).
+    pub(crate) command_search_keys: Option<[Option<crate::keybinds::Binding>; 2]>,
     /// Read the former single-key setting once; new files use HudDrag's two slots.
     #[serde(rename = "hud_drag_key", skip_serializing)]
     pub(crate) legacy_hud_drag_key: Option<crate::keybinds::HoldKey>,
@@ -3597,6 +3602,7 @@ impl Default for Settings {
             media: Default::default(),
             colors: ColorSettings::default(),
             keybinds: Default::default(),
+            command_search_keys: None,
             legacy_hud_drag_key: None,
             settings_version: SETTINGS_VERSION,
             newer_file: None,
@@ -4115,6 +4121,13 @@ impl Settings {
         {
             self.keybinds.set(crate::keybinds::Action::HudDrag, 0, Some(key.into_binding()));
         }
+        if let Some(keys) = self.command_search_keys.take()
+            && !self.keybinds.map.iter().any(|(a, _)| *a == crate::keybinds::Action::CommandSearch)
+        {
+            for (slot, key) in keys.into_iter().enumerate() {
+                self.keybinds.set(crate::keybinds::Action::CommandSearch, slot, key);
+            }
+        }
         self.keybinds = std::mem::take(&mut self.keybinds).sanitized();
         if self.settings_version < 10
             && self.keybinds.get(crate::keybinds::Action::HudDrag) == [Some(crate::keybinds::HoldKey::Alt.into_binding()), None]
@@ -4509,10 +4522,9 @@ impl Settings {
         // version 59 (Command Search: `command_search`, its opacity and its
         // shortcut) migrates nothing: its number tells an earlier Aurora,
         // version 58 included, which reads it as newer, to keep these values
-        // when it saves. The shortcut is kept only while the shortcuts are
-        // not changed there: an earlier Aurora writes its own whole table,
-        // which has no Command Search, so a key chosen for it goes back to
-        // Ctrl+Shift+P here
+        // when it saves. An earlier Aurora that changes a shortcut writes its
+        // own whole table, without Command Search; its key comes back from
+        // `command_search_keys`, which it keeps
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4939,6 +4951,7 @@ impl Settings {
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
         copy.end_passing_holds();
+        copy.command_search_keys = Some(copy.keybinds.get(crate::keybinds::Action::CommandSearch));
         // the demo's scripted cache folder is never written (cache_location.rs)
         if let Some(hold) = hold {
             copy.cache_location = hold.saved(&copy.cache_location).to_owned();
@@ -7432,6 +7445,28 @@ mod tests {
     /// hide HUDs (58): a file a version 58 build saved is an older one here,
     /// not a newer one to keep as it is, so it takes Command Search's
     /// defaults, and version 58's own migration does not run again.
+    #[test]
+    fn a_shortcut_change_in_an_earlier_aurora_keeps_the_command_search_key() {
+        use crate::keybinds::{Action, Input};
+        let mut settings = Settings::default();
+        let chosen = crate::keybinds::Binding {
+            input: Input::key(winit::keyboard::KeyCode::F8),
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        settings.keybinds.set(Action::CommandSearch, 0, Some(chosen.clone()));
+        let mut file = serde_json::to_value(settings.to_saved_holding(None)).unwrap();
+        // that build rewrites the shortcut table without the action it does
+        // not know, and keeps the values it does not know
+        let table = file["keybinds"]["map"].as_array_mut().unwrap();
+        let before = table.len();
+        table.retain(|entry| entry[0] != "CommandSearch");
+        assert_eq!(table.len(), before - 1);
+        let read: Settings = serde_json::from_value(file).unwrap();
+        assert_eq!(read.sanitized().keybinds.get(Action::CommandSearch)[0], Some(chosen));
+    }
+
     #[test]
     fn a_file_saved_at_version_58_takes_command_search_as_older() {
         // main's second Show / hide HUDs key is version 58: back at 58, a

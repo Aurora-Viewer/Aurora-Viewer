@@ -128,11 +128,6 @@ impl CommandSearch {
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width());
         let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 72.0);
-        // the click that closes it from outside (`PopupCloseBehavior::
-        // CloseOnClickOutside`), told from a row's, by last frame's place
-        let rect = ctx.read_response(popup_id()).map(|r| r.rect);
-        let click = ctx.input(|i| if i.pointer.any_click() { i.pointer.interact_pos() } else { None });
-        let clicked_outside = click.is_some_and(|pos| rect.is_none_or(|rect| !rect.contains(pos)));
         menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
             ui.set_min_width(width);
             menu::searchable_with_prompt(ui, p, tr!("command-search-title"), true, |ui| {
@@ -147,6 +142,10 @@ impl CommandSearch {
             });
         });
         if !self.open {
+            // a click that chose no row closed it from outside
+            // (`PopupCloseBehavior::CloseOnClickOutside`); a row in a
+            // sub-menu is a choice too, though it lies outside the palette
+            let clicked_outside = ctx.input(|i| i.pointer.any_click()) && !menu::row_chosen(ctx);
             let previous = self.previous_focus.take();
             if restores_focus(clicked_outside, action.as_ref()) {
                 if let Some(id) = previous {

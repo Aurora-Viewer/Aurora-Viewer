@@ -849,6 +849,17 @@ fn popup_at_dyn(
     hovered
 }
 
+/// egui temp data: the last frame a menu row was clicked in.
+fn row_chosen_id() -> Id {
+    Id::new("aurora_menu_row_chosen")
+}
+
+/// A menu row, in a menu or one of its sub-menus, was clicked in this frame.
+pub(crate) fn row_chosen(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(row_chosen_id())) == Some(now)
+}
+
 /// egui temp data: the last frame a menu of `popup_at` was drawn open in.
 fn menu_open_id() -> Id {
     Id::new("aurora_menu_open")
@@ -1101,6 +1112,10 @@ fn row_presented(
                 super::widgets::paint_ink_centered(painter, tag, pill.center(), p.teal);
             }
         }
+    }
+    if resp.clicked() {
+        let now = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ui.ctx().data_mut(|d| d.insert_temp(row_chosen_id(), now));
     }
     resp
 }
@@ -2597,6 +2612,36 @@ mod tests {
         // closed by a click in that frame: shut for the next key
         frame(false);
         assert!(!menu_open_recently(&ctx));
+    }
+
+    #[test]
+    fn a_clicked_row_is_noted_for_its_frame() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut pos = egui::Pos2::ZERO;
+        let mut noted = Vec::new();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for step in 0..4 {
+            let events = match step {
+                1 => vec![egui::Event::PointerMoved(pos), button(pos, true)],
+                2 => vec![button(pos, false)],
+                _ => vec![],
+            };
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                pos = row(ui, &p, "", "row", true, End::None, false).rect.center();
+                noted.push(row_chosen(ui.ctx()));
+            }));
+        }
+        assert_eq!(noted, [false, false, true, false]);
     }
 
     #[test]
