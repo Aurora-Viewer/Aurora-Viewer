@@ -301,6 +301,7 @@ mod give_demo;
 mod gpu_recovery;
 mod gpu_stall;
 mod lod_repair_bar;
+mod moment_preview;
 mod parcel_music;
 mod photo_gaze;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
@@ -1327,6 +1328,8 @@ pub struct App {
     gift_moment: ui::gift_moment::GiftMomentUi,
     teleport_moment: ui::teleport_moment::TeleportMomentUi,
     moment_turns: ui::moment::Turns,
+    /// Those the Dev Toolbox asked to see.
+    previews: moment_preview::Previews,
     /// The region restart alert (app/region_restart.rs).
     region_restart: region_restart::State,
     /// Taskbar flashes and system notifications (app/attention.rs).
@@ -2864,6 +2867,7 @@ impl App {
             gift_moment: Default::default(),
             teleport_moment: Default::default(),
             moment_turns: Default::default(),
+            previews: Default::default(),
             region_restart: Default::default(),
             attention: Default::default(),
             reconnect_place: None,
@@ -4562,6 +4566,7 @@ impl App {
         self.notif_ui.session_ended();
         self.friend_moment.session_ended();
         self.gift_moment.session_ended();
+        self.previews.clear();
         self.teleport_moment.session_ended();
         self.power_saving.session_ended();
         // the next session's network starts with the neighbours allowed
@@ -24291,6 +24296,7 @@ impl App {
                 // resident's gift there too, one after the other
                 let middle = prompt_allowed && region_shown.is_none();
                 self.begin_moments(ctx.input(|i| i.time));
+                self.show_preview_pictures();
                 let mut moment_answers = self.show_teleport_moment(&ctx, &p, middle);
                 moment_answers.extend(self.show_friend_moment(&ctx, &p, middle));
                 moment_answers.extend(self.show_gift_moment(&ctx, &p, middle));

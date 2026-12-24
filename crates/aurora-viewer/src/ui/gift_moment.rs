@@ -260,6 +260,11 @@ impl GiftMomentUi {
         self.flight = Some(flight);
     }
 
+    /// Whether `id` was put off for later.
+    pub fn put_off(&self, id: u64) -> bool {
+        self.later.contains(&id)
+    }
+
     pub fn press(&mut self, button: Press) {
         self.press = Some(button);
     }

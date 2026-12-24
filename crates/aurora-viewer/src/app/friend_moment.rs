@@ -19,13 +19,16 @@ impl App {
         // a teleport has the view
         let free = self.moment_turns.may(Turn::Friend) && !self.world.teleporting && self.tp_overlay.is_none();
         let ids = self.friend_moment.next(&mut self.world.notifications, on, allowed && free);
-        if !ids.is_empty() {
+        let mut requests = friend_moment::requests(&mut self.world, &ids);
+        if allowed && free {
+            requests.extend(self.previews.friends.iter().cloned());
+        }
+        if !requests.is_empty() {
             self.moment_turns.take(Turn::Friend);
         }
-        if ids.is_empty() && !self.friend_moment.active() {
+        if requests.is_empty() && !self.friend_moment.active() {
             return Vec::new();
         }
-        let requests = friend_moment::requests(&mut self.world, &ids);
         let me = self.world.agent_id;
         let own = self.world.social.display_name_in(NameScope::Roster, &me);
         let env = Env {
@@ -36,6 +39,7 @@ impl App {
             bell: self.notif_ui.bell,
         };
         let actions = self.friend_moment.show(ctx, p, &self.skin.icons, &requests, allowed, &env);
+        self.previews.drop_if(|id| self.friend_moment.put_off(id));
         self.friend_moment.wanted_pics.insert(me);
         if self.settings.moment_light {
             let waves = self.friend_moment.waves();
@@ -44,6 +48,7 @@ impl App {
         let mut answers = Vec::new();
         for action in actions {
             match action {
+                Action::Answer(id, _) if self.previews.answered(id) => {}
                 Action::Answer(id, response) => answers.push((id, response)),
                 Action::Profile(who) => self.profile_ui.open_in(&mut self.world, NameScope::Roster, who),
             }

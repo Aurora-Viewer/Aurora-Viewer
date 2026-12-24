@@ -39,7 +39,11 @@ impl App {
         let taken = self.moment_turns.taken(Turn::Gift);
         let wanted = self.moment_offers(demo.is_some(), |data| on && matches!(data, Data::Inventory { .. }));
         let ids = self.gift_moment.next(&mut self.world.notifications, &wanted, allowed && free);
-        if !ids.is_empty() {
+        let mut shown = gifts(&self.world, &ids);
+        if allowed && free {
+            shown.extend(self.previews.gifts.iter().cloned());
+        }
+        if !shown.is_empty() {
             self.moment_turns.take(Turn::Gift);
         }
         for (with, kept) in std::mem::take(&mut self.world.inventory_offers.given) {
@@ -51,10 +55,9 @@ impl App {
                 self.gift_moment.given(with, kept);
             }
         }
-        if ids.is_empty() && !self.gift_moment.active() {
+        if shown.is_empty() && !self.gift_moment.active() {
             return Vec::new();
         }
-        let shown = gifts(&self.world, &ids);
         let env = Env {
             pics: &self.avatar_pics,
             images: &self.ui_images,
@@ -64,6 +67,7 @@ impl App {
             bell: self.notif_ui.bell,
         };
         let actions = self.gift_moment.show(ctx, p, &self.skin.icons, &shown, allowed, &env);
+        self.previews.drop_if(|id| self.gift_moment.put_off(id));
         let (world, eye) = (&self.world, self.camera.position);
         self.gift_moment.hold_sides(world.agent_id, |who| {
             crate::ui::context::avatar_position(world, &who).map(|at| way_to(eye, at))
@@ -76,6 +80,7 @@ impl App {
         let mut answers = Vec::new();
         for action in actions {
             match action {
+                Action::Answer(id, _) if self.previews.answered(id) => {}
                 Action::Answer(id, response) => answers.push((id, response)),
                 Action::Show(object) => {
                     self.inventory_ui.show_notified(&self.world.inventory, object);
@@ -210,18 +215,9 @@ impl App {
         if !given {
             return;
         }
-        let (eye, forward) = (self.camera.position, self.camera.forward());
-        let me = self.world.agent_id;
-        let near = self
-            .world
-            .objects
-            .avatars()
-            .filter(|(_, o)| o.full_id != me)
-            .filter_map(|(_, o)| Some((o.full_id, crate::ui::context::avatar_position(&self.world, &o.full_id)?)))
-            .filter(|(_, at)| (*at - eye).normalize_or_zero().dot(forward) > 0.7)
-            .min_by(|a, b| a.1.distance(eye).total_cmp(&b.1.distance(eye)));
+        let near = self.nearest_in_view();
         log::info!("test: a gift's light to the nearest avatar in view, found: {}", near.is_some());
-        if let Some((who, _)) = near {
+        if let Some(who) = near {
             self.gift_moment.given(who, false);
         }
     }

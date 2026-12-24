@@ -171,6 +171,11 @@ impl FriendMomentUi {
         out
     }
 
+    /// Whether `id` was put off for later.
+    pub fn put_off(&self, id: u64) -> bool {
+        self.later.contains(&id)
+    }
+
     pub fn press(&mut self, button: Press) {
         self.press = Some(button);
     }
@@ -1042,7 +1047,7 @@ fn joined(born: f64) -> String {
     aurora_i18n::tr!("ui-friend-moment-joined-date", month = month, year = year.to_string()).to_string()
 }
 
-fn near(world: &World, who: &Uuid) -> String {
+pub(crate) fn near(world: &World, who: &Uuid) -> String {
     let at = |id: &Uuid| super::context::avatar_position(world, id);
     match at(who).zip(at(&world.agent_id)) {
         Some((them, us)) => {

@@ -25,10 +25,15 @@ impl App {
         // one that comes during a teleport waits for its end
         let free = self.moment_turns.may(Turn::Teleport) && !self.world.teleporting && self.tp_overlay.is_none();
         let id = self.teleport_moment.next(&mut self.world.notifications, &wanted, allowed && free);
-        if id.is_some() {
+        let mut offer = id.and_then(|id| teleport_moment::offer(&mut self.world, id));
+        // (a preview being read stays too, when a real one comes)
+        let preview = self.previews.teleports.first().filter(|_| allowed && free);
+        if let Some(preview) = preview.filter(|p| offer.is_none() || self.teleport_moment.shows(p.id)) {
+            offer = Some(preview.clone());
+        }
+        if offer.is_some() {
             self.moment_turns.take(Turn::Teleport);
         }
-        let mut offer = id.and_then(|id| teleport_moment::offer(&mut self.world, id));
         if let Some(offer) = &mut offer
             && self.demo
             && crate::demo::teleport_offer::mode().as_deref() == Some("plain")
@@ -46,6 +51,7 @@ impl App {
             bell: self.notif_ui.bell,
         };
         let actions = self.teleport_moment.show(ctx, p, &self.skin.icons, offer.as_ref(), allowed, &env);
+        self.previews.drop_if(|id| self.teleport_moment.put_off(id));
         self.look_out_for_invited(motion);
         if self.settings.moment_light {
             let waves = self.teleport_moment.waves();
@@ -54,6 +60,7 @@ impl App {
         let mut answers = Vec::new();
         for action in actions {
             match action {
+                Action::Answer(id, _) if self.previews.answered(id) => {}
                 Action::Answer(id, response) => answers.push((id, response)),
                 Action::Profile(who) => self
                     .profile_ui

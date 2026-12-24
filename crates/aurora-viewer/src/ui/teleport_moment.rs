@@ -234,6 +234,16 @@ impl TeleportMomentUi {
         next.filter(|_| allowed)
     }
 
+    /// Whether `id` was put off for later.
+    pub fn put_off(&self, id: u64) -> bool {
+        self.later.contains(&id)
+    }
+
+    /// Whether `id` is the one being read.
+    pub fn shows(&self, id: u64) -> bool {
+        self.shown.as_ref().is_some_and(|(offer, _)| offer.id == id)
+    }
+
     pub fn press(&mut self, button: Press) {
         self.press = Some(button);
     }
@@ -243,7 +253,7 @@ impl TeleportMomentUi {
         self.stage.is_some() || self.shown.is_some()
     }
 
-    fn active(&self) -> bool {
+    pub fn active(&self) -> bool {
         self.staged() || self.flight.is_some() || self.pulse.is_some() || self.going.is_some() || self.welcome.is_some()
     }
 
@@ -959,7 +969,8 @@ fn said(message: &str) -> String {
 pub fn offer(world: &mut World, id: u64) -> Option<Offer> {
     let n = world.notifications.list.iter().find(|n| n.id == id)?;
     if let Data::TeleportRequest { from, invite } = n.data {
-        return request(world, id, from, invite);
+        let message = said(&world.teleport_invites.get(invite)?.message);
+        return Some(request(world, id, from, &message));
     }
     let Data::Lure { from, invite, .. } = n.data else {
         return None;
@@ -1020,8 +1031,7 @@ pub fn offer(world: &mut World, id: u64) -> Option<Offer> {
 /// What the moment shows of the request `id` of `from`, to come where we are.
 /// Under `@showloc` our place is not named, and under `@shownearby` nor is
 /// how many are around.
-fn request(world: &World, id: u64, from: Uuid, invite: u64) -> Option<Offer> {
-    let message = said(&world.teleport_invites.get(invite)?.message);
+pub fn request(world: &World, id: u64, from: Uuid, message: &str) -> Offer {
     let name = known_name(world, &from);
     let shown = !world.rlva.has("showloc");
     let place = Some(world.parcel_name.trim())
@@ -1032,7 +1042,7 @@ fn request(world: &World, id: u64, from: Uuid, invite: u64) -> Option<Offer> {
         list.len() + usize::from(!list.iter().any(|(who, _)| *who == world.agent_id))
     });
     let counted = shown && around > 0 && !world.rlva.has("shownearby");
-    Some(Offer {
+    Offer {
         id,
         from,
         place: name.clone(),
@@ -1040,7 +1050,7 @@ fn request(world: &World, id: u64, from: Uuid, invite: u64) -> Option<Offer> {
         pointed: world.rlva_shows_name(NameScope::World, from),
         known: true,
         hidden: !shown,
-        message: crate::world::dialog_names::shown(&message).to_string(),
+        message: crate::world::dialog_names::shown(message).to_string(),
         region: Some(place).filter(|place| shown && !place.is_empty()),
         there: counted.then(|| aurora_i18n::tr!("ui-teleport-moment-people", count = around as i64).to_string()),
         picture: None,
@@ -1048,7 +1058,7 @@ fn request(world: &World, id: u64, from: Uuid, invite: u64) -> Option<Offer> {
         remote: false,
         grid: None,
         request: true,
-    })
+    }
 }
 
 /// The place the welcome names: the one we were invited to, or the region

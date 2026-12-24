@@ -35,7 +35,9 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 }
 
 // how long it takes, from over their head to its end on the ground
-const SWEEP: f32 = 3.2;
+const SWEEP: f32 = 2.8;
+// and how far over the ground it goes (m), as a gift's light
+const SWEEP_OUT: f32 = 1.4;
 
 // A surface of the view: where it is from their feet, its place in the
 // world, its normal, and how much of the world a pixel covers there.
@@ -189,7 +191,7 @@ fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, t: f32, gone: f32) -> vec4
 // A wave alone: down the body and out, slower and slower.
 fn sweep(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
     let t = time / SWEEP;
-    let way = l.feet.w + 0.25 + l.screen.w;
+    let way = l.feet.w + 0.25 + SWEEP_OUT;
     return wave(s, first, second, t, way * (1.0 - pow(max(1.0 - t, 0.0), 2.2)));
 }
 
