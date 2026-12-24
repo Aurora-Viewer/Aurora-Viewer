@@ -166,6 +166,147 @@ fn text_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("visible {label}"))
 }
 
+/// While an upload runs, its bar is on the line of the count, right beside
+/// "Cancel remaining", and a long name stops before it.
+#[test]
+fn the_upload_bar_is_beside_its_cancel_button_on_the_line_of_the_text() {
+    for name in ["short", "a very long material name ".repeat(12).as_str()] {
+        let mut f = Fixture::new();
+        f.imports.entries[1].name = name.to_owned();
+        f.imports.entries[1].status = Status::Uploading;
+        let entry = &f.imports.entries[1];
+        let step = crate::imports::tests::step_of(entry);
+        f.imports.current = Some((Uuid::new_v4(), step));
+        f.imports.batch = 4;
+        let output = f.settle();
+        let text = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("visible {label}"))
+        };
+        let count = text(&aurora_i18n::tr!("import-uploading-count", done = 4, all = 4));
+        let cancel = text(aurora_i18n::tr!("import-cancel-remaining"));
+        let track = f.theme.palette().raised;
+        let bar = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == track && r.rect.height() == 6.0 && r.rect.width() == 220.0 => Some(r.rect),
+                _ => None,
+            })
+            .expect("the bar is drawn");
+        assert!(
+            (bar.center().y - count.center().y).abs() <= 1.5,
+            "on the text's line: {bar:?} / {count:?}"
+        );
+        assert!(
+            (bar.center().y - cancel.center().y).abs() <= 1.5,
+            "on the button's line: {bar:?} / {cancel:?}"
+        );
+        let gap = cancel.left() - bar.right();
+        assert!((0.0..=32.0).contains(&gap), "beside the button: {gap}");
+        // (the queue's row has the name too: the one of the footer is on the bar's line)
+        let shown = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            })
+            .find(|r| (r.center().y - bar.center().y).abs() <= 1.5)
+            .expect("the name is on the line");
+        assert!(
+            shown.left() > count.right() && shown.right() <= bar.left(),
+            "between them: {shown:?} / {bar:?}"
+        );
+    }
+}
+
+/// A row put back after an upload whose outcome is not known says so, even
+/// once the footer says something else.
+#[test]
+fn a_row_that_may_be_in_the_inventory_already_says_so() {
+    let mut f = Fixture::new();
+    let doubt = aurora_i18n::tr!("import-unknown-outcome");
+    f.imports.message = "No price".into();
+    assert!(!has_text(&f.settle(), doubt));
+    let id = f.imports.active.expect("a row is shown");
+    let entry = f.imports.entries.iter_mut().find(|entry| entry.id == id).expect("its row");
+    entry.unsure = Some(doubt.into());
+    assert!(matches!(entry.status, Status::Ready));
+    assert_eq!(status(entry), doubt, "the queue's tooltip");
+    assert!(has_text(&f.settle(), doubt));
+    // the footer says it: once is enough
+    f.imports.message = doubt.into();
+    let output = f.settle();
+    let said = |s: &&egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == doubt);
+    assert_eq!(output.shapes.iter().filter(said).count(), 1);
+
+    // refused when sent again: the refusal shows, and the doubt with it
+    let refused = aurora_i18n::tr!("import-rejected");
+    f.imports.message = "No price".into();
+    let entry = f.imports.entries.iter_mut().find(|entry| entry.id == id).expect("its row");
+    entry.status = Status::Error(refused.into());
+    assert_eq!(status(entry), format!("{refused}\n{doubt}"));
+    let output = f.settle();
+    assert!(has_text(&output, refused) && has_text(&output, doubt));
+    // the doubt is the error itself: not said once more than any error (the
+    // settings and the try band)
+    let entry = f.imports.entries.iter_mut().find(|entry| entry.id == id).expect("its row");
+    entry.status = Status::Error(doubt.into());
+    assert_eq!(status(entry), doubt);
+    let with_doubt = f.settle().shapes.iter().filter(said).count();
+    let entry = f.imports.entries.iter_mut().find(|entry| entry.id == id).expect("its row");
+    entry.unsure = None;
+    let error_alone = f.settle().shapes.iter().filter(said).count();
+    assert!(error_alone > 0);
+    assert_eq!(with_doubt, error_alone);
+}
+
+/// "Checked for you" never says that a file can go as it is while an earlier
+/// upload of it may have reached the inventory.
+#[test]
+fn the_checks_card_does_not_clear_a_row_that_may_be_in_the_inventory_already() {
+    let mut f = Fixture::new();
+    let id = f.imports.entries[1].id;
+    f.settle();
+    f.click_row(id);
+    let clear = [
+        aurora_i18n::tr!("import-checks-all-good"),
+        aurora_i18n::tr!("import-checks-nothing"),
+    ];
+    let unsure = [
+        aurora_i18n::tr!("import-checks-unsure"),
+        aurora_i18n::tr!("import-checks-nothing-unsure"),
+    ];
+    let output = f.settle();
+    assert!(clear.iter().all(|said| has_text(&output, said)));
+    assert!(!unsure.iter().any(|said| has_text(&output, said)));
+
+    let doubt = aurora_i18n::tr!("import-unknown-outcome");
+    let refused = aurora_i18n::tr!("import-rejected");
+    f.imports.entries[1].unsure = Some(doubt.into());
+    // put back, failed with the doubt itself, or refused since
+    for status in [Status::Ready, Status::Error(doubt.into()), Status::Error(refused.into())] {
+        f.imports.entries[1].status = status;
+        let output = f.settle();
+        assert!(!clear.iter().any(|said| has_text(&output, said)));
+        assert!(unsure.iter().all(|said| has_text(&output, said)));
+    }
+
+    // a tip left as it is takes the sentence's place: the title still says it
+    f.imports.entries[1].status = Status::Ready;
+    f.imports.entries[1].checks.skipped.push(crate::imports::checks::Kind::LargeTexture);
+    let output = f.settle();
+    assert!(!clear.iter().any(|said| has_text(&output, said)));
+    assert!(has_text(&output, unsure[0]) && !has_text(&output, unsure[1]));
+}
+
 #[test]
 fn unified_import_selects_the_first_entry_and_opens_one_window() {
     let mut f = Fixture::new();
@@ -332,6 +473,7 @@ fn confirmation_mentions_shared_textures_only_when_a_checked_material_reuses_the
         asset: None,
         empty_alpha: false,
         from_group: false,
+        stored: None,
     };
     let material = Source::Material {
         value: PbrMaterial::default(),
@@ -1237,6 +1379,96 @@ fn a_tip_fix_asks_for_the_price_and_its_undo_puts_exact_fit_back() {
     assert!(draft.auto_quote && draft.fix_baseline.is_none());
 }
 
+/// The preview expanded takes the settings' room beside the queue, the
+/// price moving over Options under the queue; Esc, a question of the footer
+/// and Options each bring the settings back.
+#[test]
+fn the_expanded_preview_takes_the_settings_room_until_esc_a_question_or_options() {
+    let mut f = Fixture::new();
+    f.settle();
+    let column = |f: &Fixture| {
+        f.ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("import_preview_column")))
+            .expect("preview column")
+    };
+    let rect = |f: &Fixture, key: &str| f.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(key))).expect(key);
+    let beside = column(&f);
+    let options = rect(&f, "import_options_button");
+    let expand = |f: &mut Fixture| {
+        f.imports.preview_expanded = true;
+        for _ in 0..30 {
+            f.frame(Vec::new());
+        }
+    };
+    expand(&mut f);
+    let wide = column(&f);
+    assert_eq!(wide.right(), beside.right(), "the preview keeps its right edge");
+    assert!(
+        wide.left() < beside.left() - 300.0,
+        "the preview takes the settings' room: {wide:?} from {beside:?}"
+    );
+    let price = rect(&f, "import_footer_price");
+    let under = rect(&f, "import_options_button");
+    assert!(price.bottom() <= under.top(), "the price over Options");
+    assert!(price.right() <= wide.left() + 1.0, "the price under the queue");
+    assert!((under.left() - options.left()).abs() < 1.0, "Options stays where it was");
+    // Esc brings the settings back, and the app leaves it to the window
+    assert!(f.imports.takes_escape(&f.ctx));
+    f.frame(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    assert!(!f.imports.preview_expanded, "Esc");
+    assert!(!f.imports.takes_escape(&f.ctx), "the next Esc is the world's");
+    assert!(f.imports.open, "Esc only sets the preview back: the window stays");
+    for _ in 0..30 {
+        f.frame(Vec::new());
+    }
+    assert_eq!(column(&f), beside, "back beside the settings");
+    // closed while expanded: it opens again beside the settings
+    expand(&mut f);
+    f.imports.window_closed();
+    assert!(!f.imports.preview_expanded, "closed");
+    // the footer's question needs its whole width
+    expand(&mut f);
+    f.imports.confirm = true;
+    f.frame(Vec::new());
+    assert!(!f.imports.preview_expanded, "a question of the footer");
+    f.imports.confirm = false;
+    // Options opens the settings' page
+    expand(&mut f);
+    f.imports.tab = Tab::Permissions;
+    f.frame(Vec::new());
+    assert!(!f.imports.preview_expanded, "Options");
+    f.imports.tab = Default::default();
+    // a row whose preview has no expand button (the texture)
+    expand(&mut f);
+    let texture = f.imports.entries[1].id;
+    f.click_row(texture);
+    f.frame(Vec::new());
+    assert_eq!(f.imports.active, Some(texture));
+    assert!(!f.imports.preview_expanded, "a texture's preview has no button to set it back");
+    // a message, in the price's place where the queue has no room for
+    // both, over the button and whole (its line's room is added)
+    let mesh = f.imports.entries[0].id;
+    f.click_row(mesh);
+    f.frame(Vec::new());
+    f.imports.message = "Something went wrong".into();
+    f.ctx
+        .data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique("import_footer_message")));
+    expand(&mut f);
+    let message = rect(&f, "import_footer_message");
+    let options = rect(&f, "import_options_button");
+    assert!(
+        message.bottom() < options.top() && message.height() > 10.0,
+        "{message:?} over {options:?}"
+    );
+    assert!(message.top() > column(&f).top() + 400.0, "in the footer: {message:?}");
+}
+
 /// A mesh rigged to the pelvis and its Fitted Mesh volume, the file moving
 /// the pelvis 2 cm, uploaded with its weights and joint positions.
 fn rigged_entry() -> Entry {
@@ -1953,4 +2185,210 @@ fn a_row_shown_in_the_world_carries_its_dot_in_the_queue() {
         },
     );
     assert_eq!(dots(&f.settle()), before + 1, "its dot");
+}
+
+#[test]
+fn the_footers_message_never_runs_under_its_price_or_its_button() {
+    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    let least = super::studio::MIN_SIZE.x;
+    for failed in [true, false] {
+        for width in [least, 980.0, 1340.0] {
+            let mut f = Fixture::new();
+            f.imports.demo_started = true;
+            f.world.balance = Some(1000);
+            f.imports.entries.remove(0);
+            f.imports.active = Some(f.imports.entries[0].id);
+            f.imports.message = error.into();
+            if failed {
+                f.imports.entries[0].status = Status::Error(error.into());
+            }
+            f.settle();
+            widgets::size_floater(&f.ctx, WINDOW, Vec2::new(width, 700.0));
+            f.settle();
+            // only what the last frame draws
+            for key in ["import_footer_message", "import_footer_price"] {
+                f.ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique(key)));
+            }
+            f.frame(Vec::new());
+            let message = f.rect("import_footer_message");
+            let price = f.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("import_footer_price")));
+            let (button, ..) = f
+                .ctx
+                .data(|d| d.get_temp::<(egui::Rect, egui::Rect, bool)>(egui::Id::unique("import_upload_action")))
+                .expect("the upload button");
+            let case = format!("failed {failed}, {width} wide: {message:?}, {price:?}, {button:?}");
+            assert!(message.width() > 80.0, "the message can be read: {case}");
+            assert!(message.right() <= button.left(), "clear of the button: {case}");
+            if let Some(price) = price {
+                assert!(message.right() <= price.left(), "clear of the price: {case}");
+            }
+            assert!(failed || price.is_some(), "a price always shows: {case}");
+            assert!(!failed || width > 1000.0 || price.is_none(), "the reason gives way: {case}");
+            // the message gone, the price or its reason stays clear of
+            // Options, in large letters too
+            f.imports.message.clear();
+            f.theme.apply(&f.ctx, 1.6);
+            f.settle();
+            let (price, options) = (f.rect("import_footer_price"), f.rect("import_options_button"));
+            assert!(
+                price.width() > 20.0 && price.left() >= options.right(),
+                "clear of Options: {case}, {price:?}, {options:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_footers_shortened_message_shows_whole_once_under_the_pointer() {
+    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    let mut f = Fixture::new();
+    f.ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    f.imports.demo_started = true;
+    f.imports.message = error.into();
+    f.settle();
+    widgets::size_floater(&f.ctx, WINDOW, Vec2::new(super::studio::MIN_SIZE.x, 700.0));
+    f.settle();
+    let at = f.rect("import_footer_message").center();
+    f.frame(vec![egui::Event::PointerMoved(at)]);
+    let output = f.settle();
+    let drawn = |cut: bool| {
+        let shapes = output.shapes.iter();
+        shapes
+            .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == error && t.galley.elided == cut))
+            .count()
+    };
+    assert_eq!(drawn(true), 1, "cut short in the footer");
+    assert_eq!(drawn(false), 1, "whole, in one tip");
+}
+
+#[test]
+fn the_footers_message_keeps_a_sign_beside_the_price_in_a_short_row() {
+    // The message's and the price's room is what the row's words leave, so
+    // it depends on the interface language, which is process-wide and
+    // follows the PC's by default: English in the CI, French on a French PC,
+    // where "Tout envoyer" is wider than "Upload all": the message is its
+    // sign from 160 % letters, and at 200 % a price of five figures is cut
+    // short too, whole under the pointer. Run alone and check each language
+    // with its own widths. Japanese is left out: the tests' fonts do not
+    // have its letters.
+    const ALONE: &str = "AURORA_TEST_IMPORT_FOOTER_SIGN_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let path = concat!(module_path!(), "::the_footers_message_keeps_a_sign_beside_the_price_in_a_short_row");
+        let (_, name) = path.split_once("::").expect("test module path");
+        let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([name, "--exact", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the test binary starts");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "the run in each language failed:\n{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "the run in each language ran this test:\n{stdout}");
+        return;
+    }
+    // letters, price, then in English and in French: the message as its
+    // sign, the price whole
+    let cases = [
+        (1.0, 960, [(false, true), (false, true)]),
+        (1.6, 960, [(false, true), (true, true)]),
+        (2.0, 20_000, [(true, true), (true, false)]),
+        (2.0, 1_000_000, [(true, false), (true, false)]),
+    ];
+    for (column, language) in ["en", "fr"].into_iter().enumerate() {
+        aurora_i18n::select(language, None);
+        assert_eq!(aurora_i18n::language(), language);
+        for (letters, cost, expected) in cases {
+            let (sign, whole) = expected[column];
+            footer_message_in_a_short_row(language, letters, cost, sign, whole);
+        }
+    }
+}
+
+/// One case of the test above, in the current language.
+fn footer_message_in_a_short_row(language: &str, letters: f32, cost: i32, sign: bool, whole: bool) {
+    let error = "photo 023.png changed or is no longer there since it was imported. Reload the file before uploading it.";
+    let mut f = Fixture::new();
+    f.theme.apply(&f.ctx, letters);
+    f.ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    // the queue folded to its rail: the shortest row
+    f.ctx
+        .data_mut(|d| d.insert_persisted(egui::Id::unique("import_queue_width"), 64.0_f32));
+    f.imports.demo_started = true;
+    f.world.balance = Some(1_000_000);
+    f.imports.entries.remove(0);
+    f.imports.active = Some(f.imports.entries[0].id);
+    f.imports.message = error.into();
+    for large in [false, true] {
+        f.imports.cost_overrides.insert((Kind::Texture, large), cost);
+    }
+    f.settle();
+    widgets::size_floater(&f.ctx, WINDOW, Vec2::new(super::studio::MIN_SIZE.x, 700.0));
+    f.settle();
+    let (options, message, price) = (
+        f.rect("import_options_button"),
+        f.rect("import_footer_message"),
+        f.rect("import_footer_price"),
+    );
+    let case = format!("{language}, {letters}, L$ {cost}: {options:?}, {message:?}, {price:?}");
+    assert!(
+        message.left() >= options.right() && message.right() <= price.left(),
+        "clear of both: {case}"
+    );
+    assert_eq!(message.width() <= 18.0, sign, "words, or their sign: {case}");
+    f.frame(vec![egui::Event::PointerMoved(message.center())]);
+    let output = f.settle();
+    let texts: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let tips = texts.iter().filter(|t| t.galley.text() == error && !t.galley.elided).count();
+    assert_eq!(tips, 1, "the whole message, once: {case}");
+    let priced = texts
+        .iter()
+        .find(|t| t.galley.text() == format!("L$ {cost}") && price.contains(t.visual_bounding_rect().center()))
+        .expect("the price");
+    assert_eq!(!priced.galley.elided, whole, "the price whole: {case}");
+    let word = aurora_i18n::tr!("import-options");
+    assert!(
+        texts.iter().all(|t| t.galley.text() != word || !t.galley.elided),
+        "Options whole: {case}"
+    );
+}
+
+/// The second word is about as wide as the Japanese one, whose letters the
+/// fonts of the tests do not have.
+#[test]
+fn options_is_whole_beside_a_folded_queue_in_large_letters() {
+    use super::studio::{OPTIONS_LEFT, OPTIONS_RIGHT, options_width};
+    for letters in [1.0, 1.6, 2.0] {
+        for word in ["Options", "Parametres"] {
+            let f = Fixture::new();
+            f.theme.apply(&f.ctx, letters);
+            // what `options_button` leaves its word
+            let mut cut = true;
+            let output = f.ctx.run_ui(Default::default(), |ui| {
+                let room = options_width(ui, word) - OPTIONS_LEFT - OPTIONS_RIGHT;
+                cut = widgets::paint_elided(
+                    ui,
+                    word,
+                    egui::pos2(0.0, 20.0),
+                    room,
+                    egui::FontId::proportional(13.0),
+                    egui::Color32::WHITE,
+                );
+            });
+            crate::ui::login::test_output(output);
+            assert!(!cut, "{word} at {letters}");
+        }
+    }
 }

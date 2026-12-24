@@ -1426,12 +1426,7 @@ impl<'a> Floater<'a> {
         let expand_asked = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(self.id).with(EXPAND)));
         // asked to the front from the body of a window outside, whose
         // `move_to_top` orders that window's own layers (`bring_floater_front`)
-        if ctx
-            .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(self.id).with(FRONT)))
-            .unwrap_or(false)
-        {
-            ctx.move_to_top(egui::LayerId::new(self.order, egui::Id::unique(self.id)));
-        }
+        apply_floater_front(ctx, egui::LayerId::new(self.order, window_id));
         let mut toggle_min = minimized && expand_asked.unwrap_or(false);
         let mut go_outside = false;
         let mut drag_outside = None;
@@ -2155,6 +2150,9 @@ impl<'a> Floater<'a> {
         super::close_key::shown_extra(ctx, window_id);
         if close_key || close_asked(ctx, self.id) {
             crate::outside::clear_start_drag(ctx, window_id);
+            // closed by the user: it opens inside the viewer's window the
+            // next time, and only a drag or its button sends it out again
+            crate::outside::want(ctx, window_id, false);
             *open = false;
             return;
         }
@@ -2208,7 +2206,8 @@ impl<'a> Floater<'a> {
         }
         // its own window is in front of the viewer's layers: an ask to the
         // front among them (`to_front`) is not kept for its return inside
-        ctx.data_mut(|d| d.remove_temp::<bool>(window_id.with(FRONT)));
+        ctx.data_mut(|d| d.remove_temp::<u64>(window_id.with(FRONT)));
+        clear_front_activation(ctx, window_id);
         let flush = self.flush_body;
         let framed = self.framed_header.is_some();
         // as tall as its content (fixed, or of automatic height), and for a
@@ -2974,14 +2973,22 @@ pub(crate) fn bare_window(
         .resizable(false)
         .constrain(true);
     let slot = super::layout::slot(ctx, window_id);
-    if super::layout::take_reset(ctx, window_id) {
-        // "Reset window positions and sizes": back to its default rect
+    let reset = super::layout::take_reset(ctx, window_id);
+    if reset {
+        // "Reset window positions and sizes": back to its default rect, its
+        // size and its place in one go. Not kept in reach this frame: egui
+        // does it with the last frame's size, and a window left larger than
+        // its default was pushed off its default place by that excess, a
+        // second reset needed (as `Floater::show`'s reset_size). Only while
+        // the default rect lies within the viewer's window, as it does but
+        // in a very small one: there the bound stays, the frame included.
         super::layout::reanchor(ctx, window_id);
-        w = w.current_pos(default.min).fixed_size(default.size());
+        let fits = ctx.content_rect().contains_rect(default);
+        w = w.current_pos(default.min).fixed_size(default.size()).constrain(!fits);
     } else if let Some(pos) = slot.pos {
         w = w.current_pos(pos);
     }
-    if let Some(limits) = slot.limits {
+    if let Some(limits) = slot.limits.filter(|_| !reset) {
         w = w.constrain_to(limits);
     }
     let resized = drag.map(|drag| {
@@ -3052,6 +3059,19 @@ struct HiddenWindows {
     capture: Option<u64>,
     ids: std::collections::HashSet<egui::Id>,
     keep: HideKeep,
+}
+
+/// The overlay is decided before the chat floater draws. Only mouselook
+/// hiding the window should restore the lines. Manually hiding the UI
+/// takes precedence, and windows outside the viewer stay visible.
+pub(super) fn chat_hidden_by_mouselook(ctx: &egui::Context, name: &str) -> bool {
+    let id = egui::Id::unique(name);
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let hidden = ctx.data(|d| {
+        d.get_temp::<HiddenWindows>(hidden_windows_id())
+            .is_some_and(|state| state.keep == HideKeep::Mouselook && (state.capture == Some(frame) || state.ids.contains(&id)))
+    });
+    hidden && (!crate::outside::wanted(ctx, id) || super::layout::reset_pending(ctx, id))
 }
 
 fn hidden_windows_id() -> egui::Id {
@@ -3131,7 +3151,10 @@ fn window_hidden(ctx: &egui::Context, id: egui::Id, open: bool, role: HideKeep) 
 
 /// Movable toolbar without a common face. The body supplies its individual
 /// button surfaces and close action. Its default point is positioned after
-/// measurement; subsequent placement and movement remain shared.
+/// measurement; subsequent placement and movement remain shared. `pos`, the
+/// room and the layout's places are on the screen; the toolbar itself, and
+/// what [`move_floater`] asks for it, are in the points the caller lays out
+/// in (a floating block's are the bars': `bar_scale`).
 pub(crate) fn toolstrip<R>(
     ctx: &egui::Context,
     id: &str,
@@ -3141,21 +3164,25 @@ pub(crate) fn toolstrip<R>(
 ) -> R {
     let window_id = egui::Id::unique(id);
     super::sound_cues::floater_shown(ctx, window_id);
+    super::layout::block_on_screen(ctx, window_id);
     let slot = super::layout::slot(ctx, window_id).default_anchor(ctx, point, pos);
     let mut area = egui::Area::new(window_id)
         .order(egui::Order::Middle)
         .fade_in(false)
         .movable(true)
-        .default_pos(pos)
-        .constrain_to(slot.limits.unwrap_or_else(|| super::layout::move_area(ctx)));
+        .default_pos(super::bar_scale::local_pos(ctx, pos))
+        .constrain_to(super::bar_scale::to_local(
+            ctx,
+            slot.limits.unwrap_or_else(|| super::layout::move_area(ctx)),
+        ));
     let asked = ctx
         .data_mut(|data| data.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
-        .or(slot.pos);
+        .or(slot.pos.map(|pos| super::bar_scale::local_pos(ctx, pos)));
     if let Some(pos) = asked {
         area = area.current_pos(pos);
     }
     let shown = area.show(ctx, body);
-    slot.shown(ctx, shown.response.rect, false);
+    slot.shown(ctx, super::bar_scale::to_screen(ctx, shown.response.rect), false);
     shown.inner
 }
 
@@ -3394,7 +3421,116 @@ pub fn bring_floater_front(ctx: &egui::Context, id: &str) {
 /// pass, where `move_to_top` orders that window's layers, not the viewer's.
 fn to_front(ctx: &egui::Context, id: &str) {
     ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(FRONT), true));
+    queue_floater_front(ctx, id);
+}
+
+/// Only the latest helper-driven activation may correct the order in a
+/// second pass of the same root frame. On a tap delivered as press and
+/// release in one pass, egui raises the source on the press and the button
+/// raises its destination on the release. Raised areas keep their relative
+/// order, so the source can otherwise remain above the destination.
+#[derive(Clone, Copy)]
+struct FrontActivation {
+    window: egui::Id,
+    drawn_at: Option<(u64, u64)>,
+    competing: bool,
+}
+
+fn front_activation_id() -> egui::Id {
+    egui::Id::unique("floater-front-activation")
+}
+
+fn queue_floater_front(ctx: &egui::Context, id: &str) {
+    let window = egui::Id::unique(id);
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        let key = front_activation_id();
+        // Two pending helper raises can also compete, even with no press.
+        let competing = d.get_temp::<FrontActivation>(key).is_some_and(|previous| {
+            d.get_temp::<u64>(previous.window.with(FRONT)).is_some_and(|at| at + 1 >= frame)
+                && (previous.window != window || previous.competing)
+        });
+        d.insert_temp(window.with(FRONT), frame);
+        d.insert_temp(
+            key,
+            FrontActivation {
+                window,
+                drawn_at: None,
+                competing,
+            },
+        );
+    });
+}
+
+fn clear_front_activation(ctx: &egui::Context, window: egui::Id) {
+    ctx.data_mut(|d| {
+        let key = front_activation_id();
+        if d.get_temp::<FrontActivation>(key)
+            .is_some_and(|activation| activation.window == window)
+        {
+            d.remove::<FrontActivation>(key);
+        }
+    });
+}
+
+fn apply_floater_front(ctx: &egui::Context, layer: egui::LayerId) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let ordinary = ctx.viewport_id() == egui::ViewportId::ROOT && layer.order == egui::Order::Middle;
+    let (asked, latest, retry) = ctx.data_mut(|d| {
+        let asked = d.remove_temp::<u64>(layer.id.with(FRONT)).is_some_and(|at| at + 1 >= frame);
+        let key = front_activation_id();
+        let Some(mut activation) = d
+            .get_temp::<FrontActivation>(key)
+            .filter(|activation| activation.window == layer.id)
+        else {
+            return (asked, None, false);
+        };
+        if asked && ordinary {
+            activation.drawn_at = Some((frame, pass));
+            d.insert_temp(key, activation);
+            return (true, Some(activation), false);
+        }
+        if !ordinary || activation.drawn_at.is_none() {
+            d.remove::<FrontActivation>(key);
+        } else if let Some((at_frame, at_pass)) = activation.drawn_at
+            && (at_frame != frame || at_pass < pass)
+        {
+            d.remove::<FrontActivation>(key);
+            return (asked, None, at_frame == frame && pass == at_pass + 1);
+        }
+        (asked, None, false)
+    });
+    if asked || retry {
+        ctx.move_to_top(layer);
+    }
+    if let Some(activation) = latest {
+        // Area::begin raises the area at the pressed pointer. Retry only
+        // when the pressed ordinary area is already above the destination,
+        // or known helper requests compete. Area ordering is stable within
+        // each order, so a source below the destination cannot cover it.
+        let competing_press = ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .pointer_interact_pos()
+                .and_then(|pos| ctx.layer_id_at(pos))
+                .is_some_and(|source| {
+                    source.order == egui::Order::Middle
+                        && source != layer
+                        && ctx.memory(|m| {
+                            let at = |want| m.layer_ids().position(|id| id == want);
+                            at(source) > at(layer)
+                        })
+                });
+        if activation.competing || competing_press {
+            ctx.request_discard("explicit floater activation order");
+            if ctx.will_discard() {
+                return;
+            }
+        }
+        // No competing raise, or the pass budget is exhausted: do not
+        // override a subsequent mouse click with a retry on a later frame.
+        clear_front_activation(ctx, layer.id);
+    }
 }
 
 /// Is the floater `id` reduced to its title bar?
@@ -3453,7 +3589,8 @@ fn outside_behind(ctx: &egui::Context, id: &str) -> bool {
 /// expands, a closed one opens expanded. LLFloater::openFloater and
 /// closeFloater both unminimize, so a window closed while minimized does not
 /// come back as a bar. In its window outside and behind, it comes in front
-/// ([`outside_behind`]).
+/// ([`outside_behind`]). Closed here, it opens inside the next time
+/// ([`closed_by_user`]).
 pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
     shown_with_keyboard(ctx, id);
     if *open && outside_behind(ctx, id) {
@@ -3471,8 +3608,30 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
         // (`take_toggled_closed`): a toggle opening it again before its
         // next frame leaves no trace in its open flag
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(TOGGLED_CLOSED), true));
+        closed_by_user(ctx, id);
     }
     unminimize_quietly(ctx, id);
+    if *open {
+        queue_floater_front(ctx, id);
+    }
+}
+
+/// The user closed the floater `id` other than by its cross, Ctrl+W or
+/// [`toggle_floater`], which see to it themselves: a Close button in its
+/// body, a button elsewhere that shows and hides it. As with its cross, it
+/// opens inside the viewer's window the next time (`outside::wanted`). Not
+/// for a window the viewer itself stops drawing.
+pub fn closed_by_user(ctx: &egui::Context, id: &str) {
+    crate::outside::want(ctx, egui::Id::unique(id), false);
+}
+
+/// Shows or hides the floater `id` from a button that only flips its open
+/// flag, without the rest of [`toggle_floater`].
+pub fn flip_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
+    *open = !*open;
+    if !*open {
+        closed_by_user(ctx, id);
+    }
 }
 
 /// `toggle_floater` closed the floater `id` since the last call: true once,
@@ -3497,6 +3656,8 @@ pub fn toggle_floater_closing(ctx: &egui::Context, id: &str, open: bool) -> bool
     } else if open {
         close_floater(ctx, id);
         forget_keyboard(ctx, id);
+    } else {
+        queue_floater_front(ctx, id);
     }
     !open
 }
@@ -3543,7 +3704,11 @@ fn close_asked(ctx: &egui::Context, id: &str) -> bool {
 /// was closed or minimized.
 pub fn open_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
     shown_with_keyboard(ctx, id);
+    let was_open = *open;
     open_expanded(ctx, id, open);
+    if !was_open {
+        queue_floater_front(ctx, id);
+    }
 }
 
 /// [`open_floater`] without a word on the keyboard.
@@ -3672,7 +3837,7 @@ const QUIET: &str = "quiet";
 /// (`shown_with_keyboard`).
 const KEYBOARD: &str = "keyboard";
 
-/// Temporary flag of a floater asked to the front (`bring_floater_front`).
+/// Root frame of a floater asked to the front (`bring_floater_front`).
 const FRONT: &str = "front";
 
 /// Title-bar minimize / expand icon (#3084). Ordinary floaters: minus while
@@ -4770,6 +4935,43 @@ pub fn default_button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, size: V
     .inner
 }
 
+/// The initial destructive action of a confirmation. It has the same default
+/// focus and held-Enter protection as `default_button_sized`, with the
+/// theme's danger role.
+pub fn danger_button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, size: Vec2) -> egui::Response {
+    let hint = modal_keys::show_default_hint(ui);
+    ui.scope(|ui| {
+        if hint {
+            let active = ui.visuals().widgets.active;
+            ui.visuals_mut().widgets.inactive = active;
+            ui.visuals_mut().widgets.hovered = active;
+        }
+        let mut response = action_button(ui, p, "", label, ActionKind::Danger, size).on_hover_text(label);
+        // Keep the modal's opening-Enter guard when its default gains focus:
+        // egui otherwise turns held-key repeats into focused-button clicks.
+        if ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        repeat: true,
+                        ..
+                    }
+                )
+            })
+        }) {
+            response.flags.remove(egui::response::Flags::FAKE_PRIMARY_CLICKED);
+        }
+        if hint && response.enabled() && ui.memory(|m| m.allows_interaction(response.layer_id)) {
+            response.request_focus();
+        }
+        response
+    })
+    .inner
+}
+
 fn text_button(ui: &mut egui::Ui, ink: Color32, label: &str, size: Option<Vec2>) -> egui::Response {
     // Keep the button in the parent's layout so wrapped toolbars can break
     // before it. A child UI would wrap internally and enlarge narrow windows.
@@ -4890,30 +5092,41 @@ pub fn height_slider(
 /// Progress bar of the interface: a flat track filled with the brand
 /// gradient (or `tint`), which glides to its value instead of jumping.
 /// `text` is written under it; `{}` in it is replaced by the percentage
-/// shown, so the figures glide with the bar.
+/// shown, so the figures glide with the bar. Without a text the bar is placed
+/// by the row it is in: on its middle line, and at the right in a row laid
+/// from the right.
 pub fn progress(ui: &mut egui::Ui, p: &Palette, id: &str, fraction: f32, width: f32, text: &str, tint: Option<Color32>) {
     let shown = ui
         .ctx()
         .animate_value_with_time(ui.scope_id().with(id), fraction.clamp(0.0, 1.0), 0.45);
+    if text.is_empty() {
+        // (a column of its own starts at the top left of the room the row
+        // has left, away from the text and the button beside it)
+        progress_track(ui, p, shown, width, tint);
+        return;
+    }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
-        // the track of the sliders: it shows on a window as on a group
-        ui.painter().rect_filled(rect, TRACK_RADIUS, p.raised);
-        let fill = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * shown, rect.height()));
-        if fill.width() >= 1.0 {
-            match tint {
-                Some(color) => {
-                    ui.painter().rect_filled(fill, TRACK_RADIUS, color);
-                }
-                None => super::loading::gradient_rect(ui.painter(), fill, p.violet, p.teal, true),
-            }
-        }
-        if !text.is_empty() {
-            let percent = aurora_i18n::number_text(&format!("{:.0} %", shown * 100.0));
-            ui.label(RichText::new(text.replace("{}", &percent)).size(11.5).color(p.muted));
-        }
+        progress_track(ui, p, shown, width, tint);
+        let percent = aurora_i18n::number_text(&format!("{:.0} %", shown * 100.0));
+        ui.label(RichText::new(text.replace("{}", &percent)).size(11.5).color(p.muted));
     });
+}
+
+/// The bar of `progress`, filled up to `shown`.
+fn progress_track(ui: &mut egui::Ui, p: &Palette, shown: f32, width: f32, tint: Option<Color32>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+    // the track of the sliders: it shows on a window as on a group
+    ui.painter().rect_filled(rect, TRACK_RADIUS, p.raised);
+    let fill = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * shown, rect.height()));
+    if fill.width() >= 1.0 {
+        match tint {
+            Some(color) => {
+                ui.painter().rect_filled(fill, TRACK_RADIUS, color);
+            }
+            None => super::loading::gradient_rect(ui.painter(), fill, p.violet, p.teal, true),
+        }
+    }
 }
 
 /// Level meter (microphone): the track of `progress` with a plain fill that

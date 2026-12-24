@@ -15,6 +15,7 @@
 //! from the Second Life viewer (originally LGPL 2.1).
 
 pub mod binary;
+pub mod detect;
 pub mod notation;
 pub mod xml;
 mod xml_llsd;
@@ -23,6 +24,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub use binary::{from_binary, from_binary_local, to_binary};
+pub use detect::deserialize;
 pub use notation::{from_notation, to_notation};
 pub use xml_llsd::{from_xml, from_xml_element, to_pretty_xml_string, to_serialized_xml, to_xml, to_xml_string};
 

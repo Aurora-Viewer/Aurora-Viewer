@@ -3691,7 +3691,11 @@ mod imp {
             Ok((raw, rr)) => {
                 INSTANCE.store(true, Ordering::Relaxed);
                 RR_INSTANCE.store(rr, Ordering::Relaxed);
-                // Linux's is wgpu-hal's own, with the layer when asked
+                // Linux's is wgpu-hal's own, with the layer when asked.
+                // Windows' stays without it: once the instance has the
+                // layer and debug_utils, Streamline 2.14 registers its own
+                // messenger, which passes each message to its log as a
+                // printf format, and the `%` of SPIR-V messages crash it
                 #[cfg(windows)]
                 if let Some(text) = crate::main_thread::validation_unreached(
                     desc.flags,

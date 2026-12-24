@@ -206,6 +206,7 @@ impl Previews {
                     .iter()
                     .map(|(vertices, indices)| Part {
                         diagnostic: false,
+                        guide: None,
                         vertices: vertices.clone(),
                         indices: indices.clone(),
                         textures: textures.clone(),

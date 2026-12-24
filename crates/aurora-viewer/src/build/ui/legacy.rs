@@ -263,7 +263,7 @@ fn selection(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut W
         )
         .clicked()
     {
-        tool.ui.weights_open = !tool.ui.weights_open;
+        widgets::flip_floater(ui.ctx(), "object_weights", &mut tool.ui.weights_open);
     }
     if let Some((_, remaining)) = tool.costs.capacity(world) {
         common::small(ui, p, &aurora_i18n::tr!("build-c3-remaining", remaining = remaining));
