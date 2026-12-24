@@ -19,9 +19,11 @@ struct Locals {
     screen: vec4<f32>,
     waves: array<Wave, 4>,
     // x: they are the light of gifts, which winds around the resident on its
-    // way (1; 0: waves alone), y the side it came from, z how high above the
-    // feet it touched them; w: seconds, for what drifts
+    // way (1; 0: waves alone), y the side it came from; w: seconds, for what
+    // drifts
     wrap: vec4<f32>,
+    // the middle of their chest, from their feet
+    chest: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> l: Locals;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
@@ -197,15 +199,17 @@ fn sweep(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
 // wave goes with them, its edge at the head of the first.
 fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
     let tall = l.feet.w;
-    let from_axis = length(s.apart.xy);
     let up = s.apart.z;
+    let aside = s.apart.xy - wrap_axis(up, l.chest.xy, l.chest.z);
+    let from_axis = length(aside);
+    let high = l.chest.z / tall;
     let body = (1.0 - smoothstep(0.24, 0.4, from_axis / tall)) * smoothstep(0.0, 0.14, up) * (1.0 - smoothstep(tall, tall + 0.3, up));
     var light = vec4<f32>(0.0);
     if body > 0.0 {
-        let angle = atan2(s.apart.y, s.apart.x);
+        let angle = atan2(aside.y, aside.x);
         for (var k = 0u; k < WRAP_BANDS; k++) {
             let band = f32(k);
-            let h = up / (tall * wrap_start(band));
+            let h = up / (tall * wrap_start(band, high));
             if h >= 1.0 {
                 continue;
             }
@@ -221,11 +225,11 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32>
     }
     let ground = (1.0 - body) * (1.0 - smoothstep(0.35, 0.9, abs(up)));
     let head = wrap_head(time, 0.0);
-    let gone = 0.25 + tall * (1.0 - wrap_start(0.0) * wrap_height(head))
+    let gone = 0.25 + tall * (1.0 - wrap_start(0.0, high) * wrap_height(head))
         + wrap_round(0.0) * tall * smoothstep(0.6, 1.1, head) + wrap_beyond(head);
     light += wave(s, first, second, time / WRAP_LASTS, gone) * mix(0.9, 0.7 * wrap_gathered(min(head, 1.0)) * wrap_dawn(time), body);
     // the flash, on what is around the place it touched
-    let source = vec3<f32>(cos(l.wrap.y) * 0.45, sin(l.wrap.y) * 0.45, l.wrap.z);
+    let source = l.chest.xyz + vec3<f32>(cos(l.wrap.y), sin(l.wrap.y), 0.0) * 0.45;
     let ray = source - s.apart;
     let lit = wrap_flash(time) * exp(-dot(ray, ray) / (0.12 * tall * tall)) * (0.25 + 0.75 * max(dot(s.n, normalize(ray)), 0.0));
     light += vec4<f32>(mix(first, vec3<f32>(1.0), 0.25) * lit * 0.5, 0.0);

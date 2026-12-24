@@ -55,10 +55,10 @@ pub struct Pulse {
     pub strength: f32,
     /// The latest first.
     pub waves: Vec<Wave>,
-    /// Where the light of gifts came from, its side (`GiftLight::side`) and
-    /// its height above the feet (m): each wave is one's, with the light that
-    /// winds around the resident on its way.
-    pub wrap: Option<[f32; 2]>,
+    /// The light of gifts: the side it came from (`GiftLight::side`) and the
+    /// middle of the chest it touched, from the feet (m). Each wave is one's,
+    /// with the light that winds around the resident on its way.
+    pub wrap: Option<(f32, Vec3)>,
     /// Seconds, for the mist they all share.
     pub clock: f32,
 }
@@ -128,9 +128,9 @@ struct Locals {
     /// Two for each wave: its first colour and its time (negative: none),
     /// its second colour.
     waves: [[f32; 4]; 2 * WAVES],
-    /// Whether they are gifts' light (1), the side it came from and how high
-    /// above the feet.
+    /// Whether they are gifts' light (1), the side it came from; the clock.
     wrap: [f32; 4],
+    chest: [f32; 4],
 }
 
 struct Draw {
@@ -284,13 +284,14 @@ impl UiPulse {
                 slot[0] = [r, g, b, wave.time];
                 slot[1] = [r2, g2, b2, 0.0];
             }
-            let [winds, side, high] = pulse.wrap.map_or([0.0; 3], |[side, high]| [1.0, side, high]);
+            let (winds, side, chest) = pulse.wrap.map_or((0.0, 0.0, Vec3::Z), |(side, chest)| (1.0, side, chest));
             let locals = Locals {
                 to_world: view_proj.inverse().to_cols_array_2d(),
                 feet: pulse.feet.extend(pulse.height).to_array(),
                 screen: [size[0] as f32, size[1] as f32, pulse.strength, REACH],
                 waves,
-                wrap: [winds, side, high, pulse.clock],
+                wrap: [winds, side, 0.0, pulse.clock],
+                chest: chest.extend(0.0).to_array(),
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&locals));
             // (a few seconds of frames: not kept, the depth may be made again)

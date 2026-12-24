@@ -13,6 +13,9 @@ const WRAP_LONG: f32 = 0.66;
 // where the way ends, and how far from the feet that is (m)
 const WRAP_END: f32 = 2.2;
 const WRAP_OUT: f32 = 1.3;
+// how far before the middle of the chest the light touches them, against how
+// tall they are
+const WRAP_PUSH: f32 = 0.08;
 // how bright the bands are: a hint of the way the light takes, less than the
 // flash and what it does on the ground
 const WRAP_BRIGHT: f32 = 0.45;
@@ -23,9 +26,15 @@ fn wrap_head(time: f32, band: f32) -> f32 {
     return WRAP_END * (1.0 - pow(1.0 - t, 1.3));
 }
 
-// How high it starts, against how tall they are.
-fn wrap_start(band: f32) -> f32 {
-    return 1.03 - 0.11 * band;
+// How high it starts, for a chest `high` up: round it.
+fn wrap_start(band: f32, high: f32) -> f32 {
+    return high * (1.05 - 0.08 * band);
+}
+
+// Where the middle of the body is at a height, for a chest that is `lean`
+// aside of the feet and `high` over them.
+fn wrap_axis(up: f32, lean: vec2<f32>, high: f32) -> vec2<f32> {
+    return lean * clamp(up / max(high, 0.1), 0.0, 1.2);
 }
 
 fn wrap_height(u: f32) -> f32 {

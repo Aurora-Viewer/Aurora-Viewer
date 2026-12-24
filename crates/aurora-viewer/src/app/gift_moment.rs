@@ -3,6 +3,7 @@
 //! demo (AURORA_DEMO_GIFT).
 
 use super::App;
+use crate::scene::Stance;
 use crate::settings::MomentsFrom;
 use crate::theme::Palette;
 use crate::ui::gift_moment::{Action, Env, Press, gifts};
@@ -134,7 +135,7 @@ impl App {
             height: light.height,
             strength: 0.62,
             waves,
-            wrap: gifts.then(|| [light.side(), light.from.z - light.feet.z]),
+            wrap: gifts.then(|| (light.side(), light.chest - light.feet)),
             clock: ctx.input(|i| i.time % 3600.0) as f32,
         };
         let painter = ctx.layer_painter(egui::LayerId::background());
@@ -165,7 +166,8 @@ impl App {
             .chain(self.friend_moment.world_lights())
         {
             let id = light.around.unwrap_or(self.world.agent_id);
-            let Some(at) = crate::ui::context::avatar_position(&self.world, &id) else {
+            // (from a little under their chest)
+            let Some(at) = self.stands(&id).map(|s| s.chest - Vec3::Z * 0.4) else {
                 continue;
             };
             let toward = (self.camera.position - at).with_z(0.0).normalize_or_zero();
@@ -245,14 +247,13 @@ impl App {
     }
 
     fn gift_light_on(&self, who: uuid::Uuid, time: f32, colours: [[f32; 3]; 2]) -> Option<GiftLight> {
-        let at = crate::ui::context::avatar_position(&self.world, &who)?;
-        let (feet, height) = self.stands(&who, at);
-        let toward = self.gift_moment.side(&who).unwrap_or_else(|| way_to(self.camera.position, at));
+        let Stance { chest, feet, height } = self.stands(&who)?;
+        let toward = self.gift_moment.side(&who).unwrap_or_else(|| way_to(self.camera.position, chest));
         Some(GiftLight {
             feet,
             height,
-            // (the spark lands on their chest, on our side of them)
-            from: at + toward * 0.15 + Vec3::Z * 0.35,
+            chest,
+            toward,
             time,
             colours,
         })
@@ -276,10 +277,18 @@ impl App {
         self.paint_pulse_on(ctx, who, vec![wave], true);
     }
 
-    /// The feet of an avatar whose middle is `at`, and how tall it is.
-    fn stands(&self, who: &uuid::Uuid, at: Vec3) -> (Vec3, f32) {
-        let up = (self.scene.name_tag_anchor(who, at).z - at.z - 0.15).clamp(0.4, 2.5);
-        (at - Vec3::Z * up, up * 2.0)
+    /// Where the body of an avatar is: its bones, or what its place says
+    /// while it has none.
+    fn stands(&self, who: &uuid::Uuid) -> Option<Stance> {
+        self.scene.stance(&self.world, who, std::time::Instant::now()).or_else(|| {
+            let at = crate::ui::context::avatar_position(&self.world, who)?;
+            let up = (self.scene.name_tag_anchor(who, at).z - at.z - 0.15).clamp(0.4, 2.5);
+            Some(Stance {
+                chest: at + Vec3::Z * 0.56 * up,
+                feet: at - Vec3::Z * up,
+                height: up * 2.0,
+            })
+        })
     }
 
     /// AURORA_DEMO_GIFT, frame by frame.

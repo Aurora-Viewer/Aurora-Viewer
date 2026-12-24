@@ -19,14 +19,16 @@ struct WrapOut {
 const WRAP_STEPS: f32 = 96.0;
 
 // The middle of a band at `u`, from their feet.
-fn wrap_over(u: f32, band: f32, side: f32, time: f32, tall: f32) -> vec3<f32> {
-    let h = wrap_start(band) * wrap_height(u);
+// `chest`: the middle of theirs, from their feet.
+fn wrap_over(u: f32, band: f32, side: f32, time: f32, tall: f32, chest: vec3<f32>) -> vec3<f32> {
+    let h = wrap_start(band, chest.z / tall) * wrap_height(u);
     let lying = smoothstep(0.65, 1.2, u);
     let angle = wrap_angle(u, band, side);
     // it floats a little off them, as silk does in the air it moves
     let float_ = 0.05 + 0.028 * sin(u * 8.0 + band * 2.1 - time * 1.9);
     let round = wrap_round(h) * tall + float_ + wrap_beyond(u);
-    return vec3<f32>(cos(angle) * round, sin(angle) * round, h * tall + 0.05 + 0.05 * lying * (1.0 + sin(u * 9.0 + band * 2.0)));
+    let axis = wrap_axis(h * tall, chest.xy, chest.z);
+    return vec3<f32>(axis + vec2<f32>(cos(angle), sin(angle)) * round, h * tall + 0.05 + 0.05 * lying * (1.0 + sin(u * 9.0 + band * 2.0)));
 }
 
 @vertex
@@ -70,7 +72,8 @@ fn vs_wrap(
     let lying = smoothstep(0.65, 1.2, u);
     let angle = wrap_angle(u, band, second.w);
     let way = vec3<f32>(cos(angle), sin(angle), 0.0);
-    let over = wrap_over(u, band, second.w, time, tall);
+    let chest = touch.xyz - vec3<f32>(cos(second.w), sin(second.w), 0.0) * WRAP_PUSH * tall - feet.xyz;
+    let over = wrap_over(u, band, second.w, time, tall, chest);
     let wide = mix(0.105, 0.3, lying) * tall * 0.55 * smoothstep(0.0, 0.3, s) * (1.0 - 0.45 * s);
     let up = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), way + vec3<f32>(0.0, 0.0, 0.12), lying));
     // all of it leaves the place the gift touched
@@ -81,7 +84,7 @@ fn vs_wrap(
     out.world = world;
     out.at = vec4<f32>(s, c.y, u, lying);
     out.own = vec2<f32>(band, time);
-    out.normal = normalize(cross(wrap_over(u + 0.01, band, second.w, time, tall) - over, up));
+    out.normal = normalize(cross(wrap_over(u + 0.01, band, second.w, time, tall, chest) - over, up));
     out.first = first.rgb;
     out.second = second.rgb;
     return out;

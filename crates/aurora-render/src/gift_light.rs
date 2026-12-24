@@ -29,13 +29,20 @@ pub struct GiftLight {
     /// The feet of the resident, in the world, and how tall they are (m).
     pub feet: Vec3,
     pub height: f32,
-    /// Where the light touched them.
-    pub from: Vec3,
+    /// The middle of their chest: where the light touches them, and what it
+    /// leaves from.
+    pub chest: Vec3,
+    /// The side of them it came from: along the ground, one long.
+    pub toward: Vec3,
     /// Seconds since.
     pub time: f32,
     /// The light's two colours (linear).
     pub colours: [[f32; 3]; 2],
 }
+
+/// How far before the middle of the chest that is, against how tall they
+/// are: `WRAP_PUSH` in gift_wrap.wgsl.
+const PUSH: f32 = 0.08;
 
 /// The gifts whose bands are drawn at once: the oldest go first.
 const MOST: usize = 4;
@@ -71,17 +78,21 @@ const WAVE_MOST: f32 = 0.03;
 impl GiftLight {
     /// The side of them the light came from (radians around them).
     pub fn side(&self) -> f32 {
-        let way = self.from - self.feet;
-        way.y.atan2(way.x)
+        self.toward.y.atan2(self.toward.x)
+    }
+
+    /// Where it touches them: in front of the chest.
+    fn from(&self) -> Vec3 {
+        self.chest + self.toward * PUSH * self.height
     }
 
     fn bands(&self) -> Option<[Band; PARTS]> {
         let [first, second] = self.colours;
-        let drawn = (0.0..LASTS).contains(&self.time) && self.feet.is_finite() && self.from.is_finite() && self.height > 0.0;
+        let drawn = (0.0..LASTS).contains(&self.time) && self.feet.is_finite() && self.from().is_finite() && self.height > 0.0;
         drawn.then(|| {
             std::array::from_fn(|k| Band {
                 feet: self.feet.extend(self.height).to_array(),
-                touch: self.from.extend(self.time).to_array(),
+                touch: self.from().extend(self.time).to_array(),
                 first: [first[0], first[1], first[2], k as f32],
                 second: [second[0], second[1], second[2], self.side()],
             })
@@ -93,7 +104,7 @@ impl GiftLight {
     pub(crate) fn ripple(&self, view_proj: Mat4, aspect: f32) -> [[f32; 4]; 2] {
         let none = [[0.0; 4]; 2];
         let t = self.time / WAVE_LASTS;
-        let clip = view_proj * self.from.extend(1.0);
+        let clip = view_proj * self.from().extend(1.0);
         if !(0.0..1.0).contains(&t) || clip.w <= 0.2 {
             return none;
         }
@@ -127,7 +138,8 @@ mod tests {
         GiftLight {
             feet: Vec3::new(0.0, 4.0, 0.0),
             height: 1.9,
-            from: Vec3::new(0.0, 3.85, 1.3),
+            chest: Vec3::new(0.0, 4.0, 1.3),
+            toward: Vec3::NEG_Y,
             time,
             colours: [[0.1, 0.8, 0.7], [0.4, 0.2, 1.0]],
         }
@@ -141,6 +153,7 @@ mod tests {
         assert_eq!(std::mem::size_of_val(&bands(&[light(1.0); 9])[..]) as u64, BYTES);
         let wrap = include_str!("shaders/gift_wrap.wgsl");
         assert!(wrap.contains(&format!("const WRAP_LASTS: f32 = {LASTS:?};")));
+        assert!(wrap.contains(&format!("const WRAP_PUSH: f32 = {PUSH:?};")));
         assert!(wrap.contains(&format!("const WRAP_BANDS: u32 = {BANDS}u;")));
         assert!(include_str!("shaders/gift_light.wgsl").contains(&format!("const WRAP_STEPS: f32 = {}.0;", VERTICES / 6)));
     }
