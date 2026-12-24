@@ -19232,6 +19232,9 @@ impl App {
             if self.world.mutes.is_muted_id(&to) {
                 let name = self.world.legacy_name(&to).unwrap_or_else(|| self.world.social.name_of(&to));
                 self.world.unblock(to, &name, 0);
+                // the blocks kept on this PC go too, as after any other
+                // Unblock: the notice says that they are unblocked
+                self.clear_local_blocks(to);
                 self.world.system_notice(
                     aurora_i18n::tr!("app-was-unblocked-because-you-sent-them-an-im", name = name.to_string()),
                     crate::world::notice_topics::Topic::People,

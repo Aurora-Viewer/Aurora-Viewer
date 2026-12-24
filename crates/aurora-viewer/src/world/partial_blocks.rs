@@ -245,6 +245,28 @@ impl World {
         }
     }
 
+    /// The way back from `sound_off`: once local blocks hold the three
+    /// sound kinds of a resident whose block list entry lets their sounds
+    /// through, the entry takes its sounds part back (LLMuteList::add with
+    /// that flag, indra/newview/llmutelist.cpp) and the local blocks go.
+    /// Else the server's entry would stay without it, on every other PC
+    /// too, while each kind reads as blocked here. Nothing for a resident
+    /// who is not on the block list: a local block never puts them on it.
+    /// When the list refuses, the local blocks stay.
+    pub fn sounds_back_on_list(&mut self, id: Uuid) -> Result<(), String> {
+        if self.local_blocks(&id).sounds != SOUND_ALL {
+            return Ok(());
+        }
+        // a set flag means "not blocked"
+        let entry = self.mutes.get(&id).filter(|m| m.flags & flag::OBJECT_SOUNDS != 0);
+        let Some((name, kind)) = entry.map(|m| (m.name.clone(), m.kind)) else {
+            return Ok(());
+        };
+        self.block_flags(id, &name, kind, flag::OBJECT_SOUNDS)?;
+        self.derender.remove_rows(&[super::derender::RowId { id, flag: SOUND_ALL }]);
+        Ok(())
+    }
+
     /// Lift every local block of a resident: their particle filter and
     /// their three sound kinds. Another kind of entry of the asset
     /// blacklist (a derendered resident) is not a block and stays. Returns
@@ -580,15 +602,92 @@ mod tests {
         assert!(heard(&w, jane), "the gestures");
         assert!(!heard(&w, prim), "a worn or rezzed emitter");
 
-        // ticked again: silent, by the local block alone
+        // ticked again: silent, by the local block alone, then by the
+        // entry's sounds part once it has it back
         sound(&mut w, jane, SOUND_GESTURE);
         assert!(!heard(&w, jane));
+        assert_eq!(w.sounds_back_on_list(jane), Ok(()));
+        assert_eq!(w.local_blocks(&jane).sounds, 0);
+        assert!(!heard(&w, jane) && !heard(&w, prim));
 
         // an object's own block does not depend on its owner's parts
         let thing = Uuid::from_u128(6);
         w.block(thing, "Thing", MuteType::Object).expect("blocked");
         w.unblock(thing, "Thing", flag::TEXT_CHAT);
         assert!(w.sound_blocked(&thing, &jane));
+    }
+
+    /// The three sound kinds blocked again one by one: the entry takes its
+    /// sounds part back with the third, on the server too, and is a full
+    /// block again with no local block beside it. Its other parts stay as
+    /// they are, and a resident who is not on the list is not put on it.
+    #[test]
+    fn the_third_sound_kind_blocked_again_restores_the_entrys_sounds_part() {
+        use aurora_net::NetCommand;
+        let mut w = world();
+        let (jane, joe, zed) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+        w.unblock(jane, "Jane Doe", flag::OBJECT_SOUNDS);
+        w.take_social_commands();
+        for kind in [SOUND_WORN, SOUND_REZZED] {
+            sound(&mut w, jane, kind);
+            assert_eq!(w.sounds_back_on_list(jane), Ok(()));
+        }
+        assert!(w.take_social_commands().is_empty(), "two kinds stay local blocks");
+        assert_eq!(w.local_blocks(&jane).sounds, SOUND_WORN | SOUND_REZZED);
+
+        sound(&mut w, jane, SOUND_GESTURE);
+        assert_eq!(w.sounds_back_on_list(jane), Ok(()));
+        assert!(matches!(
+            &w.take_social_commands()[..],
+            [NetCommand::UpdateMute { id, name, kind: 1, flags: 0 }] if *id == jane && name == "Jane Doe"
+        ));
+        assert!(w.list_blocks_sounds(&jane));
+        assert_eq!(w.local_blocks(&jane), Local::default());
+        assert_eq!(w.sounds_blocked_mask(&jane), SOUND_ALL);
+
+        // a local block beside an entry that covers the sounds sends nothing
+        for kind in [SOUND_WORN, SOUND_REZZED, SOUND_GESTURE] {
+            sound(&mut w, jane, kind);
+        }
+        assert_eq!(w.sounds_back_on_list(jane), Ok(()));
+        assert!(w.take_social_commands().is_empty());
+
+        // an entry that blocks the voice alone: its text and particles are
+        // still let through
+        w.block_flags(zed, "Zed Zulu", MuteType::Agent, flag::VOICE_CHAT).expect("blocked");
+        // and a resident with local blocks only
+        for id in [zed, joe] {
+            for kind in [SOUND_WORN, SOUND_REZZED, SOUND_GESTURE] {
+                sound(&mut w, id, kind);
+            }
+            assert_eq!(w.sounds_back_on_list(id), Ok(()));
+        }
+        let flags = w.mutes.get(&zed).expect("listed").flags;
+        assert_eq!(flags, flag::ALL & !(flag::VOICE_CHAT | flag::OBJECT_SOUNDS));
+        assert!(w.mutes.get(&joe).is_none(), "never put on the list");
+        assert_eq!(w.local_blocks(&joe).sounds, SOUND_ALL);
+    }
+
+    /// An IM sent to a blocked resident unblocks them: the entry alone
+    /// gone, the sound kinds an unticked one left here would still be
+    /// blocked, so the local blocks go with it.
+    #[test]
+    fn unblocking_after_a_sound_kind_was_let_through_needs_the_local_blocks_gone() {
+        let mut w = world();
+        let jane = Uuid::from_u128(1);
+        let mut filters = crate::world::particle_filters::ParticleFilters::default();
+        w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+        w.unblock(jane, "Jane Doe", flag::OBJECT_SOUNDS);
+        sound(&mut w, jane, SOUND_WORN);
+        sound(&mut w, jane, SOUND_REZZED);
+        w.unblock(jane, "Jane Doe", 0);
+        w.follow_local_blocks(&filters);
+        assert!(!w.mutes.is_muted_id(&jane));
+        assert_eq!(w.blocked_count(), 1, "still listed, by the local blocks");
+        assert!(!w.clear_local_blocks(&mut filters, jane), "no particle filter to save");
+        assert_eq!(w.blocked_count(), 0);
+        assert_eq!(w.sounds_blocked_mask(&jane), 0);
     }
 
     /// The sound categories of an owner cannot be kept beside another kind

@@ -21,7 +21,9 @@ use uuid::Uuid;
 impl App {
     /// Block (`on`) or stop blocking one part of a resident.
     ///
-    /// On: a local block.
+    /// On: a local block. The third kind of sounds blocked on a resident
+    /// whose block list entry lets their sounds through gives the entry its
+    /// sounds part back instead (`World::sounds_back_on_list`).
     /// Off: the local block goes, and the block list's part with it when
     /// the list covered it (LLMuteList::remove with that flag,
     /// indra/newview/llmutelist.cpp); the list has one part for all sounds,
@@ -51,7 +53,12 @@ impl App {
                     self.world.unblock(id, &name, flag::PARTICLES);
                 }
             }
-            (Part::Sound(category), true) => self.set_owner_sound_block(id, category, true),
+            (Part::Sound(category), true) => {
+                self.set_owner_sound_block(id, category, true);
+                if let Err(e) = self.world.sounds_back_on_list(id) {
+                    self.world.system_message(e);
+                }
+            }
             (Part::Sound(category), false) => {
                 let (list, keep) = sound_off(self.world.list_blocks_sounds(&id), self.world.local_blocks(&id).sounds, category);
                 if list {
@@ -65,8 +72,8 @@ impl App {
         self.world.follow_local_blocks(&self.settings.particle_filters);
     }
 
-    /// "Unblock" in People › Blocked: nothing of the resident stays blocked
-    /// on this PC either.
+    /// "Unblock" in People › Blocked, or the unblock that sending an IM
+    /// makes: nothing of the resident stays blocked on this PC either.
     pub(super) fn clear_local_blocks(&mut self, id: Uuid) {
         if self.world.clear_local_blocks(&mut self.settings.particle_filters, id) {
             self.settings.save();

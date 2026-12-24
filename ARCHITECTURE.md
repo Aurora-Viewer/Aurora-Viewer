@@ -714,6 +714,7 @@ only under the resident's own name once the name cache has it
 `app/partial_blocks.rs` switches a part from either place: off removes the
 local block and the block list's part; the list's one sounds part switched
 off for one kind leaves the two other kinds to local blocks (`sound_off`),
+comes back once the three are blocked again (`World::sounds_back_on_list`),
 and is refused, with a message, for a resident the asset blacklist holds as
 derendered (it could keep no kind of theirs). A gesture's emitter is the
 resident: `World::sound_blocked` reads the sounds part of their entry alone
