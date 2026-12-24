@@ -45,11 +45,11 @@ impl App {
 
     /// A new window and renderer (gpu_recovery.rs `replace_renderer`). The
     /// steps read the last frame's statistics before the new renderer draws
-    /// its first: they were the old one's.
-    pub(super) fn draw_stepping_renderer_replaced(&mut self) {
+    /// its first: they were the old one's. `timed`: the new card has timers.
+    pub(super) fn draw_stepping_renderer_replaced(&mut self, timed: bool) {
         self.last_render.gpu_read = 0;
         self.last_render.gpu_timed = false;
-        self.draw_stepping_readback.renderer_replaced();
+        self.draw_stepping_readback.renderer_replaced(timed);
         if let Some(steps) = &mut self.settings.draw_stepping {
             steps.renderer_replaced();
         }
@@ -86,6 +86,7 @@ impl App {
                 }
                 self.settings.draw_stepping = Some(next);
                 self.settings.draw_distance = value;
+                self.draw_stepping_readback.stepped();
             }
             Tick::End(value) => {
                 log::info!("draw distance stepping: done at {value} m");

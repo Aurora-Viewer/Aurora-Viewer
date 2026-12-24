@@ -112,7 +112,8 @@ pub struct Load {
     pub waiting: u32,
     pub gpu_ms: Option<f32>,
     pub shadow_ms: Option<f32>,
-    /// The times are a new measure, not the last ones again.
+    /// The times are a new measure of the current step, not the last ones
+    /// again.
     pub fresh: bool,
     /// The card gives times, but none of this place yet (just arrived): not
     /// known to be fast, so the steps keep the interval's pace.
@@ -172,6 +173,9 @@ pub struct Readback {
     /// The arrival came with a frame that told no measure (the GPU still
     /// busy): the next one told is of the place left, and gives `left`.
     adrift: bool,
+    /// The measures up to this one are of the distance before the last step
+    /// ([`Readback::stepped`]).
+    before_step: u64,
     /// The last measure of the world's own frames.
     world: (Option<f32>, Option<f32>),
     /// Waiting for the first measure of the place arrived at.
@@ -197,13 +201,22 @@ impl Readback {
     }
 
     /// A new renderer (after a lost card, or a VR runtime that closed): it
-    /// counts its measures from 1, each of them of this place, and its card
-    /// may have no timers.
-    pub fn renderer_replaced(&mut self) {
+    /// counts its measures from 1, each of them of this place. `timed`: its
+    /// card has timers, known before its first frame, so that the steps wait
+    /// for its first measure, or do not.
+    pub fn renderer_replaced(&mut self, timed: bool) {
         *self = Readback {
             waiting: true,
+            timed,
             ..Readback::default()
         };
+    }
+
+    /// The draw distance took another step: the measures still to come back
+    /// of frames drawn at the last one pace the growth, but say nothing of a
+    /// heavy run at this one.
+    pub fn stepped(&mut self) {
+        self.before_step = self.last + READS_IN_FLIGHT;
     }
 
     /// The [`Load`] of this frame. Its GPU times are not `fresh` when they
@@ -234,7 +247,7 @@ impl Readback {
             waiting,
             gpu_ms: self.world.0,
             shadow_ms: self.world.1,
-            fresh,
+            fresh: fresh && m.read > self.before_step,
             unknown: self.waiting && self.timed,
         }
     }
@@ -906,8 +919,8 @@ mod tests {
         // a renderer made again after a lost card counts from 1, and draws
         // the place the avatar is at
         r.arrived(first + 1);
-        r.renderer_replaced();
-        assert!(!r.load(0, none).unknown, "its timers are not known yet");
+        r.renderer_replaced(true);
+        assert!(r.load(0, none).unknown, "its timers are known, and have told nothing yet");
         assert_eq!(r.load(0, world(1, 50.0, 4.0)), load(0, 50.0, 4.0));
         assert_eq!(r.load(0, world(2, 51.0, 4.0)), load(0, 51.0, 4.0));
     }
@@ -929,7 +942,9 @@ mod tests {
         };
         let mut r = Readback::default();
         r.load(0, world(40, 120.0, 60.0));
-        r.renderer_replaced();
+        let mut untimed = r;
+        untimed.renderer_replaced(false);
+        r.renderer_replaced(true);
         s.renderer_replaced();
         // the new renderer's first frame, heavy too, long after the old run
         // began
@@ -951,7 +966,34 @@ mod tests {
             shadow_ms: None,
             photo: false,
         };
-        assert_eq!(r.load(0, none), quiet());
+        assert_eq!(untimed.load(0, none), quiet());
+        // a card with timers is waited for from before its first frame: the
+        // pace is the interval's, not a fast place's
+        let first = r.load(0, none);
+        assert!(first.unknown && !first.fast());
+        let quick = Stepping {
+            heavy_since: None,
+            ceilings: Default::default(),
+            changed: t0,
+            ..s
+        };
+        assert_eq!(at(quick, 64.0, true, false, first, t0 + MIN_GAP * 2), Tick::Wait);
+        assert!(matches!(at(quick, 64.0, true, false, quiet(), t0 + MIN_GAP * 2), Tick::Step(..)));
+    }
+
+    /// The GPU gives a frame's times a few frames late: those of frames
+    /// drawn at the distance before the step are no heavy run at this one.
+    #[test]
+    fn a_late_measure_of_the_last_distance_starts_no_heavy_run() {
+        let mut r = Readback::default();
+        assert!(r.load(0, world(40, 20.0, 5.0)).fresh);
+        r.stepped();
+        for read in 41..=40 + READS_IN_FLIGHT {
+            let late = r.load(0, world(read, 120.0, 60.0));
+            assert!(!late.fresh, "measure {read} is of the last distance");
+            assert_eq!(late.gpu_ms, Some(120.0), "it still paces the growth");
+        }
+        assert!(r.load(0, world(41 + READS_IN_FLIGHT, 120.0, 60.0)).fresh);
     }
 
     #[test]

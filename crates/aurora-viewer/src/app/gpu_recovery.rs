@@ -594,6 +594,7 @@ impl App {
         self.screen_rate.poll(&window, Instant::now());
         let egui_state = self.egui_state_for(&window, &renderer);
         self.cursor_shown.forget();
+        let timed = renderer.info.timestamps;
         self.gfx = Some(Gfx {
             renderer,
             egui_state,
@@ -605,7 +606,7 @@ impl App {
             layout_watch,
         });
         self.gpu_stall = Default::default();
-        self.draw_stepping_renderer_replaced();
+        self.draw_stepping_renderer_replaced(timed);
         // the crash report's state froze at the loss; it follows the session
         // again, and a report that comes later counts this recovery
         self.crash_kept = Default::default();
