@@ -20,7 +20,8 @@ struct Locals {
     waves: array<Wave, 4>,
     // x: they are the light of gifts, which winds around the resident on its
     // way (1; 0: waves alone), y the side it came from; w: seconds, for what
-    // drifts
+    // drifts; z, and w of `chest`: from a pixel of the surface to where the
+    // jittered depth has it, in pixels
     wrap: vec4<f32>,
     // the middle of their chest, from their feet
     chest: vec4<f32>,
@@ -277,7 +278,8 @@ fn along(texel: vec2<i32>, by: vec2<i32>, depth: f32, p: vec3<f32>, size: vec2<f
 
 fn shown(at: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(scene_depth));
-    let texel = clamp(vec2<i32>(at / l.screen.xy * size), vec2<i32>(0), vec2<i32>(size) - 1);
+    let wanted = (at + vec2<f32>(l.wrap.z, l.chest.w)) / l.screen.xy * size;
+    let texel = clamp(vec2<i32>(floor(wanted)), vec2<i32>(0), vec2<i32>(size) - 1);
     let depth = depth_at(texel, size);
     // (reverse-Z: 0 is the sky)
     if depth <= 0.0 {
@@ -291,6 +293,12 @@ fn shown(at: vec2<f32>) -> vec4<f32> {
     }
     let right = along(texel, vec2<i32>(1, 0), depth, s.p, size);
     let down = along(texel, vec2<i32>(0, 1), depth, s.p, size);
+    // on along the surface, from the middle of the texel to the pixel's: the
+    // lines would shake with the jitter of temporal anti-aliasing, and come
+    // in blocks where the scene is drawn smaller
+    let on = clamp(wanted - vec2<f32>(texel) - 0.5, vec2<f32>(-0.5), vec2<f32>(0.5));
+    s.p += right * on.x + down * on.y;
+    s.apart = s.p - l.feet.xyz;
     // (a pixel of the screen, where the scene is drawn smaller or larger)
     let pixel = size / l.screen.xy;
     s.fw = abs(right) * pixel.x + abs(down) * pixel.y;

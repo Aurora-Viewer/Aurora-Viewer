@@ -345,21 +345,26 @@ impl FriendMomentUi {
         self.next_in_line();
     }
 
+    /// `id` comes to the middle at `since`, with its own time to be seen.
+    fn stand_in_the_middle(&mut self, id: u64, since: f64) {
+        self.middle = Some(Placed { id, since });
+        self.settled = armed(since);
+        self.unseen = Unseen::default();
+    }
+
     fn next_in_line(&mut self) {
         let now = self.now;
         self.settled = now + SETTLE;
-        self.middle = (!self.beside.is_empty()).then(|| Placed {
-            id: self.beside.remove(0).id,
-            since: now + 0.18,
-        });
-        if let Some(middle) = self.middle {
-            self.settled = armed(middle.since);
-        } else {
+        if self.beside.is_empty() {
+            self.middle = None;
             if let Some(stage) = &mut self.stage {
                 stage.close = Some(now + if self.coming.is_some() { 0.0 } else { 0.12 });
             }
             // (one still on its way opens a line of its own)
             self.coming = None;
+        } else {
+            let next = self.beside.remove(0).id;
+            self.stand_in_the_middle(next, now + 0.18);
         }
     }
 
@@ -696,8 +701,7 @@ impl FriendMomentUi {
                 both: false,
                 at: now,
             });
-            self.middle = Some(Placed { id, since: now + 0.18 });
-            self.settled = armed(now + 0.18);
+            self.stand_in_the_middle(id, now + 0.18);
         }
     }
 
@@ -1290,6 +1294,20 @@ mod tests {
             stage.run(2.0, &[], true);
             assert!(!stage.ui.staged());
         }
+    }
+
+    /// The next one does not step aside for the time the first was left.
+    #[test]
+    fn whoever_comes_to_the_middle_has_its_own_time() {
+        let two = [request(1, NOVA), request(2, TESS)];
+        let mut stage = Stage::new(true);
+        stage.run(29.0, &two, true);
+        assert!(stage.ui.staged() && stage.ui.later.is_empty());
+        // the first is answered from the bell
+        stage.run(26.0, &two[1..], true);
+        assert!(stage.ui.staged() && stage.ui.later.is_empty());
+        stage.run(8.0, &two[1..], true);
+        assert_eq!(stage.ui.later, HashSet::from([2]));
     }
 
     /// Left with the pointer on it, or on its question, it does not keep the

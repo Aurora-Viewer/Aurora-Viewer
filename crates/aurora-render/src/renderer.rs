@@ -22753,6 +22753,8 @@ impl Backend {
                 &mut ui.primitives,
                 &self.targets.depth_ss,
                 unjittered_vp,
+                self.last_inv_vp,
+                depth_jitter,
                 size,
                 scale,
             );

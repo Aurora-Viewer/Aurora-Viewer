@@ -238,7 +238,9 @@ impl UiPulse {
     }
 
     /// Turn the pulse of `primitives` into a callback of egui-wgpu, on the
-    /// scene `depth` seen through `view_proj`.
+    /// scene `depth` seen through `view_proj`. `to_world`: from what the
+    /// depth was drawn with, its jitter included, to the world; `jitter`:
+    /// from a pixel of the surface to where the depth has it.
     pub fn resolve(
         &mut self,
         device: &wgpu::Device,
@@ -246,6 +248,8 @@ impl UiPulse {
         primitives: &mut [ClippedPrimitive],
         depth: &wgpu::TextureView,
         view_proj: Mat4,
+        to_world: Mat4,
+        jitter: glam::Vec2,
         size: [u32; 2],
         pixels_per_point: f32,
     ) {
@@ -287,12 +291,12 @@ impl UiPulse {
             }
             let (winds, side, chest) = pulse.wrap.map_or((0.0, 0.0, Vec3::Z), |(side, chest)| (1.0, side, chest));
             let locals = Locals {
-                to_world: view_proj.inverse().to_cols_array_2d(),
+                to_world: to_world.to_cols_array_2d(),
                 feet: pulse.feet.extend(pulse.height).to_array(),
                 screen: [size[0] as f32, size[1] as f32, pulse.strength, REACH],
                 waves,
-                wrap: [winds, side, 0.0, pulse.clock],
-                chest: chest.extend(0.0).to_array(),
+                wrap: [winds, side, jitter.x, pulse.clock],
+                chest: chest.extend(jitter.y).to_array(),
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&locals));
             // (a few seconds of frames: not kept, the depth may be made again)

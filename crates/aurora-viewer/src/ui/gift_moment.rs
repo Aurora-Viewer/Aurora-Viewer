@@ -1,6 +1,6 @@
 //! A gift in the middle of the view: a resident's inventory offer opens on
 //! one line of light instead of a toast. An Aurora addition, on by default
-//! (Preferences › Chat › Toasts); the Legacy Viewer has only the toast of
+//! (Preferences › Chat › Notifications); the Legacy Viewer has only the toast of
 //! UserGiveItem.
 //!
 //! The offer stays the notification centre's, as a friendship's is
@@ -442,9 +442,7 @@ impl GiftMomentUi {
             };
             self.stage = Some(Stage { open, close: None });
             self.pulse(first, open, motion);
-            self.middle = Some(Placed { id: first.id, since: open });
-            self.settled = armed(open);
-            self.unseen = Unseen::default();
+            self.stand_in_the_middle(first.id, open);
             return;
         }
         let open = self.stage.is_some_and(|s| s.close.is_none() && now >= s.open + 1.2);
@@ -492,6 +490,13 @@ impl GiftMomentUi {
         flight
     }
 
+    /// `id` comes to the middle at `since`, with its own time to be seen.
+    fn stand_in_the_middle(&mut self, id: u64, since: f64) {
+        self.middle = Some(Placed { id, since });
+        self.settled = armed(since);
+        self.unseen = Unseen::default();
+    }
+
     /// The gift in the middle is answered: it goes to `to` (nowhere: it
     /// fades), the next one takes its place, or the line closes.
     fn leave_middle(&mut self, now: f64, to: Option<Pos2>, line: Pos2) {
@@ -519,11 +524,7 @@ impl GiftMomentUi {
             self.coming = None;
         } else {
             let next = self.beside.remove(0);
-            self.middle = Some(Placed {
-                id: next.id,
-                since: now + 0.18,
-            });
-            self.settled = armed(now + 0.18);
+            self.stand_in_the_middle(next.id, now + 0.18);
         }
     }
 
@@ -828,8 +829,7 @@ impl GiftMomentUi {
                 picture: gifts.iter().find(|g| g.id == middle.id).and_then(|g| g.picture),
                 at: now,
             });
-            self.middle = Some(Placed { id, since: now + 0.18 });
-            self.settled = armed(now + 0.18);
+            self.stand_in_the_middle(id, now + 0.18);
         }
     }
 
@@ -1194,6 +1194,28 @@ mod tests {
         ui.follow(14.0, &[], LINE, screen(), false);
         ui.follow(14.5, &[], LINE, screen(), false);
         assert!(ui.stage.is_none() && ui.middle.is_none());
+    }
+
+    /// The next one does not step aside for the time the first was left.
+    #[test]
+    fn whoever_comes_to_the_middle_has_its_own_time() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut ui = GiftMomentUi::default();
+        let (both, next) = ([gift(1), gift(2)], [gift(2)]);
+        for n in 0..580 {
+            frame(&ctx, &mut ui, f64::from(n) * 0.05, &both);
+        }
+        assert_eq!((ui.middle.map(|m| m.id), ui.later.len()), (Some(1), 0));
+        // the first is answered from the bell
+        for n in 580..1100 {
+            frame(&ctx, &mut ui, f64::from(n) * 0.05, &next);
+        }
+        assert_eq!((ui.middle.map(|m| m.id), ui.later.len()), (Some(2), 0));
+        for n in 1100..1300 {
+            frame(&ctx, &mut ui, f64::from(n) * 0.05, &next);
+        }
+        assert_eq!(ui.later, HashSet::from([2]));
     }
 
     #[test]

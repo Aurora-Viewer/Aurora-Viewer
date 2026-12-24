@@ -277,8 +277,11 @@ impl App {
     }
 
     /// Where the body of an avatar is: its bones, or what its place says
-    /// while it has none.
+    /// while it has none. None for one no light may point at.
     fn stands(&self, who: &uuid::Uuid) -> Option<Stance> {
+        if !self.world.rlva_may_point_at(*who) {
+            return None;
+        }
         self.scene.stance(&self.world, who, std::time::Instant::now()).or_else(|| {
             let at = crate::ui::context::avatar_position(&self.world, who)?;
             let up = (self.scene.name_tag_anchor(who, at).z - at.z - 0.15).clamp(0.4, 2.5);

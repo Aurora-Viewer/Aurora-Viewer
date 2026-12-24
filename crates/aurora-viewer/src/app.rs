@@ -21956,12 +21956,13 @@ impl App {
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
                 crate::frame_profile::font_atlas(&ctx);
-                self.friend_moment
-                    .see(|id| ui::contact_markers::chest_on_screen(&self.world, &self.scene, &id, projector, self.camera.position));
-                self.gift_moment
-                    .see(|id| ui::contact_markers::chest_on_screen(&self.world, &self.scene, &id, projector, self.camera.position));
-                self.teleport_moment
-                    .see(|id| ui::contact_markers::chest_on_screen(&self.world, &self.scene, &id, projector, self.camera.position));
+                let seen = |id: &uuid::Uuid| {
+                    let shown = self.world.rlva_may_point_at(*id);
+                    shown.then(|| ui::contact_markers::chest_on_screen(&self.world, &self.scene, id, projector, self.camera.position))?
+                };
+                self.friend_moment.see(|id| seen(&id));
+                self.gift_moment.see(|id| seen(&id));
+                self.teleport_moment.see(|id| seen(&id));
                 ui::contact_markers::draw(
                     &ctx,
                     &p,

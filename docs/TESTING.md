@@ -10221,7 +10221,9 @@ Viewer's upload window.
   picture of the place. `plain`: no picture, a map pin. `wide`: a
   picture twice as wide as high, its middle shown in the same square. `near`: a resident of
   the plaza invites us, the spark leaves them. `two`: another offer at 1000
-  takes its place, the first stays under the bell. `look`: the region and who
+  waits under the bell and does not take its place; about 30 seconds without
+  the pointer on the first, it goes under the bell too and the second opens.
+  `look`: the region and who
   is there show as if the pointer were on the picture. The others answer at
   1100: `accept` goes to another region (the line closes, the usual teleport
   screen, then the welcome with a pulse),
