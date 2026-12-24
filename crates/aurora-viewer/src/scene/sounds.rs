@@ -695,7 +695,7 @@ impl SoundManager {
             && s.flags == flags
             && s.playing.is_none()
             && s.pending.is_some()
-            && !s.invalidated
+            && (asked == s.request_asked || !s.invalidated)
         {
             s.gain = gain;
             // a packet's own ask is the deadline: the object's first
@@ -2659,6 +2659,54 @@ mod tests {
         let s = &sounds.sources[&child];
         assert_eq!(s.playing.expect("still playing").voice, voice, "not restarted, not swallowed");
         assert_eq!(s.queued, Some(first), "the fresh ask replaces the queued successor");
+    }
+
+    /// Nil invalidation preserved through promotion must not make the
+    /// promoted successor queue behind itself: its unchanged snapshot
+    /// (the queueing packet ask) matches the pending request by
+    /// `request_asked` and only changes gain, exactly once.
+    #[test]
+    fn an_unchanged_snapshot_after_promotion_does_not_requeue_the_successor() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let first = Uuid::from_u128(56);
+        let second = Uuid::from_u128(57);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        // the successor's asset has not arrived yet
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, first, 0.6, FLAG_QUEUE, t0, true, t0);
+        sounds.update(None, &world, &listener, t0);
+        assert!(sounds.sources[&child].playing.is_some(), "the predecessor plays");
+        sounds.attach_at(None, child, Uuid::nil(), 0.0, 0, t0, false, t0);
+        sounds.attach_at(None, child, second, 0.6, FLAG_QUEUE, t0, true, t0);
+        // the predecessor finishes: the successor is promoted and waits
+        // for its asset, invalidation preserved
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(1));
+        let s = &sounds.sources[&child];
+        assert!(
+            s.playing.is_none() && s.pending.is_some() && s.sound == second,
+            "promoted and pending"
+        );
+        // its unchanged snapshot arrives (queueing packet ask, new gain)
+        sounds.attach_at(None, child, second, 0.9, FLAG_QUEUE, t0, false, t0);
+        let s = &sounds.sources[&child];
+        assert_eq!(s.gain, 0.9, "gain lands");
+        assert_eq!(s.queued, None, "not queued behind itself");
+        // the asset arrives: it plays exactly once
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(2));
+        assert!(sounds.sources[&child].playing.is_some(), "the successor plays");
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(3));
+        assert_eq!(sounds.voices(), 0, "and does not play a second time");
     }
 
     /// A triggered one-shot refused at the deadline leaves no tentative
