@@ -911,20 +911,15 @@ impl App {
         if refresh {
             // Unlike rez supports, texture/material targets include transparent
             // faces. Keep the exact face from the same query as the object.
-            let hud = self
-                .settings
-                .show_huds
-                .then_some(self.scene.lists.hud_view)
-                .flatten()
-                .and_then(|view| {
-                    self.scene.resource_drop_face_at_ray(
-                        &self.world,
-                        view.ray(position.0, position.1),
-                        true,
-                        f32::INFINITY,
-                        &mut self.library_drag.candidates,
-                    )
-                });
+            let hud = self.huds_shown().then_some(self.scene.lists.hud_view).flatten().and_then(|view| {
+                self.scene.resource_drop_face_at_ray(
+                    &self.world,
+                    view.ray(position.0, position.1),
+                    true,
+                    f32::INFINITY,
+                    &mut self.library_drag.candidates,
+                )
+            });
             let surface = hud.or_else(|| {
                 self.scene.resource_drop_face_at_ray(
                     &self.world,

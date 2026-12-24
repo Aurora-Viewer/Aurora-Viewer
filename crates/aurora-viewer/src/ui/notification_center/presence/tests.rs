@@ -155,6 +155,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         location_hidden: false,
         show_bug_report: true,
         show_huds: true,
+        hud_keys: String::new(),
         hud_zoom: 1.0,
         region: "Aurora Demo",
         parcel: "Aurora Plaza",
