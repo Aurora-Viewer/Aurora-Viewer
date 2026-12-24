@@ -30,7 +30,7 @@
 //! (Preferences › Aurora › Animations).
 
 use super::Rig;
-use aurora_assets::Animation;
+use aurora_assets::anim::StoredAnimation;
 use glam::{Quat, Vec3};
 use std::time::{Duration, Instant};
 
@@ -76,7 +76,7 @@ const PACE_RANGE: (f32, f32) = (0.25, 10.0);
 /// keeps its planted foot still: the mean backward speed of the lower
 /// ankle while it sweeps back, over one loop, on the rest skeleton.
 /// None when the animation does not walk.
-pub(super) fn natural_speed(anim: &Animation, joints: &[Option<usize>], rig: &Rig) -> Option<f32> {
+pub(super) fn natural_speed(anim: &StoredAnimation, joints: &[Option<usize>], rig: &Rig) -> Option<f32> {
     let (loop_in, loop_out) = anim.loop_range()?;
     let span = loop_out - loop_in;
     if !(LOOP_RANGE.0..=LOOP_RANGE.1).contains(&span) {
@@ -267,8 +267,8 @@ pub(super) fn step(current: f32, ground: Option<Vec3>, natural: f32, max: f32, r
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aurora_assets::Skeleton;
     use aurora_assets::anim::{JointMotion, RotKey};
+    use aurora_assets::{Animation, Skeleton};
 
     fn rig() -> Rig {
         let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
@@ -321,8 +321,11 @@ mod tests {
         }
     }
 
-    fn bound(anim: &Animation, rig: &Rig) -> Vec<Option<usize>> {
-        anim.joints.iter().map(|j| rig.names.get(&j.joint_name).copied()).collect()
+    /// `natural_speed` of an animation built here, bound to `rig` and stored
+    /// as a downloaded one is.
+    fn pace(anim: &Animation, rig: &Rig) -> Option<f32> {
+        let joints: Vec<Option<usize>> = anim.joints.iter().map(|j| rig.names.get(&j.joint_name).copied()).collect();
+        natural_speed(&StoredAnimation::from(anim.clone()), &joints, rig)
     }
 
     #[test]
@@ -330,8 +333,8 @@ mod tests {
         let rig = rig();
         let slow = walk(0.35, 1.2);
         let fast = walk(0.35, 0.6);
-        let slow_pace = natural_speed(&slow, &bound(&slow, &rig), &rig).expect("a walk");
-        let fast_pace = natural_speed(&fast, &bound(&fast, &rig), &rig).expect("a walk");
+        let slow_pace = pace(&slow, &rig).expect("a walk");
+        let fast_pace = pace(&fast, &rig).expect("a walk");
         assert!(slow_pace > PACE_RANGE.0 && slow_pace < 3.0, "{slow_pace}");
         // the same stride twice as often covers ground twice as fast
         assert!((fast_pace / slow_pace - 2.0).abs() < 0.05, "{slow_pace} {fast_pace}");
@@ -342,12 +345,12 @@ mod tests {
         let rig = rig();
         let mut one_leg = walk(0.35, 1.0);
         one_leg.joints.retain(|j| j.joint_name.ends_with("Left"));
-        assert_eq!(natural_speed(&one_leg, &bound(&one_leg, &rig), &rig), None);
+        assert_eq!(pace(&one_leg, &rig), None);
         let mut once = walk(0.35, 1.0);
         once.looping = false;
-        assert_eq!(natural_speed(&once, &bound(&once, &rig), &rig), None);
+        assert_eq!(pace(&once, &rig), None);
         let still = walk(0.0, 1.0);
-        assert_eq!(natural_speed(&still, &bound(&still, &rig), &rig), None);
+        assert_eq!(pace(&still, &rig), None);
     }
 
     #[test]
@@ -355,7 +358,7 @@ mod tests {
         let rig = rig();
         for (id, data) in crate::scene::default_motions::gait_assets() {
             let anim = aurora_assets::anim::parse_animation(data).expect("built-in gait");
-            let pace = natural_speed(&anim, &bound(&anim, &rig), &rig);
+            let pace = pace(&anim, &rig);
             assert!(pace.is_some_and(|p| (0.5..8.0).contains(&p)), "{id}: {pace:?}");
         }
     }
