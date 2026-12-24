@@ -300,14 +300,14 @@ pub fn apply_tab(tool: &mut BuildTool) {
     };
     tool.ui.tex_tab = match sub.trim() {
         "pbr" => 1,
-        "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" => 0,
+        "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "bp-pictures" => 0,
         "media" => 2,
         _ => tool.ui.tex_tab,
     };
     // The scenario's tab, not the one its selection would open on.
     if matches!(
         sub.trim(),
-        "pbr" | "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "media"
+        "pbr" | "bp" | "classic" | "bp-normal" | "bp-specular" | "bp-alpha" | "bp-pictures" | "media"
     ) {
         tool.keep_texture_tab();
     }
@@ -316,6 +316,37 @@ pub fn apply_tab(tool: &mut BuildTool) {
         "bp-specular" => tool.ui.bp_channel = 2,
         _ => {}
     }
+}
+
+/// `AURORA_DEMO_BUILD_TAB=texture:bp-pictures`: pictures with and without an
+/// alpha channel in the inventory, for the texture picker.
+pub fn alpha_pictures(world: &mut World) {
+    use aurora_net::build::perm;
+    if !texture_tab_demo("bp-pictures") {
+        return;
+    }
+    texture_inventory(world);
+    let pictures = [
+        (crate::demo::TEX_GRADIENT, aurora_i18n::tr!("demo-auto-blend")),
+        (crate::demo::TEX_HOLES, aurora_i18n::tr!("demo-auto-mask")),
+        (crate::demo::TEX_TILES, aurora_i18n::tr!("build-demo-sim-light-wood")),
+    ];
+    let items = pictures
+        .into_iter()
+        .enumerate()
+        .map(|(index, (asset_id, name))| aurora_net::inventory::InvItem {
+            id: uuid::Uuid::from_u128(99880 + index as u128),
+            parent: world.inventory.root,
+            owner: world.agent_id,
+            asset_id,
+            inv_type: 0,
+            owner_mask: perm::COPY | perm::MODIFY | perm::TRANSFER,
+            name: name.to_owned(),
+            ..Default::default()
+        });
+    let items = items.collect();
+    world.inventory.add_items(items);
+    world.inventory.generation += 1;
 }
 
 pub fn texture_inventory(world: &mut World) {
@@ -1100,10 +1131,19 @@ fn bp_alpha_demo() -> bool {
     std::env::var("AURORA_DEMO_BUILD_TAB").is_ok_and(|value| is_bp_alpha_tab(&value))
 }
 
+/// `AURORA_DEMO_BUILD_TAB=texture:<wanted>`.
+fn texture_tab_demo(wanted: &str) -> bool {
+    std::env::var("AURORA_DEMO_BUILD_TAB").is_ok_and(|value| is_texture_tab(&value, wanted))
+}
+
 fn is_bp_alpha_tab(value: &str) -> bool {
+    is_texture_tab(value, "bp-alpha")
+}
+
+fn is_texture_tab(value: &str, wanted: &str) -> bool {
     let head = value.split('+').next().unwrap_or("");
     head.split_once(':')
-        .is_some_and(|(tab, sub)| tab.trim() == "texture" && sub.trim() == "bp-alpha")
+        .is_some_and(|(tab, sub)| tab.trim() == "texture" && sub.trim() == wanted)
 }
 
 fn x_start(tool: &BuildTool) -> f32 {

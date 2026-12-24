@@ -1676,6 +1676,19 @@ fn set_slot_alpha(alpha: &mut Vec<AlphaKind>, generation: &mut u64, changes: &mu
     }
 }
 
+/// Whether the picture in `slot` has an alpha channel (`has_alpha_channel`).
+fn set_slot_alpha_channel(channels: &mut Vec<bool>, generation: &mut u64, changes: &mut Vec<u32>, slot: u32, has: bool) {
+    let i = slot as usize;
+    if i >= channels.len() {
+        channels.resize(i + 1024, false);
+    }
+    if channels[i] != has {
+        channels[i] = has;
+        *generation += 1;
+        changes.push(slot);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReductionReason {
     MaxResolution,
@@ -2733,6 +2746,14 @@ impl TextureStreamer {
                     &mut self.alpha_changes,
                     slot,
                     made.alpha,
+                );
+                // (the demo's opaque pictures count as made without the channel)
+                set_slot_alpha_channel(
+                    &mut self.alpha_channel_by_slot,
+                    &mut self.generation,
+                    &mut self.alpha_changes,
+                    slot,
+                    made.alpha != AlphaKind::Opaque,
                 );
                 if short {
                     // (its pick mask waits with it: clicks hit the solid
@@ -5314,14 +5335,13 @@ impl TextureStreamer {
                 self.generation += 1;
                 self.alpha_changes.push(e.slot);
             }
-            if slot >= self.alpha_channel_by_slot.len() {
-                self.alpha_channel_by_slot.resize(slot + 1024, false);
-            }
-            if self.alpha_channel_by_slot[slot] != u.alpha_channel {
-                self.alpha_channel_by_slot[slot] = u.alpha_channel;
-                self.generation += 1;
-                self.alpha_changes.push(e.slot);
-            }
+            set_slot_alpha_channel(
+                &mut self.alpha_channel_by_slot,
+                &mut self.generation,
+                &mut self.alpha_changes,
+                e.slot,
+                u.alpha_channel,
+            );
             u.retire(&mut self.trash);
         }
         for u in waiting {
