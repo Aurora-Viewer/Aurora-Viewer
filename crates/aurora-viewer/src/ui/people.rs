@@ -1,26 +1,26 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
+//   [Firestorm] newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
 //     Copyright (c) 2014 Ansariel Hiller
 //     originally LGPL 2.1 only
-//   newview/fscommon.cpp, newview/fscommon.h
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
+//   [Firestorm] newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
 //     Copyright (c) 2014 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaterradar.cpp, newview/fsfloaterradar.h, newview/fsradar.cpp,
+//   [Firestorm] newview/fsfloaterradar.cpp, newview/fsfloaterradar.h, newview/fsradar.cpp,
 //   newview/fsradar.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//   [Firestorm] newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llavatarlist.cpp, newview/llavatarlist.h,
+//   [Firestorm] newview/llavatarlist.cpp, newview/llavatarlist.h,
 //   newview/llfloateravatarpicker.cpp, newview/llfloateravatarpicker.h,
 //   newview/llgroupactions.cpp, newview/llgroupactions.h,
 //   newview/llgrouplist.cpp, newview/llgrouplist.h, newview/llgroupmgr.cpp,
@@ -29,10 +29,10 @@
 //   newview/llpanelpeople.cpp, newview/llpanelpeople.h
 //     Copyright (C) 2001-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/panel_people.xml
+//   [Firestorm] newview/skins/default/xui/en/panel_people.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

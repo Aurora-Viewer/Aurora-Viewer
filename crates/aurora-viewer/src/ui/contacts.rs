@@ -1966,7 +1966,7 @@ pub(crate) fn set_label(choice: &str) -> String {
 }
 
 /// The contact sets panel (FSPanelContactSets): the third tab of the contacts,
-/// and the last one of People in its Legacy look (panel_people.xml).
+/// and the last one of People in its Legacy look (`people.rs`).
 pub(super) fn sets_tab(
     ui: &mut egui::Ui,
     p: &Palette,

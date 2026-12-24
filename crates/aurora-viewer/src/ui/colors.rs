@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fschathistory.cpp, newview/fschathistory.h, newview/llnetmap.cpp,
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h, newview/llnetmap.cpp,
 //   newview/llnetmap.h, newview/llviewerchat.cpp, newview/llviewerchat.h,
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
@@ -8,21 +8,22 @@
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, name tag distance colours)
 //     and Cinder Roxley (FS:CR, friend and Linden colours)
-//   newview/fsfloateraddtocontactset.cpp,
+//   [Firestorm] newview/fsfloateraddtocontactset.cpp,
 //   newview/fsfloatercontactsetconfiguration.cpp,
 //   newview/fspanelcontactsets.cpp
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
-//   newview/fsradarentry.cpp, newview/fsradarentry.h
+//   [Firestorm] newview/fsradarentry.cpp, newview/fsradarentry.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llavatarlistitem.cpp
+//   [Firestorm] newview/llavatarlistitem.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, friend colours by contact set)
-//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
+//     with changes by PanteraPolnocy (friend colours by contact set)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
