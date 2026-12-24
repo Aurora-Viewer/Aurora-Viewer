@@ -10859,7 +10859,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         // never the screen's colour where it holds the kept ambient, and
         // before either use of what the screen shows
         let copy = "        var before = seen_before(hit, dir);\n";
-        let gate = "        if (bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0) {\n            before.seen = false;\n        }\n";
+        // (but a fullbright face's, which holds none of it)
+        let gate = "        let unlit = (record_vec(record, RECORD_FLAGS).x & FLAG_FULLBRIGHT) != 0u;\n        if (bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0 && !unlit) {\n            before.seen = false;\n        }\n";
         let (at, gated) = (gi.find(copy).expect("the screen's copy"), gi.find(gate).expect("its gate"));
         assert!(
             at < gated && !gi[at + copy.len()..gated].contains("before.seen"),

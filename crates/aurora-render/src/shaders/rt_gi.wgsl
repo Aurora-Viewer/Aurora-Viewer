@@ -1054,8 +1054,12 @@ fn gi_trace_pixel(id: vec3<u32>) {
         // stands over it, the screen's colour holds that part, which is no
         // light that arrives (gi_hit.wgsl `hit_reach`): copied, the fill
         // of each wall lit the others, frame after frame. Every hit is
-        // lit here then, the ones the view shows as the others.
-        if (bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0) {
+        // lit here then, the ones the view shows as the others. But a
+        // fullbright face: its colour on the screen is its own, with no
+        // fill in it, and lit here it sent a lit face's light, nearly none
+        // in a room its signs alone light.
+        let unlit = (record_vec(record, RECORD_FLAGS).x & FLAG_FULLBRIGHT) != 0u;
+        if (bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0 && !unlit) {
             before.seen = false;
         }
         // a hit the lying snow covers is lit here, on the screen or not
