@@ -16455,6 +16455,10 @@ object-export-textures-missing = { $count ->
     [one] { $count } texture could not be saved.
    *[other] { $count } textures could not be saved.
     }
+object-export-materials-missing = { $count ->
+    [one] { $count } PBR material could not be read.
+   *[other] { $count } PBR materials could not be read.
+    }
 particle-editor-title = Particle editor
 particle-editor-menu-tip = Select an object you own to tune its particles.
 particle-editor-script-name = New Particle Script

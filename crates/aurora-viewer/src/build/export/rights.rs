@@ -49,12 +49,13 @@
 //!   the file takes that item's name. The blank texture is never written.
 //! - A face's PBR material (glTF only; Aurora's own, the Legacy Viewer
 //!   exports none) is written only with an inventory item that lets it be
-//!   exported, by the same item rule as a texture (a material has no
-//!   upload comment); each of its textures still needs its own right. The
+//!   exported as a texture's does (a material has no upload comment) and
+//!   gives copy and modify rights, as the reference viewers ask to save an
+//!   object's material (`material_export_allowed`); each of its textures still needs its own right. The
 //!   blank material, the viewer's built-in default, needs none.
 
 use crate::world::inventory::Inventory;
-use crate::world::inventory::actions::{ExportGrid, asset_export_allowed};
+use crate::world::inventory::actions::{ExportGrid, asset_export_allowed, material_export_allowed};
 use aurora_net::inventory::InvItem;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -203,7 +204,7 @@ pub fn material(cx: &Context, id: Uuid) -> Option<String> {
     let first = items.first()?;
     items
         .iter()
-        .any(|i| asset_export_allowed(i, cx.agent, cx.grid))
+        .any(|i| material_export_allowed(i, cx.agent, cx.grid))
         .then(|| first.name.trim().to_owned())
 }
 
@@ -576,8 +577,8 @@ mod tests {
             (
                 "its own, no copy",
                 item(1, "Steel", mat, ME, ME, MODIFY | TRANSFER, 0, false),
-                true,
-                true,
+                false,
+                false,
                 false,
             ),
             (
@@ -590,8 +591,15 @@ mod tests {
             (
                 "its own, no modify",
                 item(1, "Steel", mat, ME, ME, COPY | TRANSFER, 0, false),
-                true,
-                true,
+                false,
+                false,
+                false,
+            ),
+            (
+                "its own, Export but no copy",
+                item(1, "Steel", mat, ME, ME, MODIFY | TRANSFER | EXPORT, 0, false),
+                false,
+                false,
                 false,
             ),
             (

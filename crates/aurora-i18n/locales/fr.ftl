@@ -16472,6 +16472,10 @@ object-export-textures-missing = { $count ->
     [one] { $count } texture n'a pas pu être enregistrée.
    *[other] { $count } textures n'ont pas pu être enregistrées.
     }
+object-export-materials-missing = { $count ->
+    [one] { $count } matériau PBR n'a pas pu être lu.
+   *[other] { $count } matériaux PBR n'ont pas pu être lus.
+    }
 particle-editor-title = Éditeur de particules
 particle-editor-menu-tip = Sélectionnez un objet qui vous appartient pour régler ses particules.
 particle-editor-script-name = Nouveau script de particules

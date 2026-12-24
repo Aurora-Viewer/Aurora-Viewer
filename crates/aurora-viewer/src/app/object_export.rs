@@ -77,6 +77,9 @@ pub(super) struct Job {
     missing: Missing,
     /// The textures the rights take out of the allowed PBR materials.
     withheld: HashSet<Uuid>,
+    /// The allowed PBR materials that cannot be read, or did not come in
+    /// time: their faces keep their texture and colour.
+    unread_materials: HashSet<Uuid>,
     /// Texture and sculpt map uploaders read from their J2C comments
     /// (None: no comment, or not read in time).
     comments: HashMap<Uuid, Option<Upload>>,
@@ -102,6 +105,7 @@ pub(super) struct Job {
 struct Missing {
     shapes: HashSet<Uuid>,
     textures: HashSet<Uuid>,
+    materials: HashSet<Uuid>,
 }
 
 impl Missing {
@@ -109,6 +113,7 @@ impl Missing {
         Self {
             shapes: allowed.iter().map(|s| s.object).collect(),
             textures: files.iter().map(|(id, _)| *id).collect(),
+            materials: HashSet::new(),
         }
     }
 
@@ -874,6 +879,7 @@ impl App {
         let waited = self.object_export_job.saving.is_none_or(|t| now.duration_since(t) > MATERIAL_WAIT);
         let mut waiting_material = false;
         let mut withheld = HashSet::new();
+        let mut unread_materials = HashSet::new();
         let written: HashSet<Uuid> = files.iter().map(|(id, _)| *id).collect();
         for selected in &mut allowed {
             for face in drawn.remove(&selected.key).into_iter().flatten() {
@@ -886,6 +892,8 @@ impl App {
                         material: with_textures(material, &written),
                     };
                     selected.set_pbr(face.face, pbr);
+                } else if face.face < selected.face_count() {
+                    unread_materials.insert(face.asset);
                 }
             }
         }
@@ -923,6 +931,7 @@ impl App {
         job.waiting_mesh = !meshes.is_empty() && phase == Verification::Save;
         job.waiting_material = waiting_material && phase == Verification::Save;
         job.withheld = withheld;
+        job.unread_materials = unread_materials;
         job.pending.clear();
         // The last pass consumes buffered replies and rebuilds the selection
         // without submitting work that would be discarded immediately.
@@ -1193,6 +1202,7 @@ impl App {
                 job.missing.gathered(selected.object, false);
             }
         }
+        job.missing.materials = std::mem::take(&mut job.unread_materials);
         if ordered.is_empty() {
             self.object_export_done(&path, Err("no shapes available".into()));
             return Stage::Idle;
@@ -1259,6 +1269,13 @@ impl App {
                 if missing_textures > 0 {
                     body.push(' ');
                     body.push_str(&aurora_i18n::tr!("object-export-textures-missing", count = missing_textures));
+                }
+                if !missing.materials.is_empty() {
+                    body.push(' ');
+                    body.push_str(&aurora_i18n::tr!(
+                        "object-export-materials-missing",
+                        count = missing.materials.len()
+                    ));
                 }
                 self.world
                     .notifications
