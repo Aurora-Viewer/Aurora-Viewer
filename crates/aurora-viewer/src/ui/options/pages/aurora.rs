@@ -195,7 +195,14 @@ fn warned(help: &str, warning: &str) -> String {
 /// A per-account AO control of the worn bridge (Firestorm's
 /// BridgeIntegrationOC / BridgeIntegrationLM, panel_preferences_firestorm.xml):
 /// greyed until a login and while the bridge is off.
-fn scripted_ao_row(cx: &mut Cx, label: &str, hint: &str, state: Option<bool>, set: fn(&mut crate::ui::options::OptionsResult, bool)) {
+fn scripted_ao_row(
+    cx: &mut Cx,
+    link: &str,
+    label: &str,
+    hint: &str,
+    state: Option<bool>,
+    set: fn(&mut crate::ui::options::OptionsResult, bool),
+) {
     use aurora_i18n::tr;
     let p = cx.p;
     let enabled = state.is_some() && cx.s.use_bridge;
@@ -207,7 +214,7 @@ fn scripted_ao_row(cx: &mut Cx, label: &str, hint: &str, state: Option<bool>, se
     } else {
         hint
     };
-    cx.row_with(label, why, &super::super::cx::Nothing, |ui, _, _, r| {
+    cx.link_as(link).row_with(label, why, &super::super::cx::Nothing, |ui, _, _, r| {
         if ui.add_enabled_ui(enabled, |ui| super::super::toggle(ui, &p, &mut on)).inner {
             set(r, on);
         }
@@ -525,6 +532,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 let lockmeister = cx.st.lockmeister_ao;
                 scripted_ao_row(
                     cx,
+                    "aurora.opencollar_ao",
                     tr!("ui-options-aurora-opencollar-ao"),
                     tr!("ui-options-aurora-opencollar-ao-help"),
                     opencollar,
@@ -532,6 +540,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 );
                 scripted_ao_row(
                     cx,
+                    "aurora.lockmeister_ao",
                     tr!("ui-options-aurora-lockmeister-ao"),
                     tr!("ui-options-aurora-lockmeister-ao-help"),
                     lockmeister,
