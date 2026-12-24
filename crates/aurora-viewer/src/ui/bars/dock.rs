@@ -728,7 +728,7 @@ pub(super) fn tray_island(
                     crate::ui::widgets::minimize_floater(&ctx, &entry.id);
                 }
                 if entry.closable && crate::ui::menu::item(ui, p, "x", aurora_i18n::tr!("common-close")) {
-                    crate::ui::widgets::close_floater(&ctx, &entry.id);
+                    crate::ui::widgets::close_floater_of(&ctx, &entry.id, entry.instance);
                 }
             });
         };

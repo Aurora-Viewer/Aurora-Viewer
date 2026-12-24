@@ -51,6 +51,14 @@ impl Entry {
 /// The windows recorded this frame and the frame before, shared so a
 /// reader clones two pointers, never the lists. `known` holds every
 /// floater layer id recorded this session, for `front_floater`.
+/// One open window's lifetime: its instance and the frame it was last
+/// seen (drawn, or kept while the interface is hidden).
+#[derive(Debug, Clone, Copy)]
+struct Lifetime {
+    instance: u64,
+    frame: u64,
+}
+
 #[derive(Debug, Default, Clone)]
 struct Snapshot {
     frame: u64,
@@ -58,6 +66,9 @@ struct Snapshot {
     previous: Arc<Vec<Entry>>,
     known: Arc<HashSet<Id>>,
     next_instance: u64,
+    /// Open windows by floater layer id, separate from the frame lists so
+    /// hiding the interface (no recording) never ends a window's lifetime.
+    open: Arc<HashMap<Id, Lifetime>>,
 }
 
 /// The orphan ids the dock published, and the frame it published them in:
@@ -103,14 +114,14 @@ pub fn record(ctx: &Context, mut entry: Entry) -> u64 {
             snap.current = Arc::new(Vec::new());
             snap.frame = frame;
         }
-        // a window that was not here the frame before is a new instance:
-        // its id may be reused by another window, whose content differs
+        // an open window keeps its instance from the frame before (or the
+        // frame in progress); a closed or long-gone one starts a new one,
+        // so its id opening again never wears the earlier window's preview
         let instance = snap
-            .current
-            .iter()
-            .find(|e| e.id == entry.id)
-            .map(|e| e.instance)
-            .or_else(|| snap.previous.iter().find(|e| e.id == entry.id).map(|e| e.instance));
+            .open
+            .get(&layer)
+            .filter(|life| life.frame + 1 >= frame)
+            .map(|life| life.instance);
         let instance = match instance {
             Some(instance) => instance,
             None => {
@@ -119,6 +130,7 @@ pub fn record(ctx: &Context, mut entry: Entry) -> u64 {
             }
         };
         entry.instance = instance;
+        Arc::make_mut(&mut snap.open).insert(layer, Lifetime { instance, frame });
         Arc::make_mut(&mut snap.known).insert(layer);
         let current = Arc::make_mut(&mut snap.current);
         match current.iter_mut().find(|e| e.id == entry.id) {
@@ -141,13 +153,76 @@ pub fn record(ctx: &Context, mut entry: Entry) -> u64 {
     })
 }
 
-/// The live window instances by floater layer id, for pruning previews.
-fn live_instances(snap: &Snapshot) -> HashMap<Id, u64> {
-    snap.previous
+/// The open window instances by floater layer id, for pruning previews:
+/// only lifetimes seen this frame or the frame before, so a snapshot that
+/// stopped advancing (the last window closed) keeps no preview cached.
+fn live_instances(snap: &Snapshot, frame: u64) -> HashMap<Id, u64> {
+    snap.open
         .iter()
-        .chain(snap.current.iter())
-        .map(|e| (Id::unique(e.id.as_str()), e.instance))
+        .filter(|(_, life)| life.frame + 1 >= frame)
+        .map(|(id, life)| (*id, life.instance))
         .collect()
+}
+
+/// Keep an open window's instance while the interface is hidden and the
+/// window is not drawn: hiding is not closing, and its preview must still
+/// match when the interface comes back.
+pub fn keep_open(ctx: &Context, id: &str) {
+    if ctx.viewport_id() != ViewportId::ROOT {
+        return;
+    }
+    let frame = frame_of(ctx);
+    let layer = Id::unique(id);
+    let snap_id = Id::unique("window_tray_snapshot");
+    ctx.data_mut(|d| {
+        let Some(mut snap) = d.remove_temp::<Snapshot>(snap_id) else {
+            return;
+        };
+        if let Some(life) = Arc::make_mut(&mut snap.open).get_mut(&layer) {
+            life.frame = frame;
+        }
+        d.insert_temp(snap_id, snap);
+    });
+}
+
+/// Forget a closed window: it leaves the tray and its lifetime, so the
+/// same id opening again is a new instance with no old thumbnail.
+pub fn closed(ctx: &Context, id: &str) {
+    if ctx.viewport_id() != ViewportId::ROOT {
+        return;
+    }
+    let layer = Id::unique(id);
+    let snap_id = Id::unique("window_tray_snapshot");
+    let seen = ctx.data(|d| {
+        d.get_temp::<Snapshot>(snap_id).is_some_and(|snap| {
+            snap.open.contains_key(&layer)
+                || snap.current.iter().any(|e| Id::unique(e.id.as_str()) == layer)
+                || snap.previous.iter().any(|e| Id::unique(e.id.as_str()) == layer)
+        })
+    });
+    if !seen {
+        return;
+    }
+    ctx.data_mut(|d| {
+        let Some(mut snap) = d.remove_temp::<Snapshot>(snap_id) else {
+            return;
+        };
+        Arc::make_mut(&mut snap.open).remove(&layer);
+        Arc::make_mut(&mut snap.current).retain(|e| Id::unique(e.id.as_str()) != layer);
+        Arc::make_mut(&mut snap.previous).retain(|e| Id::unique(e.id.as_str()) != layer);
+        d.insert_temp(snap_id, snap);
+    });
+}
+
+/// A window's open instance, while its lifetime is still live.
+pub fn instance_of(ctx: &Context, id: &str) -> Option<u64> {
+    let frame = frame_of(ctx);
+    let layer = Id::unique(id);
+    let snap = ctx.data(|d| d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot")))?;
+    snap.open
+        .get(&layer)
+        .filter(|life| life.frame + 1 >= frame)
+        .map(|life| life.instance)
 }
 
 /// The windows open as of the last completed frame, in draw order: the
@@ -198,7 +273,7 @@ pub fn publish(ctx: &Context, ids: HashSet<Id>, previews: bool) {
             // closed windows leave the cache on publish too, not only on
             // the next capture of some other floater; a reopened id is a
             // new instance, so its old thumbnail leaves as well
-            let live = live_instances(&snap);
+            let live = live_instances(&snap, frame);
             let cache = Arc::make_mut(&mut arc);
             cache.map.retain(|key, _| live.get(&key.0) == Some(&key.1));
             cache.order.retain(|key| live.get(&key.0) == Some(&key.1));
@@ -262,10 +337,11 @@ pub fn capture(ctx: &Context, id: Id, instance: u64, layer: LayerId, rect: Rect)
     if !reachable {
         return;
     }
+    let frame = frame_of(ctx);
     let key = (id, instance);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut hasher);
-    if !(frame_of(ctx) + hasher.finish()).is_multiple_of(6) {
+    if !(frame + hasher.finish()).is_multiple_of(6) {
         return;
     }
     let painter = ctx.layer_painter(layer);
@@ -307,7 +383,7 @@ pub fn capture(ctx: &Context, id: Id, instance: u64, layer: LayerId, rect: Rect)
         // closed windows and superseded instances leave: only the
         // recorded instances stay
         if let Some(snap) = d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot")) {
-            let live = live_instances(&snap);
+            let live = live_instances(&snap, frame);
             cache.map.retain(|key, _| live.get(&key.0) == Some(&key.1));
             cache.order.retain(|key| live.get(&key.0) == Some(&key.1));
         }
@@ -1000,5 +1076,161 @@ mod tests {
             "the old thumbnail does not serve the new window"
         );
         assert!(preview(&ctx, "one", old).is_none(), "the old instance's thumbnail is pruned");
+    }
+
+    /// Closing a window and reopening the same id the next frame starts a
+    /// new instance, so the closed window's thumbnail never serves it.
+    #[test]
+    fn closing_a_window_and_reopening_it_next_frame_starts_a_new_instance() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 80.0));
+        let mut first = 0;
+        for _ in 0..8 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                first = record(ui.ctx(), entry("one"));
+                publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
+                let layer = LayerId::new(egui::Order::Middle, Id::unique("one"));
+                ui.ctx()
+                    .layer_painter(layer)
+                    .circle_filled(Pos2::new(50.0, 40.0), 10.0, egui::Color32::WHITE);
+                capture(ui.ctx(), Id::unique("one"), first, layer, rect);
+            });
+            out.textures_delta.clear();
+            if preview(&ctx, "one", first).is_some() {
+                break;
+            }
+        }
+        assert!(preview(&ctx, "one", first).is_some(), "the first window is captured");
+        // the window closes after it was recorded this frame
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            record(ui.ctx(), entry("one"));
+            closed(ui.ctx(), "one");
+        });
+        out.textures_delta.clear();
+        // the same id opens again the next frame, minimized so it never captures
+        let mut second = 0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut reopened = entry("one");
+            reopened.minimized = true;
+            second = record(ui.ctx(), reopened);
+            publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
+        });
+        out.textures_delta.clear();
+        assert_ne!(second, first, "reopening the id the next frame starts a new instance");
+        assert!(
+            preview(&ctx, "one", second).is_none(),
+            "the closed window's thumbnail never serves the new one"
+        );
+        assert!(preview(&ctx, "one", first).is_none(), "the closed window's thumbnail is pruned");
+    }
+
+    /// Hiding the interface skips recording, but not closing: the window
+    /// keeps its instance and its thumbnail when the interface comes back.
+    #[test]
+    fn hiding_the_interface_keeps_a_window_instance_and_preview() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 80.0));
+        let mut instance = 0;
+        for _ in 0..8 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                instance = record(ui.ctx(), entry("one"));
+                publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
+                let layer = LayerId::new(egui::Order::Middle, Id::unique("one"));
+                ui.ctx()
+                    .layer_painter(layer)
+                    .circle_filled(Pos2::new(50.0, 40.0), 10.0, egui::Color32::WHITE);
+                capture(ui.ctx(), Id::unique("one"), instance, layer, rect);
+            });
+            out.textures_delta.clear();
+            if preview(&ctx, "one", instance).is_some() {
+                break;
+            }
+        }
+        assert!(preview(&ctx, "one", instance).is_some(), "the window is captured");
+        // the interface is hidden for a few frames: only keep_open runs
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                keep_open(ui.ctx(), "one");
+            });
+            out.textures_delta.clear();
+        }
+        // the interface is back: the same window records again
+        let mut again = 0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            again = record(ui.ctx(), entry("one"));
+            publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
+        });
+        out.textures_delta.clear();
+        assert_eq!(again, instance, "a hidden window keeps its instance");
+        assert!(preview(&ctx, "one", instance).is_some(), "a hidden window keeps its thumbnail");
+    }
+
+    /// A snapshot that stopped advancing (the last floater closed without
+    /// a close call) keeps no preview cached when the dock publishes.
+    #[test]
+    fn an_expired_snapshot_keeps_no_preview_cached() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 80.0));
+        let mut instance = 0;
+        for _ in 0..8 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                instance = record(ui.ctx(), entry("one"));
+                publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
+                let layer = LayerId::new(egui::Order::Middle, Id::unique("one"));
+                ui.ctx()
+                    .layer_painter(layer)
+                    .circle_filled(Pos2::new(50.0, 40.0), 10.0, egui::Color32::WHITE);
+                capture(ui.ctx(), Id::unique("one"), instance, layer, rect);
+            });
+            out.textures_delta.clear();
+            if preview(&ctx, "one", instance).is_some() {
+                break;
+            }
+        }
+        assert!(preview(&ctx, "one", instance).is_some(), "the window is captured");
+        // no floater records for several frames: the snapshot goes stale
+        run_frame(&ctx);
+        run_frame(&ctx);
+        run_frame(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            publish(ui.ctx(), HashSet::new(), true);
+        });
+        out.textures_delta.clear();
+        assert!(
+            preview(&ctx, "one", instance).is_none(),
+            "an expired snapshot keeps no preview cached"
+        );
+    }
+
+    /// A close asked of one window instance never reaches a replacement
+    /// that later uses the same id.
+    #[test]
+    fn a_close_asked_of_one_instance_does_not_reach_a_replacement() {
+        let ctx = egui::Context::default();
+        let mut old = 0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            old = record(ui.ctx(), entry("one"));
+            crate::ui::widgets::close_floater_of(ui.ctx(), "one", old);
+            closed(ui.ctx(), "one");
+        });
+        out.textures_delta.clear();
+        let mut new = 0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            new = record(ui.ctx(), entry("one"));
+            assert_ne!(new, old);
+            assert!(
+                !crate::ui::widgets::close_asked(ui.ctx(), "one"),
+                "the replacement does not answer the old window's close"
+            );
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::ui::widgets::close_floater_of(ui.ctx(), "one", new);
+            assert!(
+                crate::ui::widgets::close_asked(ui.ctx(), "one"),
+                "the current instance answers its own close"
+            );
+        });
+        out.textures_delta.clear();
     }
 }

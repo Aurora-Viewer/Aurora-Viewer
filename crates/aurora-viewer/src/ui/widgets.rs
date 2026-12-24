@@ -1309,6 +1309,13 @@ impl<'a> Floater<'a> {
             if close_asked(ctx, self.id) {
                 *open = false;
             }
+            // hiding the interface is not closing: a still-open window
+            // keeps its tray lifetime and its preview
+            if *open {
+                tray::keep_open(ctx, self.id);
+            } else {
+                tray::closed(ctx, self.id);
+            }
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
             }
@@ -1319,6 +1326,7 @@ impl<'a> Floater<'a> {
             return;
         }
         if !*open {
+            tray::closed(ctx, self.id);
             crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
@@ -1462,6 +1470,7 @@ impl<'a> Floater<'a> {
         if minimized && !compact && !toggle_min && tray::suppressed(ctx, self.id) {
             if close {
                 *open = false;
+                tray::closed(ctx, self.id);
                 unminimize_quietly(ctx, self.id);
             }
             // Close All still closes it (unsaved-changes prompt included);
@@ -2152,6 +2161,7 @@ impl<'a> Floater<'a> {
         title_draft_end(ctx, window_id, self.title_rename.as_ref(), title_draft, title_finished);
         if close {
             *open = false;
+            tray::closed(ctx, self.id);
             // LLFloater::closeFloater: "Always unminimize before trying to
             // close", the window opens again expanded
             unminimize_quietly(ctx, self.id);
@@ -2208,6 +2218,7 @@ impl<'a> Floater<'a> {
             // next time, and only a drag or its button sends it out again
             crate::outside::want(ctx, window_id, false);
             *open = false;
+            tray::closed(ctx, self.id);
             return;
         }
         // (no longer at its place among the windows inside)
@@ -3716,12 +3727,37 @@ pub fn toggle_floater_closing(ctx: &egui::Context, id: &str, open: bool) -> bool
     !open
 }
 
+/// A close request: the frame asked, and the window instance the asker saw
+/// (the tray's), so a replacement with the same id never receives it.
+#[derive(Clone, Copy, Default)]
+struct CloseAsk {
+    frame: u64,
+    instance: Option<u64>,
+}
+
 /// Close the floater `id` as its cross does, so that the window's own close
 /// runs (its questions, its cleanup): on its next frame drawn, this one or
 /// the next. A request for a window not drawn by then is dropped.
 pub fn close_floater(ctx: &egui::Context, id: &str) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(CLOSE), frame));
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(id).with(CLOSE), CloseAsk { frame, instance: None });
+    });
+}
+
+/// Close the floater `id`'s window instance `instance` (the tray's entry):
+/// dropped when that window has closed and its id now belongs to another.
+pub fn close_floater_of(ctx: &egui::Context, id: &str, instance: u64) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique(id).with(CLOSE),
+            CloseAsk {
+                frame,
+                instance: Some(instance),
+            },
+        );
+    });
 }
 
 /// The window `window` (a floater's `egui::Id`) is asked to close, as
@@ -3729,7 +3765,9 @@ pub fn close_floater(ctx: &egui::Context, id: &str) {
 /// viewer's.
 pub(crate) fn close_window(ctx: &egui::Context, window: egui::Id) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data_mut(|d| d.insert_temp(window.with(CLOSE), frame));
+    ctx.data_mut(|d| {
+        d.insert_temp(window.with(CLOSE), CloseAsk { frame, instance: None });
+    });
 }
 
 /// A close asked of the window `window` still waits when its window is
@@ -3739,9 +3777,9 @@ pub(crate) fn close_window(ctx: &egui::Context, window: egui::Id) {
 pub(crate) fn keep_close_asked(ctx: &egui::Context, window: egui::Id) -> bool {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| {
-        let waits = d.get_temp::<u64>(window.with(CLOSE)).is_some();
+        let waits = d.get_temp::<CloseAsk>(window.with(CLOSE)).is_some();
         if waits {
-            d.insert_temp(window.with(CLOSE), frame);
+            d.insert_temp(window.with(CLOSE), CloseAsk { frame, instance: None });
         }
         waits
     })
@@ -3750,8 +3788,8 @@ pub(crate) fn keep_close_asked(ctx: &egui::Context, window: egui::Id) -> bool {
 /// The floater `id` was asked to close ([`close_floater`]), once.
 fn close_asked(ctx: &egui::Context, id: &str) -> bool {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::unique(id).with(CLOSE)))
-        .is_some_and(|at| at + 1 >= frame)
+    let ask = ctx.data_mut(|d| d.remove_temp::<CloseAsk>(egui::Id::unique(id).with(CLOSE)));
+    ask.is_some_and(|ask| ask.frame + 1 >= frame && ask.instance.is_none_or(|instance| tray::instance_of(ctx, id) == Some(instance)))
 }
 
 /// Open the floater `id` (LLFloaterReg::showInstance): expanded, whether it
