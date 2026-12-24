@@ -48,7 +48,6 @@ pub fn dialog_channel(bridge: Uuid) -> i32 {
 /// A posing request on our screen.
 struct Asked {
     object: Uuid,
-    at: Instant,
     /// The label of "Yes, always", which bridges before 1.46 do not offer.
     always: Option<String>,
     no: String,
@@ -103,6 +102,9 @@ pub struct Given {
     /// Our last `who` in nearby chat.
     who: Option<Instant>,
     stopping: HashMap<Uuid, Instant>,
+    /// Whose bridge spoke to us before we saw them, and when: on our arrival
+    /// in a region its dialogs can come first.
+    unseen: HashMap<Uuid, Instant>,
 }
 
 /// `id` is in our region, in sight or on the map.
@@ -148,11 +150,13 @@ impl Given {
                 && *owner_id != world.agent_id
                 && *channel == dialog_channel(*object_id) =>
             {
+                if !in_region(world, *owner_id) {
+                    self.unseen.insert(*owner_id, now);
+                }
                 match buttons.as_slice() {
                     [_, middle @ .., no] if middle.len() < 2 => {
                         let asked = Asked {
                             object: *object_id,
-                            at: now,
                             always: middle.first().cloned(),
                             no: no.clone(),
                             answered: None,
@@ -245,6 +249,12 @@ impl Given {
         self.asked.clear();
         self.buttons.clear();
         self.stopping.clear();
+        self.unseen.clear();
+    }
+
+    /// `id` is in our region, as far as we know.
+    fn is_here(&self, world: &World, id: Uuid) -> bool {
+        in_region(world, id) || self.unseen.contains_key(&id)
     }
 
     /// Each frame: what holds in one region ends with it, ours or theirs.
@@ -252,18 +262,20 @@ impl Given {
         if self.region != world.main_region || world.teleporting {
             self.enter(world);
         }
+        self.unseen
+            .retain(|id, at| !in_region(world, *id) && now.duration_since(*at) < REPLY);
+        let unseen = &self.unseen;
+        let here = |id: &Uuid| in_region(world, *id) || unseen.contains_key(id);
         // a bridge worn again has another key: its old Stop button is no use
         // once they left, even if they come back
-        self.here.retain(|id, _| in_region(world, *id));
-        // (on our arrival their dialog can come before we see them)
-        self.asked
-            .retain(|id, asked| in_region(world, *id) || now.duration_since(asked.at) < REPLY);
-        self.buttons.retain(|id, _| in_region(world, *id));
-        self.stopping.retain(|id, _| in_region(world, *id));
+        self.here.retain(|id, _| here(id));
+        self.asked.retain(|id, _| here(id));
+        self.buttons.retain(|id, _| here(id));
+        self.stopping.retain(|id, _| here(id));
     }
 
     fn standing(&self, world: &World, id: Uuid, now: Instant) -> Standing {
-        if !in_region(world, id) {
+        if !self.is_here(world, id) {
             return Standing::Away;
         }
         match self.stopping.get(&id) {
@@ -309,7 +321,7 @@ impl Given {
     /// Take our permission back from `id`: the command to send, or None when
     /// they would not hear it. The row goes once their bridge confirms it.
     pub fn stop(&mut self, world: &World, id: Uuid, now: Instant) -> Option<NetCommand> {
-        if !in_region(world, id) {
+        if !self.is_here(world, id) {
             return None;
         }
         if self.stopping.contains_key(&id) {
