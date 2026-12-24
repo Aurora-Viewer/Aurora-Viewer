@@ -27786,6 +27786,7 @@ impl ApplicationHandler for App {
                         | "aurora-gallery"
                         | "aurora-gallery-system-folders"
                         | "aurora-system-folders"
+                        | "aurora-official-system-folders"
                         | "aurora-filtered"
                         | "aurora-gallery-medium"
                         | "aurora-gallery-large"
@@ -27972,6 +27973,17 @@ impl ApplicationHandler for App {
                             crate::world::inventory::demo::seed_system_folders(&mut self.world.inventory);
                             self.inventory_ui.demo_browse_root(&self.world.inventory);
                             self.panels.camera_controls = false;
+                        }
+                        // the system folders under the names the grid gives
+                        // them, shown in the language chosen, Clothing
+                        // selected for the details pane
+                        if view == "aurora-official-system-folders" {
+                            let clothing = crate::world::inventory::demo::seed_official_folder_names(&mut self.world.inventory);
+                            self.settings.inventory.show_details = true;
+                            if let Some(clothing) = clothing {
+                                self.inventory_ui.selection = [clothing].into();
+                                self.inventory_ui.selected = Some(clothing);
+                            }
                         }
                         // the preview pane on the demo's notecard
                         if view == "aurora-explorer-preview" {

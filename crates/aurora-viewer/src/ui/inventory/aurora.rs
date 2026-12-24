@@ -155,6 +155,7 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             "aurora-wide"
             | "aurora-gallery"
             | "aurora-system-folders"
+            | "aurora-official-system-folders"
             | "aurora-gallery-system-folders"
             | "aurora-filtered"
             | "aurora-recent-date-cleared"
@@ -1268,6 +1269,64 @@ mod tests {
         assert_eq!(h.st.folder_filter.as_deref(), Some(folder_name(&h.inv, sub).as_str()));
         assert!(h.st.flat.order.contains(&sub) && h.st.flat.order.contains(&twin), "both listed");
         assert!(h.st.path_edit.is_none());
+    }
+
+    #[test]
+    fn enter_on_a_tab_path_whose_folder_went_away_opens_no_namesake() {
+        let key = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let mut h = Harness::new(WIDE_SIZE);
+        h.frames(2);
+        let (root, here) = (h.inv.root, Uuid::from_u128(8000));
+        let written = |inv: &Inventory, id: Uuid| format!("{}{PATH_SEPARATOR}", path_text(inv, root, id));
+        h.st.path_edit = Some(PathEdit::new(written(&h.inv, here)));
+        h.frames(2);
+        h.run(vec![key(egui::Key::Tab)]);
+        h.frames(2);
+        let text = h.st.path_edit.as_ref().expect("the field stays open").text.clone();
+        let chosen = h
+            .inv
+            .folders
+            .keys()
+            .copied()
+            .find(|id| written(&h.inv, *id) == text)
+            .expect("Tab wrote a folder's path");
+        // the chosen folder leaves the inventory's reach, and another one
+        // takes its name and place, with a child the typed rest names
+        let name = h.inv.folders[&chosen].info.name.clone();
+        h.inv.folders.get_mut(&chosen).unwrap().info.parent = Uuid::from_u128(0xdead);
+        let (namesake, inside) = (Uuid::from_u128(0xbeef), Uuid::from_u128(0xbeef1));
+        h.inv.created_folders(vec![
+            aurora_net::inventory::InvFolder {
+                id: namesake,
+                parent: here,
+                name,
+                ..Default::default()
+            },
+            aurora_net::inventory::InvFolder {
+                id: inside,
+                parent: namesake,
+                name: "x".into(),
+                ..Default::default()
+            },
+        ]);
+        h.frames(2);
+        h.run(vec![egui::Event::Text("x".into())]);
+        h.frames(2);
+        assert!(
+            h.st.path_edit.as_ref().is_some_and(|edit| edit.text.ends_with('x')),
+            "the letter was typed after Tab's text"
+        );
+        let browse = h.st.browse;
+        h.run(vec![key(egui::Key::Enter)]);
+        h.frames(2);
+        assert_eq!(h.st.browse, browse, "the namesake's folder is not opened");
+        assert!(h.st.path_edit.is_some(), "the field stays open, the path shown missing");
     }
 
     #[test]

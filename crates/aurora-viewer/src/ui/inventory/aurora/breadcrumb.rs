@@ -1527,7 +1527,8 @@ mod tests {
         let lead = found[0].as_u128();
         folder(&mut inv, 24, lead, "Shirts");
         let rows = completions_with(&inv, root, "~/Archive/Sh", english_name);
-        assert!(rows.len() >= 2);
+        assert_eq!(rows.len(), 2, "the other folder's look-alike is still left out");
+        assert!(rows.iter().all(|row| inv.folders[&row.id].info.parent == found[0]));
     }
 
     #[test]

@@ -982,6 +982,9 @@ struct Entry {
     id: Uuid,
     parent: Uuid,
     name: String,
+    /// A folder's stored name, lowercase, when its label (`name`) is
+    /// localized; empty otherwise. Only Folder rules use it.
+    stored: String,
     desc: String,
     date: i64,
     group: u8,
@@ -1197,10 +1200,13 @@ impl ViewCache {
         } else {
             2
         };
+        let name = folder_name(inv, id).to_lowercase();
+        let stored = rules::name(inv, id).to_lowercase();
         Entry {
             id,
             parent: f.info.parent,
-            name: folder_name(inv, id).to_lowercase(),
+            stored: if stored == name { String::new() } else { stored },
+            name,
             desc: String::new(),
             // dated from its items (`date_folders`)
             date: self.folder_dates.get(&id).copied().unwrap_or(0),
@@ -1220,6 +1226,7 @@ impl ViewCache {
             id,
             parent: it.parent,
             name: it.name.to_lowercase(),
+            stored: String::new(),
             desc: it.desc.to_lowercase(),
             date: it.created_at,
             group: 3,
@@ -1859,11 +1866,11 @@ impl ViewCache {
         // an empty query or a name rule does not list the links again; a
         // Link rule of the query says what it wants of them instead.
         let worn_links = (tab == WORN_TAB && !smart.is_some_and(|q| q.uses(SmartField::Link))).then_some(filters.links);
-        let folder_names: HashMap<Uuid, &str> = if smart.is_some_and(|q| q.uses(SmartField::Folder)) {
+        let folder_names: HashMap<Uuid, (&str, &str)> = if smart.is_some_and(|q| q.uses(SmartField::Folder)) {
             self.entries
                 .values()
                 .filter(|e| e.folder)
-                .map(|e| (e.id, e.name.as_str()))
+                .map(|e| (e.id, (e.name.as_str(), e.stored.as_str())))
                 .collect()
         } else {
             HashMap::new()
@@ -1915,7 +1922,8 @@ impl ViewCache {
                             folder: true,
                             name: &e.name,
                             desc: "",
-                            parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
+                            parent_name: folder_names.get(&e.parent).map_or("", |n| n.0),
+                            parent_stored: folder_names.get(&e.parent).map_or("", |n| n.1),
                             creator: Uuid::nil(),
                             kind: -1,
                             owner_mask: 0,
@@ -1960,7 +1968,8 @@ impl ViewCache {
                         folder: false,
                         name: &e.name,
                         desc: &e.desc,
-                        parent_name: folder_names.get(&e.parent).copied().unwrap_or(""),
+                        parent_name: folder_names.get(&e.parent).map_or("", |n| n.0),
+                        parent_stored: folder_names.get(&e.parent).map_or("", |n| n.1),
                         creator: original.creator,
                         kind: if original.inv_type == 17 { 6 } else { original.inv_type },
                         owner_mask: rules::held(inv, original),

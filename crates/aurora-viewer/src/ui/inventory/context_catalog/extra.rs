@@ -128,8 +128,10 @@ pub(super) fn similar(c: &mut Catalog, zone: &str, inv: &Inventory, id: Uuid, si
         .get(&id)
         .or(item)
         .filter(|it| inv.folders.contains_key(&it.parent))
-        // the name the list shows (and matches), localized for system folders
-        .map(|it| super::super::folder_name(inv, it.parent))
+        // the stored name, not the localized label: the rule is saved to
+        // disk and must keep matching after a language change (the Folder
+        // field accepts either, `Subject::parent_stored`)
+        .map(|it| rules::name(inv, it.parent))
         .filter(|name| !name.is_empty());
     let entries = [
         (
