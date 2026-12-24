@@ -283,6 +283,11 @@ pub struct BuildSettings {
     pub scale_uniform: bool,
     /// ScaleStretchTextures.
     pub scale_stretch_textures: bool,
+    /// Aurora: the stretch tool's face handles also stretch a whole linkset
+    /// on one axis (`stretch_linksets`; off by default). The Legacy Viewer
+    /// shows those handles for a single prim only and scales a whole linkset
+    /// uniformly (UPD_LINKED_SETS).
+    pub stretch_linksets: bool,
     /// Keep the camera attached to the focused object while editing it.
     pub follow_edit_object: bool,
     /// Aurora: the wheel steps a number field while the pointer is over it,
@@ -1109,6 +1114,7 @@ impl Default for BuildSettings {
             edit_linked: false,
             scale_uniform: false,
             scale_stretch_textures: true,
+            stretch_linksets: false,
             follow_edit_object: false,
             wheel_on_hover: false,
             shift_click: face_buttons::ModifierClick::Object,
@@ -1395,6 +1401,17 @@ pub struct BuildTool {
     pub menu_selection: bool,
     /// Selection mode of `selection`.
     pub selection_linked: bool,
+    /// Pose the last recorded stretch-undo step went out with. The Object tab
+    /// restating the same numbers is not a later edit.
+    stretch_sent: Vec<StretchSent>,
+    /// Stretches and later Transforms of those prims, newest last: each
+    /// stretch names the children, a later move names the roots alone.
+    stretch_stack: Vec<StretchStep>,
+    /// Those steps already undone (simulator redo stack), newest last.
+    stretch_redo: Vec<StretchStep>,
+    /// A preview written by a field drag (`set_transform` with commit false)
+    /// still waits for its commit: the same value on release must go out.
+    transform_preview: bool,
     /// Ordered link instruction awaiting confirmed simulator parents.
     pending_link: Option<(Vec<Uuid>, Instant)>,
     /// Mesh-header estimates refreshed from the scene before editor input.
@@ -1537,6 +1554,10 @@ impl Default for BuildTool {
             next_tag: 1,
             menu_selection: false,
             selection_linked: false,
+            stretch_sent: Vec::new(),
+            stretch_stack: Vec::new(),
+            stretch_redo: Vec::new(),
+            transform_preview: false,
             pending_link: None,
             link_triangles: HashMap::new(),
             link_properties: HashSet::new(),
@@ -1898,7 +1919,138 @@ pub fn grid_of(s: &BuildSettings, bounds: Option<&Bounds>, reference: Option<&Bo
 
 impl BuildTool {
     pub fn send(&mut self, c: BuildCmd) {
+        self.send_inner(c, None);
+    }
+
+    /// `send` for a drag release: `stretch` says whether the drag was a
+    /// one-axis linkset stretch, so that Edit-linked stretches of several
+    /// prims do not record a stretch step of their own.
+    fn send_release(&mut self, c: BuildCmd, stretch: bool) {
+        self.send_inner(c, Some(stretch));
+    }
+
+    fn send_inner(&mut self, c: BuildCmd, stretch: Option<bool>) {
+        if let BuildCmd::Transform { handle, updates } = &c {
+            self.note_stretch_transform(*handle, updates, stretch);
+        }
         self.out.push(NetCommand::Build(c));
+    }
+
+    /// A one-axis linkset stretch sends each prim itself (no UPD_LINKED_SETS).
+    /// The simulator then holds an undo step per prim, so Ctrl+Z / Ctrl+Y name
+    /// every one. Each such stretch is its own step: a second stretch does not
+    /// replace the first, so two undos name the children twice. A later
+    /// Transform of those prims (a move) sits on top: the next undo names the
+    /// selection's roots alone (LLSelectMgr::undo, SEND_ONLY_ROOTS); the
+    /// stretch steps stay, so the undo after that names the children again.
+    /// Restating the numbers the last step already sent (the Object tab as the
+    /// drag ends) is not that later step. A later Transform after every stretch
+    /// has been undone drops the batch: the simulator has cleared that redo.
+    fn note_stretch_transform(&mut self, handle: RegionHandle, updates: &[TransformUpdate], stretch: Option<bool>) {
+        if self.restates_stretch(updates) {
+            // A restated packet of a drag already open keeps its Later marker
+            // alive, so a still handle does not split one edit in two.
+            let now = Instant::now();
+            if let Some((index, _)) = self.touched_stretch(handle, updates)
+                && let Some(StretchStep::Later { at, .. }) = self.stretch_stack.get_mut(index)
+                && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP
+            {
+                *at = now;
+            }
+            return;
+        }
+        let stretch =
+            stretch.unwrap_or_else(|| updates.len() >= 2 && updates.iter().any(|u| u.scale.is_some()) && updates.iter().all(|u| !u.linked));
+        if stretch {
+            let prims: Vec<ObjKey> = updates
+                .iter()
+                .map(|u| ObjKey {
+                    region: handle,
+                    local_id: u.local_id,
+                })
+                .collect();
+            let sent: Vec<StretchSent> = updates.iter().map(StretchSent::from_update).collect();
+            self.stretch_sent = sent.clone();
+            self.stretch_redo.retain(|step| !shares_prims(step.prims(), &prims));
+            self.stretch_stack.push(StretchStep::Stretch { prims, sent });
+            return;
+        }
+        let Some((index, prims)) = self.touched_stretch(handle, updates) else {
+            return;
+        };
+        let sent: Vec<StretchSent> = updates.iter().map(StretchSent::from_update).collect();
+        self.stretch_sent = sent.clone();
+        self.stretch_redo.retain(|step| !shares_prims(step.prims(), &prims));
+        // Streamed packets of one edit sit on one Later marker, not one each,
+        // and edits more than STRETCH_EDIT_GAP apart get their own marker (as
+        // the simulator's 400 ms edit boundary in demo_sim.rs). The undo
+        // before the stretch still names the children.
+        let now = Instant::now();
+        if let Some(StretchStep::Later { sent: last, at, .. }) = self.stretch_stack.get_mut(index)
+            && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP
+        {
+            *last = sent;
+            *at = now;
+        } else {
+            self.stretch_stack.push(StretchStep::Later { prims, sent, at: now });
+        }
+    }
+
+    fn restates_stretch(&self, updates: &[TransformUpdate]) -> bool {
+        !self.stretch_sent.is_empty()
+            && updates
+                .iter()
+                .all(|u| self.stretch_sent.iter().any(|sent| sent.local_id == u.local_id && sent.matches(u)))
+    }
+
+    /// The newest step about the prims these updates touch, with its prims.
+    fn touched_stretch(&self, handle: RegionHandle, updates: &[TransformUpdate]) -> Option<(usize, Vec<ObjKey>)> {
+        self.stretch_stack.iter().enumerate().rev().find_map(|(index, step)| {
+            let prims = step.prims();
+            updates
+                .iter()
+                .any(|u| prims.iter().any(|k| k.region == handle && k.local_id == u.local_id))
+                .then(|| (index, prims.to_vec()))
+        })
+    }
+
+    /// The newest step about the selected linkset in the stack Ctrl+Z (or
+    /// Ctrl+Y for redo) reads: its index and the prims it names (none for a
+    /// later Transform, whose undo names the roots alone).
+    fn stretch_step_for(&self, world: &World, units: &[usize], redo: bool) -> Option<(usize, Vec<ObjKey>)> {
+        let stack = if redo { &self.stretch_redo } else { &self.stretch_stack };
+        stack.iter().enumerate().rev().find_map(|(index, step)| {
+            let prims = step.prims();
+            let selected = prims
+                .iter()
+                .any(|key| world.objects.index_of(key).is_some_and(|idx| units.contains(&root_of(world, idx))));
+            selected.then(|| {
+                let naming = match step {
+                    StretchStep::Stretch { prims, .. } => prims.clone(),
+                    StretchStep::Later { .. } => Vec::new(),
+                };
+                (index, naming)
+            })
+        })
+    }
+
+    /// Prims of the newest stretch step (walking through Later markers).
+    #[cfg(test)]
+    fn last_stretch_prims(&self, redo: bool) -> Option<&[ObjKey]> {
+        let (primary, secondary) = if redo {
+            (self.stretch_redo.as_slice(), self.stretch_stack.as_slice())
+        } else {
+            (self.stretch_stack.as_slice(), self.stretch_redo.as_slice())
+        };
+        primary.iter().rev().chain(secondary.iter().rev()).find_map(|step| match step {
+            StretchStep::Stretch { prims, .. } => Some(prims.as_slice()),
+            StretchStep::Later { .. } => None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stretch_prims(&self) -> &[ObjKey] {
+        self.last_stretch_prims(false).unwrap_or(&[])
     }
 
     /// The edit manipulator in use, with the modifier keys of the Edit tool
@@ -3024,7 +3176,8 @@ impl BuildTool {
     }
 
     /// What Undo / Redo would send: the selected roots, or the highlighted
-    /// prims with Edit linked parts (SEND_ONLY_ROOTS / SEND_CHILDREN_FIRST).
+    /// prims with Edit linked parts (SEND_ONLY_ROOTS / SEND_CHILDREN_FIRST),
+    /// and the prims a one-axis linkset stretch changed beside them.
     fn undo_units(&self, world: &World) -> Vec<usize> {
         if self.selection_linked {
             self.highlighted(world).into_iter().map(|(i, _)| i).collect()
@@ -3044,10 +3197,63 @@ impl BuildTool {
     /// LLSelectMgr::undo, which sends the whole selection once canUndo holds
     /// for one of them, so that another avatar's attachment is never sent.
     pub fn undo(&mut self, world: &World, redo: bool) {
+        let units: Vec<usize> = self
+            .undo_units(world)
+            .into_iter()
+            .filter(|&i| undo_allowed(world, i, redo))
+            .collect();
         let mut by_region: HashMap<RegionHandle, Vec<Uuid>> = HashMap::new();
-        for i in self.undo_units(world).into_iter().filter(|&i| undo_allowed(world, i, redo)) {
+        for &i in &units {
             if let Some(o) = world.objects.get(i) {
                 by_region.entry(o.key.region).or_default().push(o.full_id);
+            }
+        }
+        // A linkset stretched on one axis has an undo step of its own on every
+        // prim: the roots alone would leave the children stretched, and a child
+        // turned 90 degrees cannot get its size back from the root's step.
+        // Each stretch is a step; later edits sit on top: name the roots until
+        // those are undone, then the children of that stretch again. History is
+        // per linkset: the step whose prims are the selected roots is advanced,
+        // not whatever linkset was stretched last.
+        let step = if self.selection_linked {
+            None
+        } else {
+            self.stretch_step_for(world, &units, redo)
+        };
+        if let Some((_, prims)) = &step {
+            for key in prims {
+                let Some(idx) = world.objects.index_of(key) else {
+                    continue;
+                };
+                if !units.contains(&root_of(world, idx)) {
+                    continue;
+                };
+                let Some(o) = world.objects.get(idx) else {
+                    continue;
+                };
+                let ids = by_region.entry(o.key.region).or_default();
+                if !ids.contains(&o.full_id) {
+                    ids.push(o.full_id);
+                }
+            }
+        }
+        if by_region.is_empty() {
+            return;
+        }
+        if let Some((index, _)) = step {
+            let step = if redo {
+                self.stretch_redo.remove(index)
+            } else {
+                self.stretch_stack.remove(index)
+            };
+            // What the last send was: undo restores the placement before that
+            // step, so nothing restates it; redo restores the step's own
+            // placement, which the Object tab may restate as its drag ends.
+            self.stretch_sent = if redo { step.sent().to_vec() } else { Vec::new() };
+            if redo {
+                self.stretch_stack.push(step);
+            } else {
+                self.stretch_redo.push(step);
             }
         }
         for (handle, ids) in by_region {
@@ -3657,10 +3863,11 @@ impl BuildTool {
             self.rect_space = None;
         }
         let mut cmds = Vec::new();
+        let stretch = self.manip.is_linkset_stretch();
         self.manip.release(world, s, self.selection_linked, &mut cmds);
         self.land.mouse_up();
         for c in cmds {
-            self.send(c);
+            self.send_release(c, stretch);
         }
         for idx in self.manip.take_te_dirty() {
             self.send_te(world, idx);
@@ -4174,6 +4381,9 @@ impl BuildTool {
     /// Apply typed values from the Object tab (position / size / rotation
     /// in region coordinates; LLPanelObject::sendPosition / sendScale / sendRotation).
     /// Changed locally at once; sent when `commit` (typed value, end of drag).
+    /// A 3D handle drag owns the selection: the spinners still show the live
+    /// values, but they must not write them back (they round, and a linked
+    /// restatement of the root would scale a one-axis stretch uniformly).
     pub fn set_transform(
         &mut self,
         world: &mut World,
@@ -4183,6 +4393,9 @@ impl BuildTool {
         rot: Option<Quat>,
         commit: bool,
     ) {
+        if self.manip.dragging() {
+            return;
+        }
         let Some(key) = self.selection.first().copied() else { return };
         let Some(idx) = world.objects.index_of(&key) else { return };
         let mode = if size.is_some() { EditMode::Stretch } else { EditMode::Move };
@@ -4243,6 +4456,27 @@ impl BuildTool {
         };
         let limits = world.prim_limits();
         let scale = size.map(|v| limits.clamp3(v));
+        // LLPanelObject::sendPosition / sendScale / sendRotation send only a
+        // value that differs. A spinner restating the live numbers (rounded to
+        // the field's decimals) is not a new edit: sending it as UPD_LINKED_SETS
+        // of the root would drop a one-axis stretch's undo batch and rescale
+        // the children uniformly.
+        let eps = 0.6 * 10f32.powi(-(i32::from(s.decimal_precision.min(7))));
+        let eps = eps.max(1e-5);
+        if let Some(o) = world.objects.get(idx) {
+            let pos_same = pos.is_none() || local_pos.abs_diff_eq(o.position, eps);
+            // 0.1 degree moves a quaternion axis component by about 0.00087:
+            // the field's smallest supported step must stay a change. A
+            // restatement rounded to the field's decimals moves it by under
+            // 5e-6, so 1e-4 keeps that out and that step in.
+            let rot_same = rot.is_none() || local_rot.abs_diff_eq(o.rotation, 1e-4);
+            let scale_same = scale.is_none_or(|sc| sc.abs_diff_eq(o.scale, eps));
+            // A previewed drag wrote the same value into the object; its
+            // commit on release must still go out.
+            if pos_same && rot_same && scale_same && !(commit && self.transform_preview) {
+                return;
+            }
+        }
         if let Some(o) = world.objects.get_mut(idx) {
             o.position = local_pos;
             o.rotation = local_rot;
@@ -4254,8 +4488,10 @@ impl BuildTool {
             o.render.needs_records = true;
         }
         if !commit {
+            self.transform_preview = true;
             return;
         }
+        self.transform_preview = false;
         // read back what is now in the object: a drag may have changed
         // another field before this commit
         let (local_pos, local_rot, scale) = match world.objects.get(idx) {
@@ -4274,5 +4510,95 @@ impl BuildTool {
             handle: key.region,
             updates: vec![u],
         });
+    }
+}
+
+/// One step of the viewer's stretch undo grouping: a one-axis linkset stretch
+/// (name every prim) or a later Transform of those prims (roots only).
+#[derive(Clone)]
+enum StretchStep {
+    Stretch {
+        prims: Vec<ObjKey>,
+        sent: Vec<StretchSent>,
+    },
+    Later {
+        prims: Vec<ObjKey>,
+        sent: Vec<StretchSent>,
+        at: Instant,
+    },
+}
+
+impl StretchStep {
+    fn prims(&self) -> &[ObjKey] {
+        match self {
+            Self::Stretch { prims, .. } | Self::Later { prims, .. } => prims,
+        }
+    }
+
+    fn sent(&self) -> &[StretchSent] {
+        match self {
+            Self::Stretch { sent, .. } | Self::Later { sent, .. } => sent,
+        }
+    }
+}
+
+/// Whether two sets of prims share one (the same linkset, usually).
+fn shares_prims(a: &[ObjKey], b: &[ObjKey]) -> bool {
+    a.iter().any(|key| b.contains(key))
+}
+
+/// One prim of a one-axis linkset stretch, as MultipleObjectUpdate sent it.
+#[derive(Clone)]
+struct StretchSent {
+    local_id: u32,
+    position: Option<Vec3>,
+    rotation: Option<Quat>,
+    scale: Option<Vec3>,
+}
+
+impl StretchSent {
+    fn from_update(u: &TransformUpdate) -> Self {
+        Self {
+            local_id: u.local_id,
+            position: u.position,
+            rotation: u.rotation,
+            scale: u.scale,
+        }
+    }
+
+    fn matches(&self, u: &TransformUpdate) -> bool {
+        close_opt(self.position, u.position, POSE_POS_EPS)
+            && close_quat(self.rotation, u.rotation)
+            && close_opt(self.scale, u.scale, POSE_POS_EPS)
+    }
+}
+
+/// Tolerance for "the same pose": restating the numbers of the last step
+/// (the Object tab as a drag ends) is not a new edit. The demo simulator
+/// counts on the same values (its `same_placement`).
+pub(crate) const POSE_POS_EPS: f32 = 1e-4;
+pub(crate) const POSE_ROT_EPS: f32 = 1e-3;
+
+/// How long a later Transform still belongs to the edit its Later marker
+/// covers: the simulator's edit gap (`EDIT_GAP` in demo_sim.rs). Separate
+/// moves farther apart are separate undo steps and keep separate markers.
+const STRETCH_EDIT_GAP: Duration = Duration::from_millis(400);
+
+/// Whether two placements match within the "same pose" tolerance above.
+pub(crate) fn same_pose(a: (Vec3, Quat, Vec3), b: (Vec3, Quat, Vec3)) -> bool {
+    a.0.abs_diff_eq(b.0, POSE_POS_EPS) && a.1.abs_diff_eq(b.1, POSE_ROT_EPS) && a.2.abs_diff_eq(b.2, POSE_POS_EPS)
+}
+
+fn close_opt(stored: Option<Vec3>, sent: Option<Vec3>, eps: f32) -> bool {
+    match sent {
+        None => true,
+        Some(v) => stored.is_some_and(|s| s.abs_diff_eq(v, eps)),
+    }
+}
+
+fn close_quat(stored: Option<Quat>, sent: Option<Quat>) -> bool {
+    match sent {
+        None => true,
+        Some(v) => stored.is_some_and(|s| s.abs_diff_eq(v, POSE_ROT_EPS)),
     }
 }
