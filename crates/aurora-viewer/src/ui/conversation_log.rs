@@ -495,7 +495,7 @@ fn actions_menu(ui: &mut egui::Ui, p: &Palette, world: &World, c: &Conversation,
     }
     menu::separator(ui, p);
     // can_show_on_map: a friend online whose map rights we have
-    let mappable = private && friend.is_some_and(|f| f.online) && world.can_locate_avatar(id);
+    let mappable = private && friend.is_some_and(|f| f.online) && world.can_locate_avatar(id) && context::can_show_on_map(world);
     if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2"), mappable) {
         act(CtxAction::ShowOnMap(id));
     }

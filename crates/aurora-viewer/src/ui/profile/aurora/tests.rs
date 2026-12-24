@@ -3,6 +3,9 @@
 //   newview/llpanelprofile.cpp, newview/llpanelprofile.h
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llpanelprofileclassifieds.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1165,4 +1168,79 @@ fn the_profile_menus_never_invite_ourselves() {
             }
         }
     }
+}
+
+/// Our classified open in its form, under `@showloc` in the demo's region.
+fn edited_classified() -> (World, Window) {
+    let mut world = crate::world::rlva_location_tests::showloc_world();
+    let c = aurora_net::ClassifiedInfo {
+        id: Uuid::from_u128(0x0C1A),
+        creator: world.agent_id,
+        creation_date: 1_700_000_000,
+        name: "Building lessons".into(),
+        sim_name: "Far Away".into(),
+        parcel_name: "Old workshop".into(),
+        pos_global: glam::DVec3::new(1.0, 2.0, 3.0),
+        ..Default::default()
+    };
+    world.profiles.classified_saved(world.agent_id, c.clone());
+    let mut w = Window::new(world.agent_id);
+    w.tab = TAB_CLASSIFIEDS;
+    w.classifieds_asked = true;
+    let e = tabs::edit_of(&c);
+    w.classified_edit = Some((e.clone(), e));
+    w.classified_sel = Some(c.id);
+    (world, w)
+}
+
+/// LLPanelProfileClassified::onSetLocationClick then doSave: no RLVa test,
+/// the classified is sent where the agent is and its form closes.
+#[test]
+fn showloc_moves_our_classified_here_and_save_closes_its_form() {
+    let (mut world, mut w) = edited_classified();
+    let here = world.agent_global().expect("arrived");
+    let region = world.region_name();
+    // the demo's agent has its region's name: the name before its position
+    let shown = format!("{region} (");
+    if let Some((e, _)) = w.classified_edit.as_mut() {
+        tabs::set_classified_here(e, &world);
+        assert_eq!((e.pos, e.sim_name.as_str()), (here, region.as_str()));
+        assert_eq!(e.name, "Building lessons");
+    }
+    world.refresh_rlva_privacy();
+    let texts = body_texts(&world, &mut w, 960.0);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains(aurora_i18n::text("ui-profile-updated-after-saving")))
+    );
+    assert!(!texts.iter().any(|t| t.contains(&shown)), "{shown:?} in {texts:?}");
+
+    let mut actions = Vec::new();
+    assert!(save_all(&mut w, &mut actions));
+    assert!(w.classified_edit.is_none() && !has_unsaved(&w));
+    let [ProfileAction::Net(NetCommand::ClassifiedUpdate(sent))] = actions.as_slice() else {
+        panic!("one classified sent");
+    };
+    assert_eq!((sent.pos_global, sent.sim_name.as_str()), (here, region.as_str()));
+    world.profiles.classified_saved(world.agent_id, (**sent).clone());
+    assert_eq!(world.profiles.classifieds[&sent.id].creation_date, 1_700_000_000);
+    let texts = body_texts(&world, &mut w, 960.0);
+    assert!(texts.iter().any(|t| t == "Building lessons"));
+    assert!(!texts.iter().any(|t| t.contains(&shown)), "{shown:?} in {texts:?}");
+}
+
+/// The form of a classified always has a way out
+/// (LLPanelProfileClassified::onCancelClick).
+#[test]
+fn an_unchanged_classified_form_can_be_cancelled() {
+    let (world, mut w) = edited_classified();
+    assert!(!has_unsaved(&w));
+    let texts = body_texts(&world, &mut w, 960.0);
+    assert!(texts.iter().any(|t| t == aurora_i18n::text("common-cancel")), "{texts:?}");
+    if let Some((e, _)) = w.classified_edit.as_mut() {
+        e.name.push('!');
+    }
+    revert(&mut w);
+    assert!(w.classified_edit.is_none());
 }

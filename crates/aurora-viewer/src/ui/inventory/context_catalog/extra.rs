@@ -271,7 +271,7 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             TEXT,
             "folder-open-filled",
             aurora_i18n::tr!("inventory-show-main"),
-            single,
+            single && !facts.inventory_hidden,
             super::Command::Extra(Command::ShowMain(id)),
         );
     }

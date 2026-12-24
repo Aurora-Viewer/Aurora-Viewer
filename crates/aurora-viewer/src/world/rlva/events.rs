@@ -1,8 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
-//   newview/llviewermessage.cpp, newview/llvoavatarself.cpp,
-//   newview/llvoavatarself.h
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
@@ -51,28 +51,28 @@ impl Rlva {
         let tested = subject.to_ascii_lowercase();
         let channels: Vec<_> = self
             .rules_for("notify", Uuid::nil())
-            .filter_map(|(_, option)| notification_option(option))
-            .filter(|(_, filter)| tested.contains(&filter.to_ascii_lowercase()))
-            .map(|(channel, _)| channel)
+            .filter_map(|(id, option)| notification_option(option).map(|(channel, filter)| (id, channel, filter)))
+            .filter(|(_, _, filter)| tested.contains(&filter.to_ascii_lowercase()))
+            .map(|(id, channel, _)| (id, channel))
             .collect();
-        for channel in channels {
-            self.notice_reply(channel, format!("/{subject}{suffix}"));
+        for (subscriber, channel) in channels {
+            self.notice_reply(subscriber, channel, format!("/{subject}{suffix}"));
         }
     }
 
     /// RlvBehaviourNotifyHandler sends its line when RlvHandler processes
     /// the command or the event, after the answers to the queries before
     /// it: a line told while queries wait here waits behind them, as a
-    /// queued entry that only sends it (`NOTICE`). It belongs to no issuer,
+    /// queued entry that only sends it (`NOTICE`). Keep the subscriber for attribution. An earned notice survives release,
     /// so that a release before the queue drains does not take it back.
-    fn notice_reply(&mut self, channel: i32, text: String) {
+    fn notice_reply(&mut self, subscriber: Uuid, channel: i32, text: String) {
         let notice = || super::Command {
             behaviour: super::NOTICE.to_owned(),
             option: text.clone(),
             strict: false,
             param: super::Param::Reply(channel),
             environment_locked: false,
-            received: super::Received::default(),
+            received: super::Received::notice(subscriber),
         };
         if !self.pending.is_empty() && self.pending.len() < super::MAX_QUEUED {
             self.pending.push((Uuid::nil(), notice()));
@@ -91,9 +91,22 @@ impl Rlva {
 impl World {
     /// After an OwnerSay stored rules: whether their issuers are known
     /// objects (`Rlva::resolve_sources`).
-    pub(crate) fn rlva_resolve_sources(&mut self) {
+    pub(crate) fn rlva_resolve_sources(&mut self, source: Uuid) {
+        // A child may disappear before the first watchdog pass (including
+        // during login). Remember the actual root while the link is intact.
         let objects = &self.objects;
         self.rlva.resolve_sources(|id| objects.index_of_uuid(&id).is_some());
+        if self.rlva.lookups.contains_key(&source) {
+            self.rlva_bind_attachment_root(source);
+        } else {
+            self.rlva.watchdog.issuer_roots.remove(&source);
+        }
+    }
+
+    pub(super) fn rlva_bind_attachment_root(&mut self, source: Uuid) {
+        if let Some(root) = self.rlva_own_attachment_root(source) {
+            self.rlva.watchdog.issuer_roots.insert(source, root);
+        }
     }
 
     /// RlvHandler::onDetach (rlvhandler.cpp), which LLVOAvatarSelf::
@@ -116,7 +129,46 @@ impl World {
             .parent_of(root)
             .and_then(|p| self.objects.get(p))
             .is_some_and(|p| p.is_avatar() && p.full_id == self.agent_id);
-        if !ours {
+        // An ObjectUpdate can unlink the root before its KillObject.
+        // A drop alone stays live. Only a confirmed kill in our current
+        // region may use the remembered identity after the unlink.
+        if !ours && (self.teleporting || Some(root.key.region) != self.main_region) {
+            return;
+        }
+        let mut remembered = self
+            .rlva
+            .watchdog
+            .issuer_roots
+            .iter()
+            .filter_map(|(source, id)| (*id == root.full_id).then_some(*source))
+            .peekable();
+        if !ours && remembered.peek().is_none() {
+            return;
+        }
+        let subtree = self.objects.subtree(idx);
+        // Who sits on it gets off and keeps what they wear
+        // (LLViewerObject::markDead, llviewerobject.cpp).
+        let staying: std::collections::BTreeSet<usize> = subtree
+            .iter()
+            .filter(|&&i| self.objects.get(i).is_some_and(|o| o.is_avatar()))
+            .flat_map(|&i| self.objects.subtree(i))
+            .collect();
+        let mut gone: std::collections::BTreeSet<Uuid> = subtree
+            .into_iter()
+            .filter(|i| !staying.contains(i))
+            .filter_map(|i| self.objects.get(i).map(|o| o.full_id))
+            .collect();
+        // Firestorm's onDetach uses m_idRoot because the child may already
+        // be gone. After a drop, though, a child can be unlinked or moved
+        // elsewhere. The live subtree takes precedence for visible prims.
+        let mut matched = ours;
+        for source in remembered {
+            if gone.contains(&source) || self.objects.index_of_uuid(&source).is_none() {
+                gone.insert(source);
+                matched = true;
+            }
+        }
+        if !matched {
             return;
         }
         let item = root.attachment_item_id().filter(|id| !id.is_nil()).unwrap_or(root.full_id);
@@ -125,26 +177,10 @@ impl World {
         // is a new request (LLAttachmentsMgr::onAttachmentArrived forgets
         // the request at the arrival, llattachmentsmgr.cpp).
         self.rlva.requested_wears.remove(&item);
-        let mut gone: std::collections::BTreeSet<Uuid> = self
-            .objects
-            .subtree(idx)
-            .into_iter()
-            .filter_map(|i| self.objects.get(i).map(|o| o.full_id))
-            .collect();
-        // A child prim can be killed before its root (the note in onDetach,
-        // which matches on the remembered m_idRoot): the watchdog remembers
-        // which attachment each issuer belonged to.
-        gone.extend(
-            self.rlva
-                .watchdog
-                .sources
-                .iter()
-                .filter(|(_, worn)| **worn == item)
-                .map(|(source, _)| *source),
-        );
-        // (onDetach walks the objects that hold restrictions: a prim that
-        // holds none keeps the commands it has queued)
-        gone.retain(|source| self.rlva.rules.contains_key(source));
+        // A login command or a sky being fetched can be waiting even if this
+        // prim has no lock (`Rlva::release` keeps its forces and queries).
+        let active = self.rlva.active_issuers();
+        gone.retain(|source| active.contains(source));
         for source in gone {
             self.rlva.release(source);
         }

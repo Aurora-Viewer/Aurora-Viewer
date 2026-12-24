@@ -888,7 +888,13 @@ fn set_menu(
         if super::super::menu::check(ui, p, "login-2", aurora_i18n::tr!("ao-load-at-login"), set.default, true) {
             set_default(inv, catalog, set, !set.default, state, out);
         }
-        if super::super::menu::item(ui, p, "folder-filled", aurora_i18n::tr!("ao-show-in-inventory")) {
+        if super::super::menu::item_if(
+            ui,
+            p,
+            "folder-filled",
+            aurora_i18n::tr!("ao-show-in-inventory"),
+            !super::super::bars::rlva_windows(ui.ctx()).inventory,
+        ) {
             out.push(Action::ShowInInventory(set.id));
         }
         if super::super::menu::item(ui, p, "trash-filled", aurora_i18n::tr!("ao-delete-set")) {

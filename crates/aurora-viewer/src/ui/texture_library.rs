@@ -622,8 +622,14 @@ impl LibraryUi {
                 );
             });
             response.on_hover_text(label);
-            let manage = icon_button(ui, p, "folder-filled", aurora_i18n::tr!("texture-library-manage"))
-                .on_hover_text(aurora_i18n::tr!("texture-library-content-hint"));
+            let enabled = !super::bars::rlva_windows(ui.ctx()).inventory;
+            let manage = ui
+                .add_enabled_ui(enabled, |ui| {
+                    icon_button(ui, p, "folder-filled", aurora_i18n::tr!("texture-library-manage"))
+                })
+                .inner
+                .on_hover_text(aurora_i18n::tr!("texture-library-content-hint"))
+                .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"));
             if manage.clicked() {
                 reveal = this.catalogue.parent;
             }

@@ -395,12 +395,13 @@ fn parcels(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, data: Option<&G
                 .max_rect(cell)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
-        if widgets::icon_button(&mut b, p, "map", aurora_i18n::tr!("common-show-on-map-2"), true) {
+        let mappable = crate::ui::context::can_show_on_map(c.world);
+        if widgets::icon_button(&mut b, p, "map", aurora_i18n::tr!("common-show-on-map-2"), mappable) {
             asked = Some((i, ParcelAct::Map));
         }
         let nearby = crate::ui::land::LandUi::region_at_global(c.world, f64::from(parcel.global_x), f64::from(parcel.global_y)).is_some();
         menu::context_menu(&resp, p, |ui| {
-            if menu::item(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2")) {
+            if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2"), mappable) {
                 asked = Some((i, ParcelAct::Map));
             }
             if menu::item_if(ui, p, "info-circle-filled", aurora_i18n::tr!("common-about-land"), nearby) {

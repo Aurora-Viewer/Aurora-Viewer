@@ -182,8 +182,13 @@ fn fav_menu(resp: &egui::Response, p: &Palette, fav: &Favorite, out: &mut Option
         if menu::item(ui, p, "location-filled", aurora_i18n::tr!("common-teleport-3")) {
             *out = Some(FavAction::Teleport(fav.asset));
         }
-        if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map"), fav.global.is_some())
-            && let Some(g) = fav.global
+        if menu::item_if(
+            ui,
+            p,
+            "map",
+            aurora_i18n::tr!("common-show-on-map"),
+            fav.global.is_some() && !super::rlva_windows(ui.ctx()).world_map,
+        ) && let Some(g) = fav.global
         {
             *out = Some(FavAction::ShowOnMap(g));
         }
@@ -424,7 +429,9 @@ fn menu_row(
                 map,
                 "map",
                 aurora_i18n::tr!("common-show-on-map"),
-                fav.global.map(FavAction::ShowOnMap),
+                fav.global
+                    .filter(|_| !super::rlva_windows(ui.ctx()).world_map)
+                    .map(FavAction::ShowOnMap),
             ),
             (
                 edit,

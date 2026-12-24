@@ -97,6 +97,9 @@ impl World {
         }
         if let NetCommand::OfferTeleport { to, .. } = command {
             self.rlva_filter_teleport_offer(to);
+            if to.is_empty() {
+                return Boundary::Dropped;
+            }
         }
         if actor.is_nil() && self.rlva_take_decided(command) {
             return Boundary::Send;

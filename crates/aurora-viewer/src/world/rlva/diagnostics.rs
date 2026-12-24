@@ -278,7 +278,9 @@ impl Rlva {
         let available = self.preferences.command_available(&c.behaviour);
         match c.param {
             Param::Add | Param::Remove => {
-                if !available || !super::RESTRICTIONS.contains(&c.behaviour.as_str()) || (c.strict && !super::supports_strict(&c.behaviour))
+                if !available
+                    || !super::dictionary::supports(&c.behaviour, super::dictionary::ADD)
+                    || (c.strict && !super::dictionary::strict(&c.behaviour))
                 {
                     Some("invalid param")
                 } else if c.param == Param::Add
@@ -297,16 +299,16 @@ impl Rlva {
             {
                 Some("invalid param")
             }
-            Param::Force if super::effects::MODIFIERS.contains(&c.behaviour.as_str()) => Some("base behaviour not held"),
+            Param::Force
+                if matches!(
+                    super::dictionary::route(&c.behaviour),
+                    super::dictionary::Route::OverlayAlpha | super::dictionary::Route::Tween | super::dictionary::Route::Modifier(_)
+                ) =>
+            {
+                Some("base behaviour not held")
+            }
             Param::Force | Param::Reply(_) => {
-                let known = match c.param {
-                    Param::Force => super::FORCES.contains(&c.behaviour.as_str()) || super::environment::supports(&c.behaviour, true),
-                    _ => {
-                        super::QUERIES.contains(&c.behaviour.as_str())
-                            || super::environment::supports(&c.behaviour, false)
-                            || c.behaviour.starts_with("getdebug_")
-                    }
-                };
+                let known = super::dictionary::queued(&c.behaviour, c.param == Param::Force);
                 (c.strict || !available || !known).then_some("unknown command")
             }
             Param::Clear => None,

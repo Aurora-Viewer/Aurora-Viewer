@@ -706,17 +706,23 @@ impl QuickView {
             {
                 out.push(ReelAction::Reveal(photo.id));
             }
-            if photo.item().is_some()
-                && button(
+            if photo.item().is_some() {
+                let enabled = !crate::ui::bars::rlva_windows(ui.ctx()).inventory;
+                let resp = button(
                     ui,
                     "briefcase-filled",
                     aurora_i18n::tr!("photo-reel-in-inventory"),
                     ActionKind::Flat,
-                    true,
-                )
-                .clicked()
-            {
-                out.push(ReelAction::ShowItem(photo.id));
+                    enabled,
+                );
+                let resp = if enabled {
+                    resp
+                } else {
+                    resp.on_hover_text(aurora_i18n::tr!("rlva-blocked"))
+                };
+                if resp.clicked() && enabled {
+                    out.push(ReelAction::ShowItem(photo.id));
+                }
             }
             if photo.went(&Place::Profile)
                 && button(ui, "user-filled", aurora_i18n::tr!("photo-reel-on-profile"), ActionKind::Flat, true).clicked()

@@ -262,8 +262,13 @@ pub(super) fn menu(r: &egui::Response, p: &Palette, world: &World, url: &str, li
                 }
                 // Url.ShowParcelOnMap: once the parcel's position is known
                 let at = world.profiles.parcels.get(id).filter(|d| !d.sim_name.is_empty());
-                if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map"), at.is_some())
-                    && let Some(d) = at
+                if menu::item_if(
+                    ui,
+                    p,
+                    "map",
+                    aurora_i18n::tr!("common-show-on-map"),
+                    at.is_some() && super::super::context::can_show_on_map(world),
+                ) && let Some(d) = at
                 {
                     let g = d.global;
                     let (x, y) = world.map.local_xy(g.x, g.y);
@@ -290,8 +295,13 @@ pub(super) fn menu(r: &egui::Response, p: &Palette, world: &World, url: &str, li
                     );
                 }
                 let place = object_place(&o.slurl);
-                if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map"), place.is_some())
-                    && let Some(l) = &place
+                if menu::item_if(
+                    ui,
+                    p,
+                    "map",
+                    aurora_i18n::tr!("common-show-on-map"),
+                    place.is_some() && super::super::context::can_show_on_map(world),
+                ) && let Some(l) = &place
                 {
                     request(&ctx, CtxAction::ShowPlace(l.location.target(), l.location.pos));
                 }
@@ -308,7 +318,13 @@ pub(super) fn menu(r: &egui::Response, p: &Palette, world: &World, url: &str, li
                 copy_label(ui, aurora_i18n::tr!("ui-chat-applink-copy-object-name"));
             }
             AppLink::Inventory { .. } => {
-                if menu::item(ui, p, "briefcase-filled", aurora_i18n::tr!("ui-chat-applink-show-item")) {
+                if menu::item_if(
+                    ui,
+                    p,
+                    "briefcase-filled",
+                    aurora_i18n::tr!("ui-chat-applink-show-item"),
+                    !world.rlva.has("showinv"),
+                ) {
                     run();
                 }
                 copy_label(ui, aurora_i18n::tr!("ui-chat-applink-copy-name"));
@@ -316,7 +332,13 @@ pub(super) fn menu(r: &egui::Response, p: &Palette, world: &World, url: &str, li
             // menu_url_experience.xml: the SLurl only
             AppLink::Experience(_) => {}
             AppLink::WorldMap { region, pos } => {
-                if menu::item(ui, p, "map", aurora_i18n::tr!("common-show-on-map")) {
+                if menu::item_if(
+                    ui,
+                    p,
+                    "map",
+                    aurora_i18n::tr!("common-show-on-map"),
+                    super::super::context::can_show_on_map(world),
+                ) {
                     run();
                 }
                 if menu::item(ui, p, "location-filled", aurora_i18n::tr!("ui-chat-teleport-to-this-location")) {

@@ -4,6 +4,7 @@
 //   newview/llfloaterprofile.cpp, newview/llfloaterprofile.h,
 //   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
 //   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/llpanelprofileclassifieds.cpp,
 //   newview/lltexturectrl.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -403,11 +404,8 @@ fn revert(w: &mut Window) {
     } else if let Some((e, base)) = w.pick_edit.as_mut() {
         *e = base.clone();
     }
-    if w.classified_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil()) {
-        w.classified_edit = None;
-    } else if let Some((e, base)) = w.classified_edit.as_mut() {
-        *e = base.clone();
-    }
+    // LLPanelProfileClassified::onCancelClick closes its form
+    w.classified_edit = None;
     w.publish = None;
 }
 

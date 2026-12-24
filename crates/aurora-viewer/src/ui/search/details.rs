@@ -314,7 +314,7 @@ fn person(
         aurora_i18n::tr!("common-block")
     };
     let buttons = [
-        Btn::new("map", aurora_i18n::tr!("ui-profile-show-on-map-2")).enabled(here && !own),
+        Btn::new("map", aurora_i18n::tr!("ui-profile-show-on-map-2")).enabled(here && !own && context::can_show_on_map(world)),
         Btn::new("send-filled", aurora_i18n::tr!("ui-profile-offer-teleport")).enabled(!own),
         Btn::new("user-plus", aurora_i18n::tr!("ui-profile-add-friend")).enabled(friend.is_none() && !own),
         Btn::new("coin-filled", aurora_i18n::tr!("common-pay")).enabled(!own && world.rlva_can_pay()),
@@ -539,7 +539,7 @@ fn place(ui: &mut egui::Ui, c: &mut Ctx, parcel: Uuid, row: Option<&Row>, action
         Btn::new("location-filled", aurora_i18n::tr!("common-teleport"))
             .primary()
             .enabled(global.is_some()),
-        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some()),
+        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some() && context::can_show_on_map(world)),
         Btn::new("menu-2-filled", aurora_i18n::tr!("ui-profile-more")).menu(&more),
     ];
     let clicked = pane(ui, p, ("search-place", Key::Id(parcel)), &buttons, |ui| {
@@ -574,7 +574,7 @@ fn classified(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, actions:
         Btn::new("location-filled", aurora_i18n::tr!("common-teleport-3"))
             .primary()
             .enabled(global.is_some()),
-        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some()),
+        Btn::new("map", aurora_i18n::tr!("common-map")).enabled(global.is_some() && context::can_show_on_map(world)),
     ];
     let clicked = pane(ui, p, ("search-classified", Key::Id(id)), &buttons, |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -655,7 +655,7 @@ fn event(ui: &mut egui::Ui, c: &mut Ctx, id: u32, row: Option<&Row>, actions: &m
         Btn::new("location-filled", aurora_i18n::tr!("common-teleport"))
             .primary()
             .enabled(global.is_some()),
-        Btn::new("map", aurora_i18n::tr!("search-event-show-on-map")).enabled(global.is_some()),
+        Btn::new("map", aurora_i18n::tr!("search-event-show-on-map")).enabled(global.is_some() && context::can_show_on_map(world)),
         // onBtnEventReminder: LLEventNotifier is not ported
         Btn::new("bell-filled", aurora_i18n::tr!("search-event-remind")).not_yet(),
     ];

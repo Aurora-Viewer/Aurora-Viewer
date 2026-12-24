@@ -4,14 +4,9 @@ The `rlva` task implements the Legacy Viewer's RLVa 2.4.2 command families,
 targeting RLV protocol 3.4.3, referenced by issue #687. Human grid validation
 is pending. Preferences > RLVa > Enable RLVa is
 off by default, including settings written before the option existed.
-RLVa starts when a login starts with it on, and once it runs it never stops
-before the viewer quits, as in the Legacy Viewer (RlvHandler::setEnabled at
-STATE_LOGIN_CLEANUP, RlvSettings::onChangedSettingMain;
-`world/rlva/switch.rs`, #1866): turning it off shows "RLVa will be disabled
-after you restart" and the restrictions stay for the whole session. On the
-login screen, before RLVa has started, the switch applies at once both ways;
-turning it on during a session waits for the next login. Starting with it
-off releases all restrictions and discards queued commands.
+Aurora reads the switch at the start of each login (#5936). Turning it
+off keeps restrictions in force until logout (#1866). Both enabling and
+disabling apply on the next login without quitting the viewer.
 The preference persists; object locks never do. The native next-login flag
 persists separately by avatar UUID after tploc or a locked sitting session,
 forcing the last position while RLVa remains enabled. It initially defaults
@@ -26,12 +21,10 @@ Legacy Viewer (originally LGPL 2.1, Kitty Barnett). The upstream
 [command documentation](https://docs.catznip.com/rlva/allinone/) is useful for
 script authors; the command lists below describe this branch specifically.
 
-The rule is the Legacy Viewer's behaviour, neither stricter nor looser, with
-two exceptions: a control the Legacy Viewer does not have follows the
-restriction of its nearest neighbour, and an asset id is never shown where
-the creators' permission rule hides it. (RLVa could be turned off during a
-session until #1866; it now waits for the next start, as in the Legacy
-Viewer.)
+Aurora follows the reference command behavior. The login switch above
+is an Aurora choice. Additional controls
+follow the restriction of their nearest equivalent. Asset IDs remain hidden
+where the creators' permission rule requires it.
 
 ## Current command families
 
@@ -216,7 +209,9 @@ Viewer.)
   offsets, fov, focus and camera mode, with distance/FOV queries.
   camdistmin/max, camzoommin/max, camunlock and touchfar compatibility names
   preserve independent removal; adjustheight and getheightoffset use the
-  native hover-height path.
+  native hover-height path. The extended `@adjustheight` forms use the
+  avatar’s shaped pelvis-to-foot length, including loaded joint overrides.
+  The single value remains a distance in centimetres.
   Inactive camera limits reply with an empty string; active numeric replies
   use three decimals. UUID focus fits the object's scale by default, targets
   an avatar's posed head and retains object tracking; position focus defaults
@@ -225,10 +220,12 @@ Viewer.)
   reference's defaults; releasing the last FOV limit restores the user's value.
   Active FOV commands use the reference's physical bounds adjusted for window
   aspect; enabling RLVa without camera commands preserves the native view.
-  The distance limits hold the third-person and follow views only, never
-  mouselook nor the joystick flycam, which the FOV limits do not reach
-  either (LLAgentCamera::calcCameraPositionTargetGlobal,
-  LLViewerJoystick::moveFlycam). The avatar's limits are measured from its
+  The distance limits hold the third-person and follow views, never
+  mouselook (LLAgentCamera::calcCameraPositionTargetGlobal). The flycam is
+  held by the distance and FOV limits too, whatever flies it. `@setcam` and `@setcam_unlock` refuse the
+  flycam and end one in flight (Firestorm's
+  LLAgentCamera::applyRlvFlycamLimits and
+  LLViewerJoystick::isFlycamAllowedByRlv, FIRE-37066). The avatar's limits are measured from its
   head, the origin's from the place the avatar's own view gives the camera,
   and one of the two holds the camera at a time: the avatar's when its two
   ends are equal (`camdistmax:0` alone is such a lock), else the origin's
@@ -316,6 +313,9 @@ Viewer.)
   hidden when it was said is hidden in the file. Place details
   disallow copying a hidden location. New landmarks, picks and classifieds
   cannot reveal the current location; existing entries remain editable.
+  Your own classified can still be moved to where you are
+  (LLPanelProfileClassified::onSetLocationClick): its region and parcel
+  names are hidden, and its coordinates stay visible to show that it moved.
   Teleport offers retain only eligible recipients (permissive tplure
   exceptions or online friends granted map rights). Hiding the location
   removes its current persisted arrival and masks the navigation label;
@@ -561,6 +561,6 @@ are delivered once per rendered frame, even when native updates repeat.
 `AURORA_DEMO_RLVA=enabled|disabled|released|restart` opens the native
 preference page and delivers synthetic object commands through `World::apply`.
 Capture after frame 800. The modes show active locks, ignored commands, locks
-released at the next start with RLVa off (the demo stops it in place), and
-the switch turned off in the session with its restart alert and the locks
+released at the next login with RLVa off (the demo stops it in place), and
+the switch turned off in the session with its next-login alert and the locks
 kept. These fixtures do not establish grid parity.

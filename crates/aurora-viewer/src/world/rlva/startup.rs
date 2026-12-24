@@ -59,6 +59,16 @@ pub struct Startup {
 /// onIdleStartup's period for the @version answers during the login.
 const VERSION_PERIOD: Duration = Duration::from_secs(2);
 
+impl Startup {
+    pub(super) fn issuers(&self) -> impl Iterator<Item = super::Uuid> + '_ {
+        self.retained.iter().map(|chat| chat.source_id)
+    }
+
+    pub(super) fn forget(&mut self, source: super::Uuid) {
+        self.retained.retain(|chat| chat.source_id != source);
+    }
+}
+
 impl Rlva {
     /// The application settings, every frame. RlvSettings::initClass reads
     /// RestrainedLoveNoSetEnv, RestrainedLoveCanOOC,
@@ -102,7 +112,7 @@ impl Rlva {
 /// onIdleStartup answers during the login.
 fn version_reply(chat: &ChatMessage) -> bool {
     Command::parse(&chat.message[1..])
-        .is_some_and(|c| matches!(c.param, Param::Reply(_)) && matches!(c.behaviour.as_str(), "version" | "versionnew" | "versionnum"))
+        .is_some_and(|c| matches!(c.param, Param::Reply(_)) && super::dictionary::version_kind(&c.behaviour).is_some())
 }
 
 impl World {

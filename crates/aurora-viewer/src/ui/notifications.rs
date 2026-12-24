@@ -931,8 +931,14 @@ pub(super) fn card(
                     ui.add_space(indent);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                        let inventory_hidden = matches!(n.data, Data::Delivery { .. }) && super::bars::rlva_windows(ui.ctx()).inventory;
                         for (label, r, primary) in buttons {
-                            if button(ui, p, &label, primary).clicked() {
+                            let enabled = !(inventory_hidden && matches!(r, Response::Open));
+                            if ui
+                                .add_enabled(enabled, button_face(ui, p, &label, primary, true))
+                                .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"))
+                                .clicked()
+                            {
                                 out = Some(r);
                             }
                         }
@@ -1086,6 +1092,14 @@ fn button(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool) -> egui::R
 /// accent for the expected answer. A sized button cuts a long script label
 /// and shows it whole when hovered.
 fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size: Option<Vec2>, paint_label: bool) -> egui::Response {
+    let button = button_face(ui, p, label, primary, paint_label);
+    match size {
+        Some(size) => ui.add_sized(size, button.min_size(Vec2::ZERO).truncate()).on_hover_text(label),
+        None => ui.add(button),
+    }
+}
+
+fn button_face<'a>(ui: &egui::Ui, p: &Palette, label: &str, primary: bool, paint_label: bool) -> egui::Button<'a> {
     let color = if !paint_label {
         Color32::TRANSPARENT
     } else if primary {
@@ -1093,13 +1107,10 @@ fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size
     } else {
         p.ink
     };
-    let button = egui::Button::new(RichText::new(label).size(12.0).color(color))
+    egui::Button::new(RichText::new(label).size(12.0).color(color))
         .fill(if primary { p.violet } else { p.raised })
-        .corner_radius(ui.visuals().widgets.inactive.corner_radius);
-    match size {
-        Some(size) => ui.add_sized(size, button.truncate()).on_hover_text(label),
-        None => ui.add(button.min_size(Vec2::new(72.0, 22.0))),
-    }
+        .corner_radius(ui.visuals().widgets.inactive.corner_radius)
+        .min_size(Vec2::new(72.0, 22.0))
 }
 
 /// Keep the real button's input, label and tooltip, and paint its laid-out

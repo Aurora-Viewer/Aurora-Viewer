@@ -64,10 +64,22 @@ impl HiddenMinimap {
 /// (RlvBehaviourToggleHandler<RLV_BHVR_EDIT>::onCommandToggle,
 /// rlvhandler.cpp: addGenericFloaterFilter("beacons")).
 pub(super) fn keep_windows_closed(rlva: &crate::world::rlva::Rlva, panels: &mut ui::Panels) {
-    panels.inventory &= !rlva.has("showinv");
-    panels.minimap &= !rlva.has("showminimap");
-    panels.world_map &= !rlva.has("showworldmap");
-    panels.beacons &= !rlva.has("edit");
+    let closed = closed_windows(rlva);
+    panels.inventory &= !closed.inventory;
+    panels.minimap &= !closed.minimap;
+    panels.world_map &= !closed.world_map;
+    panels.beacons &= !closed.beacons;
+}
+
+/// The windows [`keep_windows_closed`] keeps closed, for the bars to grey
+/// the buttons and menu entries that open them.
+pub(super) fn closed_windows(rlva: &crate::world::rlva::Rlva) -> ui::bars::RlvaWindows {
+    ui::bars::RlvaWindows {
+        inventory: rlva.has("showinv"),
+        minimap: rlva.has("showminimap"),
+        world_map: rlva.has("showworldmap"),
+        beacons: rlva.has("edit"),
+    }
 }
 
 /// RlvBehaviourToggleHandler<RLV_BHVR_EDIT>::onCommandToggle: build mode is
@@ -199,10 +211,8 @@ impl App {
         matches!(self.screen, super::Screen::Login) && !self.login_form.busy
     }
 
-    /// The preference, followed: once RLVa runs, a change applies at the
-    /// next start of the viewer, with the Legacy Viewer's alert
-    /// (RlvSettings::onChangedSettingMain; world/rlva/switch.rs). The login
-    /// screen has no alerts: the Preferences page says it there.
+    /// Changes during a session wait until the next login. The login
+    /// screen shows the preference without an in-world alert.
     fn rlva_follow_switch(&mut self) {
         let can_enable = self.rlva_can_enable();
         if let Some(notice) = self.rlva_switch.follow(self.settings.rlva_enabled, can_enable) {
@@ -221,6 +231,7 @@ impl App {
 
     pub(super) fn update_rlva(&mut self) {
         self.demo_rlva();
+        let now = Instant::now();
         if std::mem::take(&mut self.world.rlva.im.remember) {
             self.settings.rlva.im_queries_auto_share = true;
             if !self.demo {
@@ -229,8 +240,8 @@ impl App {
         }
         self.rlva_follow_switch();
         let phase = self.rlva_phase();
-        self.world.rlva_startup(phase, &self.settings.rlva, Instant::now());
-        // RLVa not running (a demo's stand-in for the next start) drops the
+        self.world.rlva_startup(phase, &self.settings.rlva, now);
+        // RLVa not running (a demo's stand-in for the next login) drops the
         // open @list / @except questions; the IM queries option does not: it
         // only stops new ones (RlvHandler::processIMQuery), and a question
         // already shown still answers (RlvHandler::onIMQueryListResponse)
@@ -260,7 +271,7 @@ impl App {
             self.appearance_ui.attachments.clear();
             self.appearance_ui.pending_actor = Uuid::nil();
         }
-        self.world.rlva_controllers_tick(Instant::now());
+        self.world.rlva_controllers_tick(now);
         let login_locked = self.world.rlva.has("tploc") || (self.world.agent.is_sitting() && self.world.rlva.has("unsit"));
         self.rlva_login.update(
             self.rlva_switch.running(),
@@ -277,18 +288,18 @@ impl App {
         // stays open and usable)
         // An outfit change is over once its detaches have landed too: the
         // COF write is acknowledged before the objects leave the avatar.
-        self.world.rlva.appearance_busy = self.appearance_ui.pending.is_some() || self.world.rlva_detach_in_flight(Instant::now());
+        self.world.rlva.appearance_busy = self.appearance_ui.pending.is_some() || self.world.rlva_detach_in_flight(now);
         if !self.world.rlva.appearance_busy && self.world.rlva.appearance.is_empty() {
             self.world.rlva.self_detach = None;
         }
-        self.world.rlva_watchdog_tick(Instant::now());
-        if let Some(command) = self.world.rlva_offer_tick(Instant::now()) {
+        self.world.rlva_watchdog_tick(now);
+        if let Some(command) = self.world.rlva_offer_tick(now) {
             if let NetCommand::EditInventory { request, .. } = &command {
                 self.world_edits.insert(*request);
             }
             self.send_from(command, crate::world::rlva::offers::ACTOR);
         }
-        if let Some(command) = self.world.rlva_rename_tick(Instant::now()) {
+        if let Some(command) = self.world.rlva_rename_tick(now) {
             if let NetCommand::EditInventory { request, .. } = &command {
                 self.world_edits.insert(*request);
             }
@@ -298,9 +309,7 @@ impl App {
         for command in std::mem::take(&mut self.world.rlva.recovery) {
             self.send_from(command, crate::world::rlva::watchdog::ACTOR);
         }
-        self.world
-            .rlva
-            .collect(Instant::now(), |id| self.world.objects.index_of_uuid(&id).is_some());
+        self.world.rlva.collect(now, |id| self.world.objects.index_of_uuid(&id).is_some());
         if !self.world.rlva.appearance_busy && self.world.rlva.appearance.is_empty() {
             self.world.rlva.self_detach = None;
         }
@@ -322,17 +331,47 @@ impl App {
         // Before the forces: the rules came with them, a @fly:true=force
         // after its own @fly=n takes off once the lock has landed us.
         self.world.rlva_movement_tick();
-        let commands = self.world.rlva_pending();
+        let trace_order = self.demo
+            && self.frame_count == 740
+            && !self.world.rlva.pending.is_empty()
+            && std::env::var("AURORA_DEMO_RLVA").as_deref() == Ok("version-order");
+        if trace_order {
+            assert_eq!(self.world.rlva.pending.len(), 3);
+        }
+        let commands = self.world.rlva_pending_at(crate::world::rlva::Tick {
+            monotonic: now,
+            wall: std::time::SystemTime::now(),
+        });
+        if trace_order {
+            assert_eq!(self.world.rlva.viewer.len(), 3);
+        }
         self.rlva_environment_asset();
-        self.rlva_camera_commands();
+        self.rlva_camera_commands(now);
         if !self.world.rlva.appearance_busy && self.appearance_ui.pending.is_none() && !self.world.rlva.appearance.is_empty() {
             let (actor, action) = self.world.rlva.appearance.remove(0);
-            if !self.world.rlva_force_settled(&action, Instant::now()) {
+            if !self.world.rlva_force_settled(&action, now) {
                 self.apply_appearance_action_from(action, actor);
             }
         }
         for (actor, command) in commands {
             self.send_rlva(command, actor);
+        }
+        if trace_order {
+            let replies: Vec<_> = self
+                .world
+                .rlva
+                .out
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    NetCommand::ChatReply {
+                        channel: channel @ 141..=143,
+                        message,
+                    } => Some((*channel, message.as_str())),
+                    _ => None,
+                })
+                .collect();
+            assert!(matches!(replies.as_slice(), [(141, _), (142, "2092800"), (143, "3040300")]));
+            log::info!("RLVa version-order passed");
         }
         // Protocol replies are not user chat and must bypass chat redirection
         // and sendchannel, as RlvUtil::sendChatReply does.
@@ -341,7 +380,7 @@ impl App {
                 self.rlva_selftest.runner.reply(*channel, message);
             }
             if matches!(command, NetCommand::ChatReply { .. } | NetCommand::ImReply { .. }) {
-                self.net.send(command);
+                self.net.protocol_reply(command);
             } else {
                 self.send(command);
             }
@@ -437,7 +476,7 @@ impl App {
         self.demo_rlva_frame = Some(self.frame_count);
         if self.frame_count == 360 {
             self.rlva_demo_switch(false);
-            self.panels.settings = true;
+            self.panels.settings = mode.strip_suffix("-released").unwrap_or(&mode) != "windows";
             self.options_ui.page = ui::options::Page::Rlva;
             self.options_ui.tab = 0;
         }
@@ -468,6 +507,10 @@ impl App {
             let message = if scenario == "baseline" {
                 self.panels.settings = false;
                 "@clear".to_owned()
+            } else if scenario == "windows" {
+                self.panels.inventory = false;
+                self.panels.chat = false;
+                "@showinv=n,showminimap=n,showworldmap=n,edit=n".to_owned()
             } else if scenario == "interact" || scenario == "fartouch" {
                 self.panels.settings = false;
                 format!("@{scenario}=n")
@@ -630,7 +673,10 @@ impl App {
                 self.settings.rlva.show_ellipsis = scenario == "chat";
                 "@recvchat=n,recvemote=n".to_owned()
             } else if scenario.starts_with("version") {
-                if scenario == "version-compat" {
+                if scenario == "version-order" {
+                    self.settings.rlva.experimental_commands = true;
+                }
+                if matches!(scenario, "version-compat" | "version-order") {
                     self.world.rlva_demo_version_seed();
                     self.settings.rlva.compatibility_list = format!("creator:{}", Uuid::from_u128(0x726c766163726561));
                 }
@@ -876,7 +922,19 @@ impl App {
                     .count()
             );
         }
-        if mode.starts_with("version") && self.frame_count == 740 {
+        if mode == "version-order" && self.frame_count == 740 {
+            self.rlva_demo_message("@getcam_avdist=141,versionnum=142".into());
+            self.world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+                from_name: "Modern".into(),
+                source_id: Uuid::from_u128(0x726c7662),
+                owner_id: self.world.agent_id,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: self.world.main_region,
+                position: self.world.agent.position,
+                message: "@versionnum=143".into(),
+            }));
+        } else if mode.starts_with("version") && self.frame_count == 740 {
             self.rlva_demo_message("@version=123,versionnew=124,versionnum=125,versionnum:impl=126".into());
             self.world.rlva_demo_version_report();
         }
@@ -1011,7 +1069,7 @@ impl App {
             );
         }
         // the user turns RLVa off in the session: the alert, and the
-        // restrictions held until the next start
+        // restrictions held until the next login
         if mode == "restart" && self.frame_count == 760 {
             self.settings.rlva_enabled = false;
         }
@@ -1022,7 +1080,7 @@ impl App {
                 self.world.rlva.has("fly") && self.world.rlva.has("sendchat")
             );
         }
-        // the next start with RLVa off, in the same session
+        // the next login with RLVa off, in the same session
         if (mode == "released" || mode.ends_with("-released")) && self.frame_count == 760 {
             self.rlva_demo_switch(false);
             log::info!(
@@ -1033,7 +1091,7 @@ impl App {
     }
 
     /// A demo turns RLVa on or off at once, the preference with it: it
-    /// stands for the next start of the viewer (world/rlva/switch.rs). The
+    /// stands for the next login (world/rlva/switch.rs). The
     /// demo never saves the settings.
     pub(super) fn rlva_demo_switch(&mut self, on: bool) {
         self.settings.rlva_enabled = on;
@@ -1110,10 +1168,13 @@ impl App {
     fn rlva_environment_asset(&mut self) {
         use crate::scene::settings::SettingsState;
         use crate::world::{eep::Settings as Environment, env_select::SettingsKind};
-        let Some((actor, command)) = self.world.rlva.environment_request.take() else {
+        let Some((ticket, actor, command)) = self.world.rlva.environment_request.poll() else {
             return;
         };
-        if !self.world.rlva.enabled() || self.world.rlva.has_except("setenv", actor) {
+        if !self.world.rlva.enabled()
+            || self.world.rlva.has_except("setenv", actor)
+            || !self.world.rlva.controllers.accepts(actor, command.param)
+        {
             return;
         }
         let kind = if command.behaviour == "setenv_daycycle" {
@@ -1128,7 +1189,7 @@ impl App {
                 for id in folders.into_iter().take(16) {
                     self.world.inventory.request(id);
                 }
-                self.world.rlva.environment_request = Some((actor, command));
+                self.world.rlva.environment_request.defer(ticket, actor, command);
                 return;
             }
         };
@@ -1136,7 +1197,7 @@ impl App {
             return;
         };
         match self.scene.settings.get(asset) {
-            SettingsState::Pending => self.world.rlva.environment_request = Some((actor, command)),
+            SettingsState::Pending => self.world.rlva.environment_request.defer(ticket, actor, command),
             SettingsState::Failed => {}
             // LLEnvironment::setEnvironment(target, settings) by its type:
             // the user's ENV_LOCAL without a lock, ENV_EDIT under it, where a
@@ -1167,96 +1228,42 @@ impl App {
         }
     }
 
-    fn rlva_camera_commands(&mut self) {
-        use crate::world::rlva::{
-            Param,
-            camera::{FocusRequest, FocusTarget},
-        };
+    fn rlva_camera_commands(&mut self, now: Instant) {
+        use crate::world::rlva::camera::{FocusRequest, FocusTarget};
+        // Firestorm's @adjustheight uses the shaped leg length. Resolve it
+        // once per batch, only for the forms that actually use it (#5637).
+        let mut pelvis = None;
         for (actor, c) in std::mem::take(&mut self.world.rlva.viewer) {
-            // @version*, @getstatus* and @getcommand queued behind these to
-            // keep the replies in order, with the rules they were received
-            // under
-            if let Param::Reply(channel) = c.param {
-                let live = self.world.rlva.rewind(&c);
-                let text = self.world.rlva.inline_reply(actor, &c);
-                self.world.rlva.resume(live);
-                if let Some(text) = text {
-                    self.world.rlva.reply(channel, &c.behaviour, text);
+            use crate::world::rlva::{ViewerFacts, ViewerStep};
+            let rect = self.egui_ctx.content_rect();
+            let facts = ViewerFacts {
+                aspect: rect.width() / rect.height().max(1.0),
+                distance: self.camera.position.distance(self.world.agent.position),
+                fov: if c.behaviour == "getcam_fov" {
+                    self.world.rlva.camera_settings(&self.settings.camera, self.camera_aspect()).fov
+                } else {
+                    0.0
+                },
+                pelvis: if c.behaviour == "adjustheight" && c.option.contains(';') {
+                    let Some(height) = *pelvis.get_or_insert_with(|| {
+                        self.scene
+                            .agent_pelvis_to_foot(&self.world, now)
+                            .or_else(|| shape_pelvis_to_foot(&self.world))
+                    }) else {
+                        continue;
+                    };
+                    height
+                } else {
+                    0.0
+                },
+            };
+            match self.world.rlva_viewer_step(actor, &c, facts) {
+                ViewerStep::Handled => continue,
+                ViewerStep::HeightChanged => {
+                    self.settings.auto_hover_height = false;
                     continue;
                 }
-            }
-            if c.behaviour.starts_with("getdebug_") {
-                if let Param::Reply(channel) = c.param {
-                    let text = match c.behaviour.as_str() {
-                        "getdebug_avatarsex" => self.world.rlva.pseudo_sex.as_deref().map_or_else(
-                            || {
-                                self.world
-                                    .visual_params(&self.world.agent_id)
-                                    .map(|values| {
-                                        u8::from(self.world.avatar_lib.shape_params.weights(values).get(&80).copied().unwrap_or(0.0) > 0.5)
-                                            .to_string()
-                                    })
-                                    .unwrap_or_default()
-                            },
-                            str::to_owned,
-                        ),
-                        "getdebug_aspectratio" => {
-                            let rect = self.egui_ctx.content_rect();
-                            format!("{:.3}", rect.width() / rect.height().max(1.0))
-                        }
-                        "getdebug_renderresolutiondivisor" => self.world.rlva.resolution_divisor.unwrap_or(1).to_string(),
-                        "getdebug_windlightuseatmosshaders" => "1".to_owned(),
-                        "getdebug_restrainedloveforbidgivetorlv" => u8::from(!self.settings.rlva.allow_shared_offers).to_string(),
-                        "getdebug_restrainedlovenosetenv" => u8::from(!self.settings.rlva.allow_environment_locks).to_string(),
-                        _ => String::new(),
-                    };
-                    self.world.rlva.reply(channel, &c.behaviour, text);
-                }
-                continue;
-            }
-            if self.world.rlva.debug_force(actor, &c) {
-                continue;
-            }
-            if c.behaviour == "getheightoffset" {
-                if let Param::Reply(channel) = c.param {
-                    // an option fails the query, which still answers, with
-                    // nothing (RlvReplyHandler<RLV_BHVR_GETHEIGHTOFFSET>)
-                    let text = if c.option.is_empty() {
-                        format!("{:.2}", self.world.hover_height.value() * 100.0)
-                    } else {
-                        String::new()
-                    };
-                    self.world.rlva.reply(channel, &c.behaviour, text);
-                }
-                continue;
-            }
-            if c.behaviour == "adjustheight" {
-                if self.world.hover_height_available()
-                    && let Some(pelvis_to_foot) = self
-                        .scene
-                        .pelvis_to_foot(&self.world.agent_id)
-                        .or_else(|| shape_pelvis_to_foot(&self.world))
-                    && let Some(height) = crate::world::rlva::camera::height_offset(&c.option, pelvis_to_foot)
-                {
-                    self.settings.auto_hover_height = false;
-                    self.world.hover_height.preview(height);
-                    self.world.hover_height.commit();
-                }
-                continue;
-            }
-            if let Param::Reply(channel) = c.param {
-                let fov = self.world.rlva.camera_settings(&self.settings.camera, self.camera_aspect()).fov;
-                if let Some(reply) = self
-                    .world
-                    .rlva
-                    .camera_reply(&c, self.camera.position.distance(self.world.agent.position), fov)
-                {
-                    self.world.rlva.reply(channel, &c.behaviour, reply);
-                }
-                continue;
-            }
-            if self.world.rlva.camera_force(actor, &c) {
-                continue;
+                ViewerStep::Camera => {}
             }
             match c.behaviour.as_str() {
                 "setcam_mode" => {
@@ -1536,6 +1543,25 @@ mod tests {
                 (command != "@showinv=n", command != "@showminimap=n", command != "@showworldmap=n"),
                 "{command}"
             );
+            // the bars grey the buttons of what it keeps closed, and only those
+            let closed = closed_windows(&rlva);
+            assert_eq!(
+                (
+                    closed.refuses("inventory"),
+                    closed.refuses("inventory_dual"),
+                    closed.refuses("minimap"),
+                    closed.refuses("worldmap")
+                ),
+                (
+                    command == "@showinv=n",
+                    command == "@showinv=n",
+                    command == "@showminimap=n",
+                    command == "@showworldmap=n"
+                ),
+                "{command}"
+            );
+            assert!(!closed.refuses("beacons") && !closed.refuses("people") && !closed.refuses("search"));
+            assert_eq!(closed_windows(&free), ui::bars::RlvaWindows::default());
             // it closes, it never opens
             let mut panels = all(false);
             keep_windows_closed(&rlva, &mut panels);
@@ -1578,6 +1604,7 @@ mod tests {
         assert!(panels.beacons && !refuses_shortcut(&free, Action::Beacons));
         keep_windows_closed(&rlva, &mut panels);
         assert!(!panels.beacons && refuses_shortcut(&rlva, Action::Beacons));
+        assert!(closed_windows(&rlva).refuses("beacons") && !closed_windows(&free).refuses("beacons"));
         assert!(!refuses_shortcut(&restricted("@editworld=n"), Action::Beacons));
         assert!(leaves_build_mode(false, true), "@edit comes");
         assert!(!leaves_build_mode(true, true), "build mode opened while it lasts stays");

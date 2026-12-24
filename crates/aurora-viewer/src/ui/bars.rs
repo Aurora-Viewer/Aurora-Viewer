@@ -20,10 +20,11 @@
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Liny Odell (Phoenix, quickjump) and Arrehn Oberlander
-//     (fly override)
+//     (fly override), Trish (RLVa:Trish, RLVa limits of the flycam)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   newview/app_settings/commands.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -899,7 +900,11 @@ fn render_types_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &m
 /// closes the window shown, expands it minimized, opens it closed
 /// (LLFloaterReg::toggleInstance, as the toolbar button).
 fn flip_window(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, id: &str, open: &mut bool) {
-    if menu::check(ui, p, icon, label, *open, true) {
+    flip_window_if(ui, p, icon, label, id, open, true);
+}
+
+fn flip_window_if(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, id: &str, open: &mut bool, enabled: bool) {
+    if menu::check(ui, p, icon, label, *open, enabled) {
         super::widgets::toggle_floater(ui.ctx(), id, open);
     }
 }
@@ -1110,10 +1115,11 @@ fn stand_up_enabled(seated: bool, sit_locked: bool) -> bool {
 /// A toolbar command as a menu row: the catalogue's icon and label, and the
 /// button's own handler (`run_command`). `checked`: a tick, set while on.
 fn command_entry(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &mut BarAction, id: &'static str, checked: Option<bool>) {
+    let enabled = !rlva_windows(ui.ctx()).refuses(id);
     let row = menu::command(ui, p, id);
     let clicked = match checked {
-        Some(on) => row.toolbar_command_check(id, on),
-        None => row.toolbar_command(id),
+        Some(on) => row.toolbar_command_check_if(id, on, enabled),
+        None => row.toolbar_command_tip(id, enabled, ""),
     };
     if clicked {
         *action = run_command(ui.ctx(), id, panels);
@@ -1143,7 +1149,8 @@ fn vr_view_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
             ("vr-avatar", "user-filled", VrView::Avatar, aurora_i18n::tr!("vr-mode-avatar")),
             ("vr-flycam", "video-filled", VrView::Flycam, aurora_i18n::tr!("vr-mode-flycam")),
         ] {
-            if menu::command(ui, p, key).item(icon, label) {
+            let enabled = mode != VrView::Flycam || !rlva_flycam_locked(ui.ctx());
+            if menu::command(ui, p, key).item_if(icon, label, enabled) {
                 *action = BarAction::VrView(mode);
             }
         }
@@ -1482,6 +1489,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         if st.marketplace && menu::command(ui, p, "marketplace-menu").item("building-store", aurora_i18n::tr!("marketplace-menu")) {
             *action = BarAction::Marketplace;
         }
+        let closed = rlva_windows(ui.ctx());
         menu::identified(ui, "common-mini-map", |ui| {
             flip(
                 ui,
@@ -1489,17 +1497,18 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 "compass-filled",
                 aurora_i18n::tr!("common-mini-map"),
                 &mut panels.minimap,
-                true,
+                !closed.minimap,
             )
         });
         menu::identified(ui, "common-world-map", |ui| {
-            flip_window(
+            flip_window_if(
                 ui,
                 p,
                 "map",
                 aurora_i18n::tr!("common-world-map"),
                 "worldmap",
                 &mut panels.world_map,
+                !closed.world_map,
             )
         });
         menu::identified(ui, "toolbar-command-region-tracker", |ui| {
@@ -1539,13 +1548,14 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         }
         menu::command(ui, p, "world-show-more").submenu("dots-filled", aurora_i18n::tr!("world-show-more"), true, |ui| {
             menu::identified(ui, "beacons-title", |ui| {
-                flip_window(
+                flip_window_if(
                     ui,
                     p,
                     "bulb-filled",
                     aurora_i18n::tr!("beacons-title"),
                     super::beacons::WINDOW,
                     &mut panels.beacons,
+                    !rlva_windows(ui.ctx()).beacons,
                 )
             });
             let mut overlays = st.world_overlays;
@@ -2363,13 +2373,14 @@ const SCRIPT_LIBRARY: &str = "https://wiki.secondlife.com/wiki/LSL_Library";
 fn contents_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &mut BarAction, marketplace: bool, motd: bool) {
     use super::context::{CtxAction, request};
     menu::identified(ui, "common-inventory", |ui| {
-        flip_window(
+        flip_window_if(
             ui,
             p,
             "briefcase-filled",
             aurora_i18n::tr!("common-inventory"),
             "inventory",
             &mut panels.inventory,
+            !rlva_windows(ui.ctx()).inventory,
         )
     });
     window_entry(ui, p, panels, action, "inventory_dual");
@@ -2397,6 +2408,7 @@ pub(crate) fn collect_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, 
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("main_menu_catalogue").invisible());
     let mut action = BarAction::None;
     let mut catalogue = super::toolbar::commands::scope(&mut child, None, |ui| main_menus(ui, p, panels, st, &mut action, true));
+    let closed = rlva_windows(ui.ctx());
     catalogue
         .entries
         .extend(super::toolbar::COMMANDS.iter().map(|command| super::toolbar::commands::Entry {
@@ -2409,7 +2421,7 @@ pub(crate) fn collect_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, 
             group: false,
             info: false,
             separator: false,
-            enabled: command.ready,
+            enabled: command.ready && !closed.refuses(command.id),
             checked: None,
             keys: String::new(),
         }));
@@ -3206,6 +3218,10 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         super::toolbar::commands::request(ctx, cmd);
         return BarAction::None;
     }
+    // a shortcut key or a drawer reaches here without the greyed button
+    if rlva_windows(ctx).refuses(cmd) {
+        return BarAction::None;
+    }
     // a window shown closes, a minimized one expands (LLFloaterReg::toggleInstance)
     let toggle = |id: &str, open: &mut bool| super::widgets::toggle_floater(ctx, id, open);
     match cmd {
@@ -3461,6 +3477,49 @@ pub(crate) fn fly_locked_id() -> egui::Id {
 /// RLV.EnableIfNot setenv).
 pub(crate) fn rlva_env_locked_id() -> egui::Id {
     egui::Id::unique("rlva-env-locked")
+}
+
+/// The windows RLVa keeps closed (`app::rlva::keep_windows_closed`), set by
+/// the app every frame: their toolbar buttons and menu entries are greyed,
+/// as commands.xml greys Firestorm's (RLV.EnableIfNot showinv, showminimap,
+/// showworldmap). Firestorm leaves the Beacons button live under @edit and
+/// filters its window without a word; Aurora greys it like the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RlvaWindows {
+    pub inventory: bool,
+    pub minimap: bool,
+    pub world_map: bool,
+    pub beacons: bool,
+}
+
+impl RlvaWindows {
+    pub(crate) fn refuses(self, command: &str) -> bool {
+        match command {
+            "inventory" | "inventory_dual" => self.inventory,
+            "minimap" => self.minimap,
+            "worldmap" => self.world_map,
+            "beacons" => self.beacons,
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn rlva_windows_id() -> egui::Id {
+    egui::Id::unique("rlva-windows")
+}
+
+pub(crate) fn rlva_windows(ctx: &egui::Context) -> RlvaWindows {
+    ctx.data(|d| d.get_temp::<RlvaWindows>(rlva_windows_id())).unwrap_or_default()
+}
+
+/// Set by the app every frame: RLVa refuses the flycam, so what starts it is
+/// greyed (Firestorm's LLViewEnableJoystickFlycam, llviewermenu.cpp).
+pub(crate) fn rlva_flycam_locked_id() -> egui::Id {
+    egui::Id::unique("rlva-flycam-locked")
+}
+
+pub(crate) fn rlva_flycam_locked(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(rlva_flycam_locked_id())).unwrap_or(false)
 }
 
 /// Set by the app every frame: the build window is closed and RLVa keeps it
@@ -4236,13 +4295,15 @@ fn toolbar_row_dyn(
         }
     };
     // the app's RLVa and flight locks, read once for the row
-    let (sit_locked, build_locked, fly_locked) = ui.ctx().data(|d| {
+    let (sit_locked, build_locked, fly_locked, env_locked) = ui.ctx().data(|d| {
         (
             d.get_temp::<bool>(rlva_sit_locked_id()).unwrap_or(false),
             d.get_temp::<bool>(rlva_build_locked_id()).unwrap_or(false),
             d.get_temp::<bool>(fly_locked_id()).unwrap_or(false),
+            d.get_temp::<bool>(rlva_env_locked_id()).unwrap_or(false),
         )
     });
+    let closed_windows = rlva_windows(ui.ctx());
     for b in buttons {
         if super::toolbar::structure::is_divider(&b.command) {
             let (rect, _) = ui.allocate_exact_size(look(b).size, egui::Sense::hover());
@@ -4446,6 +4507,8 @@ fn toolbar_row_dyn(
                 "build" | "build_focus" | "build_grab" | "build_edit" | "build_create" | "build_land"
             ) && build_locked
             || b.command == "fly" && fly_locked
+            || b.command == "myenvironments" && env_locked
+            || closed_windows.refuses(&b.command)
             || super::toolbar::items::locked(ui.ctx(), &b.command);
         let mut response = tool_button(
             ui,
@@ -4559,7 +4622,8 @@ fn toolbar_row_dyn(
                         (VrView::Avatar, aurora_i18n::tr!("vr-mode-avatar")),
                         (VrView::Flycam, aurora_i18n::tr!("vr-mode-flycam")),
                     ] {
-                        if menu::item(ui, p, "", label) {
+                        let enabled = mode != VrView::Flycam || !rlva_flycam_locked(ui.ctx());
+                        if menu::item_if(ui, p, "", label, enabled) {
                             *action = BarAction::VrView(mode);
                         }
                     }

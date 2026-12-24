@@ -340,7 +340,7 @@ pub fn show(
                             p,
                             "briefcase-filled",
                             aurora_i18n::tr!("gesture-show-inventory"),
-                            state.selected.len() == 1,
+                            state.selected.len() == 1 && !super::bars::rlva_windows(ui.ctx()).inventory,
                         ) && let Some(id) = state.selected.first()
                         {
                             out.push(Action::ShowInventory(*id));

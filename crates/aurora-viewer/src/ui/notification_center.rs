@@ -1196,12 +1196,15 @@ fn history_card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, world: &World, e:
                                 ui.label(RichText::new(outcome_label(e.outcome)).size(10.5).strong().color(p.muted));
                             });
                         if let Some(label) = follow_label(&e.follow) {
+                            let enabled = !(matches!(e.follow, Follow::Inventory(_)) && world.rlva.has("showinv"));
                             let link = ui
-                                .add(
+                                .add_enabled(
+                                    enabled,
                                     egui::Label::new(RichText::new(label).size(11.0).strong().color(p.violet_light))
                                         .sense(egui::Sense::click()),
                                 )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"));
                             if link.clicked() {
                                 out = Some(e.follow.clone());
                             }

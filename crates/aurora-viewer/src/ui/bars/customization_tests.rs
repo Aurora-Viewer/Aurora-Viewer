@@ -594,3 +594,46 @@ fn toolbar_only_commands_have_a_menu_row() {
         crate::ui::toolbar::ready("vr_view")
     );
 }
+
+#[test]
+fn windows_closed_by_rlva_grey_their_menu_entries_and_refuse_their_commands() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let st = super::islands::tests::status(true, true);
+    let mut enabled = |windows: RlvaWindows| {
+        ctx.data_mut(|d| d.insert_temp(rlva_windows_id(), windows));
+        ctx.run_ui(Default::default(), |ui| collect_menu(ui, &p, &mut panels, &st))
+            .textures_delta
+            .clear();
+        let entries = &commands::catalogue(&ctx).entries;
+        entries
+            .iter()
+            .filter(|entry| entry.enabled)
+            .map(|entry| entry.button.command.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let free = enabled(RlvaWindows::default());
+    let none = RlvaWindows::default();
+    for (windows, command, entry) in [
+        (RlvaWindows { inventory: true, ..none }, "inventory", "/common-inventory"),
+        (RlvaWindows { minimap: true, ..none }, "minimap", "/common-mini-map"),
+        (RlvaWindows { world_map: true, ..none }, "worldmap", "/common-world-map"),
+        (RlvaWindows { beacons: true, ..none }, "beacons", "/beacons-title"),
+    ] {
+        let closed = enabled(windows);
+        let greyed: Vec<_> = free.difference(&closed).collect();
+        assert!(greyed.iter().any(|id| id.ends_with(entry)), "{entry}: {greyed:?}");
+        assert!(greyed.iter().any(|id| *id == command), "{command}: {greyed:?}");
+        assert!(
+            greyed
+                .iter()
+                .all(|id| id.ends_with(entry) || id.rsplit('/').next().is_some_and(|last| windows.refuses(last))),
+            "{greyed:?}"
+        );
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let before = (panels.inventory, panels.minimap, panels.world_map, panels.beacons);
+        run_command(&ctx, command, &mut panels);
+        assert_eq!((panels.inventory, panels.minimap, panels.world_map, panels.beacons), before);
+    }
+}

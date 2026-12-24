@@ -9,6 +9,7 @@
 //   newview/llvoiceclient.cpp, newview/llvoiceclient.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Trish (RLVa:Trish, RLVa limits of the flycam)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -349,8 +350,8 @@ impl App {
         }
     }
 
-    /// LLAgentCamera::toggleFlycam from the controller: no condition, the
-    /// flycam starts at the current view and the camera comes back to the
+    /// LLAgentCamera::toggleFlycam from the controller: refused only where
+    /// RLVa holds the view (`flycam_refused`), the flycam starts at the current view and the camera comes back to the
     /// avatar when it ends.
     fn game_control_toggle_flycam(&mut self) {
         if self.camera.flycam.is_some() {
@@ -358,6 +359,9 @@ impl App {
             return;
         }
         if !self.in_world() || self.vr_mode.is_some() {
+            return;
+        }
+        if self.flycam_refused() {
             return;
         }
         let was_mouselook = self.camera.mouselook();
@@ -374,7 +378,7 @@ impl App {
         self.last_input = Instant::now();
     }
 
-    fn game_control_flycam_off(&mut self) {
+    pub(super) fn game_control_flycam_off(&mut self) {
         self.camera.clear_flycam();
         self.joystick.active = false;
         self.game_control.flycam = false;

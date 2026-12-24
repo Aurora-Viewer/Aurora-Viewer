@@ -100,7 +100,7 @@ impl World {
         let mut worn: Vec<_> = worn.into_iter().collect();
         worn.sort_unstable();
         LockInputs {
-            rules: self.rlva.revision,
+            rules: self.rlva.view().revision,
             inventory: self.inventory.generation,
             legacy_naming: self.rlva.preferences.legacy_naming,
             worn,
@@ -119,6 +119,7 @@ impl World {
         let folders = Arc::new(LockedFolders {
             rules: self.rlva_context_folders_of(
                 self.rlva
+                    .view()
                     .rules
                     .iter()
                     .flat_map(|(source, rules)| rules.iter().map(move |r| (*source, r)))
@@ -379,7 +380,7 @@ fn folded_parent(inv: &Inventory, mut id: Uuid, legacy: bool) -> Uuid {
 }
 
 pub fn force_kind(name: &str) -> Option<&'static str> {
-    if !super::FORCES.contains(&name) {
+    if !super::dictionary::supports(name, super::dictionary::FORCE) {
         return None;
     }
     if matches!(name, "detachme" | "remattach" | "remoutfit") {
@@ -640,6 +641,7 @@ impl World {
         // empty, without walking the folder's ancestors.
         if !self
             .rlva
+            .view()
             .rules
             .iter()
             .any(|(source, rules)| *source != except && rules.iter().any(|r| folder_rule(&r.behaviour)))
@@ -664,14 +666,10 @@ impl World {
         // holds. An exception granted by one issuer cannot release another
         // issuer's subtree lock.
         let mut nearest = std::collections::BTreeMap::<Uuid, (usize, bool, Vec<(String, String)>)>::new();
-        for (source, rules) in &self.rlva.rules {
+        for (source, ordered) in &self.rlva.view().issued {
             if *source == except {
                 continue;
             }
-            let ordered: Vec<&super::Rule> = match self.rlva.issued.get(source) {
-                Some(issued) if issued.len() == rules.len() => issued.iter().collect(),
-                _ => rules.iter().collect(),
-            };
             for rule in ordered {
                 let name = rule.behaviour.as_str();
                 let global = name
@@ -766,6 +764,7 @@ impl World {
 
     fn rlva_explicit_folder_descendant(&self, locks: &FolderLocks, folder: Uuid, actor: Uuid) -> bool {
         self.rlva
+            .view()
             .rules
             .iter()
             .filter(|(source, _)| **source != actor)
@@ -957,11 +956,15 @@ impl World {
     /// is loaded under #RLV.
     /// The removals and wears join the source's open `Action::Force` batch
     /// (`force_wear`), applied as one COF update.
+    #[cfg(test)]
     pub fn rlva_inventory_force(&mut self, source: Uuid, c: &Command) -> bool {
+        self.rlva_inventory_force_at(source, c, std::time::Instant::now())
+    }
+    pub(super) fn rlva_inventory_force_at(&mut self, source: Uuid, c: &Command, now: std::time::Instant) -> bool {
         let Some(name) = force_kind(&c.behaviour) else { return false };
         let context = c.behaviour.contains("this");
         if context && c.option.is_empty() && self.objects.index_of_uuid(&source).is_none() {
-            self.rlva.relative.wait(source, c.clone(), std::time::Instant::now());
+            self.rlva.relative.wait(source, c.clone(), now);
             return true;
         }
         // RlvForceHandler<RLV_BHVR_DETACHME> fails on any option.
@@ -1426,6 +1429,7 @@ impl World {
     /// A rule a folder lock check can match (`folder_rule`) is set.
     pub(super) fn rlva_has_folder_rule(&self) -> bool {
         self.rlva
+            .view()
             .rules
             .values()
             .any(|rules| rules.iter().any(|r| folder_rule(&r.behaviour)))
@@ -1433,6 +1437,7 @@ impl World {
     /// A lock on every shared or every unshared folder (`placement_rule`) is set.
     pub(super) fn rlva_has_placement_rule(&self) -> bool {
         self.rlva
+            .view()
             .rules
             .values()
             .any(|rules| rules.iter().any(|r| placement_rule(&r.behaviour)))

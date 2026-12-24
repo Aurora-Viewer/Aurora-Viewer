@@ -814,7 +814,18 @@ impl AuroraState {
         let here_ok = here(env, place);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if widgets::action_button(ui, p, "map", aurora_i18n::tr!("common-show-on-map"), ActionKind::Flat, half).clicked() {
+            let mappable = !crate::ui::bars::rlva_windows(ui.ctx()).world_map;
+            if widgets::action_button_if(
+                ui,
+                p,
+                "map",
+                aurora_i18n::tr!("common-show-on-map"),
+                ActionKind::Flat,
+                half,
+                mappable,
+            )
+            .clicked()
+            {
                 show_on_map(ui.ctx(), place);
             }
             let lm = widgets::action_button_if(
@@ -1073,8 +1084,10 @@ fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env
                 {
                     teleport(&ctx, place);
                 }
-                if widgets::action_button(ui, p, "map", "", ActionKind::Flat, Vec2::splat(side))
+                let mappable = !crate::ui::bars::rlva_windows(ui.ctx()).world_map;
+                if widgets::action_button_if(ui, p, "map", "", ActionKind::Flat, Vec2::splat(side), mappable)
                     .on_hover_text(aurora_i18n::tr!("common-show-on-map"))
+                    .on_disabled_hover_text(aurora_i18n::tr!("common-show-on-map"))
                     .clicked()
                 {
                     show_on_map(&ctx, place);

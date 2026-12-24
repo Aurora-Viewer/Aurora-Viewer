@@ -558,7 +558,7 @@ fn build_mode(
                 TEXT,
                 "external-link-filled",
                 aurora_i18n::tr!("ui-inventory-context-find-original"),
-                single && target.is_some(),
+                single && target.is_some() && !(st.ui_id == super::picker_menu::PICKER && facts.inventory_hidden),
                 Command::Original(target.unwrap_or(id)),
             );
         }
@@ -612,7 +612,7 @@ fn build_mode(
                     TEXT,
                     "map",
                     aurora_i18n::tr!("common-show-on-map"),
-                    single && !landmark.asset_id.is_nil(),
+                    single && !landmark.asset_id.is_nil() && !facts.map_hidden,
                     InvAction::ShowLandmarkOnMap(landmark.asset_id),
                 );
             }
@@ -963,7 +963,7 @@ fn build_mode(
             &organize,
             "link-filled",
             aurora_i18n::tr!("ui-inventory-context-find-all-links"),
-            single,
+            single && !(super::hosted_panel(st.ui_id) && facts.inventory_hidden),
             Command::Links(id),
         );
     }

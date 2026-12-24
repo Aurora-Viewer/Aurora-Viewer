@@ -598,7 +598,7 @@ fn attachment_self_menu(ui: &mut Builder, f: &Facts, key: ObjKey) {
     ui.item_if(
         "trash-x-filled",
         aurora_i18n::tr!("ui-inventory-dialogs-detach-and-delete"),
-        f.object.detach && f.object.attachment_item.is_some_and(|item| !item.is_nil()),
+        f.object.detach && f.object.attachment_item.is_some_and(|item| !item.is_nil()) && !f.show_original_blocked,
         CtxAction::DetachDelete(key),
     );
     save_as_submenu(ui, f.object.id);

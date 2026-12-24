@@ -12,6 +12,7 @@
 
 //! Aurora Viewer — a Second Life client in Rust (wgpu / Vulkan).
 
+#![deny(clippy::disallowed_methods)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agent;

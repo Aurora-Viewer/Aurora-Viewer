@@ -693,7 +693,7 @@ impl App {
                     .values()
                     .any(|r| matches!(r, CommentRead::Original { reply: Some((k, _)), .. } if *k == key))
             },
-            |key| self.net.fetcher.cancel(key),
+            |key| self.net.fetcher().cancel(key),
         );
     }
 
@@ -889,7 +889,7 @@ impl App {
                     break;
                 };
                 *reply = Some((request.key, rx));
-                self.net.fetcher.request(request);
+                self.net.fetcher().request(request);
             }
         }
         self.poll_export_reads(now);

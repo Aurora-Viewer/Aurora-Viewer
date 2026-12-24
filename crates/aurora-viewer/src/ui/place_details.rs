@@ -355,7 +355,7 @@ fn window_buttons(ui: &mut egui::Ui, p: &Palette, world: &World, place: &Place, 
             look(85.0),
             aurora_i18n::tr!("common-map"),
             aurora_i18n::tr!("ui-place-details-show-the-corresponding-location-on-the-map"),
-            global.is_some(),
+            global.is_some() && super::context::can_show_on_map(world),
         ) && let Some(g) = global
         {
             actions.push(PlaceAction::ShowOnMap(g));

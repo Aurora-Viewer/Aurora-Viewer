@@ -569,7 +569,13 @@ fn notices(ui: &mut egui::Ui, p: &Palette, inv: &mut Inventory, catalog: &invent
                         out.push(Action::FinishRecovery(recovery));
                     }
                 });
-                if widgets::flat_button(ui, p, aurora_i18n::tr!("ao-show-in-inventory")).clicked() {
+                let enabled = !super::bars::rlva_windows(ui.ctx()).inventory;
+                if ui
+                    .add_enabled_ui(enabled, |ui| widgets::flat_button(ui, p, aurora_i18n::tr!("ao-show-in-inventory")))
+                    .inner
+                    .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"))
+                    .clicked()
+                {
                     out.push(Action::ShowInInventory(recovery.source));
                 }
             });

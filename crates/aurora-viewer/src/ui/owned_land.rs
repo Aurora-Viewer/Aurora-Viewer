@@ -71,7 +71,13 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, open: &mut bool
                                 ui.label(kind);
                             }
                         });
-                        if widgets::icon_button(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2"), true) {
+                        if widgets::icon_button(
+                            ui,
+                            p,
+                            "map",
+                            aurora_i18n::tr!("common-show-on-map-2"),
+                            super::context::can_show_on_map(world),
+                        ) {
                             map_destination = Some((f64::from(parcel.global_x), f64::from(parcel.global_y)));
                             show_map = true;
                         }

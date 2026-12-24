@@ -328,9 +328,9 @@ impl App {
         for step in &definition.steps {
             match step {
                 Step::Animation { asset, flags, .. } if flags & ANIM_STOP == 0 && !asset.is_nil() => {
-                    self.scene.anims.preload_gesture(asset, &self.net.fetcher);
+                    self.scene.anims.preload_gesture(asset, self.net.fetcher());
                 }
-                Step::Sound { asset, .. } if !asset.is_nil() => self.scene.sounds.preload_gesture(*asset, &self.net.fetcher),
+                Step::Sound { asset, .. } if !asset.is_nil() => self.scene.sounds.preload_gesture(*asset, self.net.fetcher()),
                 _ => {}
             }
         }
