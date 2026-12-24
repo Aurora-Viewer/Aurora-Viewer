@@ -320,7 +320,11 @@ impl Scene {
             {
                 new += 1;
                 // (after what is drawn: nothing waits for it)
-                self.request_geom(key, o, MeshNeed { px: 1.0, own: false });
+                self.request_geom(key, o, || MeshNeed {
+                    px: 1.0,
+                    own: false,
+                    high: Default::default(),
+                });
                 if self.geoms.contains_key(&key) {
                     self.geom_ref(key);
                     held.insert(idx, (id, key));
