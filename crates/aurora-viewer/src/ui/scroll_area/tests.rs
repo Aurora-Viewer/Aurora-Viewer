@@ -1000,6 +1000,5 @@ fn show_rows_draws_the_rows_in_view() {
     };
     assert_eq!(frame(40, 0.0), (0..5, 995.0));
     assert_eq!(frame(40, 260.0), (10..16, 995.0));
-    let (rows, height) = frame(8, 260.0);
-    assert_eq!((rows.end, height), (8, 195.0));
+    assert_eq!(frame(8, 260.0), (2..8, 195.0));
 }

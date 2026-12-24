@@ -2,7 +2,7 @@
 // egui 0.37), MIT OR Apache-2.0, used here under MIT
 // (https://github.com/emilk/egui):
 //
-// Copyright (c) Emil Ernerfeldt and the egui contributors
+// Copyright (c) 2018-2021 Emil Ernerfeldt
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
