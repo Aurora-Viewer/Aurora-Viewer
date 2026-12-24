@@ -207,6 +207,8 @@ pub struct KeptView {
     pub fov: f32,
     /// The free camera flew it: the next opening flies it again.
     pub free: bool,
+    /// The object the avatar sat on when the view was kept.
+    pub seat: Option<uuid::Uuid>,
 }
 
 impl KeptView {
@@ -238,11 +240,16 @@ impl KeptView {
     ///
     /// With Keep the framing enabled, ordinary camera movement between
     /// openings does not discard the saved composition (#6239, #6185).
-    /// A locked vehicle or scripted camera is never replaced because
-    /// `set_view` would unlock it (#5098). An active joystick flycam
-    /// retains ownership of its view and lens, even on the saved shot.
+    /// A locked vehicle or scripted camera is not replaced, because
+    /// `set_view` would unlock it (#5098), unless the shot was composed on
+    /// the seat the avatar is still on: composing it there had already taken
+    /// that camera's place, and refusing it lost every shot taken on a
+    /// vehicle or a pose stand with a camera of its own (#6937). Escape gives
+    /// the seat's camera back. A temporary owner (`OpenView::owned`) retains
+    /// its view and lens, even on the saved shot.
     pub fn restore(&self, origin: (u32, u32), avatar: glam::Vec3, reach: f32, open: OpenView) -> Option<(glam::Vec3, glam::Vec3)> {
-        if open.held() {
+        let same_seat = self.seat.is_some() && self.seat == open.seat;
+        if open.owned || (open.locked && !same_seat) {
             return None;
         }
         self.back(origin, avatar, reach)
@@ -252,26 +259,33 @@ impl KeptView {
 /// Where the camera is as the photo mode opens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OpenView {
-    /// A vehicle, script or temporary camera owner holds the view.
+    /// A vehicle's sit camera or a scripted follow camera holds the view.
     pub locked: bool,
-    /// A joystick flycam currently owns the view.
-    pub flycam: bool,
+    /// The object the avatar sits on now.
+    pub seat: Option<uuid::Uuid>,
+    /// A temporary owner has the view: the joystick flycam, the Director,
+    /// Avatar Studio, an outfit's portrait, or RLVa.
+    pub owned: bool,
 }
 
 impl OpenView {
     pub(crate) fn current(camera: &crate::camera::Camera, scripted: bool, temporary_owner: bool, rlva: &crate::world::rlva::Rlva) -> Self {
         Self {
-            locked: camera.photo_camera_locked(scripted)
+            locked: camera.photo_camera_locked(scripted),
+            seat: camera.seat(),
+            owned: camera.photo_camera_flycam()
                 || camera.photo_framing_external_view()
                 || temporary_owner
                 || rlva.camera_preset_locked(uuid::Uuid::nil())
                 || rlva.camera_value("setcam_fov").is_some(),
-            flycam: camera.photo_camera_flycam(),
         }
     }
 
+    /// The view is not the user's composition to keep. On a seat it is,
+    /// even over the seat's own camera (#6937): `KeptView::seat` then keeps
+    /// the shot to that seat.
     pub(crate) fn held(self) -> bool {
-        self.locked || self.flycam
+        self.owned || (self.locked && self.seat.is_none())
     }
 }
 
@@ -1263,6 +1277,7 @@ mod tests {
             avatar: [256_013.0, 512_020.0, 22.0],
             fov: 0.6,
             free: false,
+            seat: None,
         };
         // the region where it was kept
         let (eye, at) = kept.back((256_000, 512_000), Vec3::new(13.0, 20.0, 22.0), 64.0).unwrap();
@@ -1298,6 +1313,7 @@ mod tests {
             avatar: [256_013.0, 512_020.0, 22.0],
             fov: 0.6,
             free: false,
+            seat: None,
         };
         let origin = (256_000, 512_000);
         // a pose in place (sat down, a step aside): the framing comes back
@@ -1355,6 +1371,7 @@ mod tests {
             avatar: [256_013.0, 512_020.0, 22.0],
             fov: 0.6,
             free: true,
+            seat: None,
         };
         let origin = (256_000, 512_000);
         let avatar = Vec3::new(13.0, 20.0, 22.0);
@@ -1363,16 +1380,17 @@ mod tests {
             .expect("the avatar stayed, so the old rule would jump");
         let follow = OpenView {
             locked: false,
-            flycam: false,
+            seat: None,
+            owned: false,
         };
         assert_eq!(
             kept.restore(origin, avatar, 64.0, follow),
             Some(shot),
             "ordinary camera movement does not discard kept framing"
         );
-        let flycam = OpenView { flycam: true, ..follow };
+        let owned = OpenView { owned: true, ..follow };
         assert!(
-            kept.restore(origin, avatar, 64.0, flycam).is_none(),
+            kept.restore(origin, avatar, 64.0, owned).is_none(),
             "an active joystick flycam retains its own view, even on the saved shot"
         );
         let locked = OpenView { locked: true, ..follow };
@@ -1381,6 +1399,65 @@ mod tests {
             kept.restore(origin, Vec3::new(40.0, 20.0, 22.0), 64.0, follow).is_none(),
             "walked away"
         );
+    }
+
+    /// #6937: a shot composed on a vehicle or a pose stand that has a camera
+    /// of its own never came back. It does on that same seat; a seat's camera
+    /// is still never replaced by a shot from elsewhere (#5098).
+    #[test]
+    fn issue_6937_a_shot_composed_on_a_seat_comes_back_on_that_seat() {
+        use glam::Vec3;
+        let (stand, boat) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let kept = KeptView {
+            eye: [256_010.0, 512_020.0, 25.0],
+            at: [256_012.0, 512_020.0, 24.5],
+            avatar: [256_013.0, 512_020.0, 22.0],
+            fov: 0.6,
+            free: false,
+            seat: Some(stand),
+        };
+        let origin = (256_000, 512_000);
+        let avatar = Vec3::new(13.0, 20.0, 22.0);
+        let shot = kept.back(origin, avatar, 64.0);
+        assert!(shot.is_some());
+        let on_stand = OpenView {
+            locked: true,
+            seat: Some(stand),
+            owned: false,
+        };
+        assert_eq!(kept.restore(origin, avatar, 64.0, on_stand), shot, "the same seat");
+        // another seat's camera, or a scripted camera while standing
+        for seat in [Some(boat), None] {
+            let open = OpenView { seat, ..on_stand };
+            assert!(kept.restore(origin, avatar, 64.0, open).is_none(), "locked, seat {seat:?}");
+        }
+        // composed standing, then sat down; composed standing under a
+        // scripted camera, still standing
+        let standing = KeptView { seat: None, ..kept };
+        for seat in [Some(stand), None] {
+            let open = OpenView { seat, ..on_stand };
+            assert!(
+                standing.restore(origin, avatar, 64.0, open).is_none(),
+                "no seat's shot, seat {seat:?}"
+            );
+        }
+        // stood up: the ordinary camera takes it, as any moved camera
+        let stood = OpenView {
+            locked: false,
+            seat: None,
+            owned: false,
+        };
+        assert_eq!(kept.restore(origin, avatar, 64.0, stood), shot);
+        // the photo mode records the view on a seat with its own camera, not
+        // one a script holds while standing, nor a temporary owner's
+        assert!(!on_stand.held(), "a shot on a seat is recorded");
+        assert!(OpenView { seat: None, ..on_stand }.held());
+        assert!(OpenView { owned: true, ..on_stand }.held());
+        // a joystick flycam or the Director keeps its view on the seat too
+        let owned = OpenView { owned: true, ..on_stand };
+        assert!(kept.restore(origin, avatar, 64.0, owned).is_none());
+        // the vehicle drove off with us
+        assert!(kept.restore(origin, Vec3::new(20.0, 20.0, 22.0), 64.0, on_stand).is_none());
     }
 
     #[test]
