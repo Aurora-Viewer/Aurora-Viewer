@@ -1633,9 +1633,9 @@ pub struct App {
     /// Temporary wears made for automatic pictures that still have to be
     /// taken off after their session ended before the wear settled.
     inventory_auto_image_restores: Vec<inventory_auto_image::Restore>,
-    /// A confirmed exit waiting for the temporary picture wear cleanup
-    /// before its logout request goes out.
-    exit_after_restore: Option<ui::exit::Action>,
+    /// A confirmed exit waiting for the temporary picture wear cleanup,
+    /// with the deadline after which the normal logout and exit path runs.
+    exit_after_restore: Option<(ui::exit::Action, Instant)>,
     /// The outfits' batch portraits, from their window's opening.
     outfit_batch: Option<outfit_batch::Batch>,
     appearance_ui: ui::appearance::AppearanceUi,
@@ -8712,6 +8712,13 @@ impl App {
         self.net.send(NetCommand::Logout);
     }
 
+    /// Wait for temporary picture wear cleanup before logout or quit, with
+    /// a bounded deadline so an unanswered outfit request cannot block exit.
+    fn wait_for_inventory_auto_image_restore(&mut self, action: ui::exit::Action) {
+        log::info!("inventory auto image: waiting for temporary wear cleanup before logout");
+        self.exit_after_restore = Some((action, Instant::now() + inventory_auto_image::RESTORE_EXIT_WAIT));
+    }
+
     fn confirm_exit(&mut self, action: ui::exit::Action) {
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
@@ -8726,9 +8733,9 @@ impl App {
         self.close_inventory_auto_image();
         if action != ui::exit::Action::Cancel && self.in_world() && !self.demo && !self.inventory_auto_image_restores.is_empty() {
             // The temporary wear has not settled (or been taken off) yet:
-            // keep processing the grid until cleanup finishes, then logout.
-            log::info!("inventory auto image: waiting for temporary wear cleanup before logout");
-            self.exit_after_restore = Some(action);
+            // keep processing the grid until cleanup finishes or the bounded
+            // wait ends, then logout.
+            self.wait_for_inventory_auto_image_restore(action);
             return;
         }
         if action == ui::exit::Action::Quit {
@@ -12770,10 +12777,17 @@ impl App {
         self.resolve_clicks();
         self.frame_profile.lap(Lap::Between);
         let now = Instant::now();
-        if self.exit_after_restore.is_some() {
+        if let Some((action, deadline)) = self.exit_after_restore {
             self.inventory_auto_image_restore_frame(now);
-            if self.inventory_auto_image_restores.is_empty() {
-                let action = self.exit_after_restore.take().expect("checked");
+            if inventory_auto_image::restore_exit_ready(self.inventory_auto_image_restores.len(), deadline, now) {
+                if !self.inventory_auto_image_restores.is_empty() {
+                    log::warn!(
+                        "inventory auto image: temporary wear cleanup deadline passed, {} restoration(s) abandoned",
+                        self.inventory_auto_image_restores.len()
+                    );
+                    self.inventory_auto_image_restores.clear();
+                }
+                self.exit_after_restore = None;
                 if action == ui::exit::Action::Quit {
                     self.hide_windows_for_exit();
                 }
@@ -19571,7 +19585,7 @@ impl App {
                 self.ik_editor.stop_editing();
                 self.close_inventory_auto_image();
                 if self.in_world() && !self.demo && !self.inventory_auto_image_restores.is_empty() {
-                    self.exit_after_restore = Some(ui::exit::Action::Logout);
+                    self.wait_for_inventory_auto_image_restore(ui::exit::Action::Logout);
                 } else {
                     self.want_scene_capture = true;
                     self.release_bridge();

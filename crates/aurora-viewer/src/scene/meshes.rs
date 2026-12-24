@@ -3409,6 +3409,12 @@ impl MaterialStreamer {
         Self::status_of(self.entry(id))
     }
 
+    /// Where a material stands, without requesting it. A missing material
+    /// stays missing so its faces still show their overrides.
+    pub fn status(&self, id: &Uuid) -> MaterialStatus {
+        self.entries.get(id).map_or(MaterialStatus::Pending, Self::status_of)
+    }
+
     /// The entry of a material, new and listed for `update` when unknown.
     fn entry(&mut self, id: &Uuid) -> &mut MatEntry {
         let e = self.entries.entry(*id).or_insert_with(|| {
@@ -7001,9 +7007,13 @@ mod tests {
         let mut s = streamer();
         let id = Uuid::from_u128(1);
         assert!(matches!(s.resolve(&id), MaterialStatus::Pending));
+        let unknown = Uuid::from_u128(99);
+        assert!(matches!(s.status(&unknown), MaterialStatus::Pending));
+        assert!(!s.entries.contains_key(&unknown), "the lookup requests nothing");
         let key = fetching(&mut s, id);
         let gen0 = s.generation;
         s.on_fetch(failed(key, 403), &jobs);
+        assert!(matches!(s.status(&id), MaterialStatus::Missing));
         assert!(matches!(s.resolve(&id), MaterialStatus::Missing));
         assert!(s.generation > gen0, "faces using it are rebuilt with their overrides");
         assert_eq!(s.counts(), (0, 0, 1));

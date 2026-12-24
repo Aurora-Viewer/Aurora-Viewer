@@ -45,6 +45,9 @@ const WEARABLE_WAIT: Duration = Duration::from_secs(30);
 const REMOVE_RETRY: Duration = Duration::from_secs(5);
 /// How many times cleanup asks the appearance service to take the item off.
 const REMOVE_ATTEMPTS: u8 = 3;
+/// How long a confirmed Quit or Logout waits for temporary wear cleanup
+/// before it continues without it.
+pub(super) const RESTORE_EXIT_WAIT: Duration = Duration::from_secs(30);
 /// Fraction of the measured centring error applied to the pan each preview.
 /// The error is measured from an image drawn with the current pan, so it is
 /// the *remaining* offset; adding it converges smoothly to the real centre.
@@ -405,6 +408,8 @@ pub(super) struct Session {
 /// answers, so this is kept apart from the session until the wear settles.
 pub(super) struct Restore {
     item: Uuid,
+    /// The auto image session that requested the temporary wear.
+    session: Uuid,
     /// The outfit write that asked for the temporary wear.
     wear: Uuid,
     /// When the wear's outfit write succeeded; the attachment is awaited from
@@ -417,6 +422,19 @@ pub(super) struct Restore {
     remove_attempts: u8,
 }
 
+/// Whether an open session still needs this temporary wear: it either
+/// requested the wear, or it photographs the same item. A different
+/// session's dialog does not pause the older cleanup.
+fn restore_is_held(active: Option<(Uuid, Uuid, bool)>, restore_session: Uuid, restore_item: Uuid) -> bool {
+    active.is_some_and(|(session, item, restored)| !restored && (session == restore_session || item == restore_item))
+}
+
+/// Whether a confirmed exit should stop waiting for temporary wear cleanup.
+/// It stops when every restore finished or when the deadline passed.
+pub(super) fn restore_exit_ready(restores_left: usize, deadline: Instant, now: Instant) -> bool {
+    restores_left == 0 || now >= deadline
+}
+
 /// What the restore's per-frame check asks the app to do now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RestoreStep {
@@ -427,9 +445,10 @@ enum RestoreStep {
 }
 
 impl Restore {
-    pub(super) fn wearing(item: Uuid, wear: Uuid) -> Self {
+    pub(super) fn wearing(item: Uuid, session: Uuid, wear: Uuid) -> Self {
         Self {
             item,
+            session,
             wear,
             worn_at: None,
             remove: None,
@@ -576,10 +595,9 @@ impl App {
     }
 
     pub(super) fn begin_inventory_auto_image(&mut self) {
-        let Some(item) = self.inventory_auto_image.as_ref().map(|s| s.item) else {
+        let Some((item, was_worn, session)) = self.inventory_auto_image.as_ref().map(|s| (s.item, s.was_worn, s.id)) else {
             return;
         };
-        let was_worn = self.inventory_auto_image.as_ref().is_some_and(|s| s.was_worn);
         if let Some(s) = &mut self.inventory_auto_image {
             s.confirming = false;
             s.wait = Some(Instant::now());
@@ -598,7 +616,7 @@ impl App {
         } else if !was_worn && self.appearance_ui.pending.is_none() {
             self.apply_appearance_action(crate::world::appearance::Action::Add(item));
             if let Some((request, _)) = self.appearance_ui.pending {
-                self.inventory_auto_image_restores.push(Restore::wearing(item, request));
+                self.inventory_auto_image_restores.push(Restore::wearing(item, session, request));
             }
         }
     }
@@ -691,10 +709,7 @@ impl App {
         if self.inventory_auto_image_restores.is_empty() {
             return;
         }
-        // An open session may still be photographing the item.
-        if self.inventory_auto_image.as_ref().is_some_and(|s| !s.restored) {
-            return;
-        }
+        let active = self.inventory_auto_image.as_ref().map(|s| (s.id, s.item, s.restored));
         let worn = self.world.worn_attachment_items();
         let cof = crate::world::appearance::cof(&self.world.inventory);
         let links: Vec<Uuid> = cof
@@ -708,6 +723,10 @@ impl App {
             .unwrap_or_default();
         let mut pending = self.appearance_ui.pending.map(|(request, _)| request);
         for mut restore in std::mem::take(&mut self.inventory_auto_image_restores) {
+            if restore_is_held(active, restore.session, restore.item) {
+                self.inventory_auto_image_restores.push(restore);
+                continue;
+            }
             let worn_now = worn.contains(&restore.item);
             let linked_now = links.contains(&restore.item);
             match restore.step(pending, worn_now, linked_now, now) {
@@ -2048,19 +2067,52 @@ mod tests {
 
     #[test]
     fn a_refused_temporary_wear_needs_no_removal() {
-        let (item, wear) = (Uuid::from_u128(801), Uuid::from_u128(802));
+        let (item, session, wear) = (Uuid::from_u128(801), Uuid::from_u128(803), Uuid::from_u128(802));
         let now = Instant::now();
-        let mut restore = Restore::wearing(item, wear);
+        let mut restore = Restore::wearing(item, session, wear);
         assert!(!restore.answered(wear, false, now));
-        let mut ok = Restore::wearing(item, wear);
+        let mut ok = Restore::wearing(item, session, wear);
         assert!(ok.answered(wear, true, now));
     }
 
     #[test]
-    fn a_temporary_wear_is_taken_off_only_after_it_settles() {
-        let (item, wear, remove) = (Uuid::from_u128(811), Uuid::from_u128(812), Uuid::from_u128(813));
+    fn another_session_does_not_suspend_an_older_restore() {
+        let (session_a, session_b, item_a, item_b) = (
+            Uuid::from_u128(821),
+            Uuid::from_u128(822),
+            Uuid::from_u128(823),
+            Uuid::from_u128(824),
+        );
+        assert!(
+            !restore_is_held(Some((session_b, item_b, false)), session_a, item_a),
+            "a new dialog for another item leaves the older cleanup free"
+        );
+        assert!(restore_is_held(Some((session_a, item_a, false)), session_a, item_a));
+        assert!(restore_is_held(Some((session_b, item_a, false)), session_a, item_a));
+        assert!(!restore_is_held(Some((session_a, item_a, true)), session_a, item_a));
+        assert!(!restore_is_held(None, session_a, item_a));
+    }
+
+    #[test]
+    fn a_confirmed_exit_stops_waiting_at_the_restore_deadline() {
         let now = Instant::now();
-        let mut restore = Restore::wearing(item, wear);
+        let deadline = now + RESTORE_EXIT_WAIT;
+        assert!(!restore_exit_ready(1, deadline, now));
+        assert!(restore_exit_ready(0, deadline, now));
+        assert!(restore_exit_ready(1, deadline, deadline));
+        assert!(restore_exit_ready(1, deadline, deadline + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_temporary_wear_is_taken_off_only_after_it_settles() {
+        let (item, session, wear, remove) = (
+            Uuid::from_u128(811),
+            Uuid::from_u128(814),
+            Uuid::from_u128(812),
+            Uuid::from_u128(813),
+        );
+        let now = Instant::now();
+        let mut restore = Restore::wearing(item, session, wear);
         // The wear is still in flight: cleanup waits, even with the window closed.
         assert_eq!(restore.step(Some(wear), false, false, now), RestoreStep::Wait);
         assert!(restore.answered(wear, true, now));

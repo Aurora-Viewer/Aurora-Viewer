@@ -2203,9 +2203,7 @@ fn bom_object_mask_with(world: &World, idx: usize, materials: &meshes::MaterialS
             .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
             .map(|(_, ov)| ov)
             .filter(|_| o.takes_simulator_override(fi));
-        let status = materials
-            .peek(&mid)
-            .map_or(meshes::MaterialStatus::Pending, meshes::MaterialStatus::Loaded);
+        let status = materials.status(&mid);
         let mut m = meshes::render_material(&status, ov);
         if let Some(appearance) = appearance {
             appearance.apply_pbr(&mut m);
@@ -9978,6 +9976,25 @@ mod tests {
             scene.bom_mask(&world, avatar),
             legacy_mask,
             "the preview's material, not the simulator's"
+        );
+        // A missing material keeps its simulator override, so a bake used
+        // only there still marks the mesh as BOM.
+        let missing = Uuid::from_u128(1795);
+        scene.materials.resolve(&missing);
+        scene.materials.on_material(missing, None);
+        let missing_override = aurora_assets::material::PbrOverride {
+            textures: [maps[0].2, Uuid::nil(), Uuid::nil(), Uuid::nil()],
+            ..Default::default()
+        };
+        let object = world.objects.get_mut(att).unwrap();
+        object.render.local_volume = None;
+        object.render.local_mesh_materials = None;
+        object.extra.render_materials = vec![(0, missing)];
+        world.gltf_overrides.insert(key, vec![(0u8, missing_override)].into());
+        assert_eq!(
+            scene.bom_mask(&world, avatar),
+            legacy_mask | (1u64 << maps[0].0),
+            "a missing material's override textures still mark a BOM mesh"
         );
     }
 
