@@ -126,7 +126,7 @@ impl App {
     /// The same around `who`; `gifts`: with the light that winds around them.
     fn paint_pulse_on(&self, ctx: &egui::Context, who: uuid::Uuid, waves: Vec<Wave>, gifts: bool) {
         let Some(wave) = waves.first().copied() else { return };
-        let Some(light) = self.gift_light_on(who, wave.time, wave.colours) else {
+        let Some(light) = self.gift_light_on(who, wave.time, wave.colours, wave.strength) else {
             return;
         };
         let pulse = aurora_render::ui_pulse::Pulse {
@@ -200,7 +200,11 @@ impl App {
         if !crate::demo::gift::by_key() {
             return;
         }
-        let (ours, given) = ctx.input(|i| (i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::F9)));
+        let (ours, given, before) = ctx.input(|i| (i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::F9), i.modifiers.shift));
+        if ours || given {
+            // TRIAL: with Shift, as it was before the softer one
+            self.gift_moment.as_before = before;
+        }
         if ours {
             log::info!("test: a gift's light around us");
             self.gift_moment.try_light(ctx.input(|i| i.time));
@@ -234,17 +238,22 @@ impl App {
         let mut lights = Vec::new();
         for wave in self.gift_moment.waves(self.gift_colours()) {
             let colours = wave.colours.map(crate::ui::moment::linear);
-            lights.extend(self.gift_light_on(self.world.agent_id, wave.time, colours));
+            lights.extend(self.gift_light_on(self.world.agent_id, wave.time, colours, wave.strength));
         }
         if let Some((who, time)) = self.gift_moment.reached().filter(|(_, time)| *time >= 0.0) {
             // Aurora's teal and violet (linear)
-            lights.extend(self.gift_light_on(who, time, [[0.09, 0.78, 0.72], [0.42, 0.22, 1.0]]));
+            lights.extend(self.gift_light_on(
+                who,
+                time,
+                [[0.09, 0.78, 0.72], [0.42, 0.22, 1.0]],
+                self.gift_moment.reach_strength(),
+            ));
         }
         lights.sort_by(|a, b| a.time.total_cmp(&b.time));
         lights
     }
 
-    fn gift_light_on(&self, who: uuid::Uuid, time: f32, colours: [[f32; 3]; 2]) -> Option<GiftLight> {
+    fn gift_light_on(&self, who: uuid::Uuid, time: f32, colours: [[f32; 3]; 2], strength: f32) -> Option<GiftLight> {
         let at = crate::ui::context::avatar_position(&self.world, &who)?;
         let (feet, height) = self.stands(&who, at);
         let toward = self.gift_moment.side(&who).unwrap_or_else(|| way_to(self.camera.position, at));
@@ -255,6 +264,7 @@ impl App {
             from: at + toward * 0.15 + Vec3::Z * 0.35,
             time,
             colours,
+            strength: strength.abs(),
         })
     }
 
@@ -272,6 +282,7 @@ impl App {
         let wave = Wave {
             time,
             colours: [[0.37, 0.92, 0.83], [0.58, 0.36, 0.98]],
+            strength: self.gift_moment.reach_strength(),
         };
         self.paint_pulse_on(ctx, who, vec![wave], true);
     }

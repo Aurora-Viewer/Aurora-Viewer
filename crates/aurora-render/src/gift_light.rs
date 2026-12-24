@@ -35,6 +35,8 @@ pub struct GiftLight {
     pub time: f32,
     /// The light's two colours (linear).
     pub colours: [[f32; 3]; 2],
+    /// How bright it is, 0 to 1 (the wave in the air stays as it is).
+    pub strength: f32,
 }
 
 /// The gifts whose bands are drawn at once: the oldest go first.
@@ -82,7 +84,8 @@ impl GiftLight {
             std::array::from_fn(|k| Band {
                 feet: self.feet.extend(self.height).to_array(),
                 touch: self.from.extend(self.time).to_array(),
-                first: [first[0], first[1], first[2], k as f32],
+                // (which band, then its strength on a half)
+                first: [first[0], first[1], first[2], k as f32 + 0.5 * self.strength.clamp(0.0, 1.0)],
                 second: [second[0], second[1], second[2], self.side()],
             })
         })
@@ -130,13 +133,14 @@ mod tests {
             from: Vec3::new(0.0, 3.85, 1.3),
             time,
             colours: [[0.1, 0.8, 0.7], [0.4, 0.2, 1.0]],
+            strength: 1.0,
         }
     }
 
     #[test]
     fn the_bands_are_there_while_it_lasts_and_agree_with_the_shaders() {
         assert!(light(-0.1).bands().is_none() && light(LASTS).bands().is_none());
-        assert!(light(1.0).bands().is_some_and(|b| b[2].first[3] == 2.0));
+        assert!(light(1.0).bands().is_some_and(|b| b[2].first[3] == 2.5));
         assert_eq!(bands(&[light(0.5), light(-0.1), light(1.0)]).len(), 8);
         assert_eq!(std::mem::size_of_val(&bands(&[light(1.0); 9])[..]) as u64, BYTES);
         let wrap = include_str!("shaders/gift_wrap.wgsl");

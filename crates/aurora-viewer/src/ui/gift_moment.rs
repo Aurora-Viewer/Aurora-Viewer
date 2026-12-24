@@ -117,6 +117,12 @@ pub enum Press {
     All,
 }
 
+/// How bright the light on us is, against the one on who we give to; that of
+/// a gift that follows another within `IN_A_ROW` seconds, against the first.
+const RECEIVED: f32 = 0.67;
+const FOLLOWING: f32 = 0.5;
+const IN_A_ROW: f64 = 10.0;
+
 #[derive(Default)]
 pub struct GiftMomentUi {
     /// Gifts put off with "Later": they wait under the bell only.
@@ -155,7 +161,13 @@ pub struct GiftMomentUi {
     sides: HashMap<Uuid, Vec3>,
     /// The pulse of each gift over the world: when it leaves, and the
     /// gift's picture, whose colours it takes.
-    pulses: Vec<(f64, Option<Uuid>)>,
+    pulses: Vec<(f64, Option<Uuid>, f32)>,
+    /// How bright the light of the last gift of ours is, on who it reaches.
+    reach_strength: f32,
+    /// When the last light left on us, and on who we give to.
+    last_lights: [f64; 2],
+    /// TRIAL: the light as it was before the softer one (Shift+F8).
+    pub as_before: bool,
     /// The details show without the pointer (AURORA_DEMO_GIFT=look).
     pub look: bool,
     /// The light on the edge of the picture.
@@ -221,9 +233,31 @@ impl GiftMomentUi {
         }
     }
 
+    /// How bright the light of a gift that lands at `at` is: softer on us,
+    /// where the line and its northern lights shine too, and softer still for
+    /// those that follow another closely.
+    fn strength(&mut self, at: f64, ours: bool) -> f32 {
+        let last = std::mem::replace(&mut self.last_lights[usize::from(!ours)], at);
+        if self.as_before {
+            return -1.0;
+        }
+        let first = if ours { RECEIVED } else { 1.0 };
+        // (0: none yet)
+        if last > 0.0 && at - last < IN_A_ROW {
+            first * FOLLOWING
+        } else {
+            first
+        }
+    }
+
+    pub fn reach_strength(&self) -> f32 {
+        self.reach_strength
+    }
+
     /// The light of a gift around us, without one (`App::test_gift_light`).
     pub fn try_light(&mut self, now: f64) {
-        self.pulses.push((now, None));
+        let strength = self.strength(now, true);
+        self.pulses.push((now, None, strength));
     }
 
     /// The next spark of our own gifts, once nothing else is on screen.
@@ -256,6 +290,9 @@ impl GiftMomentUi {
         // (their answer does not put out the light still around them)
         if !kept {
             self.reach = theirs.map(|_| (with, flight.end() - 0.05));
+            if self.reach.is_some() {
+                self.reach_strength = self.strength(flight.end(), false);
+            }
         }
         self.flight = Some(flight);
     }
@@ -301,7 +338,7 @@ impl GiftMomentUi {
     /// Keep where the light on each resident came from (`toward`: the way to
     /// the camera from them), from its first frame to its last.
     pub fn hold_sides(&mut self, me: Uuid, toward: impl Fn(Uuid) -> Option<Vec3>) {
-        let us = self.pulses.iter().any(|(at, _)| *at <= self.now).then_some(me);
+        let us = self.pulses.iter().any(|(at, ..)| *at <= self.now).then_some(me);
         let them = self.reached().filter(|(_, time)| *time >= 0.0).map(|(who, _)| who);
         self.sides.retain(|who, _| us == Some(*who) || them == Some(*who));
         for who in us.into_iter().chain(them) {
@@ -352,7 +389,8 @@ impl GiftMomentUi {
     /// `gift` sends its pulse over the world at `at`, as it lands on the line.
     fn pulse(&mut self, gift: &Gift, at: f64, motion: bool) {
         if motion {
-            self.pulses.push((at, gift.picture));
+            let strength = self.strength(at, true);
+            self.pulses.push((at, gift.picture, strength));
         }
     }
 
@@ -362,8 +400,9 @@ impl GiftMomentUi {
         self.pulses
             .iter()
             .rev()
-            .filter(|(at, _)| *at <= self.now)
-            .map(|(at, picture)| Wave {
+            .filter(|(at, ..)| *at <= self.now)
+            .map(|(at, picture, strength)| Wave {
+                strength: *strength,
                 time: (self.now - at) as f32,
                 colours: picture
                     .filter(|_| coloured)
@@ -529,7 +568,8 @@ impl GiftMomentUi {
         let now = ctx.input(|i| i.time);
         let dt = (now - self.last).clamp(0.0, 0.1) as f32;
         (self.last, self.now) = (now, now);
-        self.pulses.retain(|(at, _)| now < at + f64::from(aurora_render::gift_light::LASTS));
+        self.pulses
+            .retain(|(at, ..)| now < at + f64::from(aurora_render::gift_light::LASTS));
         // a gift starts once its giver was looked for (`see`, a frame later):
         // the spark leaves them, not the edge of the screen
         let looked = std::mem::replace(&mut self.sought, gifts.iter().filter(|g| g.named).map(|g| g.from).collect());
@@ -1276,6 +1316,18 @@ mod tests {
         assert!(ui.reached().is_some_and(|(who, time)| who == NOVA && time > 0.9));
         ui.clear();
         assert!(ui.reached().is_none() && !ui.active());
+    }
+
+    #[test]
+    fn gifts_in_a_row_are_softer_than_the_first() {
+        let mut ui = GiftMomentUi::default();
+        assert_eq!(ui.strength(2.0, true), RECEIVED);
+        assert_eq!(ui.strength(5.0, true), RECEIVED * FOLLOWING);
+        // (each counts from the one before it)
+        assert_eq!(ui.strength(5.0 + IN_A_ROW - 0.1, true), RECEIVED * FOLLOWING);
+        // ours to somebody are apart, and a quiet while makes one the first
+        assert_eq!(ui.strength(6.0, false), 1.0);
+        assert_eq!(ui.strength(100.0, true), RECEIVED);
     }
 
     #[test]
