@@ -71,7 +71,7 @@ fn vs_wrap(
     let angle = wrap_angle(u, band, second.w);
     let way = vec3<f32>(cos(angle), sin(angle), 0.0);
     let over = wrap_over(u, band, second.w, time, tall);
-    let wide = mix(0.125, 0.4, lying) * tall * 0.55 * smoothstep(0.0, 0.3, s) * (1.0 - 0.45 * s);
+    let wide = mix(0.105, 0.3, lying) * tall * 0.55 * smoothstep(0.0, 0.3, s) * (1.0 - 0.45 * s);
     let up = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), way + vec3<f32>(0.0, 0.0, 0.12), lying));
     // all of it leaves the place the gift touched
     let open = smoothstep(0.0, 0.5, time);
@@ -128,6 +128,6 @@ fn fs_wrap(in: WrapOut) -> @location(0) vec4<f32> {
     // there, not cut
     let facing = abs(dot(normalize(in.normal), normalize(frame.camera_pos.xyz - in.world)));
     let turned = mix(smoothstep(0.05, 0.75, facing), smoothstep(0.03, 0.4, facing), lying * lying);
-    let there = left * near * clear * turned * wrap_gathered(u) * wrap_dawn(time);
+    let there = left * near * clear * turned * wrap_gathered(u) * wrap_dawn(time) * WRAP_BRIGHT;
     return vec4<f32>(glow * there, sheet * 0.3 * there);
 }

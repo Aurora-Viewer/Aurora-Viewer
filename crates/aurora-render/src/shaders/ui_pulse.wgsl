@@ -214,7 +214,7 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32>
             let turn = (angle - wrap_angle(u, band, l.wrap.y)) / WRAP_TAU;
             // (across the band, which goes down at a slant)
             let d = (fract(turn + 0.5) - 0.5) * WRAP_TAU * max(from_axis, 0.1) * 0.5 / (0.058 * tall);
-            let glow = wrap_shown(clamp(behind, 0.0, 1.0)) * exp(-d * d) * body * wrap_gathered(u) * wrap_dawn(time);
+            let glow = wrap_shown(clamp(behind, 0.0, 1.0)) * exp(-d * d) * body * wrap_gathered(u) * wrap_dawn(time) * WRAP_BRIGHT;
             let tone = mix(first, second, smoothstep(0.1, 0.95, u * 0.62 + behind * 0.35));
             light += vec4<f32>(tone * glow * 0.4, glow * 0.16);
         }
@@ -231,13 +231,13 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32>
     light += vec4<f32>(mix(first, vec3<f32>(1.0), 0.25) * lit * 0.5, 0.0);
     let far = wrap_round(0.0) * tall + 0.15 + wrap_beyond(head);
     // (its tongues go no farther than that)
-    if ground > 0.0 && head > 0.6 && from_axis < far + 1.1 {
+    if ground > 0.0 && head > 0.6 && from_axis < far + 0.9 {
         let m = mist_whirled(s, from_axis);
-        let behind = far - from_axis + m.wide * 1.3 + m.fine * 0.35;
+        let behind = far - from_axis + m.wide * 0.9 + m.fine * 0.3;
         let here = smoothstep(-0.25, 0.55, behind) * exp(-max(behind - 0.5, 0.0) / 0.95);
         let left = smoothstep(0.6, 0.95, head) * (1.0 - smoothstep(0.5, 0.98, time / WRAP_LASTS + m.wide * 0.25));
         let amount = 0.7 * here * left * ground * (0.12 + 0.42 * m.bare + 0.3 * m.wisps);
-        let tone = mix(first, second, clamp(from_axis / 1.9 + m.wide * 0.9, 0.0, 1.0));
+        let tone = mix(first, second, clamp(from_axis / 1.3 + m.wide * 0.9, 0.0, 1.0));
         light += vec4<f32>(tone * amount, amount * 0.45);
     }
     return light;

@@ -12,7 +12,10 @@ const WRAP_LASTS: f32 = 4.4;
 const WRAP_LONG: f32 = 0.66;
 // where the way ends, and how far from the feet that is (m)
 const WRAP_END: f32 = 2.2;
-const WRAP_OUT: f32 = 2.3;
+const WRAP_OUT: f32 = 1.3;
+// how bright the bands are: a hint of the way the light takes, less than the
+// flash and what it does on the ground
+const WRAP_BRIGHT: f32 = 0.45;
 
 // Where the head of a band is, `time` seconds in: it only ever slows down.
 fn wrap_head(time: f32, band: f32) -> f32 {
