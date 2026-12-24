@@ -91,7 +91,10 @@ pub fn page(cx: &mut Cx) {
         );
     });
     cx.group(tr!("ui-options-disk-cache"), |cx| {
-        cx.row(
+        // The search skips group titles, and neither the size nor the usage
+        // row says "cache" itself: they carry the title as a keyword, so a
+        // search for the cache lists them with Clear cache (#6533).
+        cx.keywords(tr!("ui-options-disk-cache")).row(
             tr!("ui-options-maximum-size"),
             tr!("ui-options-textures-meshes-animations-shared-across-regions-objects-per-region"),
             &field!(cache_size_mb),
@@ -106,7 +109,7 @@ pub fn page(cx: &mut Cx) {
                 .changed()
             },
         );
-        cx.link_as("network.cache_usage").row_with(
+        cx.link_as("network.cache_usage").keywords(tr!("ui-options-disk-cache")).row_with(
             tr!("ui-options-usage"),
             tr!("ui-options-least-recently-used-files-are-removed-when-the-limit"),
             &Nothing,

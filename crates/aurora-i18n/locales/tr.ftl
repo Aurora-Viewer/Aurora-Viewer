@@ -1348,7 +1348,6 @@ inventory-tile-small = Küçük
 inventory-tile-medium = Orta
 inventory-tile-large = Büyük
 inventory-folder-empty = Klasör boş.
-inventory-column-modified = Değiştirildi
 inventory-pill-link = Bağlantı
 inventory-pill-protected = Kilitli
 inventory-take-off = Çıkar
@@ -4767,7 +4766,6 @@ media-plugins-page-waiting = Medya eklentileri indiriliyor: %{ $percent }
 media-plugins-page-failed = Medya eklentileri henüz indirilemedi (Tercihler › Ses ve sesli sohbet › Medya)
 media-plugins-page-offer = Web sayfaları ve medya için Aurora'nın web ve medya desteği gerekir (yaklaşık { $size } MB).
 media-plugins-consent-title = Web ve medya desteği indirilsin mi?
-media-plugins-consent = Web sayfaları (profiller, arama, web tarayıcısı) ve nesnelerdeki medya için Aurora'nın web ve medya desteği gerekir: yaklaşık { $size } MB, GitHub'dan bir kez indirilir ve bu bilgisayarda saklanır.
 media-plugins-consent-later = Şimdi Değil
 media-plugins-consent-later-hint = Daha sonra Tercihler › Ses ve sesli sohbet › Medya bölümünden veya bir web sayfasının ya da medyanın görüneceği yerden indirebilirsiniz.
 common-inventory = Envanter
@@ -6651,11 +6649,6 @@ appearance-xml-export-failed = Görünüm dosyası kaydedilemedi.
 appearance-xml-export-refused = Dışa aktarmak için bu öğe üzerinde değiştirme hakkı gerekir.
 appearance-xml-export-mine = Görünüm XML'imi dışa aktar…
 appearance-xml-saved = Görünüm kaydedildi: { $file }.
-appearance-xml-left-out =
-    { $count ->
-        [one] Giyilen 1 öğe dışarıda bırakıldı: dışa aktarmak için üzerinde değiştirme hakkı gerekir.
-       *[other] Giyilen { $count } öğe dışarıda bırakıldı: dışa aktarmak için üzerlerinde değiştirme hakkı gerekir.
-    }
 common-unmute = Sesi Aç
 ui-options-restore-default-shortcuts = Varsayılan kısayolları geri yükle
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Bir sonraki oturum açışta yerel ortamı (seçilen gökyüzü, su ve gün döngüsü) geri yükle

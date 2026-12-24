@@ -42,6 +42,10 @@
 //! (the place menu opened at frame 300, "Aur" typed in its destination
 //! field: the landmarks and places it names; with `legacy`, typed in the
 //! location field).
+//! `reshown` (with either bars): the interface hidden at frame 600 and shown
+//! again at 660, then the first button of the left toolbar clicked at 720
+//! (its window opens), for the bars that come back
+//! ([`reshown_input`], #7004).
 //! `normal` or nothing
 //! else: the
 //! islands as set. With any word the voice light is the mockup's
@@ -106,6 +110,8 @@ pub struct DemoBars {
     pub perf: Option<Perf>,
     /// The interface hidden at frame 600; true: the pointer at the top edge.
     pub hidden: Option<bool>,
+    /// The interface hidden, shown again, then a side button clicked.
+    pub reshown: bool,
     /// Hidden, the pointer held at the left edge: the left toolbar back.
     pub peek_left: bool,
     /// Conversations opened at frame 300, immersive mode at frame 600.
@@ -230,6 +236,7 @@ pub fn parse(value: &str) -> DemoBars {
             "sysperf" => d.perf = Some(Perf::Fps),
             "sysnet" => d.perf = Some(Perf::Network),
             "hidden" => d.hidden = Some(false),
+            "reshown" => d.reshown = true,
             "peek" => d.hidden = Some(true),
             "peekleft" => {
                 d.hidden = Some(false);
@@ -291,6 +298,32 @@ pub fn get() -> DemoBars {
     *DEMO.get_or_init(|| std::env::var("AURORA_DEMO_BARS").map(|v| parse(&v)).unwrap_or_default())
 }
 
+/// `reshown`: the pointer on the left toolbar's first button once the bars
+/// are back, and its click.
+pub fn reshown_input(ctx: &egui::Context, frame: u64, raw: &mut egui::RawInput) {
+    if !get().reshown || !(700..=721).contains(&frame) {
+        return;
+    }
+    let settings = crate::ui::toolbar::appearance::settings(ctx);
+    let button = settings
+        .left
+        .iter()
+        .filter_map(|button| ctx.read_response(super::tool_button_id(&button.command)))
+        .map(|response| crate::ui::bar_scale::layer_rect_on_screen(ctx, response.layer_id, response.rect))
+        .find(|rect| rect.is_positive());
+    let Some(pos) = button.map(|rect| rect.center()) else { return };
+    raw.focused = true;
+    raw.events.push(egui::Event::PointerMoved(pos));
+    if frame >= 720 {
+        raw.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: frame == 720,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +355,9 @@ mod tests {
         assert_eq!(parse("windowenter").window_enter, Some(WindowEnter::Closed));
         let peek = parse("peekleft");
         assert!(peek.peek_left && peek.hidden == Some(false) && peek.classic == Some(false));
+        let reshown = parse("legacy,reshown");
+        assert!(reshown.reshown && reshown.classic == Some(true) && reshown.hidden.is_none());
+        assert_eq!(parse("reshown").classic, None, "with either bars");
         assert_eq!(
             parse("normal"),
             DemoBars {

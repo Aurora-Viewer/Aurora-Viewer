@@ -1345,7 +1345,6 @@ inventory-tile-small = 小
 inventory-tile-medium = 中
 inventory-tile-large = 大
 inventory-folder-empty = 資料夾是空的。
-inventory-column-modified = 修改時間
 inventory-pill-link = 聯結
 inventory-pill-protected = 鎖定
 inventory-take-off = 脫下
@@ -4755,7 +4754,6 @@ media-plugins-page-waiting = 正在下載媒體外掛：{ $percent } %
 media-plugins-page-failed = 媒體外掛尚未下載完成（偏好設定 › 聲音與語音 › 媒體）
 media-plugins-page-offer = 網頁與媒體需要 Aurora 的網頁與媒體支援（約 { $size } MB）。
 media-plugins-consent-title = 下載網頁與媒體支援？
-media-plugins-consent = 網頁（個人檔案、搜尋、網頁瀏覽器）與物件上的媒體需要 Aurora 的網頁與媒體支援：約 { $size } MB，從 GitHub 下載一次並儲存在本機。
 media-plugins-consent-later = 以後再說
 media-plugins-consent-later-hint = 您可以稍後在“偏好設定 › 聲音與語音 › 媒體”中下載，或在網頁/媒體要顯示的位置下載。
 common-inventory = 庫存
@@ -6628,10 +6626,6 @@ appearance-xml-export-failed = 無法儲存外觀檔案。
 appearance-xml-export-refused = 匯出需要此項目的修改權限。
 appearance-xml-export-mine = 匯出我的外觀 XML…
 appearance-xml-saved = 外觀已儲存到 { $file }。
-appearance-xml-left-out = { $count ->
-    [one] 有 1 個穿戴項目被排除：匯出需要其修改權限。
-   *[other] 有 { $count } 個穿戴項目被排除：匯出需要其修改權限。
-    }
 common-unmute = 取消靜音
 ui-options-restore-default-shortcuts = 恢復預設快速鍵
 ui-options-restore-the-local-environment-selected-sky-water-and-day = 下次登入時恢復本地環境（所選天空、水與晝夜循環）

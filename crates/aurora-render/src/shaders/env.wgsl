@@ -1018,6 +1018,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
     let n = normalize(in.normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let dist = distance(in.world_pos, frame.camera_pos.xyz);
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     let sh = sun_shadow(in.world_pos, n, dist, in.clip.xy);
     var wet_light=vec3<f32>(0.0);
     if(wet>0.0) {
@@ -1056,6 +1057,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
     let dy = dpdy(in.region_pos);
     let blend_dx = dpdx(vec2<f32>(in.comp, in.blend_noise));
     let blend_dy = dpdy(vec2<f32>(in.comp, in.blend_noise));
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     let geo = normalize(in.normal);
     let material = terrain_material(in, dx, dy, blend_dx, blend_dy, false, lin_clamp);
     let base_only = records[in.record].legacy.w < 0.0;
@@ -2574,6 +2576,33 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         color = weather_fog(color, vec3<f32>(in.world_pos.xy, in.level));
     }
     return vec4<f32>(color, 1.0);
+}
+
+// The planar water reflection's gate (water_gate.rs): [0..4) the counts the
+// reflection's draws read (its terrain, PBR terrain and objects lists, its
+// GPU bin), shut (zeros) before the main view's water is tested here;
+// [4..8) the same counts kept for them; [8] open. (Before `fs_water`: the
+// water's entries from there are compiled alone by a test.)
+@group(3) @binding(40) var<storage, read_write> water_gate: array<u32, 12>;
+
+// The main view's water against the prepass's depth, with the water's own
+// vertex stage and depth test: the test comes first (`force`), so only a
+// fragment the water pass would draw runs, and the first opens the gate
+// (the others read it open: no write).
+// Plain words, not atomics: every visible pixel of the water reads the flag,
+// and an atomic read goes past the shader cores' caches to the same word of
+// memory each time. Nothing needs the order: whoever writes a word writes
+// the same value, a fragment that still reads the gate shut writes the same
+// counts again, and the reflection's draws read them after the pass.
+@fragment
+@early_depth_test(force)
+fn fs_water_seen(in:WaterOut) {
+    if (water_gate[8] == 0u) {
+        for (var i = 0u; i < 4u; i++) {
+            water_gate[i] = water_gate[4u + i];
+        }
+        water_gate[8] = 1u;
+    }
 }
 
 @fragment

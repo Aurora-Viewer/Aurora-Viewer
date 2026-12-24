@@ -517,7 +517,7 @@ impl Harness {
     fn deliver(&mut self, event: NetEvent) {
         if let Some(event) = self.world.apply(event) {
             match event {
-                NetEvent::ObjectProperties(props) => self.tool.on_properties(&self.world, props),
+                NetEvent::ObjectProperties(props) => self.tool.on_properties(&self.world, props, std::iter::empty()),
                 NetEvent::TaskInventory {
                     object,
                     serial,
