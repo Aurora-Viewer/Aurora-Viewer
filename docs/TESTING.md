@@ -795,7 +795,17 @@ immediately close the viewfinder. Reopening with Keep the framing on must
 restore the last displayed lens, not the preceding frame's lens. Finally,
 with a photo lens different from the ordinary preference, quit the viewer
 normally without closing Photo Mode first and restart it. The ordinary
-camera preference must be unchanged.
+camera preference must be unchanged. Repeat with logout instead of quit:
+the photo panel must close and must not reopen on the login screen.
+Open Photo Mode in Avatar Studio with a different ordinary saved shot:
+Studio must retain its own framing. Adjust Studio's lens and tilt, close
+it, and reopen ordinary Photo Mode; the ordinary shot and tilt must return.
+With a saved ordinary shot, apply a standalone RLVa FOV force, open and
+close Photo Mode, replace the force, and reopen. The forced angle must not
+become the kept ordinary composition. Repeat after restoring a shot that
+temporarily displaces a handed-back flycam lens. Apply a force during the
+photo, replace it, then close Photo Mode: the superseded lens must not
+return, including if the force arrives immediately before closure.
 
 `AURORA_DEMO_SNAPSHOT`: `viewfinder` opens the photo mode in its
 viewfinder at frame 600 (whatever Preferences › Aurora › Photo window

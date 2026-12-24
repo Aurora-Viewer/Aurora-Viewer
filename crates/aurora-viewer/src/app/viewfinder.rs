@@ -65,7 +65,7 @@ impl super::snapshot::Snapshots {
 
 /// Closing levels either viewfinder without changing the saved composition.
 /// Return the ordinary preference and rebase any retained flycam lens.
-fn vf_close_framing(camera: &mut crate::camera::Camera, settings: &mut crate::settings::Settings) -> bool {
+fn vf_close_framing(camera: &mut crate::camera::Camera, settings: &mut crate::settings::Settings, rlva: &crate::world::rlva::Rlva) -> bool {
     camera.roll = 0.0;
     let Some(fov) = settings.photo_fov_before.take() else {
         return false;
@@ -73,16 +73,36 @@ fn vf_close_framing(camera: &mut crate::camera::Camera, settings: &mut crate::se
     let photo_fov = settings.camera.fov;
     let changed = (photo_fov - fov).abs() > 1e-6;
     let returned = if changed { fov } else { photo_fov };
+    // A force may have arrived since the last camera update.
+    camera.discard_flycam_lens_for_rlva_force(rlva);
     camera.close_photo_framing_lens(photo_fov, returned);
     settings.camera.fov = returned;
     changed
 }
 
+/// The logout ends the photo panel as well as its temporary lens. A later
+/// login-screen frame must not start another viewfinder session.
+fn vf_finish_session(
+    camera: &mut crate::camera::Camera,
+    settings: &mut crate::settings::Settings,
+    panel: &mut bool,
+    rlva: &crate::world::rlva::Rlva,
+) {
+    *panel = false;
+    if settings.photo_fov_before.is_some() {
+        vf_close_framing(camera, settings, rlva);
+    }
+}
+
 impl App {
     /// End the temporary lens before replacing the camera at logout.
     pub(super) fn vf_end_session(&mut self) {
-        if self.settings.photo_fov_before.is_some() {
-            vf_close_framing(&mut self.camera, &mut self.settings);
+        if self.viewfinder_on() || self.settings.photo_fov_before.is_some() {
+            // Dispose of the temporary cameras before the account's camera
+            // is replaced; a later portrait or Studio frame must not restore it.
+            self.close_outfit_portrait();
+            self.studio_photo_session = None;
+            vf_finish_session(&mut self.camera, &mut self.settings, &mut self.panels.snapshot, &self.world.rlva);
         }
     }
 
@@ -120,15 +140,21 @@ impl App {
     }
 
     fn vf_open_view(&self) -> vf::OpenView {
+        let temporary_owner = self.outfit_photo_mode()
+            || self.avatar_studio.active
+            || self.studio_photo_session.is_some()
+            || self.director.free
+            || self.director_playing();
         vf::OpenView::current(
             &self.camera,
             self.world.scripted_camera.has_active(),
-            self.director.free || self.director_playing(),
+            temporary_owner,
+            &self.world.rlva,
         )
     }
 
     fn vf_framing_blocked(&self) -> bool {
-        self.outfit_photo_mode() || self.vf_open_view().held() || self.world.rlva.camera_preset_locked(uuid::Uuid::nil())
+        self.vf_open_view().held()
     }
 
     /// While the viewfinder shows: its view, for the next opening once it
@@ -146,10 +172,10 @@ impl App {
     /// The viewfinder opens: the camera goes back to the view it had when
     /// it last closed (`vf_keep_view`), with its field of view, flown by
     /// the free camera again if it was. Not in mouselook, nor while RLVa
-    /// holds the camera (as for a preset), nor past the draw distance (as
+    /// holds the camera or forces its lens, nor past the draw distance (as
     /// for a place preset), nor once the avatar has moved away from where
     /// it stood (#4604, `vf::KEPT_VIEW_MOVE_MAX`), nor when a vehicle or
-    /// script locks the camera (#5098), or while Director owns the view.
+    /// script locks the camera (#5098), or while Director or Avatar Studio owns the view.
     /// Ordinary camera movement does not discard kept framing (#6239,
     /// #6185, #7051). The outfit's square viewfinder frames its own camera.
     /// Returns whether the view was restored (its tilt follows it:
@@ -158,7 +184,7 @@ impl App {
         let Some(kept) = self.snapshots.vf_saved_framing(self.outfit_photo_mode()) else {
             return false;
         };
-        if !self.in_world() || self.camera.mouselook() || self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
+        if !self.in_world() || self.camera.mouselook() {
             return false;
         }
         let Some(origin) = self.world.main_origin() else {
@@ -238,7 +264,7 @@ impl App {
                 // camera controls also own roll while the viewfinder is
                 // closed. The ordinary photo's tilt is recorded while
                 // open, including tilt inputs between frames.
-                if vf_close_framing(&mut self.camera, &mut self.settings) {
+                if vf_close_framing(&mut self.camera, &mut self.settings, &self.world.rlva) {
                     self.settings.save();
                     log::info!("viewfinder: field of view back to {:.1}°", fov.to_degrees());
                 }
@@ -1473,7 +1499,7 @@ mod tests {
                 photo_fov_before: Some(settings.fov),
                 ..Default::default()
             };
-            vf_close_framing(&mut camera, &mut photo_settings);
+            vf_close_framing(&mut camera, &mut photo_settings, &Default::default());
             assert_eq!(camera.roll, 0.0);
             assert!(photo_settings.photo_fov_before.is_none());
             camera.end_free(&settings);
@@ -1485,7 +1511,7 @@ mod tests {
             camera.roll = -0.25;
             snapshots.vf_remember_framing(true, Some(origin), &camera, agent.position);
             photo_settings.photo_fov_before = Some(settings.fov);
-            vf_close_framing(&mut camera, &mut photo_settings);
+            vf_close_framing(&mut camera, &mut photo_settings, &Default::default());
             assert_eq!(camera.roll, 0.0);
             assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
             assert_eq!(snapshots.roll_kept, roll);
@@ -1520,7 +1546,12 @@ mod tests {
         camera.target = avatar;
         camera.roll = 0.2;
         camera.fov_y = 0.7;
-        snapshots.vf_remember_framing(vf::OpenView::current(&camera, false, false).held(), Some(origin), &camera, avatar);
+        snapshots.vf_remember_framing(
+            vf::OpenView::current(&camera, false, false, &Default::default()).held(),
+            Some(origin),
+            &camera,
+            avatar,
+        );
         let saved = snapshots.vf_saved_framing(false).expect("ordinary shot");
         let roll = snapshots.roll_kept;
 
@@ -1534,7 +1565,7 @@ mod tests {
             } else if owner == 1 {
                 camera.start_flycam(&settings, false);
             }
-            let open = vf::OpenView::current(&camera, scripted, director);
+            let open = vf::OpenView::current(&camera, scripted, director, &Default::default());
             assert!(open.held());
             assert!(saved.restore(origin, avatar, 64.0, open).is_none());
             // The owner has published a different pose and lens.
@@ -1552,11 +1583,140 @@ mod tests {
 
         // A real ordinary free camera is still eligible after handback.
         camera.start_free(&mut agent, &settings);
-        let open = vf::OpenView::current(&camera, false, false);
+        let open = vf::OpenView::current(&camera, false, false, &Default::default());
         assert!(!open.held());
         assert!(saved.restore(origin, avatar, 64.0, open).is_some());
         snapshots.vf_remember_framing(open.held(), Some(origin), &camera, avatar);
         assert!(snapshots.vf_saved_framing(false).expect("new ordinary shot").free);
+    }
+
+    #[test]
+    fn viewfinder_framing_is_not_restored_or_recorded_in_avatar_studio() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut camera = Camera::default();
+        let origin = (256_000, 512_000);
+        let avatar = Vec3::new(128.0, 128.0, 25.0);
+        let mut agent = crate::agent::AgentState::default();
+        agent.position = avatar;
+        let settings = crate::camera::CameraSettings::default();
+        let rlva = crate::world::rlva::Rlva::default();
+        camera.position = avatar + Vec3::new(8.0, 2.0, 3.0);
+        camera.target = avatar;
+        camera.fov_y = 0.7;
+        camera.roll = 0.2;
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        let saved = snapshots.vf_saved_framing(false).expect("ordinary shot");
+        let roll = snapshots.roll_kept;
+
+        let mut studio = crate::avatar_studio::Studio::default();
+        studio.enter(0.7, 1.8);
+        let view = studio.view(avatar - Vec3::Z * 0.9, 1.5);
+        let session = crate::avatar_studio::PhotoSession::enter(&mut camera, &agent, &settings, view);
+        let open = vf::OpenView::current(&camera, false, studio.active, &rlva);
+        assert!(open.held());
+        assert!(saved.restore(origin, avatar, 64.0, open).is_none());
+        snapshots.vf_remember_framing(open.held(), Some(origin), &camera, avatar);
+        snapshots.vf_set_roll(open.held(), &mut camera, -10.0);
+        assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
+        assert_eq!(snapshots.roll_kept, roll);
+        session.restore(&mut camera, &mut agent);
+        let ordinary = vf::OpenView::current(&camera, false, false, &rlva);
+        assert!(saved.restore(origin, avatar, 64.0, ordinary).is_some());
+        assert_eq!(camera.roll, roll);
+    }
+
+    #[test]
+    fn viewfinder_framing_does_not_retain_an_rlva_forced_angle() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut camera = Camera::default();
+        let origin = (256_000, 512_000);
+        let avatar = Vec3::new(128.0, 128.0, 25.0);
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent.position = avatar;
+        let settings = crate::camera::CameraSettings {
+            fov: 1.0,
+            ..Default::default()
+        };
+        camera.position = avatar + Vec3::new(3.0, 0.0, 2.0);
+        camera.target = avatar;
+        camera.fov_y = 0.7;
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        let saved = snapshots.vf_saved_framing(false).expect("ordinary shot");
+        world.rlva.configure(true);
+        let command = crate::world::rlva::Command::parse("setcam_fov:0.8=force").expect("force command");
+        assert!(world.rlva.camera_force(uuid::Uuid::from_u128(1), &command));
+        assert!(!world.rlva.camera_preset_locked(uuid::Uuid::nil()));
+        let frame = crate::camera::FrameInput {
+            dt: 1.0 / 60.0,
+            now: std::time::Instant::now(),
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: None,
+            eye_midpoint: None,
+            follow_joint_offset: None,
+            head_offset: None,
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 1.0,
+        };
+        camera.update(&mut world, &settings, &frame);
+        assert!((camera.fov_y - 0.8).abs() < 1e-6);
+        let open = vf::OpenView::current(&camera, false, false, &world.rlva);
+        assert!(open.held());
+        assert!(saved.restore(origin, avatar, 64.0, open).is_none());
+        snapshots.vf_remember_framing(open.held(), Some(origin), &camera, avatar);
+        assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
+
+        world.rlva.user_chose_fov();
+        let open = vf::OpenView::current(&camera, false, false, &world.rlva);
+        assert!(!open.held());
+        let kept = snapshots.vf_saved_framing(false).expect("ordinary shot");
+        assert_eq!(kept.fov, 0.7);
+        assert!(kept.restore(origin, avatar, 64.0, open).is_some());
+    }
+
+    #[test]
+    fn viewfinder_framing_does_not_restore_a_displaced_lens_when_a_force_arrives_before_close() {
+        let mut camera = Camera::default();
+        let mut settings = crate::settings::Settings {
+            camera: crate::camera::CameraSettings {
+                fov: 0.6,
+                ..Default::default()
+            },
+            photo_fov_before: Some(1.0),
+            ..Default::default()
+        };
+        camera.reset_photo_framing_lens(Some((1.0, 0.9)));
+        let mut rlva = crate::world::rlva::Rlva::default();
+        rlva.configure(true);
+        let command = crate::world::rlva::Command::parse("setcam_fov:0.8=force").expect("force command");
+        assert!(rlva.camera_force(uuid::Uuid::from_u128(1), &command));
+        // No camera update between the arrival of the force and closure.
+        assert!(vf_close_framing(&mut camera, &mut settings, &rlva));
+        rlva.user_chose_fov();
+        assert_eq!(settings.camera.fov, 1.0);
+        assert!(camera.photo_framing_return_lens(1.0).is_none());
+    }
+
+    #[test]
+    fn viewfinder_framing_logout_closes_panel_and_releases_lens_hold() {
+        let mut camera = Camera::default();
+        let mut settings = crate::settings::Settings {
+            camera: crate::camera::CameraSettings {
+                fov: 0.6,
+                ..Default::default()
+            },
+            photo_fov_before: Some(1.0),
+            ..Default::default()
+        };
+        let mut panel = true;
+        vf_finish_session(&mut camera, &mut settings, &mut panel, &Default::default());
+        assert!(!panel);
+        assert!(settings.photo_fov_before.is_none());
+        assert_eq!(settings.camera.fov, 1.0);
+        settings.camera.fov = 0.9;
+        assert_eq!(settings.to_saved_holding(None).camera.fov, 0.9);
     }
 
     #[test]
@@ -1574,7 +1734,7 @@ mod tests {
         let last_roll = camera.roll;
         assert_eq!(degrees, 21.0);
         // No vf_remember_framing call between this input and closing.
-        vf_close_framing(&mut camera, &mut crate::settings::Settings::default());
+        vf_close_framing(&mut camera, &mut crate::settings::Settings::default(), &Default::default());
         assert_eq!(camera.roll, 0.0);
         assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
         assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), Some(last_roll));
@@ -1584,14 +1744,14 @@ mod tests {
         let degrees = vf::step_roll(camera.roll.to_degrees(), -1);
         snapshots.vf_set_roll(true, &mut camera, degrees);
         assert_eq!(camera.roll, (-1.0_f32).to_radians());
-        vf_close_framing(&mut camera, &mut crate::settings::Settings::default());
+        vf_close_framing(&mut camera, &mut crate::settings::Settings::default(), &Default::default());
         assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
         assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), Some(last_roll));
 
         // The pad's explicit zero must also be saved immediately.
         camera.roll = last_roll;
         snapshots.vf_set_roll(false, &mut camera, 0.0);
-        vf_close_framing(&mut camera, &mut crate::settings::Settings::default());
+        vf_close_framing(&mut camera, &mut crate::settings::Settings::default(), &Default::default());
         assert_eq!(snapshots.roll_kept, 0.0);
         assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), None);
     }
@@ -1638,7 +1798,7 @@ mod tests {
         assert!((displayed - photo.fov).abs() < 1e-6);
         snapshots.vf_remember_framing(false, origin, &camera, world.agent.position);
         // Close before another open frame can record the lens.
-        assert!(vf_close_framing(&mut camera, &mut photo_settings));
+        assert!(vf_close_framing(&mut camera, &mut photo_settings, &Default::default()));
         assert_eq!(photo_settings.camera.fov, normal.fov);
         assert!(photo_settings.photo_fov_before.is_none());
         camera.update(&mut world, &normal, &frame);
@@ -1671,7 +1831,7 @@ mod tests {
         assert_eq!(settings.photo_fov_before, Some(ordinary));
 
         let mut camera = Camera::default();
-        assert!(vf_close_framing(&mut camera, &mut settings));
+        assert!(vf_close_framing(&mut camera, &mut settings, &Default::default()));
         assert_eq!(settings.camera.fov, ordinary);
         assert!(settings.photo_fov_before.is_none());
         // A later ordinary lens edit must persist normally.
@@ -1685,7 +1845,7 @@ mod tests {
         let mut camera = Camera::default();
         camera.roll = 0.25;
         snapshots.vf_remember_framing(true, Some((256_000, 512_000)), &camera, Vec3::new(128.0, 128.0, 25.0));
-        vf_close_framing(&mut camera, &mut crate::settings::Settings::default());
+        vf_close_framing(&mut camera, &mut crate::settings::Settings::default(), &Default::default());
         assert!(snapshots.vf_saved_framing(false).is_none());
         assert_eq!(snapshots.roll_kept, 0.0);
         assert_eq!(camera.roll, 0.0);

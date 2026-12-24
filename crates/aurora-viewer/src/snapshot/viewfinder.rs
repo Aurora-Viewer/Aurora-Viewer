@@ -252,16 +252,20 @@ impl KeptView {
 /// Where the camera is as the photo mode opens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OpenView {
-    /// A vehicle, scripted camera, Director or fixed capture holds the view.
+    /// A vehicle, script or temporary camera owner holds the view.
     pub locked: bool,
     /// A joystick flycam currently owns the view.
     pub flycam: bool,
 }
 
 impl OpenView {
-    pub(crate) fn current(camera: &crate::camera::Camera, scripted: bool, director: bool) -> Self {
+    pub(crate) fn current(camera: &crate::camera::Camera, scripted: bool, temporary_owner: bool, rlva: &crate::world::rlva::Rlva) -> Self {
         Self {
-            locked: camera.photo_camera_locked(scripted) || camera.photo_framing_external_view() || director,
+            locked: camera.photo_camera_locked(scripted)
+                || camera.photo_framing_external_view()
+                || temporary_owner
+                || rlva.camera_preset_locked(uuid::Uuid::nil())
+                || rlva.camera_value("setcam_fov").is_some(),
             flycam: camera.photo_camera_flycam(),
         }
     }

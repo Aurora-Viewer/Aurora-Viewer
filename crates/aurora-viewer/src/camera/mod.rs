@@ -1844,6 +1844,18 @@ impl Camera {
         self.photo_framing_lens = Some(PhotoFramingLens::Displaced(return_lens));
     }
 
+    /// An effective RLVa force supersedes the live lens and any displaced
+    /// lens. Range limits only bound rendering. Active joystick flights
+    /// remain outside RLVa camera control.
+    pub(crate) fn discard_flycam_lens_for_rlva_force(&mut self, rlva: &crate::world::rlva::Rlva) {
+        if self.flycam.is_none() && rlva.camera_value("setcam_fov").is_some() {
+            self.flycam_lens = None;
+            if self.photo_framing_lens.is_some() {
+                self.photo_framing_lens = Some(PhotoFramingLens::Displaced(None));
+            }
+        }
+    }
+
     /// Return the displaced lens, or preserve its successor across the
     /// photo preference rollback. A reset invalidates both kinds of lens.
     pub(crate) fn close_photo_framing_lens(&mut self, photo_fov: f32, fov: f32) {
@@ -2663,11 +2675,7 @@ impl Camera {
             return;
         }
         let settings = world.rlva.camera_settings(s, f.aspect);
-        // An explicit forced lens replaces the retained lens. Unlike a
-        // range limit, it is not just a bound on the rendered value.
-        if world.rlva.camera_value("setcam_fov").is_some() {
-            self.flycam_lens = None;
-        }
+        self.discard_flycam_lens_for_rlva_force(&world.rlva);
         if self.mouselook() && self.rlva.no_mouselook {
             // a restriction that arrives in mouselook ends it
             // (RlvBehaviourModifierHandler<RLV_MODIFIER_SETCAM_AVDISTMIN>::onValueChange,
@@ -5185,6 +5193,39 @@ mod tests {
         assert!(cam.flycam_lens.is_none());
         world.rlva.user_chose_fov();
         cam.update(&mut world, &ordinary, &frame(1.0 / 60.0));
+        assert!((cam.fov_y - ordinary.fov).abs() < 1e-6);
+    }
+
+    #[test]
+    fn restored_photo_framing_does_not_revive_a_lens_superseded_by_rlva() {
+        let ordinary = CameraSettings {
+            fov: 1.0,
+            ..Default::default()
+        };
+        let photo = CameraSettings {
+            fov: 0.6,
+            ..ordinary.clone()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut world, &ordinary);
+        cam.start_flycam(&ordinary, false);
+        cam.flycam.as_mut().expect("flight").set_fov(0.9);
+        cam.retain_flycam_view(&mut world.agent, &ordinary);
+        let displaced = cam.photo_framing_return_lens(ordinary.fov);
+        assert_eq!(displaced, Some((ordinary.fov, 0.9)));
+        cam.reset_photo_framing_lens(displaced);
+        settle(&mut cam, &mut world, &photo);
+
+        world.rlva.configure(true);
+        let command = crate::world::rlva::Command::parse("setcam_fov:0.8=force").expect("force command");
+        assert!(world.rlva.camera_force(Uuid::from_u128(1), &command));
+        cam.update(&mut world, &photo, &frame(1.0 / 60.0));
+        assert!((cam.fov_y - 0.8).abs() < 1e-6);
+        world.rlva.user_chose_fov();
+        cam.close_photo_framing_lens(photo.fov, ordinary.fov);
+        settle(&mut cam, &mut world, &ordinary);
+        assert!(cam.flycam_lens.is_none());
         assert!((cam.fov_y - ordinary.fov).abs() < 1e-6);
     }
 
