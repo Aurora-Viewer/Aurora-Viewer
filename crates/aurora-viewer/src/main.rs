@@ -67,6 +67,7 @@ mod editor_sync;
 mod external_url;
 mod far_terrain;
 mod fast_hash;
+mod file_watch;
 mod film_sound;
 mod frame_par;
 mod frame_profile;
