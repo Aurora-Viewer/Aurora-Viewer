@@ -85,8 +85,9 @@ impl Viewfinder {
         let ln = f32::ln;
         match dial {
             Dial::Aperture => {
-                // past the last stop, one more: all sharp (the depth of field off)
-                let all_sharp = vf::STOPS.len() as f32;
+                // past the last stop, one more: all sharp (the depth of field
+                // off), half a mark further for its words
+                let all_sharp = vf::STOPS.len() as f32 + 0.5;
                 let u = if s.dof.enabled { vf::stop_place(s.dof.f_number) } else { all_sharp };
                 let mut marks: Vec<(f32, String, bool)> = vf::STOPS
                     .iter()
