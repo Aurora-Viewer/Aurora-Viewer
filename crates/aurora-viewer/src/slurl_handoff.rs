@@ -31,6 +31,12 @@
 //! window even if that receiver has a test title. Shared names remain as
 //! relays for older clients. No registry or per-frame polling is used.
 //!
+//! When no Aurora of this session accepts the link, Windows looks for a
+//! running Second Life viewer or Firestorm and passes the link to it
+//! (`other_viewer.rs`: FindWindow on the class "Second Life", WM_COPYDATA
+//! with dwData 0). A running Aurora is tried first. Only `secondlife://`,
+//! `hop://` and `x-grid-location-info://` are passed on, within `MAX_URL`.
+//!
 //! On Linux the hand-over goes over the session bus, as the Legacy Viewer's
 //! (LLAppViewerLinux::sendURLToOtherInstance and initSLURLHandler, method
 //! `GoSLURL(s)`; indra/newview/llappviewerlinux.cpp): the first viewer owns
@@ -43,13 +49,15 @@
 
 use crossbeam_channel::Receiver;
 
+mod other_viewer;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::{focused, hand_off, listen, release, window_ready};
 
 /// Longest link received (a SLURL is far shorter).
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", test))]
 const MAX_URL: usize = 8 * 1024;
 
 #[cfg(target_os = "linux")]
