@@ -2157,6 +2157,7 @@ impl Session<'_> {
 
     fn remove_sim(&mut self, addr: SocketAddr) {
         self.object_cache.forget(addr);
+        self.images.circuit_closed(addr);
         if let Some(mut sim) = self.sims.remove(&addr) {
             sim.cancel_features();
             transition::link(|| {

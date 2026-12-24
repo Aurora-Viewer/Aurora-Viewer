@@ -89,7 +89,8 @@ const MAX_PACKETS: usize = 1 + (MAX_IMAGE_BYTES - FIRST_PACKET_SIZE).div_ceil(MA
 pub const MAX_EARLY_PACKETS: usize = 256;
 /// Bytes held for unfinished images, all together: some sixty bakes of
 /// 1 MB under way at once. A packet past it is dropped, and asked again with
-/// the next lazy request.
+/// the next lazy request; only the fullest image goes on ([`Fetch::packet`]),
+/// by [`MAX_IMAGE_BYTES`] at most.
 pub const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
 /// An unfinished image that receives nothing for this long, three lazy
 /// requests, gives back what it holds and starts over at the next one.
@@ -179,6 +180,9 @@ struct Slot {
     sent_at: Option<Instant>,
     /// The circuit it was last asked of.
     asked: Option<SocketAddr>,
+    /// That circuit was closed since: one opened again at the same address
+    /// is another one.
+    closed: bool,
     /// Times the packets came short of the header's size.
     short: u8,
     /// Not asked again before this (after packets that came short).
@@ -287,7 +291,7 @@ impl Fetch {
             let replaced = slot.missing
                 && slot
                     .asked
-                    .is_some_and(|asked| circuit(slot.region).is_some_and(|addr| addr != asked));
+                    .is_some_and(|asked| circuit(slot.region).is_some_and(|addr| slot.closed || addr != asked));
             if replaced {
                 reopened.push((*id, slot.region, slot.generation));
             }
@@ -300,7 +304,10 @@ impl Fetch {
             let Some(addr) = circuit(slot.region) else {
                 continue;
             };
-            if slot.asked.is_some_and(|asked| asked != addr) {
+            if slot.closed {
+                // (the new circuit knows nothing of the transfer: no cancel)
+                slot.restart();
+            } else if slot.asked.is_some_and(|asked| asked != addr) {
                 cancels.extend(slot.cancel(*id));
                 slot.restart();
             }
@@ -355,11 +362,29 @@ impl Fetch {
         batches
     }
 
+    /// The circuit to `addr` is closed: what it was asked, or did not have,
+    /// is asked again once its region has a circuit, at the same address too.
+    pub fn circuit_closed(&mut self, addr: SocketAddr) {
+        for slot in self.slots.values_mut().filter(|slot| slot.asked == Some(addr)) {
+            slot.closed = true;
+        }
+    }
+
     /// The images a circuit did not have whose region is on another circuit
     /// now, with the region and the generation of their want: the viewer,
     /// which no longer asks for them, is told to ask again.
     pub fn take_reopened(&mut self) -> Vec<(Uuid, u64, u64)> {
         std::mem::take(&mut self.reopened)
+    }
+
+    /// Whether no unfinished image holds more than this one: at
+    /// [`MAX_HELD_BYTES`] it still grows, so that one finishes and makes room
+    /// (images that fill the limit together would all wait for each other).
+    fn is_fullest(&self, id: &Uuid) -> bool {
+        self.slots
+            .iter()
+            .max_by_key(|(id, slot)| (slot.held, **id))
+            .is_some_and(|(most, _)| most == id)
     }
 
     /// Bytes held for the unfinished images.
@@ -371,6 +396,7 @@ impl Fetch {
     /// complete yet.
     pub fn header(&mut self, id: Uuid, region: u64, packets: u16, size: u32, data: Vec<u8>, now: Instant) -> Option<Arrival> {
         let held = self.held();
+        let fullest = held + data.len() > MAX_HELD_BYTES && self.is_fullest(&id);
         let slot = self.slots.get_mut(&id)?;
         // (a late answer of the simulator it was asked of before)
         if slot.region != region || slot.missing || slot.done || slot.header {
@@ -387,7 +413,7 @@ impl Fetch {
         if size as usize > MAX_IMAGE_BYTES || usize::from(packets) != packet_count(size as usize) {
             return None;
         }
-        if held + data.len() > MAX_HELD_BYTES {
+        if held + data.len() > MAX_HELD_BYTES && !fullest {
             return None;
         }
         slot.header = true;
@@ -408,6 +434,7 @@ impl Fetch {
     /// [`MAX_EARLY_PACKETS`] for all the images. A duplicate is ignored.
     pub fn packet(&mut self, id: Uuid, region: u64, num: u16, data: Vec<u8>, now: Instant) -> Option<Arrival> {
         let (early, held) = (self.early_packets(), self.held());
+        let fullest = held + data.len() > MAX_HELD_BYTES && self.is_fullest(&id);
         let slot = self.slots.get_mut(&id)?;
         if slot.region != region || slot.missing || slot.done || data.is_empty() {
             return None;
@@ -421,7 +448,7 @@ impl Fetch {
         if slot.parts.contains_key(&num) {
             return None;
         }
-        if (!slot.header && early >= MAX_EARLY_PACKETS) || held + data.len() > MAX_HELD_BYTES {
+        if (!slot.header && early >= MAX_EARLY_PACKETS) || (held + data.len() > MAX_HELD_BYTES && !fullest) {
             return None;
         }
         slot.held += data.len();
@@ -494,6 +521,7 @@ impl Slot {
             sent_priority: 0.0,
             sent_at: None,
             asked: None,
+            closed: false,
             short: 0,
             not_before: None,
         }
@@ -512,7 +540,7 @@ impl Slot {
 
     /// The cancel of its transfer, when one may be under way.
     fn cancel(&self, image: Uuid) -> Option<Cancel> {
-        let to = self.asked.filter(|_| !self.done && !self.missing)?;
+        let to = self.asked.filter(|_| !self.done && !self.missing && !self.closed)?;
         Some(Cancel {
             region: self.region,
             to,
@@ -523,6 +551,7 @@ impl Slot {
     /// Forget what another circuit sent of an unfinished transfer.
     fn restart(&mut self) {
         self.asked = None;
+        self.closed = false;
         if self.done || self.missing {
             return;
         }
@@ -1146,6 +1175,60 @@ mod tests {
         let out = fetch.take_outbound(t0 + REQUEST_DELTA * 4, |_| sim(2), |_| true);
         assert_eq!((out.len(), out[0].items[0].packet), (1, 0));
         assert!(fetch.take_reopened().is_empty());
+    }
+
+    /// The same address again after its circuit closed: a new circuit, asked
+    /// from the start for what was under way and for what was missing.
+    #[test]
+    fn a_circuit_opened_again_at_the_same_address_is_asked_afresh() {
+        let mut fetch = Fetch::default();
+        let (gone, under_way) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        fetch.sync(&[want(1), want(2)]);
+        let t0 = Instant::now();
+        fetch.take_outbound(t0, |_| sim(1), |_| true);
+        assert!(fetch.not_in_database(gone, 7));
+        fetch.header(under_way, 7, 3, 2000, vec![1; FIRST_PACKET_SIZE], t0);
+        fetch.sync(&[want(2)]);
+        fetch.circuit_closed(sim(9).unwrap());
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA, |_| sim(1), |_| true).is_empty());
+        assert!(fetch.take_reopened().is_empty(), "another circuit closed");
+        fetch.circuit_closed(sim(1).unwrap());
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA * 2, |_| None, |_| false).is_empty());
+        let out = fetch.take_outbound(t0 + REQUEST_DELTA * 3, |_| sim(1), |_| true);
+        assert_eq!(fetch.take_reopened(), vec![(gone, 7, 0)]);
+        assert!(cancels(&out).is_empty(), "{out:?}");
+        assert_eq!((out.len(), out[0].items.len(), out[0].items[0].packet), (1, 1, 0));
+        // once only
+        assert!(fetch.take_outbound(t0 + REQUEST_DELTA * 4, |_| sim(1), |_| true).is_empty());
+    }
+
+    /// At the shared limit the fullest image still grows, so one always
+    /// finishes and makes room.
+    #[test]
+    fn at_the_shared_limit_the_fullest_image_still_finishes() {
+        let mut fetch = Fetch::default();
+        let count = MAX_HELD_BYTES / MAX_IMAGE_BYTES + 2;
+        let wants: Vec<Want> = (1..=count as u128).map(want).collect();
+        fetch.sync(&wants);
+        let t0 = Instant::now();
+        fetch.take_outbound(t0, |_| sim(1), |_| true);
+        let packets = packet_count(MAX_IMAGE_BYTES) as u16;
+        for w in &wants {
+            fetch.header(w.image, 7, packets, MAX_IMAGE_BYTES as u32, vec![1; FIRST_PACKET_SIZE], t0);
+        }
+        // one packet of each in turn
+        let last = MAX_IMAGE_BYTES - FIRST_PACKET_SIZE - (usize::from(packets) - 2) * MAX_IMG_PACKET_SIZE;
+        let mut done = 0;
+        for num in 1..packets {
+            let size = if num == packets - 1 { last } else { MAX_IMG_PACKET_SIZE };
+            for w in &wants {
+                if fetch.packet(w.image, 7, num, vec![2; size], t0).is_some() {
+                    done += 1;
+                }
+            }
+            assert!(fetch.held() <= MAX_HELD_BYTES + MAX_IMAGE_BYTES);
+        }
+        assert!(done >= 1);
     }
 
     /// The unfinished images share one limit, and those that receive nothing

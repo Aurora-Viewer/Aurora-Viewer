@@ -3422,6 +3422,8 @@ impl TextureStreamer {
         ) = (&mut e.source, source)
         {
             *avatar = *wearer;
+            // (one we wear too stays urgent while something holds it)
+            e.urgent = own_bake(&self.own_bakes, self.own_agent, source) || (e.urgent && !unheld);
             if !e.complete {
                 if *region != *now {
                     // The avatar's simulator changed (a teleport or a
