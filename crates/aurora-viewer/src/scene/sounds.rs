@@ -316,6 +316,11 @@ fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant, carry_
             // predecessor): the successor's own snapshot identity is
             // its queueing ask, compared at the playing match
         }
+        // a blocked successor is taken but not adopted: the source
+        // keeps the predecessor's identity, so a later snapshot of the
+        // successor mismatches `s.sound` and arrives through the
+        // replacement path, while the predecessor's own (unchanged)
+        // snapshots still match by `request_asked`
     }
 }
 
@@ -1802,6 +1807,7 @@ impl SoundManager {
                 s.retired_voices.clear();
                 // the stopped playback ends the identity the flags describe
                 s.invalidated = false;
+                s.asked_by_packet = false;
                 s.request_asked = s.asked;
             } else if s.playing.is_none()
                 && (s.suspended_voice.is_some_and(|v| ids.contains(&v)) || s.retired_voices.iter().any(|r| ids.contains(r)))
@@ -1816,6 +1822,7 @@ impl SoundManager {
                 s.suspended_voice = None;
                 s.retired_voices.clear();
                 s.invalidated = false;
+                s.asked_by_packet = false;
                 s.request_asked = s.asked;
             }
         }
@@ -2708,6 +2715,7 @@ mod tests {
         let s = &sounds.sources[&child];
         assert!(s.playing.is_none() && s.pending.is_none(), "stopped");
         assert!(!s.invalidated, "the invalidation clears with the playback");
+        assert!(!s.asked_by_packet, "the packet identity clears with the playback");
         assert_eq!(s.request_asked, s.asked, "the request ask resets to the source ask");
     }
 
