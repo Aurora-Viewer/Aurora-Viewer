@@ -1364,6 +1364,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_FIDGET=1` | The stock stand signalled, so the standing avatar's variants start |
 | `AURORA_DEMO_URL_FLOATER=1` | The simulator asks for a web window (llOpenFloater) |
 | `AURORA_DEMO_AVATAR_TRAVEL=<mode>` | Avatar navigation menu, approach, persistent follow and automatic flight |
+| `AURORA_DEMO_NO_DIRECT_TELEPORT=1` | The region forbids direct teleport (the follow's teleport recovery is held unless we manage its estate) |
 | `AURORA_DEMO_AVATAR_ALIGN=nearest\|full\|mini` | Face nearest avatar and the Compass window turn the avatar (see Details) |
 | `AURORA_DEMO_RCLICK="x,y"` or `tag` | Right click (context menu) |
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
@@ -1563,7 +1564,13 @@ when unfocused") is ignored during a screenshot.
   `stuck-denied` hold our body still to simulate an obstacle: capture at 1200
   or later. The first ends the follow, the second teleports beside the precise
   target and resumes, and the third enables RLVa teleport restrictions and
-  must stop without teleporting. A failed teleport cancels recovery; a successful
+  must stop without teleporting. With `AURORA_DEMO_NO_DIRECT_TELEPORT=1` the
+  region forbids direct teleport: `stuck-teleport` then holds the switch
+  (greyed and drawn off, its reason on hover; capture at 650 to see it) and
+  stops the follow instead of teleporting, with a nearby-chat notice saying
+  why (capture at 1200 or later), unless
+  `AURORA_DEMO_REGION=manage:people:manager` makes us an estate
+  manager of it. A failed teleport cancels recovery; a successful
   arrival that is still blocked cannot request another teleport until the
   follower has actually travelled at least 1 m. Recovery waits at most 30 s
   for arrival/target loading, and movement, Stop or closing cancels it (Escape
@@ -6415,7 +6422,7 @@ both open states and the selection count. Capture at frame 620.
   with no day (`default`: Firestorm's default day asset, the built-in
   default sky offline) or replies for another parcel and
   another region (`stale`: ignored).
-- **`AURORA_DEMO_ENV_SELECT=1|lighting|list|search|search-none|search-back|photo-list|order|order-az`**:
+- **`AURORA_DEMO_ENV_SELECT=1|lighting|lighting-shared|list|list-picked|search|search-none|search-back|photo-list|order|order-az`**:
   environment picker
   (`demo_env.rs`), with a library containing an
   "Environments" folder and a Settings folder in the inventory, whose
@@ -6423,8 +6430,12 @@ both open states and the selection count. Capture at frame 620.
   a sky is chosen (frame 2600), a water (2900), the next sky with ›
   (3200), a day cycle (3500) and "Shared environment" (3800, 5 s
   fade). `lighting`: "Personal lighting" also opens, a sky is
-  chosen (2600) then modified (2900). `list`: the list of skies unfolded
-  (2500). `search`: the same list, "sunset" typed in its search field
+  chosen (2600) then modified (2900). `lighting-shared`: as `lighting`,
+  then "Shared environment" is chosen (3300): "Personal lighting" closes
+  with its notice and the sky is the region's again. `list`: the list of
+  skies unfolded (2500). `list-picked`: a sky chosen (2400), then the list of skies
+  unfolded (2500): "Shared environment" can be picked (not greyed), the sky
+  is the selected row, "Based on day cycle" stays greyed. `search`: the same list, "sunset" typed in its search field
   (2510): only the two sunsets are left, without the two fixed entries.
   `search-none`: a long text no name contains: the list says so, the
   line cut to the list's width.
