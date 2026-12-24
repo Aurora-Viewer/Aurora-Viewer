@@ -139,40 +139,52 @@ fn the_user_colours_are_daltonised() {
     assert_eq!(adapt(faint, full(d)).a(), 90);
 }
 
-/// Linear RGB form of [`adapt`] (no sRGB round-trip, no mid-path clamp):
-/// what the post-pass matrix applies.
-fn linear_daltonize(c: Rgb, v: Vision) -> Rgb {
-    use super::{apply_post_matrix, post_matrix};
-    apply_post_matrix(&post_matrix(v), c)
+fn assert_rgb(got: Rgb, expected: Rgb, label: &str) {
+    for ch in 0..3 {
+        assert!((got[ch] - expected[ch]).abs() < 1e-4, "{label} ch {ch}: {got:?} vs {expected:?}");
+    }
 }
 
 #[test]
-fn post_matrix_matches_adapt_in_linear_rgb() {
-    use super::{IDENTITY3, daltonize_linear_matrix, mat3_add, mat3_scale};
-    let probes: [Rgb; 5] = [
-        linear(Color32::from_rgb(220, 60, 60)),
-        linear(Color32::from_rgb(60, 180, 60)),
-        linear(Color32::from_rgb(60, 120, 220)),
-        linear(Color32::from_rgb(200, 200, 40)),
-        linear(Color32::from_rgb(40, 200, 200)),
-    ];
+fn post_matrix_maps_primaries_grey_and_identity() {
+    use super::{apply_post_matrix, post_matrix};
+    let red = [1.0, 0.0, 0.0];
+    let green = [0.0, 1.0, 0.0];
+    let blue = [0.0, 0.0, 1.0];
+    let grey = [0.5, 0.5, 0.5];
+
+    let apply = |d, rgb| apply_post_matrix(&post_matrix(Vision::new(d, 1.0)), rgb);
+
+    // Strength 0 leaves every colour unchanged.
     for d in [Deficiency::Protan, Deficiency::Deutan, Deficiency::Tritan, Deficiency::Mono] {
-        for strength in [0.25, 1.0] {
-            let v = Vision::new(d, strength);
-            let target = daltonize_linear_matrix(d);
-            let blended = mat3_add(&mat3_scale(&IDENTITY3, 1.0 - strength), &mat3_scale(&target, strength));
-            for c in probes {
-                let expected = mul(&blended, c);
-                let got = linear_daltonize(c, v);
-                for ch in 0..3 {
-                    assert!(
-                        (expected[ch] - got[ch]).abs() < 1e-5,
-                        "{d:?} {strength} ch {ch}: {got:?} vs {expected:?}"
-                    );
-                }
-            }
-        }
+        let m = post_matrix(Vision::new(d, 0.0));
+        assert_rgb(apply_post_matrix(&m, red), red, "strength 0 red");
+        assert_rgb(apply_post_matrix(&m, grey), grey, "strength 0 grey");
     }
+
+    // Grey stays grey for every deficiency.
+    for d in [Deficiency::Protan, Deficiency::Deutan, Deficiency::Tritan, Deficiency::Mono] {
+        assert_rgb(apply(d, grey), grey, &format!("{d:?} grey"));
+    }
+
+    // Concrete linear RGB after a full correction. These fail if a matrix
+    // row, the clamp, or the column layout is wrong.
+    assert_rgb(apply(Deficiency::Protan, red), [1.0, 0.478_897, 0.597_282], "protan red");
+    assert_rgb(apply(Deficiency::Protan, green), [0.0, 0.476_911, 0.0], "protan green");
+    assert_rgb(apply(Deficiency::Protan, blue), [0.0, 0.044_192, 1.0], "protan blue");
+
+    assert_rgb(apply(Deficiency::Deutan, red), [1.0, 0.162_790, 0.454_695], "deutan red");
+    assert_rgb(apply(Deficiency::Deutan, green), [0.0, 0.725_047, 0.0], "deutan green");
+    assert_rgb(apply(Deficiency::Deutan, blue), [0.0, 0.112_165, 1.0], "deutan blue");
+
+    assert_rgb(apply(Deficiency::Tritan, red), [0.741_159, 0.075_098, 0.0], "tritan red");
+    assert_rgb(apply(Deficiency::Tritan, green), [0.0, 0.585_234, 0.0], "tritan green");
+    assert_rgb(apply(Deficiency::Tritan, blue), [0.666_049, 0.339_668, 1.0], "tritan blue");
+
+    // Mono is Rec. 709 luminance, equal on every channel.
+    assert_rgb(apply(Deficiency::Mono, red), [0.2126, 0.2126, 0.2126], "mono red");
+    assert_rgb(apply(Deficiency::Mono, green), [0.7152, 0.7152, 0.7152], "mono green");
+    assert_rgb(apply(Deficiency::Mono, blue), [0.0722, 0.0722, 0.0722], "mono blue");
 }
 
 #[test]

@@ -349,7 +349,7 @@ ui-options-color-blindness-strength-help = 100% for a full deficiency (-anopia),
 
 ui-options-color-blindness-world = Apply colour-blind filter to the 3D world
 
-ui-options-color-blindness-world-help = Daltonize the scene in the post pass with the same correction as the interface. Off by default so only the interface adapts.
+ui-options-color-blindness-world-help = Also apply the colour-blind filter to the 3D world. Off by default, so only the interface changes. The world filter and the interface filter are tuned a little differently for bright colours.
 
 colorblind-off-help = The interface’s usual colours.
 

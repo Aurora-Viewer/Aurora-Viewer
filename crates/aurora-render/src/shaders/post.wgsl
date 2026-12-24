@@ -440,6 +440,15 @@ fn fs_post(in: Out) -> @location(0) vec4<f32> {
         m = vec3<f32>(clamp(a * 10.0, 0.0, 1.0), clamp(a * 2.0, 0.0, 1.0), l * 0.5);
     }
     var alpha = 1.0;
+    // Colour-blind correction runs on the scene before Director cutout
+    // compositing, so a green-screen key colour is never shifted.
+    if (post.debug_glow < 0.5) {
+        m = clamp(
+            post.colorblind0.xyz * m.x + post.colorblind1.xyz * m.y + post.colorblind2.xyz * m.z,
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
+    }
     if (post.cutout > 2.5) {
         // the live view against a key color (a green screen to film
         // against): what is left empty shows that color, flat
@@ -452,13 +461,6 @@ fn fs_post(in: Out) -> @location(0) vec4<f32> {
         m = mix(checker, m, cutout_cover(in.uv));
     } else if (post.cutout > 0.5) {
         alpha = cutout_cover(in.uv);
-    }
-    if (post.debug_glow < 0.5) {
-        m = clamp(
-            post.colorblind0.xyz * m.x + post.colorblind1.xyz * m.y + post.colorblind2.xyz * m.z,
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
     }
     // (the debug view is read by its numbers: no noise on it)
     let steps = select(post.dither, 0.0, post.debug_glow > 0.5);
