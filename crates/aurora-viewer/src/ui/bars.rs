@@ -3580,7 +3580,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "avatar_align" => panels.avatar_align,
         "webbrowser" => panels.web_browser,
         "avatar" => panels.avatar_welcome,
-        "destinations" => panels.destinations,
+        "destinations" => panels.destinations || panels.search_destinations,
         "voice" => panels.voice_controls,
         "pose_stand" => panels.pose_stand,
         "omnifilter" => panels.omnifilter,
@@ -5747,6 +5747,16 @@ mod tests {
             assert_eq!(command_active(command.id, &panels, false, false, false), active);
             assert_eq!((panels.appearance, panels.inventory, panels.snapshot), before);
         }
+    }
+
+    /// Aurora's Search holds the guide: its Destinations chip lights the
+    /// Destinations button, which opens and closes it there.
+    #[test]
+    fn the_destinations_button_lights_for_search_on_destinations() {
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        assert!(!command_active("destinations", &panels, false, false, false));
+        panels.search_destinations = true;
+        assert!(command_active("destinations", &panels, false, false, false));
     }
 
     #[test]

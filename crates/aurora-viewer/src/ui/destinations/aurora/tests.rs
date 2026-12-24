@@ -334,6 +334,42 @@ impl Bench {
         places.into_iter().map(region_key).filter(|r| seen.insert(r.clone())).collect()
     }
 
+    /// The texts drawn and where, those outside their list left out.
+    fn texts(&mut self, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+        self.texts_seen(events).into_iter().map(|(text, rect, _)| (text, rect)).collect()
+    }
+
+    /// `texts`, each with the area that shows it.
+    fn texts_seen(&mut self, events: Vec<egui::Event>) -> Vec<(String, Rect, Rect)> {
+        fn add(shape: &egui::Shape, seen: Rect, out: &mut Vec<(String, Rect, Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let rect = t.galley.rect.translate(t.pos.to_vec2());
+                    if seen.contains(rect.center()) {
+                        out.push((t.galley.text().to_owned(), rect, seen));
+                    }
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| add(s, seen, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for s in &self.frame(events).shapes {
+            add(&s.shape, s.clip_rect, &mut out);
+        }
+        out
+    }
+
+    /// What the text search holds: a place of each name, from this source.
+    fn find(&self, places: &[(crate::place_search::Source, &str)]) {
+        use crate::place_search::{Candidate, Index, Target};
+        let candidate = |(n, &(source, name)): (usize, &(crate::place_search::Source, &str))| {
+            Candidate::new(source, name, name, Target::Landmark(uuid::Uuid::from_u128(n as u128)))
+        };
+        let candidates = places.iter().enumerate().map(candidate).collect();
+        crate::place_search::publish(&self.ctx, std::sync::Arc::new(Index::new(candidates, 1)));
+    }
+
     /// Clicks the first text `label` drawn, then draws the result.
     fn click(&mut self, label: &str) {
         fn rect(shape: &egui::Shape, label: &str) -> Option<Rect> {
@@ -498,6 +534,16 @@ fn the_nearest_places_first_follow_the_agent() {
     assert!(made(&mut b));
     go(&mut b, 1290.1);
     assert!(!made(&mut b));
+    // a region learnt while the list shows changes the nearest first alone
+    b.know("Somewhere", (1100, 1000));
+    b.wait();
+    assert!(!made(&mut b));
+    b.state.sort = Sort::Distance;
+    b.frame(Vec::new());
+    assert!(made(&mut b));
+    b.know("Elsewhere", (1200, 1000));
+    b.wait();
+    assert!(made(&mut b));
 }
 
 /// The best match's buttons keep clear of its name however narrow the

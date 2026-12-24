@@ -13793,13 +13793,15 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   is checked on the grid: the body, then the clothing chosen, are copied
   from the Library into Clothing and worn.
 - **`AURORA_DEMO_DESTINATIONS=compact|wide|legacy|empty`**: Aurora's
-  Destinations window (Preferences › Aurora › Destinations, the default)
-  opens at start on a guide made up offline (`demo_destinations.rs`: 11
+  Destinations (Preferences › Aurora › Destinations, the default)
+  open at start on a guide made up offline (`demo_destinations.rs`: 11
   categories, 13 invented places with plain pictures drawn by the viewer,
-  read by the real feed's parser; no network). The window opens wide the
+  read by the real feed's parser; no network), in the Search window on its
+  Destinations chip. With Search on tabs (Preferences › Aurora › Search)
+  they keep a window of their own: it opens wide the
   first time, then in the view chosen last (`destinations_wide`, saved);
   the two modes force their view for the run without changing the saved
-  one. `compact`: the compact view (440 wide), the first visited place
+  one. `compact`: the compact view (440 wide; Search at 720, its least), the first visited place
   opened in its row; `wide`: the wide view (1120), a rail of categories
   with counts, three columns of cards and the preview of a place. Check in both: What's Hot Now first
   (7 places, by population), the G / M / A toggles (A off by default; a
@@ -13810,9 +13812,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the Garden Concert, the footer "Official grid guide · updated just now"
   and its refresh button. Teleport, Show on map, About Land and Copy SLurl
   act as for any place link; Create landmark and Add to favorites are
-  dimmed with a tooltip outside the place's region. The widen / compact
-  button of the title bar (or the window's edge dragged across the
-  widening point) switches the two layouts; "Hide visited places"
+  dimmed with a tooltip outside the place's region. The window's edge
+  dragged across the widening point (or the widen / compact button in the
+  title bar of the guide's own window) switches the two layouts; "Hide visited places"
   is in the wide toolbar only. `empty`: a guide with categories and no
   place ("No place with these filters."). `legacy`: the Legacy style for
   this run, the guide's web page (below). When the window closes, the log
@@ -13834,7 +13836,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the last one, "Search everything for “moonfall” in Destinations".
   `discover`: Search on its Destinations chip
   (Search and Destinations are one window in Aurora's style; the toolbar's
-  and World › Destinations open it there), widened, on "neonvale": the
+  and World › Destinations open it there, and close it), widened, on "neonvale": the
   "Best match" card (Neonvale, Teleport to Neonvale, Show on
   the map), then the guide's cards. `place`: "lantrn isle", the place
   previewed. `planet`: the planet page with every place of the guide
@@ -13843,8 +13845,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Destinations, Events and Live crowds pills, each lighting up its own: the
   guide's places, its events, the regions the world map knows people in;
   Busiest right now; Show on map
-  opens the world map on the picked place). Its two cards are clear on a
-  glass skin, solid with "Disable glass" or in high contrast. The grid lies on the ball with
+  opens the world map on the picked place). Its two cards and the places'
+  names are clear on a glass skin, solid with "Disable glass" or in high contrast. The grid lies on the ball with
   the world map globe's projection (`AURORA_DEMO_MAP=globe` shows that one).
   `earth`: a category (Nature & Beaches), then "Show on Earth" over its
   list: the planet with that list only (all of it beside the globe, the

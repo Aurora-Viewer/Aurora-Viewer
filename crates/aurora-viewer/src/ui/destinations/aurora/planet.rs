@@ -103,10 +103,10 @@ pub struct PlanetUi {
     me: Option<(f64, f64)>,
     /// The places drawn last frame: where, how far a click reaches, slug.
     marks: Vec<(Pos2, f32, String)>,
-    /// The part of the grid laid over the globe, and the land and region
-    /// counts it was made for.
+    /// The part of the grid laid over the globe, and how much land it was
+    /// made for.
     spread: Spread,
-    spread_key: (usize, usize),
+    spread_land: usize,
     /// The shader's map and what it was made of; the one being made.
     map: Option<(u64, Arc<aurora_render::planet::Image>)>,
     map_asked: u64,
@@ -149,7 +149,7 @@ impl Default for PlanetUi {
             me: None,
             marks: Vec::new(),
             spread: Spread::default(),
-            spread_key: (usize::MAX, usize::MAX),
+            spread_land: usize::MAX,
             map: None,
             map_asked: 0,
             map_asked_at: None,
@@ -186,7 +186,8 @@ fn activity(v: f32) -> Color32 {
     }
 }
 
-/// A place's name beside its marker, on a dark glass pill.
+/// A place's name beside its marker: on a dark glass pill, or on the cards'
+/// solid surface where the skin has no glass (`card_frame`).
 fn label(painter: &egui::Painter, ctx: &egui::Context, p: &Palette, at: Pos2, name: &str, color: Color32) {
     let font = FontId::new(12.5, crate::ui::fonts::semibold(ctx));
     let galley = painter.layout_no_wrap(name.to_owned(), font, p.ink);
@@ -195,15 +196,20 @@ fn label(painter: &egui::Painter, ctx: &egui::Context, p: &Palette, at: Pos2, na
         Pos2::new(at.x + 12.0, at.y - galley.size().y * 0.5 - 5.0),
         Vec2::new(galley.size().x + pin + 18.0, galley.size().y + 10.0),
     );
-    let radius = ctx.global_style().visuals.window_corner_radius;
-    painter.rect_filled(pill.expand(3.0), radius, alpha(color, 0.08));
-    painter.rect_filled(pill, radius, alpha(SPACE, 0.72));
-    painter.rect_stroke(
-        pill,
-        radius,
-        Stroke::new(1.0, alpha(color.lerp_to_gamma(CYAN, 0.4), 0.8)),
-        egui::StrokeKind::Inside,
-    );
+    if p.panel_alpha == 255 {
+        let frame = card_frame(ctx, p);
+        painter.add(frame.paint(pill.shrink(frame.stroke.width)));
+    } else {
+        let radius = ctx.global_style().visuals.window_corner_radius;
+        painter.rect_filled(pill.expand(3.0), radius, alpha(color, 0.08));
+        painter.rect_filled(pill, radius, alpha(SPACE, 0.72));
+        painter.rect_stroke(
+            pill,
+            radius,
+            Stroke::new(1.0, alpha(color.lerp_to_gamma(CYAN, 0.4), 0.8)),
+            egui::StrokeKind::Inside,
+        );
+    }
     painter.circle_filled(Pos2::new(pill.left() + 10.0, pill.center().y), 3.5, color);
     painter.galley(Pos2::new(pill.left() + pin + 6.0, pill.top() + 5.0), galley, p.ink);
 }
@@ -371,18 +377,6 @@ fn crowd_heat<'a>(spread: &'a Spread, crowds: &'a [Crowd]) -> impl Iterator<Item
         let value = planet::heat_value(people, most);
         Heat { lat, lon, value }
     })
-}
-
-/// The guide's places, each once, busiest first.
-fn places(categories: &[Category]) -> Vec<&Place> {
-    let mut seen = HashSet::new();
-    let mut out: Vec<&Place> = categories
-        .iter()
-        .flat_map(|c| c.places.iter())
-        .filter(|p| seen.insert(p.slug.as_str()))
-        .collect();
-    out.sort_by(|a, b| b.population.cmp(&a.population).then_with(|| a.name.cmp(&b.name)));
-    out
 }
 
 fn events(categories: &[Category]) -> HashSet<&str> {
@@ -561,19 +555,13 @@ impl PlanetUi {
         }
     }
 
-    /// The part of the grid spread over the globe: around the land and the
-    /// places found, made again when either grows.
-    fn update_spread(&mut self, categories: &[Category]) {
-        let key = (self.land.count(), self.regions.len());
-        if key == self.spread_key {
-            return;
-        }
-        self.spread_key = key;
-        let mut points = self.land.squares();
-        points.extend(places(categories).into_iter().filter_map(|p| self.grid_of(p)));
-        let spread = Spread::around(points);
-        if spread != self.spread {
-            self.spread = spread;
+    /// The part of the grid spread over the globe: around the land, made
+    /// again when it grows. The places are on it: every region known is land
+    /// (`serve`).
+    fn update_spread(&mut self) {
+        if self.land.count() != self.spread_land {
+            self.spread_land = self.land.count();
+            self.spread = Spread::around(self.land.squares());
         }
     }
 
@@ -751,12 +739,9 @@ impl PlanetUi {
         }
         let hover = resp.hover_pos();
         if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.5 {
-                self.view.wheel(scroll as f64);
-            }
+            self.view.wheel(ui.input(|i| i.smooth_scroll_delta.y) as f64);
         }
-        self.update_spread(categories);
+        self.update_spread();
         // "Show on Earth": the first listed place whose region is known, in
         // front
         if self.turn_to_list
@@ -1408,7 +1393,7 @@ mod tests {
             category("nature", place("garden", "Garden", 40)),
             category(EVENTS, place("concert", "Concert", 40)),
         ];
-        let list = places(&categories);
+        let list: Vec<&Place> = categories.iter().flat_map(|c| &c.places).collect();
         let mut ui = PlanetUi::default();
         ui.land_read = true;
         ui.tiles_done = ui.tiles.len();

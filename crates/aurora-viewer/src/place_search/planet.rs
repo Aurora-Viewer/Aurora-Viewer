@@ -218,10 +218,12 @@ impl View {
         };
     }
 
-    /// A wheel step: positive zooms in.
-    pub fn wheel(&mut self, steps: f64) {
-        if steps != 0.0 {
-            self.zoom = (self.zoom * 1.15f64.powf(steps.signum())).clamp(0.7, 4.0);
+    /// The wheel, in points (positive zooms in), with the world map's steps:
+    /// twice as large for 150 points. A notch comes spread over several
+    /// frames: it zooms as far however many they are.
+    pub fn wheel(&mut self, points: f64) {
+        if points != 0.0 {
+            self.zoom = (self.zoom * (points / 150.0).exp2()).clamp(0.7, 4.0);
             self.idle = 0.0;
         }
     }
@@ -710,10 +712,19 @@ mod tests {
         v.lon0 = 179.0;
         v.drag(-10.0, 0.0);
         assert!(v.lon0 < -170.0, "wraps around the date line");
-        for _ in 0..50 {
-            v.wheel(1.0);
+        // a notch of the wheel, in one frame or in twenty
+        v.wheel(50.0);
+        let notch = v.zoom;
+        assert!((1.2..1.3).contains(&notch), "{notch}");
+        v.zoom = 1.0;
+        for _ in 0..20 {
+            v.wheel(2.5);
         }
+        assert!((v.zoom - notch).abs() < 1e-9);
+        v.wheel(5000.0);
         assert_eq!(v.zoom, 4.0);
+        v.wheel(-5000.0);
+        assert_eq!(v.zoom, 0.7);
     }
 
     #[test]

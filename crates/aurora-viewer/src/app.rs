@@ -4475,6 +4475,10 @@ impl App {
         // its teleport belongs to the session that held it
         self.suitcase_ask = None;
         self.place_lookup = None;
+        // (nor may the next account find the last one's text, or its places)
+        self.quick_place.close();
+        self.place_index.clear();
+        crate::place_search::publish(&self.egui_ctx, self.place_index.index.clone());
         self.follow_recovery = None;
         // a question left open belongs to its session: a yes in the next one
         // would act on another session's objects
@@ -4517,6 +4521,10 @@ impl App {
         // the guide belongs to the grid, and its browser to the session
         self.destinations_ui = Default::default();
         self.panels.destinations = false;
+        self.panels.search_destinations = false;
+        // and so do the places of a list shown on the world map, which may
+        // stay open into the next session
+        crate::place_search::clear_map_marks(&self.egui_ctx);
         // the listings belong to the account (LLMarketplaceData)
         self.listings_ui = Default::default();
         self.demo_slm = None;
@@ -9203,7 +9211,9 @@ impl App {
     }
 
     /// The one place search's candidates (`place_search::Index`), made again
-    /// only when one of its sources changed, and published for the windows.
+    /// only when one of its sources changed and a place search shows (the
+    /// map's answers keep coming while nobody searches), and published for
+    /// the windows.
     fn refresh_place_index(&mut self, ctx: &egui::Context) {
         use std::hash::{Hash, Hasher};
         let landmarks = self.world.landmarks.named(&self.world.inventory);
@@ -9215,8 +9225,8 @@ impl App {
         history.last().map(|i| i.date.to_bits()).hash(&mut h);
         session.items.len().hash(&mut h);
         for e in session.items {
-            e.region.hash(&mut h);
-            e.parcel.hash(&mut h);
+            (&e.region, &e.parcel, &e.grid, e.handle).hash(&mut h);
+            e.position.to_array().map(f32::to_bits).hash(&mut h);
         }
         (std::sync::Arc::as_ptr(&landmarks).cast::<u8>() as usize).hash(&mut h);
         self.destinations_ui.guide.generation.hash(&mut h);
@@ -9226,8 +9236,9 @@ impl App {
         // their number: a new count of people, a rating)
         let stamp = self.world.map.regions_stamp();
         let now = Instant::now();
-        if self.place_index.stale(sources, stamp, now) {
-            let regions = self
+        let stale = self.place_index.stale(sources, stamp, now);
+        if crate::place_search::take_wanted(ctx) && stale {
+            let regions: Vec<(String, u8, Option<u32>)> = self
                 .world
                 .map
                 .sims
@@ -9237,15 +9248,22 @@ impl App {
                     (sim.name.clone(), sim.access, (people > 0).then_some(people as u32))
                 })
                 .collect();
-            let candidates = crate::place_search::candidates(&crate::place_search::Sources {
-                history,
-                session: session.items,
-                landmarks: &landmarks,
-                regions,
-                guide: &self.destinations_ui.guide.categories,
-                access,
+            let (history, session) = (history.clone(), session.items.to_vec());
+            let guide = self.destinations_ui.guide.categories.clone();
+            self.place_index.make(stamp, now, move || {
+                crate::place_search::candidates(&crate::place_search::Sources {
+                    history: &history,
+                    session: &session,
+                    landmarks: &landmarks,
+                    regions,
+                    guide: &guide,
+                    access,
+                })
             });
-            self.place_index.put(candidates, sources, stamp, now);
+        }
+        if self.place_index.take() {
+            // the lists of this frame were drawn from the last one
+            ctx.request_repaint();
         }
         crate::place_search::publish(ctx, self.place_index.index.clone());
         ui::place_search::publish_gate(ctx, ui::place_search::gate_of(&self.world));
@@ -25046,11 +25064,17 @@ impl App {
                 // (LLFloaterDestinations::postBuild, getOpenIDCookie)
                 // one Search window for both: the toolbar's and the menu's
                 // Destinations open Search on its Destinations chip
+                // (and close it there, as Floater.Toggle does)
                 if self.unified_search() && self.panels.destinations {
                     self.panels.destinations = false;
-                    self.open_search_destinations("");
+                    if self.panels.search && self.search_ui.discover_shown() {
+                        ui::widgets::toggle_floater(&self.egui_ctx, ui::search::WINDOW, &mut self.panels.search);
+                    } else {
+                        self.open_search_destinations("");
+                    }
                 }
                 self.destinations_ui.embedded_open = self.unified_search() && self.panels.search && self.search_ui.discover_shown();
+                self.panels.search_destinations = self.destinations_ui.embedded_open;
                 let guide = self.destination_guide();
                 let guide_cookie = cookie
                     .as_ref()
@@ -26857,6 +26881,12 @@ impl ApplicationHandler for App {
                     Some(Mode::Compact) => {
                         self.destinations_ui.aurora.demo_open = true;
                         self.destinations_ui.demo_wide = Some(false);
+                        // in the Search window, a narrow one shows it
+                        if self.unified_search() {
+                            self.panels.destinations = false;
+                            self.open_search_destinations("");
+                            ui::widgets::grow_floater(&self.egui_ctx, ui::search::WINDOW, egui::vec2(720.0, 680.0));
+                        }
                     }
                     Some(Mode::Wide) => {
                         self.destinations_ui.aurora.demo_open = true;

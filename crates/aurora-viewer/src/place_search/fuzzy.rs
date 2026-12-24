@@ -229,6 +229,13 @@ impl Text {
     }
 }
 
+/// What is searched of a text typed or pasted: its start, longer than any
+/// name (a region's or a parcel's has 63 characters at most). A page pasted
+/// into the field would otherwise be compared word by word with every place
+/// known, on the frame.
+const QUERY_CHARS: usize = 160;
+const QUERY_WORDS: usize = 24;
+
 /// What was typed, folded.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Query {
@@ -244,11 +251,13 @@ pub struct Query {
 
 impl Query {
     pub fn new(text: &str) -> Query {
-        let words = words(text);
+        let folded = fold(text);
+        let searched = head(&folded, QUERY_CHARS).split(' ').filter(|w| !w.is_empty());
+        let words: Vec<String> = searched.take(QUERY_WORDS).map(str::to_owned).collect();
         Query {
-            folded: words.join(" "),
             alts: words.iter().map(|w| vec![w.clone()]).collect(),
             words,
+            folded,
         }
     }
 

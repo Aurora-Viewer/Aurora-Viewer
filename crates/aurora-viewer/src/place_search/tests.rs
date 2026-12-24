@@ -585,6 +585,12 @@ fn a_region_lookup_sends_what_the_world_map_sends() {
     assert!(could_be_region("Lantern Isle") && !could_be_region("1, 2, 3"));
 }
 
+/// `Latest::make` of these places, waited for.
+fn made(latest: &mut Latest, candidates: Vec<Candidate>, regions: (u64, usize, usize), now: Instant) {
+    latest.make(regions, now, move || candidates);
+    until(|| latest.take());
+}
+
 /// The regions come in several a second while places are looked up: the index
 /// follows them once a second, and everything else at once.
 #[test]
@@ -592,14 +598,82 @@ fn the_index_follows_the_maps_answers_once_a_second() {
     let mut latest = Latest::default();
     let t0 = Instant::now();
     assert!(latest.stale(1, (0, 0, 0), t0), "never made");
-    latest.put(Vec::new(), 1, (0, 0, 0), t0);
+    made(&mut latest, Vec::new(), (0, 0, 0), t0);
     assert_eq!(latest.index.revision, 1);
     let at = |ms| t0 + Duration::from_millis(ms);
     assert!(!latest.stale(1, (0, 0, 0), at(5000)), "nothing new");
     assert!(!latest.stale(1, (1, 1, 0), at(250)) && latest.stale(1, (1, 1, 0), at(1000)));
     assert!(latest.stale(2, (0, 0, 0), at(250)), "another source");
-    latest.put(Vec::new(), 2, (1, 1, 0), at(1000));
+    made(&mut latest, Vec::new(), (1, 1, 0), at(1000));
     assert_eq!(latest.index.revision, 2);
     // after a quiet time the first answer shows at once
     assert!(latest.stale(2, (2, 2, 0), at(9000)));
+    made(&mut latest, Vec::new(), (2, 2, 0), at(9000));
+    assert!(!latest.stale(2, (2, 2, 0), at(9100)));
+    // a change nobody searched through is made up for, though the sources
+    // look the same again
+    assert!(latest.stale(3, (2, 2, 0), at(9200)) && latest.stale(2, (2, 2, 0), at(9300)));
+}
+
+/// The index is made off the frame, one at a time, and goes with the session
+/// it belongs to.
+#[test]
+fn the_index_being_made_holds_up_no_frame() {
+    let place = || {
+        vec![Candidate::new(
+            Source::Region,
+            "Neonvale",
+            "Neonvale",
+            Target::Region("Neonvale".into()),
+        )]
+    };
+    let mut latest = Latest::default();
+    let t0 = Instant::now();
+    assert!(latest.stale(1, (0, 0, 0), t0));
+    made(&mut latest, place(), (0, 0, 0), t0);
+    let slow = |latest: &mut Latest| {
+        let (release, held) = crossbeam_channel::bounded::<()>(0);
+        latest.make((0, 0, 0), t0, move || {
+            let _ = held.recv();
+            Vec::new()
+        });
+        release
+    };
+    let release = slow(&mut latest);
+    // a source changes meanwhile: the last places stay, and nothing else starts
+    assert!(!latest.take() && !latest.stale(2, (0, 0, 0), t0));
+    assert_eq!((latest.index.revision, latest.index.candidates.len()), (1, 1));
+    drop(release);
+    until(|| latest.take());
+    assert_eq!((latest.index.revision, latest.index.candidates.len()), (2, 0));
+    assert!(latest.stale(2, (0, 0, 0), t0), "that change is still to come");
+    // the session ends, with an index of its places under way
+    made(&mut latest, place(), (0, 0, 0), t0);
+    let release = slow(&mut latest);
+    latest.clear();
+    drop(release);
+    assert!(!latest.take() && latest.index.candidates.is_empty());
+    assert!(latest.index.revision > 3, "the lists drawn from the last one are made again");
+    assert!(latest.stale(2, (0, 0, 0), t0));
+}
+
+/// Only a list that shows has the index made again.
+#[test]
+fn the_index_is_wanted_while_a_list_reads_it() {
+    let ctx = egui::Context::default();
+    assert!(!take_wanted(&ctx));
+    publish(&ctx, Arc::new(Index::new(Vec::new(), 3)));
+    assert!(!take_wanted(&ctx), "publishing it is not reading it");
+    assert_eq!(index(&ctx).revision, 3);
+    assert!(take_wanted(&ctx) && !take_wanted(&ctx));
+}
+
+/// A page pasted into the field is searched by its start alone.
+#[test]
+fn a_text_as_long_as_a_page_is_searched_by_its_start() {
+    let page = Query::smart(&"lantern isle by the sea ".repeat(5_000));
+    assert!(page.words.len() <= 24 && page.alts.len() == page.words.len());
+    assert_eq!(page.words[0], "lantern");
+    let word = Query::new(&"a".repeat(100_000));
+    assert_eq!((word.words.len(), word.words[0].len()), (1, 160));
 }

@@ -198,9 +198,10 @@ struct Key {
 struct Cache {
     key: Key,
     filter: String,
-    /// The people filter, the regions known and, for the nearest first,
-    /// where the agent was (in quarters of a region), it was built with.
-    extra: (People, usize, Option<(i64, i64)>),
+    /// The people filter it was built with and, for the nearest first
+    /// alone, the regions known and where the agent was (in quarters of a
+    /// region).
+    extra: (People, Option<(usize, i64, i64)>),
     /// By category: its name, and its places the ratings let through.
     labels: Vec<String>,
     counts: Vec<usize>,
@@ -240,9 +241,10 @@ pub struct AuroraState {
     /// listed (the category's, or the search's); else every place of the
     /// guide. The toolbar's filters apply to both.
     planet_list: bool,
-    /// Discover's hits of the other sources for the search: (index
-    /// revision, text, hits).
-    discover: Option<(u64, String, crate::place_search::Results)>,
+    /// Discover's hits of the other sources for the search, and what they
+    /// were made for: the index's revision, the text and how many are listed
+    /// (the two views list as many as they have room for).
+    discover: Option<((u64, String, crate::place_search::Limits), crate::place_search::Results)>,
     /// Drawn inside the Search window, whose field is its search: no field
     /// of its own.
     embedded: bool,
@@ -503,7 +505,7 @@ fn build_with(categories: &[Category], key: Key, filter: &str, visited: &HashSet
     Cache {
         key,
         filter: filter.to_owned(),
-        extra: (people, 0, None),
+        extra: (people, None),
         labels,
         counts,
         total,
@@ -528,11 +530,15 @@ fn list_marks(categories: &[Category], items: &[Item], squares: &HashMap<String,
     items.iter().filter_map(place).collect()
 }
 
+/// Not under RLVa @tploc (or seated under @unsit): the guide's Teleport
+/// buttons are greyed, and the app's teleport refuses it too.
+fn may_teleport(ctx: &egui::Context) -> bool {
+    crate::ui::place_search::gate(ctx).location
+}
+
 /// The guide's link of `place`, read as the web view reads it.
-/// Nothing under RLVa @tploc (or seated under @unsit): the buttons are
-/// greyed, and the app's teleport refuses it too.
 fn teleport(ctx: &egui::Context, place: &Place) {
-    if !crate::ui::place_search::gate(ctx).location {
+    if !may_teleport(ctx) {
         return;
     }
     if let Some(link) = crate::slurl::place_link(&place.teleport_link()) {
@@ -585,11 +591,12 @@ impl AuroraState {
         }
         let ctx = ui.ctx().clone();
         let index = crate::place_search::index(&ctx);
-        let fresh = matches!(&self.discover, Some((rev, t, _)) if *rev == index.revision && *t == text);
-        if !fresh {
-            self.discover = Some((index.revision, text.clone(), index.search(&text, &limits)));
+        let key = (index.revision, text, limits);
+        if self.discover.as_ref().is_none_or(|(made_for, _)| *made_for != key) {
+            let found = index.search(&key.1, &limits);
+            self.discover = Some((key, found));
         }
-        let Some((_, _, results)) = &self.discover else { return };
+        let Some((_, results)) = &self.discover else { return };
         let width = ui.available_width();
         if let Some(top) = results
             .top
@@ -697,7 +704,7 @@ impl AuroraState {
             }
             request(&ctx, Pick::Go(target));
         }
-        if self.discover.as_ref().is_some_and(|(_, _, r)| !r.hits.is_empty()) {
+        if self.discover.as_ref().is_some_and(|(_, r)| !r.hits.is_empty()) {
             ui.add_space(4.0);
             crate::ui::menu::heading(ui, p, aurora_i18n::tr!("place-search-destinations"));
         }
@@ -968,13 +975,13 @@ impl AuroraState {
             squares: &self.squares.by_name,
             me,
         });
-        // the nearest first: listed again when the agent is somewhere else,
-        // by a quarter of a region, not at each step
+        // the nearest first: listed again when a region is learnt or the
+        // agent is somewhere else, by a quarter of a region, not at each step
         let from = env
             .me
             .filter(|_| self.sort == Sort::Distance)
-            .map(|(x, y)| ((x * 4.0) as i64, (y * 4.0) as i64));
-        let extra = (self.people, self.squares.revision, from);
+            .map(|(x, y)| (self.squares.revision, (x * 4.0) as i64, (y * 4.0) as i64));
+        let extra = (self.people, from);
         let fresh = self
             .cache
             .as_ref()
@@ -1237,6 +1244,7 @@ impl AuroraState {
         let pictures = &mut guide.pictures;
         let mut toggle = None;
         let mut earth = None;
+        let allowed = may_teleport(ui.ctx());
         for item in &cache.items {
             let place = &categories[item.cat].places[item.idx];
             let opened = self.opened.as_deref() == Some(place.slug.as_str());
@@ -1264,7 +1272,7 @@ impl AuroraState {
             };
             let mut go = false;
             let resp = place_card::row_with(ui, p, RowSize::DESTINATIONS, &row, &extras, |ui| {
-                go = widgets::action_button(ui, p, "location-filled", "", ActionKind::Flat, Vec2::splat(30.0))
+                go = widgets::action_button_if(ui, p, "location-filled", "", ActionKind::Flat, Vec2::splat(30.0), allowed)
                     .on_hover_text(aurora_i18n::tr!("common-teleport-3"))
                     .clicked();
             });
@@ -1574,13 +1582,15 @@ impl AuroraState {
         }
         small_label(ui, &item.location, 11.5, p.muted);
         ui.add_space(8.0);
-        if widgets::action_button(
+        let allowed = may_teleport(ui.ctx());
+        if widgets::action_button_if(
             ui,
             p,
             "location-filled",
             aurora_i18n::tr!("common-teleport-3"),
             ActionKind::Primary,
             Vec2::new(width, 36.0),
+            allowed,
         )
         .clicked()
         {
@@ -1849,13 +1859,14 @@ fn details(ui: &mut egui::Ui, p: &Palette, place: &Place, item: &Item, env: &Env
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let side = 30.0;
                 let tp_w = (ui.available_width() - 5.0 * (side + 6.0)).max(90.0);
-                if widgets::action_button(
+                if widgets::action_button_if(
                     ui,
                     p,
                     "location-filled",
                     aurora_i18n::tr!("common-teleport-3"),
                     ActionKind::Primary,
                     Vec2::new(tp_w, side),
+                    may_teleport(&ctx),
                 )
                 .clicked()
                 {

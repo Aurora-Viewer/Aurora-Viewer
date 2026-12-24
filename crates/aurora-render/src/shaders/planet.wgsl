@@ -152,7 +152,7 @@ fn sky(px: vec2<f32>, t: f32, motion: f32, scale: f32, lon0: f32) -> vec3<f32> {
         let band = exp(-pow((uv.y - base) / (0.07 + fk * 0.02), 2.0));
         // rays rising from the veil
         let rays = 0.55 + 0.45 * vnoise(vec2<f32>(x * 18.0, t * 0.05 * motion + fk * 3.0));
-        let fade = smoothstep(base + 0.18, base - 0.02, uv.y) * smoothstep(-0.02, 0.08, uv.y);
+        let fade = (1.0 - smoothstep(base - 0.02, base + 0.18, uv.y)) * smoothstep(-0.02, 0.08, uv.y);
         var tint = mix(TEAL, VIOLET, fk * 0.5);
         if k == 1 {
             tint = mix(GREEN, TEAL, 0.5);
@@ -306,6 +306,6 @@ fn fs_planet(in: VOut) -> @location(0) vec4<f32> {
     color += CYAN * pow(edge_light, 14.0) * view.b.w * sun_side * 0.9;
 
     // a soft edge, one pixel wide
-    let edge = smoothstep(1.0 + one_px, 1.0 - one_px, r);
+    let edge = 1.0 - smoothstep(1.0 - one_px, 1.0 + one_px, r);
     return vec4<f32>(mix(back, color, edge), 1.0);
 }

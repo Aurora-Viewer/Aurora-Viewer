@@ -234,7 +234,7 @@ pub fn score(q: &Query, c: &Candidate) -> Option<Hit> {
 }
 
 /// The most hits shown per section.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub recent: usize,
     pub saved: usize,
@@ -730,11 +730,16 @@ pub fn until(mut done: impl FnMut() -> bool) {
 #[derive(Default)]
 pub struct Latest {
     pub index: Arc<Index>,
-    /// A hash of its sources other than the regions.
+    /// A hash of its sources other than the regions, as last seen, and
+    /// whether they changed since the index was made: seen while nobody
+    /// searches, a change is not forgotten.
     sources: u64,
+    changed: bool,
     /// The map's `regions_stamp`.
     regions: (u64, usize, usize),
     made: Option<Instant>,
+    /// The next one, being made.
+    making: Option<crossbeam_channel::Receiver<Index>>,
 }
 
 impl Latest {
@@ -743,18 +748,47 @@ impl Latest {
     /// region the map knows.
     const REGIONS_EVERY: Duration = Duration::from_secs(1);
 
-    /// Whether the index has to be made again.
-    pub fn stale(&self, sources: u64, regions: (u64, usize, usize), now: Instant) -> bool {
+    /// Whether the index has to be made again: asked each frame, whether it
+    /// can be then or not.
+    pub fn stale(&mut self, sources: u64, regions: (u64, usize, usize), now: Instant) -> bool {
+        self.changed |= std::mem::replace(&mut self.sources, sources) != sources;
         let rested = |t: Instant| now.saturating_duration_since(t) >= Self::REGIONS_EVERY;
-        self.made.is_none() || self.sources != sources || (self.regions != regions && self.made.is_none_or(rested))
+        let old = self.made.is_none() || self.changed || (self.regions != regions && self.made.is_none_or(rested));
+        old && self.making.is_none()
     }
 
-    pub fn put(&mut self, candidates: Vec<Candidate>, sources: u64, regions: (u64, usize, usize), now: Instant) {
+    /// Makes the index again off the frame: it folds the name of every
+    /// region the map knows and every text of the guide.
+    pub fn make(&mut self, regions: (u64, usize, usize), now: Instant, candidates: impl FnOnce() -> Vec<Candidate> + Send + 'static) {
+        let revision = self.index.revision + 1;
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        rayon::spawn(move || {
+            let _ = tx.send(Index::new(candidates(), revision));
+        });
+        self.making = Some(rx);
+        self.changed = false;
+        self.regions = regions;
+        self.made = Some(now);
+    }
+
+    /// Whether the index being made has just come in.
+    pub fn take(&mut self) -> bool {
+        let Some(answer) = self.making.as_ref().map(|rx| rx.try_recv()) else {
+            return false;
+        };
+        if matches!(answer, Err(crossbeam_channel::TryRecvError::Empty)) {
+            return false;
+        }
+        self.making = None;
+        answer.map(|index| self.index = Arc::new(index)).is_ok()
+    }
+
+    /// The places of the account that leaves go with it, those of an index
+    /// still being made too.
+    pub fn clear(&mut self) {
         *self = Latest {
-            index: Arc::new(Index::new(candidates, self.index.revision + 1)),
-            sources,
-            regions,
-            made: Some(now),
+            index: Arc::new(Index::new(Vec::new(), self.index.revision + 1)),
+            ..Latest::default()
         };
     }
 }
@@ -823,6 +857,21 @@ pub fn publish(ctx: &egui::Context, index: Arc<Index>) {
     ctx.data_mut(|d| d.insert_temp(index_id(), index));
 }
 
+/// The index a list searches: asked for each frame it shows, which keeps it
+/// up to date (`take_wanted`).
 pub fn index(ctx: &egui::Context) -> Arc<Index> {
-    ctx.data(|d| d.get_temp::<Arc<Index>>(index_id())).unwrap_or_default()
+    ctx.data_mut(|d| {
+        d.insert_temp(wanted_id(), true);
+        d.get_temp::<Arc<Index>>(index_id()).unwrap_or_default()
+    })
+}
+
+fn wanted_id() -> egui::Id {
+    egui::Id::unique("aurora_place_search_index_wanted")
+}
+
+/// Whether a list asked for the index since the last call: nobody searching,
+/// it is not made again.
+pub fn take_wanted(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp(wanted_id())).unwrap_or(false)
 }
