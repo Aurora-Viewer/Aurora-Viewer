@@ -513,17 +513,17 @@ fn mouselook_keeps_only_the_scripted_windows_out() {
     let mut list = Notifications::default();
     let mut c = CenterUi::default();
     let early = info(&mut list, "Lune paid you L$50");
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![early]);
     // entering mouselook: the information goes, the windows arriving come
     // out
     let windows = scripted_windows(&mut list);
     let later = info(&mut list, "Orion paid you L$10");
-    update(&list, &mut c, mouselook(1.0), 30.0);
+    update(&list, &mut c, mouselook(1.0), 30.0, 30.0);
     assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), windows);
     assert!(c.peek.iter().all(|p| p.pinned));
     // long after: still out, the information never unrolled
-    update(&list, &mut c, mouselook(SHOW_ANSWER * 5.0), 30.0);
+    update(&list, &mut c, mouselook(SHOW_ANSWER * 5.0), 30.0, 30.0);
     assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), windows);
     assert!(!c.peek.iter().any(|p| p.id == later));
     // do not disturb on top: only the script menu (the text box) stays
@@ -534,6 +534,7 @@ fn mouselook_keeps_only_the_scripted_windows_out() {
             dnd: true,
             ..mouselook(SHOW_ANSWER * 5.0 + 1.0)
         },
+        30.0,
         30.0,
     );
     assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![windows[0]]);
@@ -546,10 +547,11 @@ fn mouselook_keeps_only_the_scripted_windows_out() {
             ..at(SHOW_ANSWER * 6.0)
         },
         30.0,
+        30.0,
     );
     assert!(c.peek.is_empty());
     // back in mouselook: all of them out again
-    update(&list, &mut c, mouselook(SHOW_ANSWER * 6.0 + 0.1), 30.0);
+    update(&list, &mut c, mouselook(SHOW_ANSWER * 6.0 + 0.1), 30.0, 30.0);
     assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), windows);
 }
 

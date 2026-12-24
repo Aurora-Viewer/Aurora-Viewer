@@ -2604,7 +2604,7 @@ mod tests {
         list.push_message(JANE, JANE, "Jane Doe", "one", true);
         list.push_message(JOHN, JOHN, "John Doe", "two", true);
         update_toasts(&mut list, &mut nui, 0.0, 30.0, TOAST_TIP, false, false);
-        update(&list, &mut nui.center, moment(0.0), 30.0);
+        update(&list, &mut nui.center, moment(0.0), 30.0, TOAST_TIP);
         assert_eq!(nui.toasts.len(), 2);
         assert_eq!(nui.center.peek.len(), 2);
         // logout, then login: a new list, numbered from the start again
@@ -2612,7 +2612,7 @@ mod tests {
         nui.session_ended();
         let first = list.push_message(JANE, JANE, "Jane Doe", "again", true);
         update_toasts(&mut list, &mut nui, 1.0, 30.0, TOAST_TIP, false, false);
-        update(&list, &mut nui.center, moment(1.0), 30.0);
+        update(&list, &mut nui.center, moment(1.0), 30.0, TOAST_TIP);
         assert_eq!(nui.toasts.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![first]);
         assert_eq!(nui.center.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![first]);
     }
