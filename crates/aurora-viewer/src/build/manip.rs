@@ -286,6 +286,10 @@ pub struct Drag {
     movers: Vec<Mover>,
     bounds: Bounds,
     pub pivot: Vec3,
+    /// World position grid snap lands on a grid step: the prim the Object tab
+    /// shows (primary root of a whole-object selection, or the primary prim
+    /// in Edit linked). The gizmo may sit on the bounding-box centre instead.
+    snap_point: Vec3,
     grid: Grid,
     pub start_cursor: (f32, f32),
     /// Stable mouse projection while the camera follows the edited object.
@@ -430,6 +434,28 @@ pub(super) fn frame(
         prims,
         size: s.gizmo_scale(),
     })
+}
+
+/// Prim whose position the Object tab shows: the primary root of a
+/// whole-object selection, or the primary prim in Edit linked.
+fn object_tab_prim(world: &World, sel: &[ObjKey], linked: bool) -> Option<usize> {
+    let i = world.objects.index_of(sel.first()?)?;
+    Some(if linked { i } else { super::root_of(world, i) })
+}
+
+/// World position that grid snap lands on a grid step.
+///
+/// The Second Life viewer and Firestorm snap `LLManip::getPivotPoint()`, so
+/// with "Edit axis at root" off a linkset's bounding-box centre lands on the
+/// grid and the root prim, whose coordinates the Object tab shows, stays off
+/// the step. Aurora snaps that root (or the edited prim) instead, which is
+/// the position builders read and type. The gizmo itself still follows
+/// `frame`'s pivot.
+fn grid_snap_point(world: &World, sel: &[ObjKey], linked: bool, now: Instant, fallback: Vec3) -> Vec3 {
+    object_tab_prim(world, sel, linked)
+        .and_then(|i| Scene::object_edit_pivot(world, i, now))
+        .map(|p| p.as_vec3())
+        .unwrap_or(fallback)
 }
 
 /// A move of the handles under way, for its hologram
@@ -630,6 +656,7 @@ impl Manip {
             movers,
             bounds: f.bounds,
             pivot: f.pivot,
+            snap_point: grid_snap_point(world, sel, linked, now, f.pivot),
             grid: f.grid,
             start_cursor: cursor,
             camera: *cam,
@@ -1834,7 +1861,7 @@ fn drag_update(
                         let sub = subdivision_level(cam, d.pivot, d.axis, d.grid.scale[i], 3.0, s.max_subdivision());
                         let unit = d.grid.scale[i] / sub;
                         let dd = round_to((p - d.grid.origin).dot(d.axis), unit);
-                        mag = dd - (d.pivot - d.grid.origin).dot(d.axis);
+                        mag = dd - (d.snap_point - d.grid.origin).dot(d.axis);
                     }
                 }
             }
@@ -1855,7 +1882,7 @@ fn drag_update(
                 rel = delta;
             } else if s.snap {
                 let gi = d.grid.rotation.inverse();
-                let mut local = gi * (d.pivot + rel - d.grid.origin);
+                let mut local = gi * (d.snap_point + rel - d.grid.origin);
                 for k in 0..3 {
                     if k == i {
                         continue;
@@ -1864,7 +1891,7 @@ fn drag_update(
                     let sub = subdivision_level(cam, d.pivot, a, d.grid.scale[k], 3.0, s.max_subdivision());
                     local[k] = round_to(local[k], d.grid.scale[k] / sub);
                 }
-                rel = d.grid.rotation * local + d.grid.origin - d.pivot;
+                rel = d.grid.rotation * local + d.grid.origin - d.snap_point;
                 d.in_snap = true;
             }
             d.delta = rel;
@@ -2342,6 +2369,10 @@ fn draw_scale_ruler(p: &mut Painter3d, s: &BuildSettings, start: Vec3, dir: Vec3
 #[cfg(test)]
 #[path = "object_snap_tests.rs"]
 mod object_snap_tests;
+
+#[cfg(test)]
+#[path = "grid_snap_tests.rs"]
+mod grid_snap_tests;
 
 #[cfg(test)]
 mod tests {
