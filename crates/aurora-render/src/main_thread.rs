@@ -2318,6 +2318,7 @@ impl Renderer {
             },
         };
         if let Some(flakes) = &mut params.flakes {
+            flakes.shards = crate::shards::ShardsPass::supported(&self.device);
             use crate::gpu_cull::{object_flags, pass};
             let (faces, objects) = (&self.records.faces, &self.cull.objects);
             let theirs = |face: &crate::gpu_cull::CullFace| {
@@ -3071,6 +3072,8 @@ fn open_device(
     features |= crate::pipeline_cache::feature(afeat);
     // naga's SampleMask built-in fixed on Vulkan (spirv_fix.rs)
     features |= crate::spirv_fix::feature(afeat);
+    // the shards of a gift (shards.rs)
+    features |= crate::shards::feature(afeat);
     let in_all_pools = descriptors_in_all_pools(adapter);
     let max_textures = texture_page_limit(&alim, in_all_pools);
     if max_textures < texture_page_limit(&alim, None) {
@@ -3091,9 +3094,10 @@ fn open_device(
         label: Some("aurora"),
         required_features: features,
         required_limits: alim.clone(),
-        experimental_features: if features.contains(crate::rt_shadows::FEATURES) {
-            // SAFETY: wgpu's ray queries are experimental (its API may still
-            // change). The device takes them on every card that has them, so
+        experimental_features: if features.contains(crate::rt_shadows::FEATURES) || features.contains(crate::shards::FEATURE) {
+            // SAFETY: wgpu's ray queries and mesh shaders are experimental (its
+            // API may still change). A mesh shader is only made for the shards of
+            // a gift, with counts held to the device's limits (shards.rs). The device takes them on every card that has them, so
             // that ray tracing turns on without a new device; a ray is only
             // traced while that option, itself experimental, is on.
             unsafe { wgpu::ExperimentalFeatures::enabled() }
@@ -3143,7 +3147,16 @@ fn open_device(
     // up first again)
     let mut request = |fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
         let asked = *fault;
-        match open(features, fault) {
+        let mut opened = open(features, fault);
+        if let Err(e) = &opened
+            && features.contains(crate::shards::FEATURE)
+        {
+            log::warn!("the GPU device does not open with mesh shaders ({e}): opened without them");
+            features.remove(crate::shards::FEATURE);
+            *fault = asked;
+            opened = open(features, fault);
+        }
+        match opened {
             Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
                 log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
                 features.remove(crate::rt_shadows::FEATURES);

@@ -183,10 +183,12 @@ impl App {
         let avatar = self.world.objects.index_of_uuid(&who)? as u32;
         let at = crate::ui::context::avatar_position(&self.world, &who)?;
         let toward = (self.camera.position - at).with_z(0.0).normalize_or_zero();
-        (time >= 0.0).then(|| aurora_render::flakes::Flakes {
+        // (a moment ahead, to make ready what draws it)
+        (time > -0.7).then(|| aurora_render::flakes::Flakes {
             avatar,
             // (the spark lands on their chest, on our side of them)
             from: at + toward * 0.15 + Vec3::Z * 0.35,
+            middle: at,
             time,
             apart: self.camera.position.distance(at),
             // Aurora's teal and violet (linear)

@@ -3353,6 +3353,8 @@ pub(crate) struct Backend {
     debris: Option<crate::debris::Debris>,
     /// The flakes of a gift (flakes.rs): made with the first.
     flakes: Option<crate::flakes::FlakesPass>,
+    /// Its shards, on a card with mesh shaders (shards.rs).
+    shards: Option<crate::shards::ShardsPass>,
     /// When the debris last moved, and its step this frame (s).
     debris_last: Option<Instant>,
     debris_dt: f32,
@@ -8067,6 +8069,7 @@ impl Backend {
             fog: None,
             debris: None,
             flakes: None,
+            shards: None,
             debris_last: None,
             debris_dt: 0.0,
             fog_terms: None,
@@ -19973,27 +19976,63 @@ impl Backend {
             }
         }
         // ---- the flakes of a gift (flakes.rs), on this frame's poses
-        let mut flakes_draw = false;
+        let (mut flakes_draw, mut shards_draw) = (false, false);
         if let Some(look) = f.flakes.as_ref().filter(|_| !f.cutout) {
-            if self.flakes.is_none() {
-                self.flakes = extra(
-                    &mut self.oom,
-                    &self.device,
-                    self.lost.get(),
-                    "flakes",
-                    crate::flakes::FlakesPass::new,
-                );
-            }
-            if let Some(flakes) = &self.flakes {
-                let inputs = crate::flakes::Inputs {
-                    records: &scene.records,
-                    palettes: &scene.palettes,
-                    skin_binds: &scene.skin_binds,
-                    vertices: &scene.vertices,
-                    skin: &scene.skin,
-                    indices: &scene.indices,
-                };
-                flakes_draw = flakes.encode(&self.device, &self.queue, &mut encoder, look, &inputs);
+            let inputs = crate::flakes::Inputs {
+                records: &scene.records,
+                palettes: &scene.palettes,
+                skin_binds: &scene.skin_binds,
+                vertices: &scene.vertices,
+                skin: &scene.skin,
+                indices: &scene.indices,
+            };
+            let target = crate::shards::Target {
+                color: HDR_FORMAT,
+                depth: DEPTH_FORMAT,
+                samples: self.targets.color_msaa.as_ref().map_or(1, |view| view.texture().sample_count()),
+            };
+            if look.shards {
+                // (made while the light is still on its way)
+                if self.shards.as_ref().is_none_or(|shards| !shards.fits(target)) {
+                    let blend = wgpu::BlendState {
+                        color: premultiplied().color,
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    };
+                    self.shards = extra(&mut self.oom, &self.device, self.lost.get(), "shards", |device| {
+                        crate::shards::ShardsPass::new(device, target, blend)
+                    });
+                }
+                if let Some(shards) = &mut self.shards {
+                    let up = f.sun_dir.z.clamp(0.0, 1.0).sqrt();
+                    let eye = crate::shards::Eye::new(
+                        fu.proj * fu.view,
+                        f.camera_pos,
+                        2.0 / (f.proj.y_axis.y.abs().max(1e-3) * self.targets.color_tex.height() as f32),
+                        look.middle,
+                        [f.sky_zenith, f.sky_horizon],
+                        [f.sun_color, f.sun_dir],
+                        up,
+                    );
+                    shards.prepare(&self.device, &self.queue, look, &eye, &inputs);
+                    shards_draw = true;
+                }
+            } else if crate::flakes::supported(&self.device) {
+                if self.flakes.is_none() {
+                    self.flakes = extra(
+                        &mut self.oom,
+                        &self.device,
+                        self.lost.get(),
+                        "flakes",
+                        crate::flakes::FlakesPass::new,
+                    );
+                }
+                if let Some(flakes) = &self.flakes {
+                    flakes_draw = flakes.encode(&self.device, &self.queue, &mut encoder, look, &inputs);
+                }
             }
         }
         // ---- Aurora Weather's debris (debris.rs): after the shadows (the
@@ -20881,6 +20920,9 @@ impl Backend {
             if let Some(flakes) = self.flakes.as_ref().filter(|_| flakes_draw) {
                 pass.set_pipeline(&self.pipelines.flakes);
                 flakes.draw(pass);
+            }
+            if let Some(shards) = self.shards.as_ref().filter(|_| shards_draw) {
+                shards.draw(pass);
             }
             // particles last: they rebind vertex buffer 0
             if n_particles > 0 {

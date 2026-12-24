@@ -18,11 +18,18 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
 /// How long it lasts (s): the light's way over a tall resident, then the
-/// slowest flake's flight (flakes_place.wgsl `cs_place`).
-pub const LASTS: f32 = 3.2;
+/// slowest shard's flight (shards.wgsl `motion`; the flakes end sooner).
+pub const LASTS: f32 = 4.4;
 
 /// A flake's bytes: four vec4.
 pub const STRIDE: u64 = 64;
+
+/// The module that places them.
+const PLACE: &str = concat!(
+    include_str!("shaders/flakes_pose.wgsl"),
+    "\n",
+    include_str!("shaders/flakes_place.wgsl")
+);
 
 /// The most drawn at once.
 const MOST: u32 = 120_000;
@@ -48,12 +55,17 @@ pub struct Flakes {
     pub avatar: u32,
     /// Where the light touched them, in the world.
     pub from: Vec3,
-    /// Seconds since.
+    /// The middle of the resident, around which the shards turn.
+    pub middle: Vec3,
+    /// Seconds since; negative while the light is on its way.
     pub time: f32,
     /// How far the eye is from them (m).
     pub apart: f32,
     /// The light's two colours (linear).
     pub colours: [[f32; 3]; 2],
+    /// Drawn as shards by the card's mesh shaders (shards.rs): set by the
+    /// renderer's host, where the card has them.
+    pub shards: bool,
     /// What they wear, body included, and its triangles: filled as the frame
     /// is handed over (main_thread.rs).
     pub faces: Vec<Face>,
@@ -67,6 +79,8 @@ const WAVE_LASTS: f32 = 1.7;
 const WAVE_FAR: f32 = 2.3;
 const WAVE_WIDE: f32 = 0.34;
 const WAVE_BEND: f32 = 0.075;
+/// When the shards' second one leaves (s).
+const WAVE_AGAIN: f32 = 2.95;
 /// The most it bends, from right beside them (heights of the image).
 const WAVE_MOST: f32 = 0.03;
 
@@ -75,7 +89,13 @@ impl Flakes {
     /// on an image `aspect` times as wide as high; zeros: none.
     pub(crate) fn ripple(&self, view_proj: Mat4, aspect: f32) -> [[f32; 4]; 2] {
         let none = [[0.0; 4]; 2];
-        let t = self.time / WAVE_LASTS;
+        // (a second one, as the last shards are home)
+        let since = if self.shards && self.time >= WAVE_AGAIN {
+            self.time - WAVE_AGAIN
+        } else {
+            self.time
+        };
+        let t = since / WAVE_LASTS;
         let clip = view_proj * self.from.extend(1.0);
         if !(0.0..1.0).contains(&t) || !(clip.w > 0.2) {
             return none;
@@ -84,7 +104,7 @@ impl Flakes {
         let metre = view_proj.row(1).truncate().length() * 0.5 / clip.w;
         // fast at first, then slower and fainter to nothing
         let far = WAVE_FAR * (1.0 - (1.0 - t).powi(2));
-        let left = (t / 0.08).min(1.0) * (1.0 - t).powf(1.5);
+        let left = (t / 0.2).min(1.0) * (1.0 - t).powf(1.5);
         let look = [
             [
                 0.5 + 0.5 * clip.x / clip.w,
@@ -123,15 +143,16 @@ impl Flakes {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Params {
-    from: [f32; 4],
-    first: [f32; 4],
-    second: [f32; 4],
-    look: [f32; 4],
-    counts: [u32; 4],
+pub(crate) struct Params {
+    pub from: [f32; 4],
+    pub first: [f32; 4],
+    pub second: [f32; 4],
+    pub look: [f32; 4],
+    pub counts: [u32; 4],
 }
 
 /// The scene's buffers the flakes are placed from.
+#[derive(Clone, Copy)]
 pub(crate) struct Inputs<'a> {
     pub records: &'a wgpu::Buffer,
     pub palettes: &'a wgpu::Buffer,
@@ -139,6 +160,26 @@ pub(crate) struct Inputs<'a> {
     pub vertices: &'a wgpu::Buffer,
     pub skin: &'a wgpu::Buffer,
     pub indices: &'a wgpu::Buffer,
+}
+
+impl<'a> Inputs<'a> {
+    /// In the order of flakes_pose.wgsl's bindings, from 2.
+    pub fn all(&self) -> [&'a wgpu::Buffer; 6] {
+        [self.records, self.palettes, self.skin_binds, self.vertices, self.skin, self.indices]
+    }
+
+    /// Whether a shader of this device can read them whole.
+    pub fn readable(&self, limits: &wgpu::Limits) -> bool {
+        self.all()
+            .iter()
+            .all(|b| b.usage().contains(wgpu::BufferUsages::STORAGE) && b.size() <= limits.max_storage_buffer_binding_size)
+    }
+}
+
+/// Whether a device can place the flakes: one with fewer storage buffers a
+/// stage goes without.
+pub(crate) fn supported(device: &wgpu::Device) -> bool {
+    device.limits().max_storage_buffers_per_shader_stage >= 9
 }
 
 pub(crate) struct FlakesPass {
@@ -152,13 +193,13 @@ pub(crate) struct FlakesPass {
 }
 
 /// The most faces of one resident taken.
-const FACES: usize = 4096;
+pub(crate) const FACES: usize = 4096;
 
 impl FlakesPass {
     pub fn new(device: &wgpu::Device) -> FlakesPass {
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("flakes"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/flakes_place.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(PLACE.into()),
         });
         let entries: [wgpu::BindGroupLayoutEntry; 10] = std::array::from_fn(|i| wgpu::BindGroupLayoutEntry {
             binding: i as u32,
@@ -226,18 +267,9 @@ impl FlakesPass {
         look: &Flakes,
         scene: &Inputs,
     ) -> bool {
-        let read = [
-            scene.records,
-            scene.palettes,
-            scene.skin_binds,
-            scene.vertices,
-            scene.skin,
-            scene.indices,
-        ];
         let limits = device.limits();
-        let whole =
-            |b: &&wgpu::Buffer| b.usage().contains(wgpu::BufferUsages::STORAGE) && b.size() <= limits.max_storage_buffer_binding_size;
-        if look.faces.is_empty() || !read.iter().all(|b| whole(b)) {
+        let read = scene.all();
+        if look.time < 0.0 || look.faces.is_empty() || !scene.readable(&limits) {
             return false;
         }
         let faces = &look.faces[..look.faces.len().min(FACES)];
@@ -351,7 +383,7 @@ mod tests {
             include_str!("shaders/debris.wgsl"),
             include_str!("shaders/flakes.wgsl")
         );
-        for src in [include_str!("shaders/flakes_place.wgsl").to_string(), scene] {
+        for src in [PLACE.to_string(), scene] {
             let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
             if let Err(e) = v.validate(&module) {
