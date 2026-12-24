@@ -1361,7 +1361,6 @@ inventory-tile-small = Klein
 inventory-tile-medium = Mittel
 inventory-tile-large = Groß
 inventory-folder-empty = Der Ordner ist leer.
-inventory-column-modified = Geändert
 inventory-pill-link = Link
 inventory-pill-protected = Gesperrt
 inventory-take-off = Ausziehen
@@ -4809,7 +4808,6 @@ media-plugins-page-waiting = Herunterladen der Medien-Plugins: { $percent } %
 media-plugins-page-failed = Die Medien-Plugins konnten noch nicht heruntergeladen werden (Einstellungen › Sound und Voice › Medien)
 media-plugins-page-offer = Webseiten und Medien benötigen Auroras Web- und Medienunterstützung (ca. { $size } MB).
 media-plugins-consent-title = Web- und Medienunterstützung herunterladen?
-media-plugins-consent = Webseiten (Profile, Suche, Webbrowser) und Medien auf Objekten benötigen Auroras Web- und Medienunterstützung: ca. { $size } MB, einmal von GitHub heruntergeladen und auf diesem Computer gespeichert.
 media-plugins-consent-later = Nicht jetzt
 media-plugins-consent-later-hint = Sie können sie später unter Einstellungen › Sound und Voice › Medien herunterladen oder dort, wo eine Webseite oder ein Medium angezeigt würde.
 common-inventory = Inventar
@@ -6700,11 +6698,6 @@ appearance-xml-export-failed = Die Aussehensdatei konnte nicht gespeichert werde
 appearance-xml-export-refused = Für den Export sind Bearbeitungsrechte für dieses Objekt erforderlich.
 appearance-xml-export-mine = Mein Aussehen als XML exportieren…
 appearance-xml-saved = Aussehen in { $file } gespeichert.
-appearance-xml-left-out =
-    { $count ->
-        [one] 1 getragenes Objekt wurde weggelassen: Für den Export sind Bearbeitungsrechte erforderlich.
-       *[other] { $count } getragene Objekte wurden weggelassen: Für den Export sind Bearbeitungsrechte erforderlich.
-    }
 common-unmute = Stummschaltung aufheben
 ui-options-restore-default-shortcuts = Standard-Tastenkürzel wiederherstellen
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Lokale Umgebung (ausgewählter Himmel, Wasser und Tageszyklus) bei der nächsten Anmeldung wiederherstellen

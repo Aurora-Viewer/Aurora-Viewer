@@ -253,6 +253,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "scale-auto",
     "scale",
     "vsync",
+    "direct-present",
     "fullscreen",
     "fps-cap",
     "bg-fps-cap",
@@ -570,6 +571,7 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     let started = Instant::now();
     let mut start_captured: Option<Instant> = None;
     let mut shown = false;
+    let mut refused = crate::allocator::refused::Counts::default();
     // the demo's start that never shows its window waits less
     // (`AURORA_DEMO_CRASH=start-hang`, `super::demo_start_hang`)
     let start_stacks_after = if super::demo_mode() == Some("start-hang") {
@@ -634,6 +636,20 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
         }
         if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
             written = write_alive(dir, responsive, begun, answered).then(Instant::now);
+        }
+        // told here: the allocator itself can't log. Not during a freeze: the
+        // frozen thread may hold the logger, and the stacks still to come
+        // would wait with it; `alive.txt` has the counts meanwhile. After it:
+        // the line allocates, and can itself wait for memory
+        let now = crate::allocator::refused::counts();
+        if now != refused && hung_since.is_none() {
+            refused = now;
+            log::warn!(
+                "the system refused memory {} times so far, {} of them given after a wait; longest wait {} ms",
+                now.refused,
+                now.saved,
+                now.longest_ms
+            );
         }
     }
 }
@@ -742,6 +758,8 @@ fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option
     if let Some(committed) = crate::allocator::committed() {
         let _ = writeln!(text, "allocator_mb={}", committed >> 20);
     }
+    // always, zeros too: a report without it comes from an older viewer
+    let _ = writeln!(text, "memory_refused={}", crate::allocator::refused::counts());
     if let Some(pc) = crate::sys_probe::system_memory() {
         let _ = writeln!(text, "pc_ram_mb={}/{}", pc.available >> 20, pc.total >> 20);
         if pc.commit_limit > 0 {
@@ -836,6 +854,7 @@ fn save_start(dir: &Path, stacks: Vec<u8>, shown: impl FnOnce() -> bool) {
 #[cfg(any(windows, target_os = "linux"))]
 /// Returns whether `freeze.txt` now holds them.
 fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) -> bool {
+    super::note_trouble(dir);
     save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main)
 }
 

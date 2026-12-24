@@ -1347,7 +1347,6 @@ inventory-tile-small = Piccola
 inventory-tile-medium = Media
 inventory-tile-large = Grande
 inventory-folder-empty = La cartella è vuota.
-inventory-column-modified = Modificato
 inventory-pill-link = Link
 inventory-pill-protected = Bloccato
 inventory-take-off = Togli
@@ -4766,7 +4765,6 @@ media-plugins-page-waiting = Download dei plugin multimediali: { $percent } %
 media-plugins-page-failed = Non è stato ancora possibile scaricare i plugin multimediali (Preferenze › Suono e voce › Multimedia)
 media-plugins-page-offer = Le pagine web e i contenuti multimediali richiedono il supporto web e multimediale di Aurora (circa { $size } MB).
 media-plugins-consent-title = Scaricare il supporto web e multimediale?
-media-plugins-consent = Le pagine web (profili, ricerca, browser web) e i contenuti multimediali sugli oggetti richiedono il supporto web e multimediale di Aurora: circa { $size } MB, scaricati una sola volta da GitHub e conservati su questo computer.
 media-plugins-consent-later = Non ora
 media-plugins-consent-later-hint = È possibile scaricarlo più tardi in Preferenze › Suono e voce › Multimedia, oppure dove comparirebbe una pagina web o un contenuto multimediale.
 common-inventory = Inventario
@@ -6639,10 +6637,6 @@ appearance-xml-export-failed = Non è stato possibile salvare il file dell'aspet
 appearance-xml-export-refused = L'esportazione richiede i permessi di modifica su questo oggetto.
 appearance-xml-export-mine = Esporta il mio XML dell'aspetto…
 appearance-xml-saved = Aspetto salvato in { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 oggetto indossato è stato escluso: l'esportazione richiede i permessi di modifica su di esso.
-   *[other] { $count } oggetti indossati sono stati esclusi: l'esportazione richiede i permessi di modifica su di essi.
-    }
 common-unmute = Riattiva l'audio
 ui-options-restore-default-shortcuts = Ripristina le scorciatoie predefinite
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Ripristina l'ambiente locale (cielo, acqua e ciclo giornata selezionati) al prossimo accesso

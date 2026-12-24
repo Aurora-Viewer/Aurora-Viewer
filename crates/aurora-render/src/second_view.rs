@@ -141,12 +141,14 @@ impl Budget {
 /// frame rate on a large screen; on the second view's picture, already
 /// small, they only blurred it. FSR keeps its anti-aliasing at the native
 /// size (FSR native AA, or DLAA with DLSS), so the picture looks like the
-/// 3D view.
+/// 3D view. The paths kept for the photo window are the window's alone: no
+/// photo is taken of the second view.
 pub fn picture_settings(mut settings: crate::types::RenderSettings) -> crate::types::RenderSettings {
     settings.render_scale_percent = 100;
     if let crate::types::AntiAliasing::Fsr(_) = settings.aa {
         settings.aa = crate::types::AntiAliasing::Fsr(crate::types::FsrQuality::NativeAa);
     }
+    settings.photo_paths = false;
     settings
 }
 
@@ -278,7 +280,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         surface: SurfaceState {
             width,
             height,
-            vsync: main.surface.vsync,
+            presentation: main.surface.presentation,
             fg_allowed: main.surface.fg_allowed,
             // a texture shown in the interface, never a swapchain: never
             // minimised (and never 0 x 0 here, `second_view_packet`)
@@ -498,5 +500,14 @@ mod tests {
             main.aa = aa;
             assert_eq!(picture_settings(main).aa, aa);
         }
+    }
+
+    #[test]
+    fn the_photo_window_compiles_nothing_for_the_second_view() {
+        let main = crate::types::RenderSettings {
+            photo_paths: true,
+            ..Default::default()
+        };
+        assert!(!picture_settings(main).photo_paths);
     }
 }

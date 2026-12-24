@@ -2206,6 +2206,7 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-accent-color"),
         tr!("ui-options-surface-color"),
         tr!("ui-options-text-color"),
+        tr!("ui-options-teal-color"),
         tr!("ui-options-color-vision"),
         tr!("ui-options-chat-bubble-duration"),
         tr!("ui-options-toast-duration"),
@@ -2246,6 +2247,23 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
     let found = counts(&mut s, &cx::fold(tr!("ui-options-text-size")));
     assert_eq!(found.hits(Page::Accessibility), 0);
     assert!(found.hits(Page::Appearance) >= 1);
+}
+
+/// A highlight too dark for the windows is drawn lighter: the page says so,
+/// and says nothing of one that reads as chosen.
+#[test]
+fn the_page_says_when_the_highlight_colour_was_moved() {
+    let note = aurora_i18n::tr!("ui-options-interface-colors-teal-adjusted");
+    for (teal, moved) in [(None, false), (Some([244, 114, 182, 255]), false), (Some([30, 58, 138, 255]), true)] {
+        let mut frames = Frames::new();
+        let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+        s.interface_colors.teal = teal;
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Appearance, 2, Vec::new());
+        }
+        assert_eq!(texts.iter().any(|t| t.source == note), moved, "{teal:?}");
+    }
 }
 
 /// A row shown on Accessibility edits its page's setting: its modified dot
@@ -2463,6 +2481,32 @@ fn the_weather_lives_in_its_own_window_only() {
     let paths = collected();
     let rows: Vec<_> = paths.iter().filter(|(_, p)| p.starts_with("weather.")).collect();
     assert!(rows.is_empty(), "weather rows in Preferences: {rows:?}");
+}
+
+#[test]
+fn a_search_for_the_disk_cache_lists_its_size_and_usage() {
+    // the group's title is not searched: the size and usage rows carry it
+    // as a keyword, so a search for the cache lists them (#6533); in the
+    // interface's language (the tests may run in French)
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let query = cx::fold(aurora_i18n::tr!("ui-options-disk-cache"));
+    let shapes = Frames::new().shapes(Vec::new(), |ui| {
+        ui.set_width(700.0);
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, &query);
+        run_page(&mut cx, Page::Network, Some(0));
+    });
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    for label in [aurora_i18n::tr!("ui-options-maximum-size"), aurora_i18n::tr!("ui-options-usage")] {
+        assert!(texts.iter().any(|t| t == label), "{label} listed by the search: {texts:?}");
+    }
 }
 
 #[test]

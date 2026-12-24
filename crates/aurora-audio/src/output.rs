@@ -812,6 +812,7 @@ where
         .build_output_stream::<T, _, _>(
             *config,
             move |data: &mut [T], info| {
+                crate::device_thread::enter();
                 let start = Instant::now();
                 let timestamp = info.timestamp();
                 let delay = timestamp.playback.duration_since(timestamp.callback).as_millis().min(500) as i32;
@@ -851,6 +852,7 @@ where
         .build_output_stream::<T, _, _>(
             *config,
             move |data: &mut [T], _| {
+                crate::device_thread::enter();
                 let start = Instant::now();
                 adapter.fill(&ring, data);
                 callback_health.record(start, previous.replace(start), data.len() / channels, rate);
