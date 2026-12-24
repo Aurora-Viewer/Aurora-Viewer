@@ -640,6 +640,7 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
         // Drain TCP peers (collect decoded frames first so we can relay cleanly without borrow conflicts).
         let mut tcp_relays: Vec<(SocketAddr, DecodedPacket, [u8; PACKET_LEN], Instant)> = Vec::new();
         let mut tcp_handovers: Vec<(SocketAddr, Uuid)> = Vec::new();
+        let over_capacity = udp_peers.len() + tcp_peers.len() > MAX_PEERS;
         let tcp_addrs: Vec<SocketAddr> = tcp_peers.keys().copied().collect();
         for src in tcp_addrs {
             if tcp_dead.contains(&src) {
@@ -693,6 +694,7 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                                 DecodeResult::Valid(pkt) => {
                                     if !peer.authenticated
                                         && peer.provisional_handover
+                                        && over_capacity
                                         && (pkt.avatar_id.is_nil() || !same_ip_udp_ids.contains(&pkt.avatar_id))
                                     {
                                         alive = false;
