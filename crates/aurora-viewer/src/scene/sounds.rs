@@ -637,11 +637,17 @@ impl SoundManager {
                     stop(engine, &mut self.stops_retry, p.voice);
                 }
                 self.sources.remove(&object);
-            } else if flags & FLAG_STOP != 0 {
-                if let Some(p) = s.playing.take() {
-                    stop(engine, &mut self.stops_retry, p.voice);
+            } else {
+                if flags & FLAG_STOP != 0 {
+                    if let Some(p) = s.playing.take() {
+                        stop(engine, &mut self.stops_retry, p.voice);
+                    }
+                    s.pending = None;
                 }
-                s.pending = None;
+                // a nil snapshot ends the request: a later snapshot of
+                // the same sound is a fresh ask of its own, not an
+                // unchanged replay of the expired packet
+                s.asked_by_packet = false;
             }
             return;
         }
@@ -1496,6 +1502,10 @@ impl SoundManager {
                     // expired does not gain a fresh patience from
                     // however it became ready (placement, its asset)
                     if !looped && now.saturating_duration_since(asked) > ONE_SHOT_PATIENCE {
+                        // the tentative heard-from start above belongs to
+                        // the next voice ID, which the next sound reuses:
+                        // forget it, as the mixer-rejection path below does
+                        self.heard.forget(self.next_voice);
                         if kind == 0
                             && let Some(s) = self.sources.get_mut(&key)
                         {
@@ -2460,6 +2470,85 @@ mod tests {
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
         sounds.update(None, &world, &listener, t0 + Duration::from_secs(16));
         assert!(sounds.sources[&child].playing.is_some(), "placed inside the later ask's patience");
+    }
+
+    /// A nil snapshot between two asks of the same sound ends the first
+    /// request: a fresh snapshot after it uses its own ask, even though
+    /// the expired packet's ask is past its patience by then.
+    #[test]
+    fn a_nil_snapshot_clears_the_packet_identity() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let asset = Uuid::from_u128(48);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, asset, 0.6, 0, t0, true, t0);
+        sounds.update(None, &world, &listener, t0);
+        assert!(sounds.sources[&child].pending.is_some(), "the packet one-shot waits unplaced");
+        // the object clears its sound, then asks for it again at 17 s
+        sounds.attach_at(None, child, Uuid::nil(), 0.0, 0, t0 + Duration::from_secs(1), false, t0);
+        let t17 = t0 + Duration::from_secs(17);
+        sounds.attach_at(None, child, asset, 0.6, 0, t17, false, t17);
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, t17);
+        assert!(
+            sounds.sources[&child].playing.is_some(),
+            "the fresh ask plays on its own deadline, not the expired packet's"
+        );
+    }
+
+    /// A triggered one-shot refused at the deadline leaves no tentative
+    /// heard-from turn behind for the next voice reusing its ID.
+    #[test]
+    fn an_expired_trigger_leaves_no_tentative_turn() {
+        let world = hud_world();
+        let emitter = Uuid::from_u128(49);
+        let asset = Uuid::from_u128(50);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        // recent emitter memory: this emitter was last heard from the side
+        sounds
+            .heard
+            .set(999, emitter, Some((Vec3::new(3.0, 0.0, 0.0), 1.0)), t0 + Duration::from_secs(10));
+        let pos = Vec3::new(0.0, 10.0, 0.0);
+        sounds.triggered.push(Triggered {
+            source: emitter,
+            owner: emitter,
+            sound: asset,
+            pos,
+            follow: None,
+            gain: 1.0,
+            asked: t0,
+            playing: None,
+        });
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(16));
+        assert_eq!(sounds.voices(), 0, "the expired trigger does not play");
+        assert_eq!(
+            sounds.heard.apparent(sounds.next_voice, Vec3::ZERO, pos, 1.0),
+            pos,
+            "no tentative turn survives for the next voice to inherit"
+        );
     }
 
     /// A looped child prim arriving before its parent has no transform for
