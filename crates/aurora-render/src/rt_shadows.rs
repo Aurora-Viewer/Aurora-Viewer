@@ -11621,18 +11621,35 @@ fn rule(v: vec4<f32>) -> f32 {{
     #[test]
     fn rt_shadows_a_skeleton_that_moves_while_it_settles_is_late() {
         let mut t = BTreeMap::new();
+        // (each face stands elsewhere: one compared with another moved)
+        let read = |t: &mut BTreeMap<u32, Skeleton>, records: &[u32], walked: f32| {
+            t.entry(0).or_default().read(records.iter().map(|&record| {
+                let face = Posed {
+                    record,
+                    base_vertex: 0,
+                    first_index: 0,
+                    index_count: 300,
+                    opaque: true,
+                    strands: false,
+                };
+                let mut model = glam::Mat4::IDENTITY.to_cols_array_2d();
+                model[3][0] = 2.0 + record as f32 + walked;
+                (face, model, 0)
+            }));
+        };
         let choose = |t: &mut BTreeMap<u32, Skeleton>, ceiling: u64| {
             let mut out = Faces::default();
             choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, ceiling, POSED_VERTICES, t, &mut out);
             (out.groups[0].rebuild, out.late)
         };
-        read(&mut t, 0, &[2], 300, 3.0);
+        read(&mut t, &[2], 0.0);
         assert_eq!(choose(&mut t, NEAREST_VERTICES), (true, None));
         // a piece comes, before its own in their order: nothing moved
-        read(&mut t, 0, &[1, 2], 300, 3.0);
+        read(&mut t, &[1, 2], 0.0);
         assert_eq!(choose(&mut t, NEAREST_VERTICES), (false, None));
-        // it walks while they settle: late, that far from the eye
-        read(&mut t, 0, &[1, 2], 300, 3.5);
+        // it walks while they settle: late, as far from the eye as its
+        // first face
+        read(&mut t, &[1, 2], 0.5);
         for _ in 1..SETTLE_FRAMES {
             assert_eq!(choose(&mut t, NEAREST_VERTICES), (false, Some(3.5)));
         }
