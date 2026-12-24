@@ -2109,7 +2109,8 @@ impl BuildTool {
 
     /// Several objects selected at once, replacing the selection: the
     /// Area Search menu's selectObjectAndFamily on each row, the first one
-    /// primary. Objects of another kind than the first (worn, HUD) are left
+    /// primary. Whole linksets, "Edit linked" on or not: the caller turns it
+    /// off, as LLSelectMgr leaves the component mode. Objects of another kind than the first (worn, HUD) are left
     /// out, as LLSelectMgr keeps them in separate selections. False while
     /// Replace holds the selection: it is still the object being replaced,
     /// and what was asked for `idxs` must not be done to it.
@@ -2119,13 +2120,13 @@ impl BuildTool {
             return false;
         }
         self.deselect_all(world);
-        self.selection_linked = s.edit_linked;
+        self.selection_linked = false;
         let kind = idxs.first().map(|&i| select_type(world, i));
         let mut seen = std::collections::HashSet::new();
         let units: Vec<ObjKey> = idxs
             .iter()
             .filter(|&&i| Some(select_type(world, i)) == kind && passes_select_filters(world, s, i))
-            .filter_map(|&i| Self::unit_of(world, i, s.edit_linked))
+            .filter_map(|&i| Self::unit_of(world, i, false))
             .filter(|u| seen.insert(*u))
             .collect();
         for &unit in &units {

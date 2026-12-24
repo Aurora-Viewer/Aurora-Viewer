@@ -1103,7 +1103,7 @@ impl App {
                     .filter_map(|&i| self.world.objects.get(i).map(|o| o.update_flags))
                     .collect();
                 match ui::context::delete_warning(&prim_flags) {
-                    Some(text) => self.delete_confirm = Some((vec![id], text)),
+                    Some(text) => self.delete_confirm = Some((DeleteAsked::Menu(id), text)),
                     None => self.on_ctx_action(CtxAction::DeleteConfirmed(id)),
                 }
             }

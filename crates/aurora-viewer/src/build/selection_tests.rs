@@ -1869,6 +1869,18 @@ fn select_many_takes_each_linkset_once_in_one_message_and_leaves_attachments_out
     assert_eq!(sent, [950, 951, 99614]);
 }
 
+/// "Edit linked" on: a row is still its whole linkset (selectObjectAndFamily).
+#[test]
+fn select_many_takes_whole_linksets_with_edit_linked_on() {
+    let (mut world, mut tool, mut settings) = seated_fixture(false);
+    settings.edit_linked = true;
+    let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+    let child = world.objects.index_of_uuid(&Uuid::from_u128(951)).unwrap();
+    assert!(tool.select_many(&mut world, &settings, &[child]));
+    assert!(!tool.selection_linked);
+    assert_eq!(tool.selection, [world.objects.get(root).unwrap().key]);
+}
+
 /// Area Search's Edit, Delete and Return go through it: the rows chosen, or
 /// nothing at all.
 #[test]

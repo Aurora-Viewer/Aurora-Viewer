@@ -613,6 +613,15 @@ fn login_portrait_is_full(width: u32, height: u32, target_w: u32, target_h: u32)
     width >= target_w && height >= target_h
 }
 
+/// What a "Delete" waiting for a yes is about.
+#[derive(Clone)]
+enum DeleteAsked {
+    /// A world menu's object, with the selection its right click kept.
+    Menu(uuid::Uuid),
+    /// The rows chosen in Area Search, and them alone.
+    Rows(Vec<uuid::Uuid>),
+}
+
 pub struct App {
     settings: Settings,
     disk_cache: crate::cache::DiskCache,
@@ -1037,10 +1046,8 @@ pub struct App {
     /// dialogs (their sounds).
     mic_was: bool,
     context_menu_was: bool,
-    /// "Delete" waiting for a yes: (object, why it asks).
-    /// The objects to delete once confirmed: one from a world menu, the
-    /// selected rows of the Area Search menu.
-    delete_confirm: Option<(Vec<uuid::Uuid>, String)>,
+    /// "Delete" waiting for a yes: what to delete, and why it asks.
+    delete_confirm: Option<(DeleteAsked, String)>,
     /// "Freeze" / "Eject" waiting for an answer (app/land_moderation.rs).
     moderation_ask: Option<land_moderation::Ask>,
     /// A resident's Admin › Kick / Freeze / Unfreeze, waiting for its message.
@@ -24088,13 +24095,13 @@ impl App {
                 }
                 self.group_chat_moderation_ui(&ctx, &p);
                 self.unblock_link_question(&ctx, &p);
-                if let Some((ids, text)) = self.delete_confirm.clone()
+                if let Some((asked, text)) = self.delete_confirm.clone()
                     && let Some(yes) = ui::context::delete_confirm(&ctx, &p, &text)
                 {
                     self.delete_confirm = None;
-                    match ids.as_slice() {
-                        [id] if yes => ui::context::request(&ctx, ui::context::CtxAction::DeleteConfirmed(*id)),
-                        _ if yes => self.delete_objects(&ids),
+                    match asked {
+                        DeleteAsked::Menu(id) if yes => ui::context::request(&ctx, ui::context::CtxAction::DeleteConfirmed(id)),
+                        DeleteAsked::Rows(ids) if yes => self.delete_objects(&ids),
                         _ => {}
                     }
                 }

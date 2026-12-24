@@ -528,7 +528,7 @@ impl App {
                     .filter_map(|i| self.world.objects.get(i).map(|o| o.update_flags))
                     .collect();
                 match ui::context::delete_warning(&flags) {
-                    Some(text) => self.delete_confirm = Some((ids, text)),
+                    Some(text) => self.delete_confirm = Some((DeleteAsked::Rows(ids), text)),
                     None => self.delete_objects(&ids),
                 }
             }
@@ -565,7 +565,9 @@ impl App {
     pub(super) fn select_objects(&mut self, ids: &[Uuid]) -> bool {
         let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
         let selected = self.build.select_many(&mut self.world, &self.settings.build, &idxs);
-        if !selected {
+        if selected {
+            self.settings.build.edit_linked = false;
+        } else {
             self.world.notifications.push(
                 crate::world::notifications::Kind::Alert,
                 aurora_i18n::tr!("replace-button"),
@@ -576,7 +578,8 @@ impl App {
         selected
     }
 
-    /// Delete to the trash, confirmed: the objects of several rows together.
+    /// Delete to the trash, confirmed: the objects of the rows chosen, one
+    /// or several, and no other object selected before.
     pub(super) fn delete_objects(&mut self, ids: &[Uuid]) {
         if !self.select_objects(ids) {
             return;
