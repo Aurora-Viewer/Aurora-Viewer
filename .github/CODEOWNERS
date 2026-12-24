@@ -18,6 +18,7 @@
 /CLAUDE.md                      @Aurora-Viewer/founders
 /.claude/                       @Aurora-Viewer/founders
 /.codex/                        @Aurora-Viewer/founders
+/.gemini/                       @Aurora-Viewer/founders
 # What the review bot may do (approve, commit, talk to outsiders) and its rules
 /.coderabbit.yaml               @Aurora-Viewer/founders
 
