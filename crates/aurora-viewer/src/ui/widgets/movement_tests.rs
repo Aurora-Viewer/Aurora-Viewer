@@ -194,3 +194,21 @@ fn a_locked_bare_window_neither_moves_nor_resizes() {
         }
     }
 }
+
+#[test]
+fn a_bare_window_reset_takes_its_default_size_and_place_in_one_frame() {
+    // the mini-map's "Reset position and size", left larger than its
+    // default: egui kept it in reach with the old size, pushing it off its
+    // default place until a second reset
+    let mut f = Fixture::new(Kind::Bare, 1.0);
+    let id = egui::Id::unique(WINDOW);
+    let mut state = egui::AreaState::load(&f.ctx, id).expect("shown");
+    state.size = Some(egui::vec2(1200.0, 860.0));
+    f.ctx
+        .memory_mut(|m| m.areas_mut().set_state(egui::LayerId::new(egui::Order::Middle, id), state));
+    reset_window(&f.ctx, WINDOW);
+    let rect = f.show(vec![]);
+    let default = egui::Rect::from_min_size(egui::pos2(180.0, 140.0), egui::vec2(360.0, 280.0));
+    assert_eq!(rect, default, "one reset, its default rect");
+    assert_eq!(f.show(vec![]), default, "and it stays");
+}

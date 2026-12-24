@@ -27,6 +27,10 @@ use crate::theme::Palette;
 use aurora_i18n::UiUpper;
 use egui::{Rect, Sense, Shape, Vec2, pos2, vec2};
 
+/// The control a row of Preferences draws (`Cx::row_with`): true when it
+/// changed a setting.
+type RowBody<'b> = dyn FnMut(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool + 'b;
+
 /// What the rows do in this pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
@@ -332,7 +336,9 @@ impl Counts {
 struct Parent {
     label: String,
     off: bool,
-    id: egui::Id,
+    /// Its cog and every cog around it, outermost first: a link or "Go to"
+    /// opens them all, or a row behind two cogs stays hidden.
+    cogs: Vec<egui::Id>,
 }
 
 /// What the next row is (set by the calls just before it).
@@ -678,6 +684,17 @@ impl<'a> Cx<'a> {
     /// bar and no space after it, for a window whose collapsing sections
     /// name their rows (Phototools).
     pub fn group(&mut self, title: &str, body: impl FnOnce(&mut Self)) {
+        let mut body = Some(body);
+        self.group_dyn(title, &mut |cx| {
+            if let Some(body) = body.take() {
+                body(cx);
+            }
+        });
+    }
+
+    /// `group` for every group: one copy, not one per body
+    /// (`widgets::dyn_body`).
+    fn group_dyn(&mut self, title: &str, body: &mut dyn FnMut(&mut Self)) {
         if self.pick.is_some() {
             // a borrowed row joins the group it is shown in
             let before = std::mem::replace(&mut self.group, title.to_owned());
@@ -814,6 +831,15 @@ impl<'a> Cx<'a> {
         t: &dyn Track,
         body: impl FnOnce(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool,
     ) -> bool {
+        let mut body = Some(body);
+        self.row_dyn(label, hint, t, &mut |ui, s, st, r| {
+            body.take().is_some_and(|body| body(ui, s, st, r))
+        })
+    }
+
+    /// `row_with` for every row of Preferences: one copy, not one per
+    /// control (`widgets::dyn_body`).
+    fn row_dyn(&mut self, label: &str, hint: &str, t: &dyn Track, body: &mut RowBody<'_>) -> bool {
         let next = std::mem::take(&mut self.next);
         std::mem::swap(&mut self.next_link, &mut self.current_link);
         self.next_link.clear();
@@ -866,7 +892,7 @@ impl<'a> Cx<'a> {
                 {
                     if self.row_link(t, label, Some(&wanted)) {
                         self.st.go_to = Some((self.page, self.tab, Some(RowFlash::Link(id))));
-                        self.st.open_parent = self.parent.as_ref().map(|p| p.id);
+                        self.st.open_parent = self.parent.as_ref().map(|p| p.cogs.clone()).unwrap_or_default();
                         #[cfg(test)]
                         {
                             self.st.link_row = Some(label.to_owned());
@@ -888,7 +914,7 @@ impl<'a> Cx<'a> {
                         .reveal
                         .is_some_and(|(page, tab, l)| page == self.page && tab == self.tab && l == label)
                 {
-                    self.st.open_subs.insert(parent.id);
+                    self.st.open_subs.extend(parent.cogs.iter().copied());
                 }
                 return false;
             }
@@ -922,11 +948,24 @@ impl<'a> Cx<'a> {
     /// while its cog is open; the search, the modified view and the resets
     /// always go through them. Under an `unfolded` row they always show.
     pub fn subs(&mut self, off: bool, body: impl FnOnce(&mut Self)) {
+        let mut body = Some(body);
+        self.subs_dyn(off, &mut |cx| {
+            if let Some(body) = body.take() {
+                body(cx);
+            }
+        });
+    }
+
+    /// `subs` for every cog: one copy, not one per body
+    /// (`widgets::dyn_body`).
+    fn subs_dyn(&mut self, off: bool, body: &mut dyn FnMut(&mut Self)) {
         let Some((id, label, unfolded)) = self.last.take() else {
             body(self);
             return;
         };
-        let before = self.parent.replace(Parent { label, off, id });
+        let mut cogs = self.parent.as_ref().map_or_else(Vec::new, |p| p.cogs.clone());
+        cogs.push(id);
+        let before = self.parent.replace(Parent { label, off, cogs });
         match self.mode {
             // borrowed: a row behind a cog shows on its own, greyed while
             // its parent is off
@@ -1255,7 +1294,7 @@ impl<'a> Cx<'a> {
         t: &dyn Track,
         modified: bool,
         next: &Next,
-        body: impl FnOnce(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool,
+        body: &mut RowBody<'_>,
     ) -> bool {
         let p = self.p;
         let search = matches!(self.mode, Mode::Search | Mode::Modified);
@@ -1424,7 +1463,7 @@ impl<'a> Cx<'a> {
             crate::ui::widgets::paint_glyph(self.ui.painter(), "arrow-right", go.center(), 13.0, ink);
             if resp.clicked() {
                 self.st.go_to = Some((self.page, self.tab, Some(RowFlash::GoTo(id))));
-                self.st.open_parent = self.parent.as_ref().map(|p| p.id);
+                self.st.open_parent = self.parent.as_ref().map(|p| p.cogs.clone()).unwrap_or_default();
             }
         }
 

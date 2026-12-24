@@ -7,6 +7,7 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, build check)
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

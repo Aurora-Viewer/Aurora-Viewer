@@ -3,6 +3,13 @@
 //   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   boxIntersect in newview/app_settings/shaders/class3/deferred/
+//   reflectionProbeF.glsl, from seblagarde.wordpress.com
+//     by Sebastien Lagarde (parallax-corrected cubemaps)
+//     no licence stated
+//   sphereIntersect in the same file, from scratchapixel.com
+//     by Scratchapixel (ray-sphere intersection)
+//     no licence stated
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

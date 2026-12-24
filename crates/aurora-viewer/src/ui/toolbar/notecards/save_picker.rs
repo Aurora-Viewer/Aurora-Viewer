@@ -19,7 +19,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, library: &Library, name: &m
             *selected = None;
         }
         if !library.entries().is_empty() {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("toolbar_save_presets")
                 .max_height(180.0)
                 .show(ui, |ui| {

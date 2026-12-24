@@ -283,7 +283,7 @@ fn list(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mut People
     }
     let sections = c.friends.sort == SORT_STATUS;
     let online = all.iter().filter(|l| l.friend.online).count();
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-friends-rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -701,7 +701,7 @@ fn row(
         received(ui, p, f, *cell);
     }
     if let Some(cell) = end.items.get(1) {
-        clicked_right = granted(ui, c, f, *cell);
+        clicked_right = granted(ui, c, f, &st.sel, *cell);
     }
     let color = crate::ui::colors::resident_name(c.world, &f.id, p.ink);
     let cut = if end.names_right > left {
@@ -812,8 +812,10 @@ fn hover_actions(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, f: &Friend, 
 }
 
 /// The three rights we grant, each a click to change (lit in the accent
-/// when granted); true when one was clicked.
-fn granted(ui: &mut egui::Ui, c: &mut Ctx, f: &Friend, slot: Rect) -> bool {
+/// when granted); true when one was clicked. On a row of the selection the
+/// click sets every selected friend, as the Contacts list's boxes do
+/// (`contacts::rights_for_selection`).
+fn granted(ui: &mut egui::Ui, c: &mut Ctx, f: &Friend, sel: &[Uuid], slot: Rect) -> bool {
     let p = c.p;
     let mut clicked = false;
     for (i, (bit, icon, tip)) in GRANTED.into_iter().enumerate() {
@@ -838,11 +840,13 @@ fn granted(ui: &mut egui::Ui, c: &mut Ctx, f: &Friend, slot: Rect) -> bool {
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.clicked() {
             clicked = true;
-            let new = crate::ui::contacts::rights_after(f.rights_given, bit, !on);
+            let changes = crate::ui::contacts::rights_for_selection(&c.world.social.friends, sel, f.id, bit, !on);
             if bit == rights::MODIFY_OBJECTS {
-                c.contacts.ask_modify_rights(f.id, new, !on);
+                c.contacts.ask_modify_rights_of(changes, !on);
             } else {
-                context::request(ui.ctx(), CtxAction::GrantRights { friend: f.id, rights: new });
+                for (friend, rights) in changes {
+                    context::request(ui.ctx(), CtxAction::GrantRights { friend, rights });
+                }
             }
         }
     }

@@ -262,6 +262,18 @@ struct Surface {
     back: bool,
 };
 
+// A normal `n` of a mesh as its matrix `m` places it: by the matrix's
+// cofactors, as the view's vertices take theirs (object.wgsl `cofactor`).
+// The matrix itself leans the normal of a face scaled unevenly along its
+// longer sides: a hit on a flattened dome or a stretched mesh was shaded,
+// and sorted front from back, by a normal the picture does not have.
+fn placed_normal(m: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
+    let a = m[0].xyz;
+    let b = m[1].xyz;
+    let c = m[2].xyz;
+    return cross(b, c) * n.x + cross(c, a) * n.y + cross(a, b) * n.z;
+}
+
 // The surface of triangle `primitive` of `record` at `bary` (the hit's
 // barycentrics, of its second and third vertices), seen along `dir`.
 fn surface_at(record: u32, primitive: u32, bary: vec2<f32>, dir: vec3<f32>) -> Surface {
@@ -274,7 +286,13 @@ fn surface_at(record: u32, primitive: u32, bary: vec2<f32>, dir: vec3<f32>) -> S
     let w = vec3<f32>(1.0 - bary.x - bary.y, bary.x, bary.y);
     let m = placed_matrix(record, v0);
     let local_n = vertex_normal(v0) * w.x + vertex_normal(v1) * w.y + vertex_normal(v2) * w.z;
-    var n = normalize((m * vec4<f32>(local_n, 0.0)).xyz + vec3<f32>(0.0, 0.0, 1e-6));
+    // (`AURORA_RT_AB`'s `normal` taken out: by the matrix, as before; the
+    // third low bit of the clock's last word, rt_shadows.rs `encode`)
+    let world_n = select(placed_normal(m, local_n), (m * vec4<f32>(local_n, 0.0)).xyz, (tex_clock.w & 4u) != 0u);
+    // (the cofactors of a small mesh are small: no constant stands in for
+    // a normal of no length)
+    let length2 = dot(world_n, world_n);
+    var n = select(vec3<f32>(0.0, 0.0, 1.0), world_n * inverseSqrt(length2), length2 > 0.0);
     var s: Surface;
     s.back = dot(n, dir) > 0.0;
     if (s.back) {
@@ -415,6 +433,14 @@ fn pbr_uv(uv: vec2<f32>, so: vec4<f32>, rot: f32) -> vec2<f32> {
     let sn = sin(rot);
     let v = vec2<f32>(uv.x, 1.0 - uv.y) * so.xy;
     return vec2<f32>(c * v.x + sn * v.y, -sn * v.x + c * v.y) + so.zw;
+}
+
+// Scene::rebuild_faces marks a glTF object drawn with just its base
+// colour by a negative legacy.w. Keep FLAG_PBR for its texture transform,
+// linear tint and shadow alpha, but light it as a plain diffuse surface.
+// Terrain sets the same marker on the parent record.
+fn hit_uses_pbr(record: u32, flags: u32) -> bool {
+    return (flags & FLAG_PBR) != 0u && record_vecf(record, RECORD_LEGACY).w >= 0.0;
 }
 
 // A PBR face's packed map at `uv`, as object.wgsl `eval_material_base`
@@ -737,10 +763,37 @@ fn masked_out(record: u32, uv: vec2<f32>) -> bool {
     return base_color(record, uv, 0.0).a < record_vecf(record, RECORD_PARAMS).w;
 }
 
-// The light an emissive face gives off (rgb, linear; without its emissive
-// map).
-fn emissive_color(record: u32) -> vec3<f32> {
-    return record_vecf(record, RECORD_EMISSIVE).rgb;
+// The light an emissive face gives off at `uv` (rgb, linear): its emissive
+// colour times its emissive map at mip `lod`, as the view draws it
+// (object.wgsl `eval_material`, the map's own transform from `vs_main`'s
+// `uv_e`, after the face's texture animation). Many materials that do not glow are exported with a white
+// emissive colour and a black map: by the colour alone, such a face lit
+// what stands around it as a white lamp wherever the view did not show it
+// (the ground under a wide deck turned white from beside, and not from
+// under it, 2026-12-13). A face that sends nothing reads no map; one
+// without a map reads the white texture, known without reading it. The
+// terrain's record keeps its layers where a face keeps its maps: its colour
+// alone. `plain`: the colour alone, as it was (the diagnosis
+// `AURORA_RT_AB=glowmap`, rt_light.wgsl `HitLight.ground_color`).
+fn emissive_color(record: u32, uv: vec2<f32>, lod: f32, plain: bool) -> vec3<f32> {
+    let color = record_vecf(record, RECORD_EMISSIVE).rgb;
+    if (all(color <= vec3<f32>(0.0))) {
+        return vec3<f32>(0.0);
+    }
+    let map = record_vec(record, RECORD_TEX).w;
+    let flags = record_vec(record, RECORD_FLAGS).x;
+    if (plain || map == 0u || (flags & FLAG_TERRAIN) != 0u) {
+        return color;
+    }
+    var at = diffuse_uv(record, uv);
+    if ((flags & FLAG_PBR) != 0u) {
+        var st = uv;
+        if ((flags & FLAG_TEX_ANIM) != 0u) {
+            st = tex_anim_st(uv, anim_record(record), tex_clock.xy);
+        }
+        at = pbr_uv(st, record_vecf(record, RECORD_SPEC_COLOR), record_vecf(record, RECORD_LEGACY).z);
+    }
+    return color * srgb_to_linear(sample_tex_level(map, at, lod).rgb);
 }
 
 // Whether a candidate hit stops the ray: an opaque face always (the
@@ -815,15 +868,118 @@ fn shadows_but(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, ow
 // found (`h`, `hit_of`): finding it costs a merged cell's candidate several
 // reads, and the sun's and the lamps' rays need it first to tell a pane of
 // glass.
+//
+// A curved pixel's ray is traced without the other rays' culling
+// (`SHADOW_CULL`), so it also meets the one-sided faces they pass: those
+// turned from the light, which cast nothing (#3895). Such a face does not
+// stop it either. Each one did: seen from inside, the wall of a sky dome
+// is a hollow, and the ray of a facet turned from the sun leaves through
+// that facet or the next ones round, met from their front. Every turned
+// facet was dark whole, where the smooth normals fade the light out over
+// several of them: a dark cap with a stepped edge (2026-12-12, grid
+// report; the demo under `AURORA_DEMO_DOME=500`). Where its smooth normal
+// is turned from the light as well, though, it is the way into something,
+// and a rounding met behind it is no longer the pixel's own (`way`): the
+// arm beside a crease, thin enough for its far side to pass for one, which
+// the stop on the way in stood for. The sun's and the moon's rays alone,
+// and `AURORA_RT_AB`'s `facet` takes it out (`facet_rule`).
+//
+// No way in stops the ray by itself. The shading darkens a pixel whose
+// smooth normal is turned from the light, whatever its ray meets; and a
+// face met near the pixel is not always its own: a sky dome is often two
+// shells a few metres apart, and the ray of a pixel of one ended at the
+// other's facet, which is turned where the pixel's is not. The dome kept a
+// dark cap, hatched where the two shells cross (2026-12-13, grid report;
+// the demo under `AURORA_DEMO_DOME=500,pbr`).
+//
+// Not even the pixel's own face, well turned from the light, to spare
+// the rays of a body's dark side: the pixel's own shading is dark there
+// whatever the mask says, but the mask is not read by that pixel alone. A
+// blended layer lying on the surface takes it with its own normal
+// (object.wgsl `contact_share`, as far off as a hundredth of its
+// distance), and so would a normal map. With such a stop, the layer of
+// clouds a few metres before a dome's backdrop, on facets of its own, lost
+// the sun along the backdrop's facet edges: a straight seam in the clouds
+// (tried on the grid, 2026-12-13, for a twentieth of the sun's trace in a
+// crowd). The mask says what is cast on the pixel, and nothing of how it
+// is turned.
+//
+// Written short, with one reading of the mask: the rays that do not take
+// the rule pay for what stands here (a quarter more of the lights' second
+// pass in a crowd for a longer version of the same, 2026-12-13).
 fn shadows_at(c: RayIntersection, h: Hit, dir: vec3<f32>, curved: bool, own: f32) -> bool {
     if (own > 0.5 && f32(cull_face(h.record).object + 1u) == own) {
         return false;
     }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
-    if (curved && s.back && own_rounding(c.t, h.record, h.primitive)) {
+    // what the face is to the ray: 0 stops it, 1 lets it by, 2 is a way
+    // in and 3 a way out
+    var kind = 0u;
+    if (curved) {
+        let left_out = cull_leaves_out(c.front_face);
+        if (s.back && own_rounding(c.t, h.record, h.primitive)) {
+            kind = select(3u, 1u, left_out || !facet_rule());
+        } else if (left_out && facet_rule() && !two_sided(h.record)) {
+            kind = select(2u, 1u, s.back);
+        }
+    }
+    if (kind == 1u || masked_out(h.record, s.uv)) {
         return false;
     }
-    return !masked_out(h.record, s.uv);
+    if (kind == 0u) {
+        stop_note(select(1u, 2u, c.front_face));
+        return true;
+    }
+    if (kind == 3u) {
+        way.y = max(way.y, c.t);
+    } else {
+        way.x = min(way.x, c.t);
+    }
+    stop_note(select(0u, 4u, way.x < way.y));
+    return way.x < way.y;
+}
+
+// What stopped a ray, for `AURORA_RT_LIGHTS_DIAG=rays` (rt_shadows.rs
+// `RAYS_NOTED`: 1 a face met from its back, 2 one met from its front, 4 a
+// way out behind a way in, 5 a strand); nothing is kept without it.
+var<private> ray_stop: u32;
+fn stop_note(kind: u32) {}
+
+// The pane of glass that dimmed a sun ray, for the same view (rt_view.wgsl
+// `layer_passes`): which share of its shadow it cast and why, how far along
+// the ray, which object's.
+var<private> pane_seen: u32;
+fn pane_note(t: f32, record: u32, height: f32, near: f32, along: f32, leaves: vec3<f32>) {}
+
+// What the ray of a curved pixel towards the sun or the moon met so far
+// (`shadows_at`): x the nearest way in, a one-sided face turned from the
+// light that it enters something through (m), y the furthest way out, a
+// face let through as the pixel's own rounding, z 1 for such a ray (0:
+// not such a ray, and the rule is not taken). A way out behind a way in is
+// a caster: the candidate that shows it stops the ray, whichever of the
+// two comes second (a traversal is in no order). Over both levels of one
+// ray, between `turned_ray_starts` and `turned_ray_ends` (rt_sun_ray.wgsl
+// `sun_ray`). The lamps' rays keep the rule they had: a shell that large
+// is lit from outside by the sun and the moon alone.
+var<private> way: vec3<f32>;
+fn turned_ray_starts() {
+    way = vec3<f32>(1e30, -1.0, 1.0);
+}
+
+fn turned_ray_ends() {
+    way.z = 0.0;
+}
+
+// Whether the shadow rays' culling (`SHADOW_CULL`) leaves out a one-sided
+// face met from this side: from its front by default.
+fn cull_leaves_out(front: bool) -> bool {
+    return ((SHADOW_CULL & RAY_FLAG_CULL_FRONT_FACING) != 0u && front) || ((SHADOW_CULL & RAY_FLAG_CULL_BACK_FACING) != 0u && !front);
+}
+
+// (`AURORA_RT_AB`'s `facet` taken out: the second low bit of the clock's
+// last word, rt_shadows.rs `encode`)
+fn facet_rule() -> bool {
+    return way.z > 0.0 && (tex_clock.w & 2u) == 0u;
 }
 
 // Whether triangle `primitive` of `record`, which a curved pixel's ray
@@ -893,8 +1049,13 @@ fn glass_passes(c: RayIntersection, posed: bool, dir: vec3<f32>) -> vec3<f32> {
     }
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
-    let b = base_color(h.record, s.uv, 0.0);
-    if (!glass_casts(h.record, b.a)) {
+    return pane_leaves(h.record, s.uv);
+}
+
+// `glass_passes` for the pane of `record` met at `uv`.
+fn pane_leaves(record: u32, uv: vec2<f32>) -> vec3<f32> {
+    let b = base_color(record, uv, 0.0);
+    if (!glass_casts(record, b.a)) {
         return vec3<f32>(1.0);
     }
     let a = clamp(b.a, 0.0, 1.0);

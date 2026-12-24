@@ -4,6 +4,8 @@
     zip): exe, assets, licences. The GitHub release and build-release.ps1
     both use it: their folders are identical. The Linux job of the release
     runs it too (PowerShell 7), with the executable without extension.
+    aurora-dlss-updater.sh has the same list of files, for Linux PCs without
+    PowerShell: a change here goes there too.
 
 .EXAMPLE
     ./scripts/package.ps1 -Exe target/release/aurora-viewer.exe -Out Aurora-Viewer
@@ -26,6 +28,12 @@ Copy-Item -LiteralPath $Exe -Destination $Out -ErrorAction Stop
 # The emoji font is inside the exe; its licence ships, and the assets folder
 # stays: the updater of the published versions refuses a package without it.
 Copy-Item -LiteralPath (Join-Path $Source 'assets/emoji/LICENSE-OFL.txt') -Destination (Join-Path $Out 'assets/emoji') -ErrorAction Stop
+# The interface fonts are inside the exe as well: their licences ship, with
+# their copyright lines (the OFL asks for them next to the fonts).
+$fontsOut = Join-Path $Out 'assets/fonts'
+New-Item -ItemType Directory -Force -Path $fontsOut -ErrorAction Stop | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $Source 'crates/aurora-viewer/assets/fonts') -Filter 'LICENSE-*.txt' -File -ErrorAction Stop |
+    Copy-Item -Destination $fontsOut -ErrorAction Stop
 # The spelling dictionaries are inside the exe too: their licences ship
 # (GPL, LGPL and MPL ask for the text), one per dictionary, with the list of
 # their sources.
@@ -55,7 +63,7 @@ if ($Dlss) {
     Copy-Item -LiteralPath (Join-Path $Source "scripts/$setup") -Destination $Out -ErrorAction Stop
 }
 $taskExePath = (Resolve-Path -LiteralPath $Exe).Path
-$taskVersion = (& $taskExePath --version | Out-String).Trim() -replace '^Aurora Viewer ', ''
+$taskVersion = (& $taskExePath --version --language=en | Out-String).Trim() -replace '^Aurora Viewer ', ''
 if ($LASTEXITCODE -ne 0 -or $taskVersion -notmatch '^\d+\.\d+\.\d+([+-][0-9A-Za-z.+-]+)?$') { throw 'Invalid package version.' }
 $taskJson = @{ schema = 1; version = $taskVersion } | ConvertTo-Json
 $taskMetadataPath = Join-Path (Resolve-Path -LiteralPath $Out -ErrorAction Stop).Path 'aurora-install.json'

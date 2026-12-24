@@ -6,6 +6,10 @@
 //   newview/llimview.cpp, llui/llurlentry.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (FS:LO, faded IM text in nearby chat), Holy
+//     Gavenkrantz (FS:HG, moderator name and text styles), Ansariel Hiller (the
+//     (You) label), Cinder Roxley (FS:CR, Conversations on offline messages;
+//     chat history format options) and Zi Ree (IM tabs grouped by type)
 //   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life

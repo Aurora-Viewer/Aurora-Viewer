@@ -37,7 +37,7 @@ struct Tile {
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
     super::heading(ui, p, tr!("monitor-tab-overview"), tr!("monitor-overview-sub"), |_| {});
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("monitor-overview")
         .auto_shrink([false, false])
         .show(ui, |ui| body(ui, p, m, s));

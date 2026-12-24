@@ -37,11 +37,16 @@ impl State {
 
     /// Finish in the owning window, where the shared asynchronous image cache
     /// is available. No image handles or responses survive this frame.
+    /// `held` are the windows' own pictures: one already there (the Edit
+    /// picture window's, say) is shown as it is, never loaded a second time
+    /// by the hover cache, which would compete with its window for the same
+    /// decoded copy and leave the tooltip loading (#5775).
     pub fn show(
         &mut self,
         p: &Palette,
         inv: &Inventory,
         prefs: &InventoryPreferences,
+        held: &HashMap<Uuid, egui::TextureHandle>,
         images: &HashMap<Uuid, egui::TextureHandle>,
         wanted: &mut HashSet<Uuid>,
     ) {
@@ -73,8 +78,11 @@ impl State {
         }
         response.on_hover_ui(|ui| {
             if let Some(asset) = picture {
-                wanted.insert(asset);
-                if let Some(texture) = images.get(&asset) {
+                let texture = held.get(&asset).or_else(|| {
+                    wanted.insert(asset);
+                    images.get(&asset)
+                });
+                if let Some(texture) = texture {
                     ui.add(
                         egui::Image::new(texture)
                             .fit_to_exact_size(Vec2::splat(SIZE))
@@ -238,7 +246,7 @@ mod tests {
         let mut draw = |ui: &mut egui::Ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         };
         frames.run(vec![], &mut draw);
         frames.run(vec![egui::Event::PointerMoved(pos)], &mut draw);
@@ -249,14 +257,14 @@ mod tests {
         let texts = frames.hover(pos, |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         assert_eq!(wanted, HashSet::from([picture]));
         assert!(texts.iter().any(|text| text.source == "Photo description"));
         let shapes = frames.shapes(vec![], |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         let rect = shapes
             .iter()
@@ -271,7 +279,7 @@ mod tests {
         frames.run(vec![egui::Event::PointerGone], |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         assert!(wanted.is_empty());
         assert!(state.since.is_none(), "leaving the row resets its hover delay");
@@ -296,7 +304,7 @@ mod tests {
             let texts = frames.hover(egui::pos2(40.0, 20.0), |ui| {
                 let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
                 state.record(&response, item, None);
-                state.show(&p, &inv, &prefs, &Default::default(), &mut wanted);
+                state.show(&p, &inv, &prefs, &HashMap::new(), &Default::default(), &mut wanted);
             });
             assert!(wanted.is_empty());
             assert!(texts.iter().any(|text| text.source == "Photo description"));
@@ -320,7 +328,7 @@ mod tests {
         let texts = frames.hover(egui::pos2(40.0, 20.0), |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &Default::default(), &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &Default::default(), &mut wanted);
         });
         assert!(wanted.is_empty());
         assert!(!texts.iter().any(|text| text.source == "Photo description"));
@@ -354,7 +362,7 @@ mod tests {
         let mut draw = |ui: &mut egui::Ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         };
         frames.run(vec![], &mut draw);
         frames.run(vec![egui::Event::PointerMoved(pos)], &mut draw);
@@ -364,14 +372,14 @@ mod tests {
         let texts = frames.hover(pos, |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         assert_eq!(wanted, HashSet::from([picture]));
         assert!(!texts.iter().any(|text| text.source == "Photo description"), "text tip stays off");
         let shapes = frames.shapes(vec![], |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         assert!(
             shapes.iter().any(|shape| matches!(
@@ -379,6 +387,23 @@ mod tests {
                 egui::Shape::Rect(rect) if rect.fill_texture_id() == texture.id()
             )),
             "picture still paints"
+        );
+        // A picture a window already holds (the Edit object thumbnail
+        // window's) paints from there and is not loaded again by the hover
+        // cache, which would compete with that window for it (#5775).
+        wanted.clear();
+        let shapes = frames.shapes(vec![], |ui| {
+            let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
+            state.record(&response, item, None);
+            state.show(&p, &inv, &prefs, &images, &HashMap::new(), &mut wanted);
+        });
+        assert!(wanted.is_empty(), "held picture not asked of the hover cache");
+        assert!(
+            shapes.iter().any(|shape| matches!(
+                shape,
+                egui::Shape::Rect(rect) if rect.fill_texture_id() == texture.id()
+            )),
+            "held picture paints"
         );
     }
 
@@ -420,7 +445,14 @@ mod tests {
                         &mut actions,
                     );
                 }
-                st.hover.show(&p, &inv, &prefs, &Default::default(), &mut st.wanted_hover_images);
+                st.hover.show(
+                    &p,
+                    &inv,
+                    &prefs,
+                    &Default::default(),
+                    &Default::default(),
+                    &mut st.wanted_hover_images,
+                );
             };
             for _ in 0..4 {
                 frames.run(vec![], &mut draw);

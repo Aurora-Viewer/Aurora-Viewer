@@ -53,7 +53,8 @@ struct Params {
     // xy: this dispatch's first wave, relative to the light (WaveOffset);
     // z: what the diagnosis `AURORA_RT_AB` takes out, 1 for the surfaces
     // turned from the light shadowed as they were (`turned`), 2 for the
-    // faces of a pixel's own rounding casting on it as they did (`beside`)
+    // faces of a pixel's own rounding casting on it as they did (`beside`),
+    // 4 for a caster told lit from the march's own samples (`march`)
     wave_offset: vec4<i32>,
     // x surface thickness, y bilinear threshold, z shadow contrast, w the
     // occluders' depth in units of surface thickness per unit of reversed
@@ -178,15 +179,18 @@ fn own_slope(depth: f32, b1: f32, b2: f32, a1: f32, a2: f32) -> vec2<f32> {
     return vec2<f32>(slope, select(0.0, 1.0, own));
 }
 
-// Which side of the light the surface under a sample of the march is on:
-// 1 facing it, 2 turned from it, 0 unknown. `depth` is the sample's depth,
-// `d1` and `d2` those of the next two samples towards the light, `to_light`
-// how many samples on the light's point is (negative: behind the march).
-// `turned_from_light` without a read: the march's samples lie on a line to
-// the light's point, and the slope of the depth along that line is all
-// that test takes of a plane. Unknown where the three do not lie on one
-// plane (`OWN_PLANE`): an edge or a crease ahead, where the plane read
-// around the pixel decides (`own_plane`).
+// Which side of the light the surface under a sample of the march is on,
+// told from the march's own samples, as it was until 2026-12-13: 1 facing
+// it, 2 turned from it, 0 unknown. `depth` is the sample's depth, `d1` and
+// `d2` those of the next two samples towards the light, `to_light` how many
+// samples on the light's point is (negative: behind the march). Wrong
+// where the surface slopes across the march: the samples sit on pixel
+// centres, up to half a pixel off the march's line, so their slope is the
+// surface's along the image's major axis alone, and what is left of the
+// plane's depth at the light's point is the small difference of two large
+// terms. A facet of a far dome's wall, turned from the light, came out
+// lit, and cast a hatched band on the next one (`on_rounding`). Kept for
+// `AURORA_RT_AB`'s `march` alone, which takes the fix out.
 const SIDE_LIT: i32 = 1;
 const SIDE_TURNED: i32 = 2;
 
@@ -449,15 +453,20 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                             first = i;
                         }
                     }
-                    // a face the light reaches casts whatever its place
-                    // (`on_rounding`): most do, told without a read
-                    let ahead = window.distance + f32(first + 1) * direction;
-                    let caster = march_side(
-                        depth_data[sample_index + first] * ahead + params.light.z,
-                        depth_data[sample_index + first + 1] * (ahead + direction) + params.light.z,
-                        depth_data[sample_index + first + 2] * (ahead + 2.0 * direction) + params.light.z,
-                        ahead * direction,
-                    );
+                    // a face the light reaches casts whatever its place:
+                    // told by the plane read round the sample
+                    // (`on_rounding`), not from the march's own samples
+                    // (`march_side`, the diagnosis's `march`)
+                    var caster = 0;
+                    if ((params.wave_offset.z & 4) != 0) {
+                        let ahead = window.distance + f32(first + 1) * direction;
+                        caster = march_side(
+                            depth_data[sample_index + first] * ahead + params.light.z,
+                            depth_data[sample_index + first + 1] * (ahead + direction) + params.light.z,
+                            depth_data[sample_index + first + 2] * (ahead + 2.0 * direction) + params.light.z,
+                            ahead * direction,
+                        );
+                    }
                     let step = xy_delta * (direction / f32(WAVE_SIZE));
                     if (first < SAMPLE_COUNT && caster != SIDE_LIT && on_rounding(first_xy + step * f32(first + 1), n)) {
                         // the march again, without the faces of the pixel's

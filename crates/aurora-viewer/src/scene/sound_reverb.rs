@@ -678,8 +678,11 @@ impl SoundReverb {
                 .get(&a.voice)
                 .is_none_or(|s| (s - f).abs() >= SEND_STEP || (f == SEND_MAX) != (*s == SEND_MAX))
             {
-                engine.world_reverb_send(a.voice, f);
-                self.sends.insert(a.voice, f);
+                // recorded as sent only once the mixer has it: a dropped
+                // command is resent next frame
+                if engine.world_reverb_send(a.voice, f) {
+                    self.sends.insert(a.voice, f);
+                }
             }
         }
         let took = started.elapsed();

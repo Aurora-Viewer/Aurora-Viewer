@@ -262,6 +262,8 @@ impl App {
             // || self.bug_report.capture_requested.is_some()
             || self.inventory_images.auto_capture_pending
             || self.inventory_images.capturing.is_some()
+            // (nor between an item picture's bare frame and its capture)
+            || self.inventory_images.staged
             || self.scene_capture_pending
             || renderer.capture_request
             || renderer.capture_scene

@@ -3,6 +3,7 @@
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, open IMs restored at login)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -465,7 +466,7 @@ mod tests {
             binary_bucket: Vec::new(),
             timestamp: 0,
         };
-        assert!(w.on_session_im(&message));
+        assert!(w.on_session_im_unfiltered(&message));
         assert!(w.social.ims[0].lines.is_empty());
         assert!(
             w.groups.take_commands().is_empty(),
@@ -479,7 +480,7 @@ mod tests {
         assert!(w.groups.restoring.is_empty());
         assert!(w.reopen_ims.is_empty());
         assert!(w.groups.take_commands().is_empty());
-        assert!(w.on_session_im(&message));
+        assert!(w.on_session_im_unfiltered(&message));
         assert!(!w.social.has_session(&group));
     }
 

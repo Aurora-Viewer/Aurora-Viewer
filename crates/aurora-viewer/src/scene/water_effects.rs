@@ -93,10 +93,11 @@ struct SeaGrid {
     /// When it was last checked for a change, and what it was made of.
     checked_at: f32,
     signature: u64,
-    grid: std::sync::Arc<[[f32; 6]]>,
+    grid: std::sync::Arc<[[f32; 8]]>,
     /// The previous grid (all of its cell: depth, shelter, refraction offset,
-    /// swell reach and chop) on this grid's cells, and when this one was baked.
-    prev: std::sync::Arc<[[f32; 6]]>,
+    /// swell reach and chop, ray label and seam) on this grid's cells, and
+    /// when this one was baked.
+    prev: std::sync::Arc<[[f32; 8]]>,
     baked_at: f32,
     /// Whether it or the previous grid has water that takes the lakes'
     /// chop (`takes_lakes`).
@@ -107,7 +108,7 @@ struct SeaGrid {
 /// short fetch (`ocean_weights`' lake share above 0). Out of the grid the
 /// sea is open; without such water nothing reads the lakes' cascade, and
 /// its FFTs are left out (`SeaDriver::set_lakes`).
-fn takes_lakes(cells: &[[f32; 6]]) -> bool {
+fn takes_lakes(cells: &[[f32; 8]]) -> bool {
     cells
         .iter()
         .any(|c| c[0] > 0.0 && aurora_render::water_sea::ocean_weights(c[5])[1] > 0.0)
@@ -117,7 +118,7 @@ fn takes_lakes(cells: &[[f32; 6]]) -> bool {
 struct SeaBaking {
     origin: Vec2,
     signature: u64,
-    result: std::thread::JoinHandle<Vec<[f32; 6]>>,
+    result: std::thread::JoinHandle<Vec<[f32; 8]>>,
 }
 
 /// What a sea grid is baked from, kept while it waits for its shore map:
@@ -178,7 +179,7 @@ impl SeaGrid {
     /// What it shows at `time` (all of a cell), moved onto a grid at
     /// `origin` (cells it no longer covers: `fresh`'s), for the next grid to
     /// fade from.
-    fn shown(&self, time: f32, origin: Vec2, fresh: &[[f32; 6]]) -> Vec<[f32; 6]> {
+    fn shown(&self, time: f32, origin: Vec2, fresh: &[[f32; 8]]) -> Vec<[f32; 8]> {
         use aurora_render::water_effects::SEA_GRID;
         let blend = self.blend(time);
         let cell = aurora_render::water_effects::SEA_EXTENT / SEA_GRID as f32;
@@ -192,7 +193,7 @@ impl SeaGrid {
                 let j = y as usize * SEA_GRID + x as usize;
                 let g = self.grid[j];
                 let old = self.prev.get(j).copied().unwrap_or(g);
-                let mut cell: [f32; 6] = std::array::from_fn(|k| old[k] + (g[k] - old[k]) * blend);
+                let mut cell: [f32; 8] = std::array::from_fn(|k| old[k] + (g[k] - old[k]) * blend);
                 // (the swell's travel is one grid's or the other's, as
                 // their waves crossfade: between them it is neither's)
                 cell[3] = if blend < 0.5 { old[3] } else { g[3] };
@@ -208,7 +209,7 @@ impl SeaGrid {
 /// the swell delays the whole sea past it by several waves, which changes
 /// nothing to be seen there once it is in step, instead of the sea calming
 /// and rising again as the two crossfade.
-fn in_step(old: &[[f32; 6]], fresh: &[[f32; 6]], origin: Vec2, focus: Vec2, k: f32) -> f32 {
+fn in_step(old: &[[f32; 8]], fresh: &[[f32; 8]], origin: Vec2, focus: Vec2, k: f32) -> f32 {
     use aurora_render::water_effects::SEA_GRID;
     let cell = aurora_render::water_effects::SEA_EXTENT / SEA_GRID as f32;
     if k.partial_cmp(&1e-4) != Some(std::cmp::Ordering::Greater) {
@@ -474,7 +475,7 @@ impl Effects {
 
     /// Show `grid`, baked for `origin` from what `signature` sums up,
     /// fading in from what the grid before it shows now.
-    fn install_sea_grid(&mut self, origin: Vec2, signature: u64, mut grid: Vec<[f32; 6]>, focus: Vec2, time: f32) {
+    fn install_sea_grid(&mut self, origin: Vec2, signature: u64, mut grid: Vec<[f32; 8]>, focus: Vec2, time: f32) {
         log::info!(
             "water sea grid: a new grid at ({:.0}, {:.0}), {}",
             origin.x,
@@ -485,7 +486,7 @@ impl Effects {
                 Some(_) => "baked again",
             }
         );
-        let prev: std::sync::Arc<[[f32; 6]]> = match &self.sea_grid {
+        let prev: std::sync::Arc<[[f32; 8]]> = match &self.sea_grid {
             Some(old) => {
                 let shown = old.shown(time, origin, &grid);
                 let step = in_step(&shown, &grid, origin, focus, self.sea.sea().trains[0][2]);
@@ -497,7 +498,7 @@ impl Effects {
             }
             None => grid.clone().into(),
         };
-        let grid: std::sync::Arc<[[f32; 6]]> = grid.into();
+        let grid: std::sync::Arc<[[f32; 8]]> = grid.into();
         // (the first has nothing to fade from)
         let baked_at = if self.sea_grid.is_some() { time } else { time - SEA_FADE };
         let lakes = takes_lakes(&grid) || takes_lakes(&prev);
@@ -1461,8 +1462,8 @@ mod tests {
     #[test]
     fn a_new_grid_fades_in_all_of_a_cell() {
         use aurora_render::water_effects::SEA_GRID;
-        let open = [5.0, 1.0, 3.0, 0.4, 0.9, 0.8];
-        let calm = [4.0, 0.2, 1.0, 0.6, 0.5, 0.3];
+        let open = [5.0, 1.0, 3.0, 0.4, 0.9, 0.8, 2.0, 0.0];
+        let calm = [4.0, 0.2, 1.0, 0.6, 0.5, 0.3, -3.0, 0.7];
         let old = SeaGrid {
             origin: Vec2::ZERO,
             checked_at: 0.0,
@@ -1476,10 +1477,10 @@ mod tests {
         let fresh = vec![calm; SEA_GRID * SEA_GRID];
         let shown = old.shown(10.0, Vec2::ZERO, &fresh);
         assert_eq!(shown[0], open);
-        // half way: every value between the two, calm and depth included
-        // (but the swell's travel: one grid's or the other's)
+        // half way: every value between the two, calm, depth and the ray
+        // label included (but the swell's travel: one grid's or the other's)
         let half = old.shown(10.0 + SEA_FADE * 0.5, Vec2::ZERO, &fresh);
-        for k in [0, 1, 2, 4, 5] {
+        for k in [0, 1, 2, 4, 5, 6, 7] {
             let (lo, hi) = (open[k].min(calm[k]), open[k].max(calm[k]));
             assert!(half[0][k] > lo && half[0][k] < hi, "value {k}: {}", half[0][k]);
         }
@@ -1487,7 +1488,7 @@ mod tests {
         let done = old.shown(10.0 + SEA_FADE, Vec2::ZERO, &fresh)[0];
         assert!(done.iter().zip(calm).all(|(a, b)| (a - b).abs() < 1e-5), "{done:?}");
     }
-    fn cells(f: impl Fn(Vec2) -> [f32; 6]) -> Vec<[f32; 6]> {
+    fn cells(f: impl Fn(Vec2) -> [f32; 8]) -> Vec<[f32; 8]> {
         use aurora_render::water_effects::SEA_GRID;
         let cell = SEA_EXTENT / SEA_GRID as f32;
         (0..SEA_GRID * SEA_GRID)
@@ -1500,7 +1501,7 @@ mod tests {
     #[test]
     fn a_new_grid_s_swell_is_in_step_with_the_old_one_s_where_it_is_looked_at() {
         let k = std::f32::consts::TAU / 160.0;
-        let at = |travel: f32| [10.0, 1.0, 6.0, travel, 1.0, 1.0];
+        let at = |travel: f32| [10.0, 1.0, 6.0, travel, 1.0, 1.0, 0.0, 0.0];
         let wrong = |a: f32, b: f32| {
             let d = (a - b) * k;
             d.sin().atan2(d.cos()).abs()
@@ -1515,7 +1516,7 @@ mod tests {
         let step = in_step(&old, &far, Vec2::ZERO, focus, k);
         assert!(step.abs() < 1.0, "{step}");
         // land, and a swell that has no length
-        assert_eq!(in_step(&cells(|_| [-2.0; 6]), &late, Vec2::ZERO, focus, k), 0.0);
+        assert_eq!(in_step(&cells(|_| [-2.0; 8]), &late, Vec2::ZERO, focus, k), 0.0);
         assert_eq!(in_step(&old, &late, Vec2::ZERO, focus, f32::NAN), 0.0);
     }
 
@@ -1525,7 +1526,7 @@ mod tests {
     fn a_grid_waits_for_the_one_fading_in_and_takes_its_travel_whole() {
         let mut effects = Effects::default();
         let k = aurora_render::water_sea::Sea::default().trains[0][2];
-        let at = |travel: f32| cells(move |_| [10.0, 1.0, 6.0, travel, 1.0, 1.0]);
+        let at = |travel: f32| cells(move |_| [10.0, 1.0, 6.0, travel, 1.0, 1.0, 0.0, 0.0]);
         effects.install_sea_grid(Vec2::ZERO, 1, at(0.0), Vec2::splat(256.0), 100.0);
         assert!(!effects.sea_grid.as_ref().expect("first").fading(100.0));
         effects.install_sea_grid(Vec2::ZERO, 2, at(508.0), Vec2::splat(256.0), 110.0);
@@ -1556,13 +1557,13 @@ mod tests {
     #[test]
     fn the_lakes_chop_is_worked_out_only_where_some_water_takes_it() {
         // open sea (a long fetch), land with any exposure, and a lake
-        let sea = [8.0, 1.0, 6.0, 0.0, 1.0, 1.0];
-        let land = [-2.0, 1.0, 6.0, 0.0, 0.0, 0.2];
-        let lake = [3.0, 1.0, 6.0, 0.0, 0.0, 0.3];
+        let sea = [8.0, 1.0, 6.0, 0.0, 1.0, 1.0, 0.0, 0.0];
+        let land = [-2.0, 1.0, 6.0, 0.0, 0.0, 0.2, 0.0, 0.0];
+        let lake = [3.0, 1.0, 6.0, 0.0, 0.0, 0.3, 0.0, 0.0];
         assert!(!takes_lakes(&[sea, land, sea]));
         assert!(takes_lakes(&[sea, lake, land]));
         // a sheltered cove: short fetch, so the lakes' chop
-        assert!(takes_lakes(&[[2.0, 0.5, 6.0, 0.0, 0.3, 0.5]]));
+        assert!(takes_lakes(&[[2.0, 0.5, 6.0, 0.0, 0.3, 0.5, 0.0, 0.0]]));
         // and the FFTs follow: flat lake maps without, the open sea's alike
         let mut ocean = aurora_render::water_fft::Ocean::new();
         let with = ocean.update(

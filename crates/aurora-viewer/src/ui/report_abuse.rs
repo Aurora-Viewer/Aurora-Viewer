@@ -3,6 +3,8 @@
 //   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, screenshot refresh button
+//     and screenshot without the window)
 //   newview/skins/default/xui/en/floater_report_abuse.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -444,7 +446,7 @@ impl ReportAbuseUi {
                         .color(p.ink),
                 );
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     ui.add(
                         egui::Label::new(RichText::new(text).size(12.5).color(p.ink))
                             .wrap()

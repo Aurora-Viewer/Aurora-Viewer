@@ -1,4 +1,4 @@
-//! Measure of texture loading (TASKS.md, leaving JPEG2000 after the
+//! Measure of texture loading (the AV plan, leaving JPEG2000 after the
 //! download): what the decode jobs cost, stage by stage, and one log line
 //! per loading episode — from the first disk read, fetch or decode until
 //! nothing is left to do — with its duration, its decodes, the bytes
@@ -40,7 +40,8 @@ pub struct LoadTotals {
     pub bc7_us: u64,
     /// Decodes whose texture went to the GPU as BC7 blocks.
     pub compressed: u64,
-    /// Pick mask and copy into the renderer's staging memory.
+    /// Pick mask, cache serialization and CPU-side staging, including
+    /// waits for a mapped region and its write lock. GPU copies run later.
     pub stage_us: u64,
     pub fetched_bytes: u64,
     pub replies: u64,
@@ -111,10 +112,10 @@ impl LoadTotals {
     /// `took` and left `loaded` of `total` textures loaded.
     pub fn describe(&self, took: Duration, running: bool, (loaded, total): (usize, usize)) -> String {
         let s = |us: u64| us as f64 / 1e6;
-        let cpu = self.codec_us + self.convert_us + self.rgba_us + self.mips_us + self.bc7_us + self.stage_us;
+        let elapsed = self.codec_us + self.convert_us + self.rgba_us + self.mips_us + self.bc7_us + self.stage_us;
         format!(
             "texture load{}: {:.1} s, {loaded}/{total} textures loaded; {} decodes ({} of a texture already shown, {} compressed to BC7; discard 0..5: {:?}), \
-             {:.1} Mpx; decode CPU {:.1} s (codec {:.1}, convert {:.1}, rgba {:.1}, mips {:.1}, bc7 {:.1}, staging {:.1}); \
+             {:.1} Mpx; decode jobs {:.1} s (codec {:.1}, convert {:.1}, rgba {:.1}, mips {:.1}, bc7 {:.1}, staging {:.1}); \
              downloaded {:.1} MB in {} replies; disk cache {} hits / {} misses, {} read as BC7 without a decode; \
              first pixels of {} downloaded textures {:.2} s after their request on average, {:.2} s weighted by their size on screen \
              ({} asked before that size was known)",
@@ -125,7 +126,7 @@ impl LoadTotals {
             self.compressed,
             self.by_discard,
             self.pixels as f64 / 1e6,
-            s(cpu),
+            s(elapsed),
             s(self.codec_us),
             s(self.convert_us),
             s(self.rgba_us),
@@ -391,7 +392,7 @@ mod tests {
         assert_eq!(
             totals.describe(Duration::from_millis(12_340), false, (2, 3)),
             "texture load: 12.3 s, 2/3 textures loaded; 2 decodes (1 of a texture already shown, 1 compressed to BC7; discard 0..5: [1, 0, 0, 0, 0, 1]), \
-             1.0 Mpx; decode CPU 0.1 s (codec 0.1, convert 0.0, rgba 0.0, mips 0.0, bc7 0.0, staging 0.0); \
+             1.0 Mpx; decode jobs 0.1 s (codec 0.1, convert 0.0, rgba 0.0, mips 0.0, bc7 0.0, staging 0.0); \
              downloaded 2.5 MB in 3 replies; disk cache 1 hits / 1 misses, 7 read as BC7 without a decode; \
              first pixels of 2 downloaded textures 0.40 s after their request on average, 0.56 s weighted by their size on screen \
              (0 asked before that size was known)"

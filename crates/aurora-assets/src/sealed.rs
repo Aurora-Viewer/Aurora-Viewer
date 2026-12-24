@@ -194,7 +194,7 @@ impl Key {
         let mut header = [0u8; HEADER];
         header.copy_from_slice(&file[..HEADER]);
         let len = plain_len(&header);
-        if file.len() as u64 != sealed_len(len) {
+        if len > file.len() as u64 || file.len() as u64 != sealed_len(len) {
             return Err(invalid("size"));
         }
         let key = self.file_key(&header)?;
@@ -274,7 +274,7 @@ impl<R: Read + Seek> Reader<R> {
             inner.read_exact(&mut header)?;
             if is_sealed(&header) {
                 len = plain_len(&header);
-                if total != sealed_len(len) {
+                if len > total || total != sealed_len(len) {
                     return Err(invalid("size"));
                 }
                 let key = key.file_key(&header)?;
@@ -306,6 +306,12 @@ impl<R: Read + Seek> Reader<R> {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// Return the underlying stream at its current physical position.
+    /// This can differ from the plaintext position by a buffered chunk.
+    pub fn into_inner(self) -> R {
+        self.inner
     }
 }
 
@@ -417,6 +423,10 @@ mod tests {
         let mut cut = sealed.clone();
         cut.pop();
         assert!(key.open(cut).is_err(), "truncated");
+        let mut bad = sealed;
+        bad[HEADER - 8..HEADER].fill(0xff);
+        assert!(key.open(bad.clone()).is_err());
+        assert!(Reader::new(Cursor::new(bad), &key).is_err());
     }
 
     #[test]

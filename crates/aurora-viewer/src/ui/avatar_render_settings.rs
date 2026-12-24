@@ -200,11 +200,10 @@ impl AvatarRenderSettings {
                             }
                         }
                     });
-                    egui::ScrollArea::vertical().id_salt(WINDOW).auto_shrink([false, false]).show_rows(
-                        ui,
-                        ROW_H,
-                        shown.len(),
-                        |ui, range| {
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt(WINDOW)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, ROW_H, shown.len(), |ui, range| {
                             if shown.is_empty() {
                                 ui.label(RichText::new(aurora_i18n::tr!("avatar-render-empty")).color(p.muted));
                             }
@@ -256,8 +255,7 @@ impl AvatarRenderSettings {
                                     }
                                 });
                             }
-                        },
-                    );
+                        });
                 },
             );
             ui.add_space(6.0);

@@ -1,8 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
-//   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h
-//     Copyright (C) 2010-2026, Linden Research, Inc.
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
+//     newview/llpanelobjectinventory.h, newview/llinventoryfunctions.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llpanelobjectinventory.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -26,12 +29,25 @@ pub(super) fn state_id() -> Id {
     Id::unique("open_object_contents_selection")
 }
 
-fn focus_id(object: Uuid) -> Id {
+pub(crate) fn focus_id(object: Uuid) -> Id {
     Id::unique(("open_object_contents_focus", object))
 }
 
 pub(super) fn clear(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Selection>(state_id()));
+}
+
+/// Empties the selection once its items are deleted (the DeleteItems
+/// question confirmed, `App::remove_open_contents`): asking leaves it as it
+/// is, so a Cancel keeps it, as Firestorm's onItemsRemovalConfirmation does.
+pub(crate) fn deselect(ctx: &egui::Context, object: Uuid) {
+    let Some(mut selection) = ctx.data(|d| d.get_temp::<Selection>(state_id())) else {
+        return;
+    };
+    if selection.object == Some(object) {
+        selection.items.clear();
+        ctx.data_mut(|d| d.insert_temp(state_id(), selection));
+    }
 }
 
 /// Offline `open-multi` scenario: exercise the ordinary focused-list shortcut.
@@ -109,7 +125,7 @@ pub(crate) fn shortcuts(
             && world
                 .objects
                 .index_of_uuid(&object)
-                .is_some_and(|idx| build.contents_editable(world, idx))
+                .is_some_and(|idx| build.contents_removable(world, idx))
         {
             let ids: Vec<_> = items
                 .iter()
@@ -117,8 +133,9 @@ pub(crate) fn shortcuts(
                 .map(|item| item.id)
                 .collect();
             if !ids.is_empty() {
+                // the selection stays until the question is answered
+                // (`deselect`)
                 actions.push(ContentsAction::Remove(object, ids));
-                selection.items.clear();
             }
         }
     }
@@ -177,10 +194,10 @@ pub(super) fn show(
 ) -> Vec<ContentsAction> {
     let mut selection = ui.ctx().data(|d| d.get_temp::<Selection>(state_id())).unwrap_or_default();
     selection.sync(object, items.iter().map(|item| item.id).collect(), ui.layer_id());
-    let editable = world
+    let removable = world
         .objects
         .index_of_uuid(&object)
-        .is_some_and(|idx| build.contents_editable(world, idx));
+        .is_some_and(|idx| build.contents_removable(world, idx));
     let mut actions = Vec::new();
     let mut batch = selected_items(&selection, object, items);
     let zone = egui::Frame::new()
@@ -204,7 +221,7 @@ pub(super) fn show(
                 selection.items.clear();
                 batch.clear();
             }
-            egui::ScrollArea::both()
+            crate::ui::scroll_area::ScrollArea::both()
                 .max_width(ui.available_width())
                 .max_height(height)
                 .min_scrolled_height(height)
@@ -304,9 +321,8 @@ pub(super) fn show(
                                 if menu::item_tip(ui, p, "briefcase-filled", label, transfers.is_ok(), tip) {
                                     actions.push(ContentsAction::Take(object, taken.to_vec()));
                                 }
-                                if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), editable) {
+                                if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), removable) {
                                     actions.push(ContentsAction::Remove(object, taken.iter().map(|item| item.item_id).collect()));
-                                    selection.items.clear();
                                 }
                             });
                         });

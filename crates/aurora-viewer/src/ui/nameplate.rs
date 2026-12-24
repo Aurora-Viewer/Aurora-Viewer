@@ -5,6 +5,8 @@
 //   newview/llvoicevisualizer.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, name tag distance and
+//     complexity) and Cinder Roxley (FS:CR, FIRE-1061 relation colours)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1102,7 +1104,9 @@ impl Plates {
                 grow,
                 still: self.still,
             };
-            aurora_render::world_label_at(painter.ctx(), Some(tag.at));
+            // (frame generation follows each avatar's plate from frame to
+            // frame, its point pulled toward the eye and moving with it)
+            aurora_render::world_label_of(painter.ctx(), tag.at, &("name tag", tag.id));
             let (rect, surface, slot) = paint::plate(&env, tag, &state, &mut entry.cache);
             placed(tag.id, rect, tag.at, slot);
             if self.click_combo && entry.combo.busy(now) {

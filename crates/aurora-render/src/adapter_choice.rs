@@ -199,16 +199,85 @@ impl Notice {
 }
 
 /// The notice for these adapters, if any: no discrete GPU shown, or one
-/// that cannot present.
-pub fn hint(candidates: &[Candidate]) -> Option<Notice> {
+/// that cannot present. "No discrete GPU" only where NVIDIA's Optimus layer
+/// is installed (`optimus`, asked only then): it is what can hide the
+/// card, and the notice's advice (the NVIDIA Control Panel) is for it. On
+/// every PC with only an integrated GPU, and off Windows, it named a card
+/// and a setting the PC does not have, in Preferences and in each crash
+/// report's GPU notice row.
+pub fn hint(candidates: &[Candidate], optimus: impl FnOnce() -> bool) -> Option<Notice> {
     let discrete = candidates.iter().filter(|c| c.kind == Kind::Discrete);
     if discrete.clone().count() == 0 {
-        candidates.iter().any(|c| c.kind == Kind::Integrated).then_some(Notice::NoDiscrete)
+        (candidates.iter().any(|c| c.kind == Kind::Integrated) && optimus()).then_some(Notice::NoDiscrete)
     } else if discrete.clone().all(|c| !c.surface) {
         Some(Notice::DiscreteCannotPresent)
     } else {
         None
     }
+}
+
+/// NVIDIA's Optimus layer, which can hide the NVIDIA card of a hybrid PC
+/// from Vulkan (`hint`).
+pub const OPTIMUS_LAYER: &str = "VK_LAYER_NV_optimus";
+
+/// Which Vulkan driver showed the card the start's message names (#6148).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// A driver of its own: the card maker's, or Mesa's on Linux.
+    Own,
+    /// Microsoft's Dozen (Vulkan on Direct3D 12), while Vulkan also lists
+    /// another GPU driver: `AURORA_VULKAN_DRIVERS=keep`, or the loader's
+    /// driver variables set by the user, let Dozen in beside it, and
+    /// `AURORA_GPU` can pick it. That driver failed too, but the PC has one:
+    /// the box must not say it has none.
+    Dozen,
+    /// Dozen, and no other GPU driver listed: at this start Vulkan reached
+    /// the card through no driver of its maker. Not proof that the PC has
+    /// none: the loader's driver variables, set by the user, can hide it.
+    DozenOnly,
+}
+
+/// The card the start's message names when no card opened (#6148): the
+/// first in the order tried whose error is one of Aurora's reasons (`Lack`),
+/// the one the user most likely wants, with that reason and the driver that
+/// showed it. `dozen_only`: Vulkan listed the cards only once Dozen was let
+/// back in. `failed` holds the cards tried and their errors, in the plan's
+/// order. None when no error is one of them: the last error stands, as
+/// before.
+pub fn lacking(candidates: &[Candidate], failed: &[(usize, String)], dozen_only: bool) -> Option<(String, Lack, Driver)> {
+    failed.iter().find_map(|(i, why)| {
+        let lack = Lack::find(why)?;
+        let gpu = &candidates.get(*i)?.name;
+        Some((gpu.clone(), lack, driver(candidates, gpu, dozen_only)))
+    })
+}
+
+/// The driver that showed the adapter `name`. Dozen alone only when no
+/// other adapter listed is a GPU with a driver of its own: a software
+/// renderer (llvmpipe, SwiftShader) is no driver of the card's maker. Not
+/// matched card by card: Dozen's name holds Direct3D 12's name for the card,
+/// which need not be the Vulkan driver's, and a wrong match would tell a PC
+/// that has the maker's driver that it has none.
+fn driver(candidates: &[Candidate], name: &str, dozen_only: bool) -> Driver {
+    if dozen_only {
+        Driver::DozenOnly
+    } else if dozen_card(name).is_none() {
+        Driver::Own
+    } else if candidates.iter().any(|c| c.kind != Kind::Cpu && dozen_card(&c.name).is_none()) {
+        Driver::Dozen
+    } else {
+        Driver::DozenOnly
+    }
+}
+
+/// Dozen's name for a card (Mesa's Vulkan on Direct3D 12,
+/// `vulkan_drivers.rs`): `Microsoft Direct3D12 (<the card>)`.
+const DOZEN_NAME: (&str, &str) = ("Microsoft Direct3D12 (", ")");
+
+/// The card behind Dozen's name, when `name` is one.
+pub fn dozen_card(name: &str) -> Option<&str> {
+    let (open, close) = DOZEN_NAME;
+    name.strip_prefix(open)?.strip_suffix(close).filter(|card| !card.is_empty())
 }
 
 /// The start of the startup warning when a software renderer draws: the
@@ -378,7 +447,7 @@ mod tests {
         let p = plan(&list, &Wanted::parse("rtx"));
         assert_eq!(p.order, vec![0]);
         assert_eq!(p.reason, Reason::WantedCannotPresent);
-        assert_eq!(hint(&list), Some(Notice::DiscreteCannotPresent));
+        assert_eq!(hint(&list, || false), Some(Notice::DiscreteCannotPresent));
     }
 
     #[test]
@@ -483,10 +552,102 @@ mod tests {
     #[test]
     fn hint_when_only_an_integrated_gpu_is_seen() {
         let list = [c("Intel(R) Graphics", Kind::Integrated, Some(512), true)];
-        assert_eq!(hint(&list), Some(Notice::NoDiscrete));
-        assert!(Notice::NoDiscrete.log_line().contains("NV_optimus"));
+        // only where Optimus can hide a card: not on every laptop with
+        // integrated graphics alone, nor off Windows
+        assert_eq!(hint(&list, || true), Some(Notice::NoDiscrete));
+        assert_eq!(hint(&list, || false), None);
+        assert!(Notice::NoDiscrete.log_line().contains(OPTIMUS_LAYER));
         let list = [c("NVIDIA GeForce RTX 4090", Kind::Discrete, Some(24138), true)];
-        assert_eq!(hint(&list), None);
+        assert_eq!(hint(&list, || panic!("not asked with a discrete GPU")), None);
+    }
+
+    #[test]
+    fn the_start_names_the_first_card_tried_that_lacks_a_feature() {
+        let list = [
+            c("NVIDIA GeForce GTX 660", Kind::Discrete, Some(2048), true),
+            c("Intel(R) HD Graphics 4600", Kind::Integrated, Some(512), true),
+            c(
+                "Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)",
+                Kind::Integrated,
+                Some(512),
+                true,
+            ),
+        ];
+        let lacks = |l: Lack| format!("device request failed: {}", l.message());
+        // a driver's own error first, then two lacks: the first lack, in the
+        // order tried (the plan's, not the list's)
+        let failed = [
+            (0, "device request failed: VK_ERROR_INITIALIZATION_FAILED".to_owned()),
+            (1, lacks(Lack::FirstInstance)),
+            (2, lacks(Lack::DescriptorIndexing)),
+        ];
+        assert_eq!(
+            lacking(&list, &failed, false),
+            Some(("Intel(R) HD Graphics 4600".into(), Lack::FirstInstance, Driver::Own))
+        );
+        let reversed = [failed[2].clone(), failed[1].clone()];
+        // Dozen's name says it, without the retry; the other cards are
+        // native: Dozen, but not Dozen alone
+        assert_eq!(
+            lacking(&list, &reversed, false),
+            Some((list[2].name.clone(), Lack::DescriptorIndexing, Driver::Dozen))
+        );
+        // listed only once Dozen was let back in: every card is Dozen's
+        assert_eq!(lacking(&list, &failed, true).map(|l| l.2), Some(Driver::DozenOnly));
+        // no lack among the errors: none, the last error stands
+        assert_eq!(lacking(&list, &failed[..1], false), None);
+        assert_eq!(lacking(&list, &[], false), None);
+    }
+
+    #[test]
+    fn dozen_alone_only_when_no_other_gpu_driver_is_listed() {
+        let dozen = "Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)";
+        let lacks = format!("device request failed: {}", Lack::DescriptorIndexing.message());
+        // AURORA_VULKAN_DRIVERS=keep: the card's own driver and Dozen both
+        // listed. The native one fails for another reason, or AURORA_GPU
+        // picks Dozen first: Dozen is named, but the PC has a driver
+        let keep = [
+            c("Intel(R) Iris(R) Xe Graphics", Kind::Integrated, Some(512), true),
+            c(dozen, Kind::Integrated, Some(512), true),
+        ];
+        let failed = [
+            (0, "device request failed: VK_ERROR_INITIALIZATION_FAILED".to_owned()),
+            (1, lacks.clone()),
+        ];
+        assert_eq!(lacking(&keep, &failed, false).map(|l| l.2), Some(Driver::Dozen));
+        let wanted = plan(&keep, &Wanted::parse("direct3d12"));
+        assert_eq!(wanted.order, vec![1, 0]);
+        let failed: Vec<_> = wanted.order.iter().map(|&i| (i, lacks.clone())).collect();
+        assert_eq!(
+            lacking(&keep, &failed, false),
+            Some((dozen.into(), Lack::DescriptorIndexing, Driver::Dozen))
+        );
+        // a native driver of another card counts too: no claim card by card
+        let other = [
+            c("NVIDIA GeForce GTX 660", Kind::Discrete, Some(2048), true),
+            c(dozen, Kind::Integrated, Some(512), true),
+        ];
+        assert_eq!(lacking(&other, &[(1, lacks.clone())], false).map(|l| l.2), Some(Driver::Dozen));
+        // Dozen's cards and a software renderer only: no maker's driver
+        let alone = [
+            c(dozen, Kind::Integrated, Some(512), true),
+            c("Microsoft Direct3D12 (Microsoft Basic Render Driver)", Kind::Cpu, None, true),
+            c(LLVMPIPE, Kind::Cpu, None, true),
+        ];
+        // (the same list when VK_LOADER_DRIVERS_SELECT picks Dozen alone on
+        // a PC with the maker's driver: the box says what Vulkan showed at
+        // this start, not that the PC has no such driver)
+        assert_eq!(lacking(&alone, &[(0, lacks)], false).map(|l| l.2), Some(Driver::DozenOnly));
+    }
+
+    #[test]
+    fn dozens_name_holds_the_card() {
+        assert_eq!(
+            dozen_card("Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)"),
+            Some("Intel(R) Iris(R) Xe Graphics")
+        );
+        assert_eq!(dozen_card("Intel(R) Iris(R) Xe Graphics"), None);
+        assert_eq!(dozen_card("Microsoft Direct3D12 ()"), None);
     }
 
     const LLVMPIPE: &str = "llvmpipe (LLVM 19.1.7, 256 bits)";

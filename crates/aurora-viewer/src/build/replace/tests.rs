@@ -143,7 +143,7 @@ impl Harness {
         }
         if let Some(event) = self.world.apply(event) {
             match event {
-                NetEvent::ObjectProperties(props) => self.tool.on_properties(&self.world, props),
+                NetEvent::ObjectProperties(props) => self.tool.on_properties(&self.world, props, std::iter::empty()),
                 NetEvent::TaskInventory {
                     object,
                     serial,
@@ -739,6 +739,7 @@ fn full_candidate_permissions_override_missing_update_ownership_and_keep_real_re
                 owner_mask: if modifiable { u32::MAX } else { !perm::MODIFY },
                 ..Default::default()
             }],
+            std::iter::empty(),
         );
         let draft = h.tool.replacement.draft.as_mut().unwrap();
         draft.source = None;

@@ -8,11 +8,15 @@
 //   newview/llviewermessage.cpp
 //     Copyright (C) 2010-2012, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, legacy IM log names) and
+//     Kitty Barnett (RLVa:KB, chat filters in transcripts)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
 //   newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (FS:LO, IMs kept out of the nearby log) and
+//     Ansariel Hiller (FS:Ansariel, object IMs in the nearby log)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -96,6 +100,12 @@ impl SessionLog {
     /// before it (the target_* of chatterBoxHistoryCoro).
     pub(super) fn opened_by(&mut self, opener: Opener) {
         self.opener = Some(opener);
+    }
+
+    /// Where the server's history will stop, for the tests.
+    #[cfg(test)]
+    pub(super) fn opener(&self) -> Option<&Opener> {
+        self.opener.as_ref()
     }
 }
 
@@ -1101,6 +1111,7 @@ mod tests {
             first: "Jane".into(),
             last: "Doe".into(),
             grid: "agni".into(),
+            labels: Vec::new(),
         };
         w.chat_log.cfg.log_im = false;
         w.chat_log.cfg.log_nearby = false;
@@ -1112,6 +1123,35 @@ mod tests {
         assert!(w.chat_log.import(vec![from.clone()]));
         assert_eq!(imported(&mut w).added, 2);
         std::fs::remove_dir_all(from).unwrap();
+        clean(&w, &root);
+    }
+
+    #[test]
+    fn the_login_import_runs_on_another_grid_once_its_label_is_known() {
+        use crate::world::chat_log::import::Account;
+        let root = temp();
+        let app = temp();
+        for (folder, peer) in [("jane_doe.osgrid", "Bob"), ("jane_doe.metropolis", "Carol"), ("jane_doe", "Dave")] {
+            std::fs::create_dir_all(app.join(folder)).unwrap();
+            let line = format!("[2026/10/01 12:00]  {peer}: hello\n");
+            std::fs::write(app.join(folder).join(format!("{peer}.txt")), line).unwrap();
+        }
+        let mut w = world(&root, Uuid::from_u128(1));
+        w.chat_log.set_legacy_apps(vec![app.clone()]);
+        w.chat_log.cfg.log_im = true;
+        let mut account = Account {
+            first: "Jane".into(),
+            last: "Doe".into(),
+            grid: "custom_http___login_osgrid_org".into(),
+            labels: Vec::new(),
+        };
+        // another grid's folders cannot be told apart: nothing read
+        assert!(!w.chat_log.import_found(account.clone()));
+        account.labels = vec!["osgrid".into()];
+        assert!(w.chat_log.import_found(account));
+        // that grid's folder only
+        assert_eq!(imported(&mut w).added, 1);
+        std::fs::remove_dir_all(app).unwrap();
         clean(&w, &root);
     }
 

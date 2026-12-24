@@ -133,7 +133,7 @@ pub fn window(ctx: &egui::Context, p: &Palette, st: &mut SelfTestUi, view: &View
             widgets::progress(ui, p, "rlva_selftest", fraction, ui.available_width(), &text, None);
             ui.label(RichText::new(&view.current).size(11.0).color(p.muted));
         }
-        egui::ScrollArea::both()
+        crate::ui::scroll_area::ScrollArea::both()
             .id_salt("rlva_selftest_report")
             .auto_shrink([false, false])
             .show(ui, |ui| match report {

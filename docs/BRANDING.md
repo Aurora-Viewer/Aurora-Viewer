@@ -12,8 +12,10 @@ In the code, always use the resolved `Palette` (`p.violet`, `p.ink`…),
 from Preferences › Appearance › Skin › Interface colours
 (`interface_colors.rs`): they pick the accent (`violet`), the windows'
 background (`panel`) and the text (`ink`), and the other accent, surface
-and text roles follow from those three. So never pick a role for its
-violet: a teal or pink accent, or a light background, must still read.
+and text roles follow from those three; they pick `teal` too, one colour
+for all its uses, from which nothing follows. So never pick a role for its
+violet or its teal: a teal or pink accent, a red `teal`, or a light
+background, must still read.
 On a chosen background the states and `teal` move in lightness to read
 4.5:1, their hue kept; a configured chat colour goes through
 `ui::colors::text` for the same reason.
@@ -87,7 +89,9 @@ dragging a handle switch to `violet_light`, like any selection.
   minimap keeps the Legacy Viewer's opacity with the border and the shadow of the
   windows. Menus, submenus, right-click menus and drop-down lists get this
   glass from a single place (`menu::glaze`, at the end of the frame, in the
-  world): a new menu has nothing to do to get it.
+  world): a new menu has nothing to do to get it. Only a menu over an opaque
+  part of a window (the import preview's stage) calls `menu::over_window` in
+  its rows, so that its glass blurs the window and not the world behind it.
   Gradients are reserved for brand elements (login background, auroras,
   fill of the progress bar).
 - **Preferences › Aurora.** The page of what Aurora does differently from

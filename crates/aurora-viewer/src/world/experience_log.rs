@@ -5,6 +5,7 @@
 //   llui/lltrans.cpp, llui/lltrans.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, log days expire)
 //   newview/skins/default/xui/en/panel_experience_log.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

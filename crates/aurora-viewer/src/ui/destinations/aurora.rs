@@ -507,7 +507,7 @@ impl AuroraState {
         small_label(ui, &cache.count_line, 11.5, p.muted_dim);
         ui.add_space(4.0);
         if !self.placeholder(ui, p, guide, cache.items.is_empty()) {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("destinations-compact")
                 .auto_shrink([false, false])
                 .show(ui, |ui| self.rows(ui, p, guide, env, &cache, action));
@@ -677,7 +677,7 @@ impl AuroraState {
         let mut pick = None;
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(rail.shrink2(Vec2::new(8.0, 10.0))));
         r.set_clip_rect(rail);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("destinations-rail")
             .auto_shrink([false, false])
             .show(&mut r, |ui| {
@@ -724,7 +724,7 @@ impl AuroraState {
         v.set_clip_rect(panel);
         let mut same = None;
         if let Some(i) = selected {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("destinations-preview")
                 .auto_shrink([false, false])
                 .show(&mut v, |ui| same = self.preview(ui, p, guide, env, &cache, &cache.items[i], action));
@@ -935,7 +935,7 @@ fn cards(ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, cache: &C
     let pictures = &mut guide.pictures;
     let mut clicked = None;
     ui.spacing_mut().item_spacing.y = 12.0;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("destinations-cards")
         .auto_shrink([false, false])
         .show_rows(ui, card_h, rows, |ui, range| {

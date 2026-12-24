@@ -15,6 +15,8 @@
 //   newview/llworldmapview.cpp, newview/llworldmapview.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tonya Souther (FS:TS, teleport offset to avatars) and
+//     Kitty Barnett (RLVa:KB, @showloc and @tploc on the map)
 //   newview/fsradar.cpp
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only

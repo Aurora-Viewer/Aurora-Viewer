@@ -294,7 +294,7 @@ fn sized_buttons_and_a_scroll_edge_have_a_real_visible_indicator() {
                             }
                         };
                         if scrolled {
-                            egui::ScrollArea::vertical().max_height(70.0).show(ui, button);
+                            crate::ui::scroll_area::ScrollArea::vertical().max_height(70.0).show(ui, button);
                         } else {
                             button(ui);
                         }

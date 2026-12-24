@@ -17,6 +17,7 @@
 //   llwindow/llwindowwin32.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @startim and @shownames checks)
 //   newview/skins/default/xui/en/notifications.xml,
 //   newview/skins/default/xui/en/panel_notify_textbox.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
@@ -690,6 +691,35 @@ impl Notifications {
             entry.body = body;
         }
     }
+
+    /// A notice's giver relabelled by a name that arrived (an offer's
+    /// `title` or `body`, and its `name_links`): the listed notice and the
+    /// snapshot `take_departures` keeps of it change together, so that a
+    /// notice answered before the next look leaves for the history with the
+    /// name its toast showed, its title and its link in agreement. `None`
+    /// keeps that text. The text stays settled (`settle`): the refreshes
+    /// that call this write it as RLVa allowed when the notice came.
+    pub fn relabel(&mut self, id: u64, title: Option<String>, body: Option<String>, name_links: Vec<NameLink>) {
+        if let Some((_, entry)) = self.seen.iter_mut().find(|(seen, _)| *seen == id) {
+            if let Some(title) = &title {
+                entry.title.clone_from(title);
+            }
+            if let Some(body) = &body {
+                entry.body.clone_from(body);
+            }
+            entry.name_links.clone_from(&name_links);
+        }
+        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+            if let Some(title) = title {
+                n.title = title;
+            }
+            if let Some(body) = body {
+                n.body = body;
+            }
+            n.name_links = name_links;
+        }
+    }
+
     /// The id of the last notification pushed (0 before the first).
     pub fn last_id(&self) -> u64 {
         self.next

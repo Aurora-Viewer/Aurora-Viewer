@@ -54,7 +54,7 @@ pub fn show(
         };
         ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).wrap());
         ui.add_space(4.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("world_look_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
