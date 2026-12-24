@@ -13352,6 +13352,16 @@ impl Backend {
         crate::present::choose_for(&self.present_modes, self.vsync, self.direct, forced)
     }
 
+    /// The mode the window is presented in (`present::presented`): the
+    /// `config`'s, or the Fifo of sl-ngx's presenter while it runs.
+    fn presented_mode(&self) -> wgpu::PresentMode {
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let presenter = self.fg_presenter.is_some();
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let presenter = false;
+        crate::present::presented(self.config.present_mode, presenter)
+    }
+
     /// The window showed one more frame, the interface alone included:
     /// counted while direct presentation's first frames are shown with vsync.
     fn vsync_first_shown(&mut self) {
@@ -15346,7 +15356,7 @@ impl Backend {
             self.rlva_resolution_divisor = params.rlva_resolution_divisor;
             self.rebuild_targets();
         }
-        stats.present_mode = Some(self.config.present_mode);
+        stats.present_mode = Some(self.presented_mode());
         // (and at each frame while their pipelines compile: a set for another
         // G-buffer format leaves the settings as asked, with nothing held
         // back to tell the frames apart, `apply_settings`. Streamline refusing
@@ -15583,9 +15593,9 @@ impl Backend {
                 }
             }
             self.set_presentation(self.vsync, self.direct, cfg!(target_os = "linux") && self.fg_on());
-            // (again: `end_vsync_first` and the line above may have changed
-            // it since, and the frame limiter follows it)
-            stats.present_mode = Some(self.config.present_mode);
+            // (again: `end_vsync_first`, sl-ngx's presenter and the line above
+            // may have changed it since, and the frame limiter follows it)
+            stats.present_mode = Some(self.presented_mode());
             // Windows' frame generation, or Reflex alone: the frame's token
             // and its first markers, before the acquire (Reflex's sleep is
             // the main thread's, before it reads the next frame's input:

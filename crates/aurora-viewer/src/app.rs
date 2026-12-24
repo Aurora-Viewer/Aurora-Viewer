@@ -4342,6 +4342,7 @@ impl App {
     }
 
     fn back_to_login(&mut self, error: Option<String>) {
+        self.vf_end_session();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -13274,6 +13275,9 @@ impl App {
         self.outfit_portrait_frame(&gfx.renderer);
         self.photo_update(&mut gfx.renderer);
         self.studio_photo_frame(&mut gfx.renderer);
+        // Keep an already-open viewfinder's rendered framing after the
+        // final camera update. Skip the opening frame as before.
+        let keep_photo_view = self.viewfinder_on() && self.settings.photo_fov_before.is_some();
         self.viewfinder_frame(&mut gfx.renderer);
         self.director_frame(dt);
         self.director_pointer(&gfx.window);
@@ -14196,6 +14200,9 @@ impl App {
                     });
                 }
             }
+            if keep_photo_view && studio_view.is_none() {
+                self.vf_keep_view();
+            }
             // a turn made on purpose leaves with the controls just handed over
             if std::mem::take(&mut self.force_agent_update) {
                 self.net.send(NetCommand::ForceAgentUpdate);
@@ -15042,12 +15049,15 @@ impl App {
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.fitted_probe_slots(self.settings.probe_count.clamp(8, 256));
-            if self.probes.slots != slots || self.probes.level != self.settings.reflection_probes {
+            // AURORA_PROBE_LEVEL for this launch (0 to 3), else the setting
+            let level = crate::scene::probes::level_override().unwrap_or(self.settings.reflection_probes);
+            if self.probes.slots != slots || self.probes.level != level {
                 self.probes.slots = slots;
-                self.probes.level = self.settings.reflection_probes.min(3);
+                self.probes.level = level;
                 self.probes.reset();
             }
             self.probes.range = self.settings.probe_range.min(self.settings.draw_distance);
+            self.probes.refresh_per_sec = crate::scene::probes::refresh_rate(self.settings.probe_refresh);
             if self.probes.hdr != self.settings.hdr_emissive {
                 self.probes.hdr = self.settings.hdr_emissive;
                 self.probes.refresh();
@@ -18876,7 +18886,7 @@ impl App {
         self.frame_profile.settings(|| {
             format!(
                 "{width}x{height} vsync={} direct={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
-                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} {:?}",
+                 max_avatars={} shadows={} shadow_quality={} probes={} probe_refresh={} mirrors={} pbr_enabled={} {:?}",
                 s.vsync,
                 s.direct_present,
                 if s.fps_cap { s.fps_limit } else { 0 },
@@ -18885,7 +18895,8 @@ impl App {
                 s.max_avatars,
                 s.shadows,
                 s.shadow_quality,
-                s.reflection_probes,
+                crate::scene::probes::level_override().unwrap_or(s.reflection_probes),
+                crate::scene::probes::refresh_rate(s.probe_refresh),
                 s.mirrors,
                 s.pbr_enabled,
                 s.render_settings(),

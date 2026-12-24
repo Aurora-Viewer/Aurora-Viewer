@@ -4831,7 +4831,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = 尚不�
 ui-profile-this-user-has-no-picks = 此使用者沒有精選地點
 ui-profile-this-user-has-no-classified-listings = 此使用者沒有分類廣告
 ui-inventory-controls-library = 素材庫
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = 相機可超出繪製距離、進入地面以下並更靠近物件
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = 在區域內瞬間傳送後，相機將重新回到化身身後。關閉此選項時，相機保持在原位。
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = 相機跟隨化身時帶有微小延遲：數值越高，跟隨移動越平滑緩慢（預設為 1，0 = 無延遲）
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = 物件移動時，相機跟隨其對焦的物件
@@ -7489,7 +7488,6 @@ login-photo-quality-off = 上次執行期間，在照片級畫質將各項圖形
 login-photo-quality-off-ok = 確定
 login-photo-quality-off-back-on = 重新開啟
 login-camera-limits-title = 相機限制已恢復
-login-camera-limits = 與傳統檢視器一樣，相機再次限制在繪製距離內，並會在牆壁與物件前停下。若要再次關閉：偏好設定 › 相機 › 行為，“相機無限制”與“停用相機碰撞”。
 login-camera-limits-ok = 確定
 login-camera-limits-preferences = 相機偏好設定
 common-teleport-2 = 瞬間傳送
