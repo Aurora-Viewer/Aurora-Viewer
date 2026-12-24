@@ -530,6 +530,11 @@ impl BuildTool {
             item_id,
             running,
         });
+        self.send(BuildCmd::GetScriptRunning {
+            handle,
+            object_id,
+            item_id,
+        });
         self.contents.running.insert((object_id, item_id), (running, None));
     }
 

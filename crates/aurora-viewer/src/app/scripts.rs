@@ -287,6 +287,7 @@ impl App {
                 mode.as_str(),
                 "object"
                     | "object-readonly"
+                    | "object-error"
                     | "object-save"
                     | "object-syntax"
                     | "object-indent"
@@ -355,6 +356,7 @@ impl App {
                 mode.as_str(),
                 "object"
                     | "object-readonly"
+                    | "object-error"
                     | "object-save"
                     | "object-syntax"
                     | "object-indent"
@@ -489,8 +491,8 @@ impl App {
                 self.apply_script_action(action);
             }
         }
-        if self.frame_count == 320 && matches!(mode.as_str(), "error" | "save" | "object-save") {
-            let target = if mode == "object-save" {
+        if self.frame_count == 320 && matches!(mode.as_str(), "error" | "object-error" | "save" | "object-save") {
+            let target = if matches!(mode.as_str(), "object-error" | "object-save") {
                 let Some(target) = self
                     .script_editors
                     .documents
@@ -507,7 +509,7 @@ impl App {
                     item: Uuid::from_u128(8102),
                 }
             };
-            let source = if mode == "error" {
+            let source = if matches!(mode.as_str(), "error" | "object-error") {
                 DEFAULT_SOURCE.replace("llSay(0, \"Hello, Avatar!\");", "AURORA_DEMO_SYNTAX_ERROR")
             } else {
                 DEFAULT_SOURCE.replace("Hello, Avatar!", "Bonjour, Aurora !")

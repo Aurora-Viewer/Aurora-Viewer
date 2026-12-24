@@ -1170,6 +1170,12 @@ mod tests {
         editor.requested_running = None;
         let confirmed = labels(editor);
         assert!(confirmed.iter().any(|label| label == aurora_i18n::tr!("script-running")));
+
+        editor.compile_failed = true;
+        editor.set_resume_running(false);
+        let recovery = labels(editor);
+        assert!(recovery.iter().any(|label| label == aurora_i18n::tr!("script-running")));
+        assert!(!recovery.iter().any(|label| label == aurora_i18n::tr!("script-stopped-requested")));
     }
 
     #[test]

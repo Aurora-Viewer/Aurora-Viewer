@@ -113,6 +113,8 @@ pub struct Editor {
     // Keep the requested state when the simulator stops a failed compile.
     resume_running: bool,
     recovery_choice_explicit: bool,
+    compile_failure_stop_pending: bool,
+    recovery_in_flight: Option<bool>,
     running_correction: Option<bool>,
     status: String,
     errors: Vec<String>,
@@ -182,18 +184,21 @@ impl Editor {
     fn request_running(&mut self, running: bool) {
         self.run_intent_revision = self.run_intent_revision.wrapping_add(1);
         self.requested_running = Some(running);
+        self.recovery_in_flight = None;
         self.running_correction = None;
         if self.compile_failed {
             self.resume_running = running;
             self.recovery_choice_explicit = true;
+            self.compile_failure_stop_pending = false;
         }
     }
 
     fn set_resume_running(&mut self, running: bool) {
         self.run_intent_revision = self.run_intent_revision.wrapping_add(1);
-        self.requested_running = Some(running);
+        self.requested_running = None;
         self.resume_running = running;
         self.recovery_choice_explicit = true;
+        self.compile_failure_stop_pending = false;
     }
 
     fn submit(&mut self) -> Option<Action> {
@@ -201,7 +206,9 @@ impl Editor {
         let running = if self.compile_failed {
             self.resume_running
         } else {
-            self.requested_running.unwrap_or(self.running.unwrap_or(false))
+            self.requested_running
+                .or(self.recovery_in_flight)
+                .unwrap_or(self.running.unwrap_or(false))
         };
         self.saving = Some(PendingSave {
             request,
@@ -209,7 +216,7 @@ impl Editor {
             compile: self.compile,
             experience: self.experience.selected,
             running,
-            recovery: self.compile_failed,
+            recovery: self.compile_failed || self.recovery_in_flight.is_some(),
             run_intent_revision: self.run_intent_revision,
         });
         self.status = aurora_i18n::tr!("script-saving").into();
@@ -376,6 +383,8 @@ impl Editors {
             e.requested_running = None;
             e.resume_running = false;
             e.recovery_choice_explicit = false;
+            e.compile_failure_stop_pending = false;
+            e.recovery_in_flight = None;
             e.running_correction = None;
             e.close_prompt = false;
             e.close_after_save = false;
@@ -672,6 +681,8 @@ impl Editors {
             run_intent_revision: 0,
             resume_running: false,
             recovery_choice_explicit: false,
+            compile_failure_stop_pending: false,
+            recovery_in_flight: None,
             running_correction: None,
             status: if can_read {
                 aurora_i18n::tr!("common-loading-2")
@@ -784,10 +795,13 @@ impl Editors {
                 if saved.compiled {
                     e.resume_running = false;
                     e.recovery_choice_explicit = false;
+                    e.compile_failure_stop_pending = false;
+                    e.recovery_in_flight = None;
                     if pending.recovery && e.run_intent_revision == pending.run_intent_revision {
-                        e.requested_running = Some(pending.running);
+                        e.recovery_in_flight = Some(pending.running);
                     }
                     if e.run_intent_revision != pending.run_intent_revision {
+                        e.recovery_in_flight = None;
                         let requested = e.requested_running.unwrap_or(e.running.unwrap_or(pending.running));
                         if requested != pending.running && !target.object.is_nil() {
                             e.requested_running = Some(requested);
@@ -795,6 +809,8 @@ impl Editors {
                         }
                     }
                 } else {
+                    e.compile_failure_stop_pending = true;
+                    e.recovery_in_flight = None;
                     e.resume_running = if e.run_intent_revision == pending.run_intent_revision {
                         pending.running
                     } else {
@@ -833,7 +849,8 @@ impl Editors {
 
     pub fn running(&mut self, target: ScriptTarget, running: bool, compile: Option<CompileTarget>) {
         if let Some(e) = self.documents.iter_mut().find(|e| e.target == target) {
-            let first_report = e.running.is_none();
+            let save_pending = e.saving.is_some();
+            let live_request_pending = e.requested_running.is_some();
             // LLLiveLSLEditor::processScriptRunningReply: the first reply
             // names the VM. A Lua source (its item subtype, which set Luau
             // when the editor opened) stays Lua whatever the reply says:
@@ -845,11 +862,18 @@ impl Editors {
                 e.compile = compile;
                 e.baseline_compile = compile;
             }
-            if e.requested_running == Some(running) {
+            if !save_pending {
                 e.requested_running = None;
-            }
-            if first_report && e.compile_failed && !e.recovery_choice_explicit {
-                e.resume_running = running;
+                e.recovery_in_flight = None;
+                if e.compile_failed && !e.recovery_choice_explicit {
+                    // A failed compile may produce repeated Stopped reports.
+                    // Keep the pre-failure choice through its Stop reports and
+                    // ignore stale status while settling a live request.
+                    if !live_request_pending && (!e.compile_failure_stop_pending || running) {
+                        e.compile_failure_stop_pending = false;
+                        e.resume_running = running;
+                    }
+                }
             }
             e.running = Some(running);
         }
@@ -955,11 +979,7 @@ impl Editors {
                     Err(reason) => {
                         let pending = e.saving.take();
                         if let Some(pending) = pending {
-                            e.resume_running = if e.run_intent_revision == pending.run_intent_revision {
-                                pending.running
-                            } else {
-                                e.requested_running.unwrap_or(e.running.unwrap_or(pending.running))
-                            };
+                            e.resume_running = e.requested_running.or(e.running).unwrap_or(pending.running);
                         }
                         e.close_after_save = false;
                         e.compile_failed = true;
@@ -1282,7 +1302,10 @@ mod tests {
         let Some(Action::Save { options, .. }) = editors.documents[0].save() else {
             panic!("save after successful recovery")
         };
-        assert!(!options.running, "canceling recovery must supersede the earlier Run intent");
+        assert!(
+            options.running,
+            "after the simulator reports Running, future saves follow that confirmed state"
+        );
     }
 
     #[test]
@@ -2244,6 +2267,107 @@ print(\"bye\")"
     }
 
     #[test]
+    fn a_different_running_reply_clears_live_request_and_refreshes_implicit_recovery() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(89),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.request_running(target, false);
+
+        editors.running(target, true, None);
+
+        assert_eq!(editors.documents[0].requested_running, None);
+        assert_eq!(editors.documents[0].running, Some(true));
+
+        editors.documents[0].compile_failed = true;
+        editors.documents[0].recovery_choice_explicit = false;
+        editors.documents[0].resume_running = true;
+        editors.documents[0].compile_failure_stop_pending = true;
+        editors.running(target, false, None);
+        assert!(
+            editors.documents[0].resume_running,
+            "the compile-failure Stop report does not erase the recovery Run"
+        );
+        assert!(editors.documents[0].compile_failure_stop_pending);
+
+        editors.running(target, false, None);
+        assert!(
+            editors.documents[0].resume_running,
+            "repeated Stopped reports do not erase the recovery Run"
+        );
+        assert!(editors.documents[0].compile_failure_stop_pending);
+
+        editors.running(target, true, None);
+        assert!(
+            editors.documents[0].resume_running,
+            "implicit recovery follows the current simulator report"
+        );
+        assert!(!editors.documents[0].compile_failure_stop_pending);
+        editors.running(target, false, None);
+        assert!(
+            !editors.documents[0].resume_running,
+            "a later independent Stop refreshes implicit recovery"
+        );
+    }
+
+    #[test]
+    fn a_running_reply_during_a_save_keeps_the_pending_live_request() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(90),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].source.push_str(" // changed");
+        let Some(Action::Save { .. }) = editors.documents[0].save() else {
+            panic!("start save")
+        };
+        editors.request_running(target, false);
+
+        editors.running(target, true, None);
+
+        assert_eq!(editors.documents[0].requested_running, Some(false));
+    }
+
+    #[test]
+    fn object_contents_run_change_queries_the_confirmed_state() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let object = crate::demo::action_id(118);
+        let object_index = world.objects.index_of_uuid(&object).expect("demo object");
+        let item = Uuid::from_u128(123456);
+        let mut tool = crate::build::BuildTool::default();
+
+        tool.set_script_running(&world, object_index, item, false);
+
+        assert!(matches!(
+            tool.out.as_slice(),
+            [
+                aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                    object_id: set_object,
+                    item_id: set_item,
+                    running: false,
+                    ..
+                }),
+                aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::GetScriptRunning {
+                    object_id: query_object,
+                    item_id: query_item,
+                    ..
+                })
+            ] if *set_object == object && *query_object == object && *set_item == item && *query_item == item
+        ));
+    }
+
+    #[test]
     fn a_recovery_run_is_retained_until_a_running_reply_confirms_it() {
         let target = ScriptTarget {
             object: Uuid::from_u128(91),
@@ -2387,7 +2511,11 @@ print(\"bye\")"
                 assert!(!editors.documents[0].resume_running);
                 assert_eq!(editors.documents[0].requested_running, Some(false));
                 editors.running(target, true, None);
-                assert_eq!(editors.documents[0].requested_running, Some(false));
+                assert_eq!(editors.documents[0].requested_running, None);
+                assert!(
+                    !editors.documents[0].resume_running,
+                    "the stale Run reply must not replace the queued Stop"
+                );
             } else {
                 editors.running(target, false, None);
             }
@@ -2396,7 +2524,10 @@ print(\"bye\")"
             let Some(Action::Save { options, .. }) = editors.documents[0].save() else {
                 panic!("save the corrected source")
             };
-            assert!(!options.running, "a stopped script must not be resumed automatically");
+            assert!(
+                !options.running,
+                "a stopped script (initially running={stop_after_error}) must not be resumed automatically"
+            );
         }
     }
 
@@ -2540,6 +2671,58 @@ print(\"bye\")"
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(upload_running, Some(true), "a preprocessing error must preserve the run intent");
+    }
+
+    #[test]
+    fn failed_preprocessing_uses_a_newer_simulator_status() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(90),
+            item: Uuid::from_u128(80),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        let mut settings = settings::ScriptSettings {
+            preprocessor: true,
+            ..Default::default()
+        };
+        editors.documents[0].processor_settings = settings.clone();
+        editors.documents[0].source = "#error test".into();
+        assert!(editors.documents[0].save().is_none());
+        editors.running(target, false, None);
+
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while editors.documents[0].processing.is_some() && std::time::Instant::now() < until {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                editors.show(ui.ctx(), &p, &mut settings, &mut crate::ui::color_picker::Preferences::default());
+            });
+            output.textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(editors.documents[0].compile_failed);
+        assert!(!editors.documents[0].resume_running);
+
+        editors.documents[0].source = "default { state_entry() {} }".into();
+        assert!(editors.documents[0].save().is_none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut upload_running = None;
+        while std::time::Instant::now() < deadline && upload_running.is_none() {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                actions = editors.show(ui.ctx(), &p, &mut settings, &mut crate::ui::color_picker::Preferences::default());
+            });
+            output.textures_delta.clear();
+            upload_running = actions.into_iter().find_map(|action| match action {
+                Action::Save { options, .. } => Some(options.running),
+                _ => None,
+            });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(upload_running, Some(false), "a local error must not restore a stale Run snapshot");
     }
 
     #[test]
