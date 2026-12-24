@@ -2058,6 +2058,11 @@ fn test_variables_at_start(settings: &mut Settings) {
         settings.defaults_follow_reported_layout = true;
     }
     apply_test_overrides(settings);
+    // AURORA_DEMO_MEDIA=transparent: the transparent web pages setting for
+    // this run, without changing the user's file
+    if std::env::var_os("AURORA_DEMO").is_some() && std::env::var("AURORA_DEMO_MEDIA").is_ok_and(|v| v == "transparent") {
+        settings.media.transparent_background = true;
+    }
     // AURORA_DEMO_OMNIFILTER: on, on the demo's rules, for this run
     if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
         && let Some(omnifilter) = crate::demo::omnifilter::settings()

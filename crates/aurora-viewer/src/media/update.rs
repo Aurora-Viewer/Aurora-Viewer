@@ -111,6 +111,7 @@ impl MediaManager {
 
     pub fn update(&mut self, world: &mut World, scene: &mut Scene, renderer: &mut Renderer, f: &MediaFrame) {
         let now = Instant::now();
+        self.transparent_background = f.settings.transparent_background;
         self.free_slots(renderer, &mut scene.textures, now);
         let _ = self.plugins(f.settings);
         self.on_parcel_messages(world, f.settings);
@@ -945,7 +946,7 @@ impl MediaManager {
             // (`aurora_media::unpremultiply`). A video plugin's fourth
             // byte is no alpha, and an older CEF plugin paints an opaque
             // canvas: both stay opaque.
-            let preserve_alpha = p.transparent_capable();
+            let preserve_alpha = self.transparent_background && p.transparent_capable();
             let rect = match (fresh || reclassify, p.dirty()) {
                 (false, Some(r)) => (
                     (r.left.max(0) as u32).min(mw),

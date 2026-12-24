@@ -278,6 +278,9 @@ impl MediaManager {
     /// viewer PR #6015 by shadoskill, indra/newview/llviewermedia.cpp,
     /// originally LGPL 2.1 only).
     fn is_transparent_at(&self, key: &MediaKey, st: Vec2) -> bool {
+        if !self.transparent_background {
+            return false;
+        }
         #[cfg(test)]
         if let Some(test) = self.test_transparent {
             return test(key, st);
@@ -997,6 +1000,13 @@ mod tests {
             .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
             .expect("the front face takes the hit");
         assert_eq!(hit.key, front);
+        // with the setting off the page keeps its opaque canvas
+        media.test_transparent = Some(|_, _| true);
+        assert!(
+            media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_some(),
+            "the setting off keeps the page opaque"
+        );
+        media.transparent_background = true;
         // the front page transparent at the pixel: the face behind takes it
         media.test_transparent = Some(|k, _| matches!(k, MediaKey::Prim { face: 0, .. }));
         let hit = media
@@ -1078,6 +1088,7 @@ mod tests {
         assert!(hit.t < 2.9, "near hit at t {}, expected the near quad", hit.t);
         // the near quad's pixels transparent: the far quad of the same
         // face takes the hit, no second cast and no other face needed
+        media.transparent_background = true;
         media.test_transparent = Some(|_, st| st.x < 0.5);
         let hit = media
             .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)

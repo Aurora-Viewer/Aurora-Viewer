@@ -46,6 +46,11 @@ pub fn page(cx: &mut Cx) {
             &field!(media.show_on_others),
         );
         cx.toggle(
+            tr!("ui-options-transparent-pages"),
+            tr!("ui-options-transparent-pages-help"),
+            &field!(media.transparent_background),
+        );
+        cx.toggle(
             tr!("ui-options-first-click-interaction"),
             tr!("ui-options-the-first-click-goes-directly-to-the-page-when"),
             &field!(media.first_click_interact),

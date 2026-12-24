@@ -449,6 +449,11 @@ pub struct MediaSettings {
     pub prim_media: bool,
     /// MediaShowOnOthers: media on other avatars' attachments.
     pub show_on_others: bool,
+    /// Aurora's own: honor a web page's alpha on prims and HUDs, so
+    /// the world shows through where the page paints nothing and fully
+    /// transparent pixels let clicks through (off by default; needs the
+    /// patched CEF plugin).
+    pub transparent_background: bool,
     /// PluginInstancesTotal.
     pub max_instances: usize,
     /// PermAllowScriptedMedia: let scripts start the parcel media.
@@ -489,6 +494,7 @@ impl Default for MediaSettings {
             enabled: true,
             prim_media: true,
             show_on_others: false,
+            transparent_background: false,
             max_instances: 8,
             allow_scripted: false,
             first_click_interact: true,
@@ -599,6 +605,10 @@ pub struct MediaManager {
     last_diag: Instant,
     /// Picking geometry of media objects (shape key, faces).
     pick_cache: HashMap<Uuid, (u64, std::sync::Arc<Vec<Option<interact::CpuFace>>>)>,
+    /// This launch's `MediaSettings::transparent_background`: whether a
+    /// page's alpha is honored on prim faces and in picking (set by
+    /// `update` from the settings).
+    transparent_background: bool,
     /// Tests only: whether a face's page pixel at texture coordinates
     /// reads as fully transparent (`is_transparent_at`), standing in
     /// for a running page.
@@ -647,6 +657,7 @@ impl Default for MediaManager {
             force_autoplay: false,
             last_diag: Instant::now() - Duration::from_secs(15),
             pick_cache: HashMap::new(),
+            transparent_background: false,
             #[cfg(test)]
             test_transparent: None,
             last_pixel: None,
