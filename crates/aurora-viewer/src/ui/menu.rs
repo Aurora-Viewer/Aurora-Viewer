@@ -33,6 +33,7 @@ mod command;
 pub use super::toolbar::commands::identified;
 pub use command::command;
 
+use super::options::cx::fold;
 use super::widgets::dyn_once;
 use crate::theme::Palette;
 use aurora_i18n::UiUpper;
@@ -1956,6 +1957,19 @@ thread_local! {
     static FILTER: std::cell::RefCell<Option<Filter>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The rows the last filtered frame listed, greyed ones too, by path and
+    /// label.
+    static LISTED: std::cell::RefCell<Vec<(Vec<String>, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The rows the last filtered frame listed on this thread, by path and label.
+#[cfg(test)]
+pub(crate) fn listed() -> Vec<(Vec<String>, String)> {
+    LISTED.with_borrow(Clone::clone)
+}
+
 /// A [`searchable`] menu is being filtered: its rows not matching, its
 /// separators and its titles are not drawn.
 pub(crate) fn filtering() -> bool {
@@ -1984,17 +1998,18 @@ pub(crate) fn search_path(label: &str, body: impl FnOnce()) {
     }
 }
 
-/// The words of a query, lower case.
+/// The words of a query, folded as the Preferences search folds them: lower
+/// case and without accents, so "preferences" finds "Préférences".
 fn query_words(query: &str) -> Vec<String> {
-    query.split_whitespace().map(str::to_lowercase).collect()
+    fold(query).split_whitespace().map(str::to_owned).collect()
 }
 
 /// Every word of the query is in the entry's label or in the name of one of
 /// the sub-menus it is in ("home" finds Go Home and Set Home to Here, "world
 /// map" the Map of World).
 fn entry_matches(words: &[String], path: &[String], label: &str) -> bool {
-    let label = label.to_lowercase();
-    let path: Vec<String> = path.iter().map(|s| s.to_lowercase()).collect();
+    let label = fold(label);
+    let path: Vec<String> = path.iter().map(String::as_str).map(fold).collect();
     words
         .iter()
         .all(|w| label.contains(w.as_str()) || path.iter().any(|s| s.contains(w.as_str())))
@@ -2041,6 +2056,8 @@ fn filter_row(ui: &mut Ui, p: &Palette, label: &str) -> bool {
             return None;
         }
         f.matches += 1;
+        #[cfg(test)]
+        LISTED.with_borrow_mut(|listed| listed.push((f.path.clone(), label.to_owned())));
         Some(above(&f.path, &mut f.shown, &mut f.headed))
     });
     match lead {
@@ -2136,6 +2153,8 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         body(ui);
         return;
     }
+    #[cfg(test)]
+    LISTED.with_borrow_mut(Vec::clear);
     FILTER.set(Some(Filter {
         words,
         path: Vec::new(),
@@ -2312,6 +2331,19 @@ mod tests {
         assert!(!entry_matches(&words("world map"), &world, "Search"));
         assert!(entry_matches(&words("  mini   map "), &world, "Mini-map"));
         assert!(!entry_matches(&words("teleport home"), &[], "Go Home"));
+    }
+
+    /// The search folds accents and case on both sides, as the Preferences
+    /// search does: a French label is found typed without its accents, and
+    /// the other way round.
+    #[test]
+    fn search_ignores_accents() {
+        assert!(entry_matches(&words("preferences"), &[], "Préférences"));
+        assert!(entry_matches(&words("PRÉFÉRENCES"), &[], "Preferences"));
+        assert!(entry_matches(&words("reperes"), &["Monde".to_owned()], "Repères"));
+        assert!(entry_matches(&words("parametres"), &["Paramètres".to_owned()], "Graphiques"));
+        assert!(entry_matches(&words("l'eau"), &[], "Marcher sur l’eau"));
+        assert!(!entry_matches(&words("preferences"), &[], "Profil"));
     }
 
     #[test]

@@ -1565,7 +1565,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn command_search_routes_preferences_toolbar_and_saved_places() {
+    fn command_search_routes_preferences_presets_and_saved_places() {
         use crate::ui::command_search::{Action, Sources};
         use crate::ui::options::Page;
         use crate::world::landmarks::SavedPlace;
@@ -1629,6 +1629,33 @@ pub(crate) mod tests {
                 action,
                 Some(Action::Environment(crate::ui::environment::EnvAction::Pick(kind, choice.asset)))
             );
+        }
+    }
+
+    /// The toolbar's own commands are rows of the wolf menu (#5313), and the
+    /// palette lists each of them once: a section of its own for them listed
+    /// them twice. Preferences tabs may share a label and are left out.
+    #[test]
+    fn command_search_lists_each_toolbar_command_once() {
+        let preferences = aurora_i18n::tr!("common-preferences");
+        for id in [
+            "inventory_dual",
+            "texture_library",
+            "group_titles",
+            "webbrowser",
+            "quickprefs",
+            "snapshot_to_disk",
+            "photo_roll",
+            "360capture",
+            "water_walk",
+        ] {
+            let command = crate::ui::toolbar::command(id).expect("a toolbar command");
+            let rows = palette_rows(command.label());
+            let found = rows
+                .iter()
+                .filter(|(path, label)| label == command.label() && path.first().map(String::as_str) != Some(preferences))
+                .count();
+            assert_eq!(found, 1, "{id}: {rows:?}");
         }
     }
 
@@ -1727,6 +1754,29 @@ pub(crate) mod tests {
         hide_location: bool,
     ) -> (Panels, Option<crate::ui::command_search::Action>) {
         search_frames(query, sources, hide_location, false)
+    }
+
+    /// The rows the palette lists for `query`, greyed ones too, by path and
+    /// label.
+    fn palette_rows(query: &str) -> Vec<(Vec<String>, String)> {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let settings = crate::settings::Settings::default();
+        let mut panels = Panels::from_settings(&settings);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        search.toggle(&ctx);
+        let status = status(false, false);
+        for events in [vec![], vec![], vec![egui::Event::Text(query.to_owned())], vec![]] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
+            }));
+        }
+        menu::listed()
     }
 
     /// The palette opened, `query` typed, then Enter: on a frame of its own,

@@ -29557,9 +29557,12 @@ impl ApplicationHandler for App {
                     }
                     // The color dialog and an emoji picker own Escape before
                     // camera shortcuts. egui already received the event above.
+                    // The palette, drawn over them all, closes first: it
+                    // gives the focus back (`command_search_input` below).
                     let eyedropper = ui::widgets::color::pipette::armed(&self.egui_ctx);
                     if pressed
                         && code == KeyCode::Escape
+                        && !self.command_search.is_open()
                         && (self.build.ui.color_picker.is_open()
                             || self.script_editors.color_open()
                             || eyedropper
