@@ -1790,6 +1790,9 @@ impl SoundManager {
                 s.queued_by_packet = false;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
+                // the stopped playback ends the identity the flags describe
+                s.invalidated = false;
+                s.request_asked = s.asked;
             } else if s.playing.is_none()
                 && (s.suspended_voice.is_some_and(|v| ids.contains(&v)) || s.retired_voices.iter().any(|r| ids.contains(r)))
             {
@@ -1802,6 +1805,8 @@ impl SoundManager {
                 s.queued_by_packet = false;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
+                s.invalidated = false;
+                s.request_asked = s.asked;
             }
         }
         self.triggered.retain(|t| {
@@ -2663,6 +2668,37 @@ mod tests {
         sounds.update(None, &world, &listener, t0 + Duration::from_secs(2));
         let restarted = sounds.sources[&child].playing.expect("the fresh ask plays").voice;
         assert_ne!(restarted, voice, "restarted as a new request, not gain-only");
+    }
+
+    /// Stopping a playback from the Sound explorer ends the identity
+    /// its flags describe: no nil invalidation or stale request ask
+    /// survives into the next snapshot's decision.
+    #[test]
+    fn stopping_a_playback_clears_the_request_identity() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let asset = Uuid::from_u128(58);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 48000], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, asset, 0.6, 0, t0, true, t0);
+        sounds.update(None, &world, &listener, t0);
+        let voice = sounds.sources[&child].playing.expect("playing").voice;
+        sounds.attach_at(None, child, Uuid::nil(), 0.0, 0, t0, false, t0);
+        assert!(sounds.sources[&child].invalidated, "nil invalidated the identity");
+        sounds.stop_logged(None, &[voice]);
+        let s = &sounds.sources[&child];
+        assert!(s.playing.is_none() && s.pending.is_none(), "stopped");
+        assert!(!s.invalidated, "the invalidation clears with the playback");
+        assert_eq!(s.request_asked, s.asked, "the request ask resets to the source ask");
     }
 
     /// Nil invalidation survives queue promotion: the promoted
