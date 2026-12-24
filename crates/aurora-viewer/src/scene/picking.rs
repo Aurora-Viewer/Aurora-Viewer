@@ -688,7 +688,7 @@ impl Scene {
                 self.gpu
                     .iter()
                     .enumerate()
-                    .filter_map(|(idx, g)| (g.hud && g.owner_avatar == own).then_some(idx)),
+                    .filter_map(|(idx, g)| (g.hud && g.owner_avatar == own && !world.hud_put_away(idx)).then_some(idx)),
             );
         } else {
             self.pick.ray_candidates(ray, &mut candidates);
@@ -730,12 +730,9 @@ impl Scene {
         candidates.clear();
         if hud {
             let own = world.objects.index_of_uuid(&world.agent_id);
-            candidates.extend(
-                self.gpu
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, g)| (g.hud && g.owner_avatar.is_some() && g.owner_avatar == own).then_some(idx)),
-            );
+            candidates.extend(self.gpu.iter().enumerate().filter_map(|(idx, g)| {
+                (g.hud && g.owner_avatar.is_some() && g.owner_avatar == own && !world.hud_put_away(idx)).then_some(idx)
+            }));
         } else {
             self.pick.ray_candidates(ray, candidates);
         }
@@ -829,7 +826,7 @@ impl Scene {
                 self.gpu
                     .iter()
                     .enumerate()
-                    .filter_map(|(idx, g)| (g.hud && g.owner_avatar == own).then_some(idx)),
+                    .filter_map(|(idx, g)| (g.hud && g.owner_avatar == own && !world.hud_put_away(idx)).then_some(idx)),
             );
         } else {
             self.pick.ray_candidates(ray, &mut candidates);

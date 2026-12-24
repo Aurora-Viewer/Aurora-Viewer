@@ -1466,6 +1466,7 @@ pub(crate) mod tests {
             location_hidden: false,
             show_bug_report: bug,
             show_huds: true,
+            hud_keys: String::new(),
             hud_zoom: 1.0,
             region: "Aurora Demo",
             parcel: "Aurora Plaza",
@@ -2316,6 +2317,7 @@ pub(crate) mod tests {
             dlss_folder: None,
             metalfx: Default::default(),
             metalfx_fg: Default::default(),
+            direct_present: false,
         };
         let input = egui::RawInput {
             screen_rect: Some(screen),
