@@ -280,6 +280,7 @@ impl App {
             .into_iter()
             .chain(self.inspect_prims())
             .filter_map(|(i, _)| self.world.objects.get(i).map(|o| o.full_id))
+            .chain(self.mcp_bridge.pending_save_uuids())
             .collect();
         for_build(props, area_reads, &self.build.props, used, self.object_menu.take_property_ids())
     }

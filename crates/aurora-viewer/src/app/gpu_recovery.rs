@@ -534,21 +534,22 @@ impl App {
     /// renderer could be made.
     fn replace_renderer(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> Option<Instant> {
         let old = self.gfx.take()?;
+        let old_win = old.window?;
         let started = Instant::now();
         let plan = WindowPlan {
-            size: old.window.inner_size().into(),
-            position: old.window.outer_position().ok(),
-            active: old.window.has_focus(),
-            maximized: old.window.is_maximized(),
+            size: old_win.inner_size().into(),
+            position: old_win.outer_position().ok(),
+            active: old_win.has_focus(),
+            maximized: old_win.is_maximized(),
             // (borderless again only on a screen the system still
             // describes, screen_info.rs: winit would panic sizing it; a
             // kept screen it no longer describes gives way to the one the
             // window is on now)
-            fullscreen: match old.window.fullscreen() {
+            fullscreen: match old_win.fullscreen() {
                 Some(winit::window::Fullscreen::Borderless(monitor)) => crate::screen_info::borderless(
                     monitor
                         .filter(|monitor| crate::screen_info::size(monitor).is_some())
-                        .or_else(|| old.window.current_monitor()),
+                        .or_else(|| old_win.current_monitor()),
                 ),
                 other => other,
             },
@@ -557,14 +558,13 @@ impl App {
         // setting asks for it again once the window is there
         // (apply_fullscreen_setting, which leaves the window windowed while
         // no screen under it is described)
-        if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
+        if plan.fullscreen.is_none() && old_win.fullscreen().is_some() {
             self.fullscreen_applied = false;
         }
         // the layout watch is the connection's keyboard, not the window's:
         // it carries over
         let Gfx {
             mut renderer,
-            window,
             layout_watch,
             ..
         } = old;
@@ -584,7 +584,7 @@ impl App {
         // window's surface, before it
         self.present_gate.close();
         drop(renderer);
-        self.retired_window = Some(window);
+        self.retired_window = Some(old_win);
         if safe {
             self.safe_graphics_after_losses();
         }
@@ -598,8 +598,8 @@ impl App {
         self.cursor_shown.forget();
         self.gfx = Some(Gfx {
             renderer,
-            egui_state,
-            window,
+            egui_state: Some(egui_state),
+            window: Some(window),
             shown: false,
             maximize_on_show: plan.maximized,
             fullscreen_on_show: plan.fullscreen.filter(|_| crate::window_show::FULLSCREEN_ON_SHOW),

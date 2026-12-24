@@ -1490,11 +1490,13 @@ impl RenderError {
 /// `gpu_alloc::buffer_init` no longer panics there). Nothing fails on its
 /// own: a lost device takes every call without a word. As in `Backend`'s
 /// `Drop` (#1650), the surface is left to the process.
-fn lost_at_start(lost: &crate::device_lost::DeviceLost, surface: &Arc<wgpu::Surface<'static>>) -> Result<(), RenderError> {
+fn lost_at_start(lost: &crate::device_lost::DeviceLost, surface: &Option<Arc<wgpu::Surface<'static>>>) -> Result<(), RenderError> {
     if !lost.get() {
         return Ok(());
     }
-    std::mem::forget(surface.clone());
+    if let Some(surface) = surface {
+        std::mem::forget(surface.clone());
+    }
     Err(RenderError::DeviceLost)
 }
 
@@ -3172,8 +3174,9 @@ struct StInit {
 pub(crate) struct Backend {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// Destroyed by hand in `Drop`, unless the device is lost.
-    surface: std::mem::ManuallyDrop<Arc<wgpu::Surface<'static>>>,
+    /// Destroyed by hand in `Drop`, unless the device is lost (None in offscreen mode).
+    surface: Option<std::mem::ManuallyDrop<Arc<wgpu::Surface<'static>>>>,
+    headless_offscreen: Option<wgpu::Texture>,
     /// What the window's surface is made again from, for DLSS frame
     /// generation (`renew_surface`); None off Wayland and for an external
     /// renderer.
@@ -3858,10 +3861,10 @@ impl Drop for Backend {
         }
         if window_held {
             log::warn!("DLSS frame generation: sl-ngx's presenter still holds the window: its surface is left to the process");
-        } else {
+        } else if let Some(surface) = &mut self.surface {
             // SAFETY: dropped once, here, and never used again: the backend
             // is being dropped.
-            unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
+            unsafe { std::mem::ManuallyDrop::drop(surface) };
         }
         // the windows outside's surfaces too, before Streamline is shut
         // down: destroying a surface and the wait before its swapchain goes
@@ -3925,9 +3928,9 @@ pub(crate) struct BackendInit {
     pub queue: wgpu::Queue,
     /// Shared by every camera and replacement backend using this table.
     pub lost_fixed_alpha: Arc<AtomicBool>,
-    /// None in a kept seed (`Backend::seed_of`): the window's surface of
-    /// the moment is put in when a renderer is made from it, since
-    /// `renew_surface` can replace it.
+    /// None in offscreen mode or in a kept seed (`Backend::seed_of`): the
+    /// window's surface of the moment is put in when a renderer is made from
+    /// it, since `renew_surface` can replace it.
     pub surface: Option<Arc<wgpu::Surface<'static>>>,
     pub window: Option<crate::present::WindowHandles>,
     pub external: bool,
@@ -7016,25 +7019,72 @@ impl Backend {
             gpu_frames,
             small_mappable,
         } = init;
-        let surface = surface.ok_or_else(|| RenderError::Surface("no window surface given".into()))?;
-        let caps = surface.get_capabilities(&adapter);
-        let format = output_format
-            .or_else(|| {
-                caps.formats
-                    .iter()
-                    .copied()
-                    .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-                    .or_else(|| caps.formats.first().copied())
-            })
-            .ok_or_else(|| RenderError::Surface("no surface formats".into()))?;
+        let (format, present_modes, present_mode, surface_usage, alpha_mode, vsync, direct_offered, direct, chosen_mode, vsync_first) =
+            if let Some(surface) = &surface {
+                let caps = surface.get_capabilities(&adapter);
+                let format = output_format
+                    .or_else(|| {
+                        caps.formats
+                            .iter()
+                            .copied()
+                            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+                            .or_else(|| caps.formats.first().copied())
+                    })
+                    .ok_or_else(|| RenderError::Surface("no surface formats".into()))?;
+                // one rule for the creation and for later vsync switches (present.rs)
+                let present_modes = caps.present_modes.clone();
+                let vsync = presentation.vsync;
+                // (the window's own surface alone presents directly)
+                let direct_offered = !external && crate::present::direct_offered(adapter.get_info().vendor);
+                let direct = !external && crate::present::direct(presentation, direct_offered);
+                let chosen_mode = crate::present::choose_for(&present_modes, vsync, direct, crate::present::forced());
+                let vsync_first = crate::present::VsyncFirst::before(&present_modes, None, chosen_mode, direct);
+                let present_mode = vsync_first.as_ref().map_or(chosen_mode, |first| first.mode());
+                let mut surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+                if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+                    surface_usage |= wgpu::TextureUsages::COPY_SRC;
+                } else if cfg!(windows) {
+                    // Windows' frame generation copies the window's image before
+                    // the interface: without the copy it stays off
+                    log::info!("presentation: the window's images cannot be copied: no DLSS frame generation");
+                }
+                // frame generation's pacing thread copies its frames into the swapchain
+                // images on a queue of its own (frame_gen_present.rs)
+                if crate::frame_gen_present::opened() && caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+                    surface_usage |= wgpu::TextureUsages::COPY_DST;
+                }
+                let alpha_mode = caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto);
+                (
+                    format,
+                    present_modes,
+                    present_mode,
+                    surface_usage,
+                    alpha_mode,
+                    vsync,
+                    direct_offered,
+                    direct,
+                    chosen_mode,
+                    vsync_first,
+                )
+            } else {
+                let format = output_format.unwrap_or(wgpu::TextureFormat::Bgra8Unorm);
+                let present_modes = vec![wgpu::PresentMode::Fifo];
+                let present_mode = wgpu::PresentMode::Fifo;
+                let surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+                (
+                    format,
+                    present_modes,
+                    present_mode,
+                    surface_usage,
+                    wgpu::CompositeAlphaMode::Opaque,
+                    presentation.vsync,
+                    false,
+                    false,
+                    wgpu::PresentMode::Fifo,
+                    None,
+                )
+            };
         let surface_srgb = format.is_srgb();
-        // one rule for the creation and for later vsync switches (present.rs)
-        let present_modes = caps.present_modes.clone();
-        let vsync = presentation.vsync;
-        // (the window's own surface alone presents directly)
-        let direct_offered = !external && crate::present::direct_offered(adapter.get_info().vendor);
-        let direct = !external && crate::present::direct(presentation, direct_offered);
-        let chosen_mode = crate::present::choose_for(&present_modes, vsync, direct, crate::present::forced());
         log::info!(
             "presentation: {} (vsync {}{}, surface supports {:?})",
             crate::present::name(chosen_mode),
@@ -7042,21 +7092,6 @@ impl Backend {
             if direct { ", direct" } else { "" },
             present_modes
         );
-        let vsync_first = crate::present::VsyncFirst::before(&present_modes, None, chosen_mode, direct);
-        let present_mode = vsync_first.as_ref().map_or(chosen_mode, |first| first.mode());
-        let mut surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
-            surface_usage |= wgpu::TextureUsages::COPY_SRC;
-        } else if cfg!(windows) {
-            // Windows' frame generation copies the window's image before
-            // the interface: without the copy it stays off
-            log::info!("presentation: the window's images cannot be copied: no DLSS frame generation");
-        }
-        // frame generation's pacing thread copies its frames into the swapchain
-        // images on a queue of its own (frame_gen_present.rs)
-        if crate::frame_gen_present::opened() && caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
-            surface_usage |= wgpu::TextureUsages::COPY_DST;
-        }
         let config = wgpu::SurfaceConfiguration {
             usage: surface_usage,
             format,
@@ -7075,7 +7110,7 @@ impl Backend {
             } else {
                 2
             },
-            alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
+            alpha_mode,
             view_formats: vec![],
         };
         // A surface whose first configuration wgpu refused must never be
@@ -7088,7 +7123,10 @@ impl Backend {
         // device-lost callback, not to the error scope) and is met later in
         // the start, as before; a refusal that came with one returns the
         // loss here (`lost_at_start`).
-        if !external && let Err(why) = crate::present::try_configure_main(&surface, &device, &lost, &config) {
+        if !external
+            && let Some(surf) = &surface
+            && let Err(why) = crate::present::try_configure_main(surf, &device, &lost, &config)
+        {
             lost_at_start(&lost, &surface)?;
             log::error!("presentation: the window's surface: {why}");
             return Err(RenderError::Surface(why));
@@ -7992,7 +8030,8 @@ impl Backend {
         let mut r = Backend {
             device,
             queue,
-            surface: std::mem::ManuallyDrop::new(surface),
+            surface: surface.map(std::mem::ManuallyDrop::new),
+            headless_offscreen: None,
             window: window.filter(|_| !external),
             config,
             external,
@@ -11777,6 +11816,7 @@ impl Backend {
     /// try: otherwise a card with room for one set but not two would refuse
     /// every try.
     fn rebuild_targets(&mut self) {
+        self.headless_offscreen = None;
         // (frame generation's feature waits for a reading of the video
         // memory begun after the targets, whichever return is taken)
         let _made = crate::dlss::FgAllocating;
@@ -13330,7 +13370,7 @@ impl Backend {
         }
         let renew = crate::present::renews_surface(self.config.present_mode, mode, fg);
         self.config.present_mode = mode;
-        if self.external {
+        if self.external || self.surface.is_none() {
             return;
         }
         // (sl-ngx's presenter's swapchain is Fifo, its own: the mode is
@@ -13419,6 +13459,9 @@ impl Backend {
         let Some(window) = self.window.clone() else {
             return Err("not on Wayland");
         };
+        if self.surface.is_none() {
+            return Err("offscreen renderer has no window surface");
+        }
         if self.lost.get() {
             return Err("the device is lost");
         }
@@ -13426,7 +13469,7 @@ impl Backend {
         if self.xr_world.is_some() {
             return Err("a VR session holds the window");
         }
-        if Arc::strong_count(&self.surface) != 1 {
+        if self.surface.as_ref().is_none_or(|s| Arc::strong_count(s) != 1) {
             return Err(SURFACE_SHARED);
         }
         // (its swapchain may still hold the window: `fg_presenter_left`)
@@ -13454,15 +13497,17 @@ impl Backend {
         // written again below, on every path that does not abort (a panic
         // meanwhile aborts: `unwind`), before anything reads it or `Drop`
         // lets it go.
-        let old = unsafe { std::mem::ManuallyDrop::take(&mut self.surface) };
-        // (the only holder, checked above: the old Vulkan surface, with the
-        // driver's fifo and commit timer of the wl_surface, is gone before
-        // the new one asks for its own)
-        drop(old);
+        if let Some(mut slot) = self.surface.take() {
+            let old = unsafe { std::mem::ManuallyDrop::take(&mut slot) };
+            // (the only holder, checked above: the old Vulkan surface, with the
+            // driver's fifo and commit timer of the wl_surface, is gone before
+            // the new one asks for its own)
+            drop(old);
+        }
         // SAFETY: this is the window's renderer (`window` is None for any
         // other), and the host keeps the window until it is dropped.
         match unsafe { window.surface() } {
-            Ok(surface) => self.surface = std::mem::ManuallyDrop::new(Arc::new(surface)),
+            Ok(surface) => self.surface = Some(std::mem::ManuallyDrop::new(Arc::new(surface))),
             Err(e) => {
                 // A Vulkan surface on a live window fails only for want of
                 // memory; with the old one gone there is nothing to present
@@ -13495,7 +13540,9 @@ impl Backend {
             return;
         }
         if self.first_configuration.configured() {
-            crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+            if let Some(surface) = &self.surface {
+                crate::present::configure_main(surface, &self.device, &self.lost, &self.config);
+            }
         } else {
             self.configure_first();
         }
@@ -13512,9 +13559,12 @@ impl Backend {
         if self.first_configuration.given_up() {
             return false;
         }
+        let Some(surface) = &self.surface else {
+            return false;
+        };
         let mut config = self.config.clone();
         crate::present::refuse_for_test(&mut config);
-        let taken = crate::present::try_configure_main(&self.surface, &self.device, &self.lost, &config);
+        let taken = crate::present::try_configure_main(surface, &self.device, &self.lost, &config);
         if self.lost.get() {
             return false;
         }
@@ -13588,7 +13638,10 @@ impl Backend {
             "frame generation presents the prototype's way"
         };
         // (the second camera's hold on the surface ends: tried again)
-        if !want || (self.fg_present_refused == Some(FgRefusal::SecondCamera) && Arc::strong_count(&self.surface) == 1) {
+        if !want
+            || (self.fg_present_refused == Some(FgRefusal::SecondCamera)
+                && self.surface.as_ref().is_some_and(|s| Arc::strong_count(s) == 1))
+        {
             self.fg_present_refused = None;
         }
         if !want {
@@ -13630,7 +13683,10 @@ impl Backend {
             log::info!("DLSS: sl-ngx's presenter cannot have the window ({why}): {fallback}");
             return;
         }
-        match crate::dlss::Presenter::new(&self.device, &self.lost, &self.surface, &self.config) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        match crate::dlss::Presenter::new(&self.device, &self.lost, surface, &self.config) {
             Ok(presenter) => {
                 if alone {
                     log::info!("DLSS: sl-ngx's presenter started for Reflex alone, real frames only, under Fifo");
@@ -14579,7 +14635,7 @@ impl Backend {
                 )?;
                 self.vr.set_default_resolution(Some(session.default_resolution));
                 let mut init = (**seed).clone();
-                init.surface = Some(Arc::clone(&self.surface));
+                init.surface = self.surface.as_deref().cloned();
                 init.external = true;
                 init.xr = None;
                 init.width = session.width;
@@ -14791,18 +14847,22 @@ impl Backend {
             world.mirror.image_let_go();
         }
         self.present_gate.release();
-        first.stats.presented = world.mirror.present(
-            &self.device,
-            &self.queue,
-            &self.surface,
-            &sources[0],
-            (mirror_size.0, mirror_size.1),
-            &mut self.egui,
-            // (no interface on a device lost during the eyes' frames; the
-            // mirror checks again at its upload, #3844)
-            mirror_ui.as_ref().filter(|_| !self.lost.get()),
-            &self.lost,
-        );
+        first.stats.presented = if let Some(surface) = &self.surface {
+            world.mirror.present(
+                &self.device,
+                &self.queue,
+                surface,
+                &sources[0],
+                (mirror_size.0, mirror_size.1),
+                &mut self.egui,
+                // (no interface on a device lost during the eyes' frames; the
+                // mirror checks again at its upload, #3844)
+                mirror_ui.as_ref().filter(|_| !self.lost.get()),
+                &self.lost,
+            )
+        } else {
+            false
+        };
         if let Err(e) = world.session.end(grade) {
             log::error!("XR world submission failed: {e}");
             self.adopt_eye_workers(&mut world);
@@ -15013,7 +15073,7 @@ impl Backend {
                 return;
             };
             let mut init = (**seed).clone();
-            init.surface = Some(Arc::clone(&self.surface));
+            init.surface = self.surface.as_deref().cloned();
             init.external = true;
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             {
@@ -15121,7 +15181,7 @@ impl Backend {
             return;
         };
         let mut init = (**seed).clone();
-        init.surface = Some(Arc::clone(&self.surface));
+        init.surface = self.surface.as_deref().cloned();
         init.width = self.config.width;
         init.height = self.config.height;
         init.output_format = Some(self.config.format);
@@ -15686,109 +15746,149 @@ impl Backend {
             // (its surface made again, and refused by wgpu: an image asked
             // of it would panic; tried again by `retry_window`)
             None
-        } else if self.present_gate.holds() {
-            // the image a present kept, the compositor not having shown the
-            // one before (present_gate.rs): this frame's target once it has;
-            // otherwise skipped, after the card's earlier work (a hang stays
-            // on the frame, for the stall watchdog). Before frame generation,
-            // whose presenter would ask the window for a second image. Drawn
-            // to at once for a capture, read back and kept again: the
-            // login place's picture is taken as the viewer closes, hidden
-            // or not (not with DLSS frame generation on, whose presents
-            // pass the gate by)
-            let read = matches!(wanted, Some(Capture::Scene | Capture::Full)) && !self.fg_on();
-            self.present_gate
-                .take_kept(read, || {
-                    self.lost.wait(&self.device);
-                })
-                .map(FrameTarget::Surface)
-        } else if let Some(target) = {
-            // FSR frame generation with the setting: while TAA or FSR writes
-            // the motion vectors, in the window's own frames (not a photo,
-            // another output or VR), with the window in front (`fg_allowed`,
-            // as DLSS frame generation), and not while the window is being
-            // resized: each new size rebuilds its images and its pacing
-            // thread (about 11 ms on top of the swapchain's own rebuild), on
-            // every frame of a drag. It starts again once the size holds.
-            // The test modes always run.
-            // (a swapchain the pacing thread found out of date: configured
-            // again here, the thread that owns the surface; not while
-            // minimised, where it cannot be made: left for the restore, and
-            // frame generation is off until then)
-            if !surface.minimised && crate::present::take_main_outdated() && !self.external {
-                self.quiet_fsr_fg();
-                self.present_gate.release();
-                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
-            }
-            if crate::frame_gen::mode().is_none() {
-                // (AMD's with TAA or FSR: DLSS has its own frame
-                // generation. MetalFX's, on a Mac, with any anti-aliasing:
-                // the prepass writes the motion vectors for it,
-                // `FrameGen::wants_motion`)
-                let metalfx = crate::metalfx_fg::wanted(self.settings.metalfx_fg);
-                let setting = metalfx || crate::frame_gen::amd_wanted(self.settings.fsr_fg);
-                let wanted = setting
-                    && self.fg_allowed
-                    && (metalfx || self.taa.as_ref().is_some_and(|t| t.dlss.is_none()))
-                    && !external_output
-                    && !self.external
-                    && !self.vr.state().engaged()
-                    && !surface.minimised
-                    && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now())
-                    // (nor for a while after its pacing thread ended by itself)
-                    && self.frame_gen.as_ref().is_none_or(|fg| fg.presents(std::time::Instant::now()));
-                // and not while video memory is full: it gives its own back
-                let memory = crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), std::time::Instant::now());
-                if setting && memory == self.frame_gen_memory_full {
-                    self.frame_gen_memory_full = !memory;
-                    if memory {
-                        log::info!("frame generation: video memory refused nothing for a while, on again");
-                    } else {
-                        log::warn!("frame generation: video memory is full, off for now (its images given back)");
-                    }
-                }
-                let wanted = wanted && memory;
-                if wanted && self.frame_gen.is_none() && !self.frame_gen_refused {
-                    self.frame_gen = crate::frame_gen::FrameGen::for_setting(&self.device, &self.queue, metalfx);
-                    self.frame_gen_refused = self.frame_gen.is_none();
-                }
-                if let Some(fg) = &mut self.frame_gen {
-                    fg.set_enabled(wanted);
-                }
-            }
-            &mut self.frame_gen
-        }
-        .as_mut()
-        .filter(|_| !self.external)
-        .and_then(|fg| fg.present_target(&self.device, &self.queue, &self.lost, &self.surface, &self.config, index))
-        {
-            // frame generation presents it itself, after the
-            // generated frame (frame_gen.rs `present`)
-            Some(FrameTarget::Offscreen(target))
-        } else if surface.minimised || self.lost.get() {
-            // minimised: no image to ask for. The swapchain cannot be
-            // created at 0 x 0, and recreating it at the old size is out of
-            // spec and waits for the GPU each time. Nor on a device lost
-            // meanwhile (frame generation's image waited for, say): the
-            // recovery makes a new window.
-            None
-        } else {
-            match crate::outside::image(self.surface.get_current_texture()) {
-                Ok(t) => Some(FrameTarget::Surface(t)),
-                Err(why) => {
-                    crate::present::main_no_image(why);
-                    if matches!(why, NoImage::Outdated | NoImage::Lost) && !self.external {
-                        // (Windows' frame generation off first: DLSS-G
-                        // guide §17, not while the swapchain is made again)
-                        #[cfg(windows)]
-                        if let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut()) {
-                            dlss.fg_off();
+        } else if self.surface.is_some() {
+            if self.present_gate.holds() {
+                // the image a present kept, the compositor not having shown the
+                // one before (present_gate.rs): this frame's target once it has;
+                // otherwise skipped, after the card's earlier work (a hang stays
+                // on the frame, for the stall watchdog). Before frame generation,
+                // whose presenter would ask the window for a second image. Drawn
+                // to at once for a capture, read back and kept again: the
+                // login place's picture is taken as the viewer closes, hidden
+                // or not (not with DLSS frame generation on, whose presents
+                // pass the gate by)
+                let read = matches!(wanted, Some(Capture::Scene | Capture::Full)) && !self.fg_on();
+                self.present_gate
+                    .take_kept(read, || {
+                        self.lost.wait(&self.device);
+                    })
+                    .map(FrameTarget::Surface)
+            } else {
+                let fg_target = {
+                    // FSR frame generation with the setting: while TAA or FSR writes
+                    // the motion vectors, in the window's own frames (not a photo,
+                    // another output or VR), with the window in front (`fg_allowed`,
+                    // as DLSS frame generation), and not while the window is being
+                    // resized: each new size rebuilds its images and its pacing
+                    // thread (about 11 ms on top of the swapchain's own rebuild), on
+                    // every frame of a drag. It starts again once the size holds.
+                    // The test modes always run.
+                    // (a swapchain the pacing thread found out of date: configured
+                    // again here, the thread that owns the surface; not while
+                    // minimised, where it cannot be made: left for the restore, and
+                    // frame generation is off until then)
+                    if !surface.minimised && crate::present::take_main_outdated() && !self.external {
+                        self.quiet_fsr_fg();
+                        self.present_gate.release();
+                        if let Some(main_surface) = self.surface.as_ref() {
+                            crate::present::configure_main(main_surface, &self.device, &self.lost, &self.config);
                         }
-                        self.configure_window();
                     }
+                    if crate::frame_gen::mode().is_none() {
+                        // (AMD's with TAA or FSR: DLSS has its own frame
+                        // generation. MetalFX's, on a Mac, with any anti-aliasing:
+                        // the prepass writes the motion vectors for it,
+                        // `FrameGen::wants_motion`)
+                        let metalfx = crate::metalfx_fg::wanted(self.settings.metalfx_fg);
+                        let setting = metalfx || crate::frame_gen::amd_wanted(self.settings.fsr_fg);
+                        let wanted = setting
+                            && self.fg_allowed
+                            && (metalfx || self.taa.as_ref().is_some_and(|t| t.dlss.is_none()))
+                            && !external_output
+                            && !self.external
+                            && !self.vr.state().engaged()
+                            && !surface.minimised
+                            && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now())
+                            // (nor for a while after its pacing thread ended by itself)
+                            && self.frame_gen.as_ref().is_none_or(|fg| fg.presents(std::time::Instant::now()));
+                        // and not while video memory is full: it gives its own back
+                        let memory = crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), std::time::Instant::now());
+                        if setting && memory == self.frame_gen_memory_full {
+                            self.frame_gen_memory_full = !memory;
+                            if memory {
+                                log::info!("frame generation: video memory refused nothing for a while, on again");
+                            } else {
+                                log::warn!("frame generation: video memory is full, off for now (its images given back)");
+                            }
+                        }
+                        let wanted = wanted && memory;
+                        if wanted && self.frame_gen.is_none() && !self.frame_gen_refused {
+                            self.frame_gen = crate::frame_gen::FrameGen::for_setting(&self.device, &self.queue, metalfx);
+                            self.frame_gen_refused = self.frame_gen.is_none();
+                        }
+                        if let Some(fg) = &mut self.frame_gen {
+                            fg.set_enabled(wanted);
+                        }
+                    }
+                    let main_surface = self.surface.as_ref().expect("checked surface.is_some()");
+                    self.frame_gen
+                        .as_mut()
+                        .filter(|_| !self.external)
+                        .and_then(|fg| fg.present_target(&self.device, &self.queue, &self.lost, main_surface, &self.config, index))
+                };
+                if let Some(target) = fg_target {
+                    // frame generation presents it itself, after the
+                    // generated frame (frame_gen.rs `present`)
+                    Some(FrameTarget::Offscreen(target))
+                } else if surface.minimised || self.lost.get() {
+                    // minimised: no image to ask for. The swapchain cannot be
+                    // created at 0 x 0, and recreating it at the old size is out of
+                    // spec and waits for the GPU each time. Nor on a device lost
+                    // meanwhile (frame generation's image waited for, say): the
+                    // recovery makes a new window.
                     None
+                } else {
+                    let main_surface = self.surface.as_ref().expect("checked surface.is_some()");
+                    match crate::outside::image(main_surface.get_current_texture()) {
+                        Ok(t) => Some(FrameTarget::Surface(t)),
+                        Err(why) => {
+                            crate::present::main_no_image(why);
+                            if matches!(why, NoImage::Outdated | NoImage::Lost) && !self.external {
+                                // (Windows' frame generation off first: DLSS-G
+                                // guide §17, not while the swapchain is made again)
+                                #[cfg(windows)]
+                                if let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut()) {
+                                    dlss.fg_off();
+                                }
+                                self.configure_window();
+                            }
+                            None
+                        }
+                    }
                 }
             }
+        } else {
+            // Headless offscreen GPU mode: render into a cached offscreen texture, never presented.
+            let stale = self.headless_offscreen.as_ref().is_none_or(|tex| {
+                tex.width() != self.config.width || tex.height() != self.config.height || tex.format() != self.config.format
+            });
+            if stale {
+                let desc = wgpu::TextureDescriptor {
+                    label: Some("headless_offscreen"),
+                    size: wgpu::Extent3d {
+                        width: self.config.width,
+                        height: self.config.height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.config.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                };
+                let bytes = u64::from(self.config.width)
+                    * u64::from(self.config.height)
+                    * u64::from(self.config.format.block_copy_size(None).unwrap_or(4));
+                match crate::gpu_alloc::try_texture(&self.device, &desc, &wgpu::TextureViewDescriptor::default(), bytes, false) {
+                    Ok((tex, _)) => self.headless_offscreen = Some(tex),
+                    Err(err) => {
+                        log::warn!("headless offscreen texture allocation failed: {err}");
+                        self.headless_offscreen = None;
+                    }
+                }
+            }
+            self.headless_offscreen.clone().map(FrameTarget::Offscreen)
         };
         // frame generation's feature, kept while it is only paused, goes
         // once it is off, its images were refused at the window's size (a
@@ -23410,9 +23510,9 @@ impl Backend {
             // in a second window image (under Fifo, a refresh later)
             self.queue.present(held);
             self.present_gate.untracked();
-            if fg_generated {
+            if fg_generated && let Some(surface) = &self.surface {
                 prof.mark("fg present");
-                let second = self.surface.get_current_texture();
+                let second = surface.get_current_texture();
                 prof.mark("fg acquire");
                 match crate::outside::image(second) {
                     Ok(t) => {

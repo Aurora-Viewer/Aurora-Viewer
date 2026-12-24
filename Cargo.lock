@@ -602,6 +602,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-mcp"
+version = "0.1.0"
+dependencies = [
+ "aurora-version",
+ "base64 0.23.1",
+ "image",
+ "libc",
+ "log",
+ "parking_lot 0.13.0",
+ "png",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "aurora-media"
 version = "0.1.0"
 dependencies = [
@@ -765,6 +787,7 @@ dependencies = [
  "aurora-editor-sync",
  "aurora-i18n",
  "aurora-llsd",
+ "aurora-mcp",
  "aurora-media",
  "aurora-mesh",
  "aurora-net",
