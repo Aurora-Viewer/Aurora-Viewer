@@ -108,6 +108,10 @@ pub struct ScriptSettings {
     pub colors: BTreeMap<ColorRole, [u8; 4]>,
     pub font_size: f32,
     pub word_wrap: bool,
+    pub param_pills: bool,
+    pub minimap: bool,
+    pub minimap_width: u16,
+    pub minimap_opacity: u8,
     pub search_prefer_left: bool,
     pub search_inline: bool,
     pub convert_tabs: bool,
@@ -142,6 +146,10 @@ impl Default for ScriptSettings {
             colors: BTreeMap::new(),
             font_size: 13.0,
             word_wrap: true,
+            param_pills: true,
+            minimap: true,
+            minimap_width: 60,
+            minimap_opacity: 100,
             search_prefer_left: false,
             search_inline: false,
             convert_tabs: true,
@@ -179,6 +187,7 @@ mod tests {
         let mut settings: ScriptSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings, ScriptSettings::default());
         assert!(settings.word_wrap);
+        assert!(settings.param_pills, "parameter pills start on for existing profiles");
         assert!(!settings.search_prefer_left && !settings.search_inline);
         assert!(settings.convert_tabs && settings.optimize && settings.switches && settings.lazy_lists);
         assert!(!settings.preprocessor && !settings.disk_includes && !settings.owner_say_debug && !settings.recompile);
