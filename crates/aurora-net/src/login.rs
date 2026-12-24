@@ -379,7 +379,7 @@ fn is_linden_grid(uri: &str) -> bool {
 }
 
 /// The login server's host, lower case, with its port when one is given.
-fn login_authority(uri: &str) -> Option<String> {
+pub fn login_authority(uri: &str) -> Option<String> {
     let url = reqwest::Url::parse(uri.trim()).ok()?;
     let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
     Some(match url.port() {

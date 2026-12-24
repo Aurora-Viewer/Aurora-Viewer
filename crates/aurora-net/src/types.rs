@@ -787,6 +787,12 @@ pub enum NetEvent {
         handle: RegionHandle,
         visibility: crate::render_info::Visibility,
     },
+    /// The SimulatorFeatures World holds for a region came from a circuit
+    /// that is gone, and the one still holding the handle cannot ask its
+    /// own yet: they go back to a region's before any answer.
+    SimulatorFeaturesUnknown {
+        handle: RegionHandle,
+    },
     /// SimulatorFeatures of a region (voice server type: "webrtc" / "vivox",
     /// RenderMaterials limits read by LLViewerRegion::resetMaterialsCapThrottle
     /// and getMaxMaterialsPerTransaction; `None` = not given by the region).
@@ -2613,7 +2619,8 @@ pub enum NetCommand {
         request: Uuid,
         token: Uuid,
     },
-    /// Release a fee offer after its draft changes or is removed.
+    /// Release a fee offer, or the fee request of that id still waiting for
+    /// its turn, after its draft changes or is removed.
     DiscardMeshQuote(Uuid),
     RequestBalance,
     /// Estimate for buying `amount` L$ (XML-RPC getCurrencyQuote on the

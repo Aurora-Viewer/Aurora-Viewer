@@ -1127,7 +1127,7 @@ import-suffix-games = Standard moteurs de jeu
 import-suffix-words = Suffixes descriptifs
 import-show-payment = Afficher le paiement
 import-preview-weights = Poids de skinning
-import-preview-joints = Articulations
+import-preview-rig = Aperçu du squelette
 import-preview-overrides = Positions importées
 import-explode-hulls = Éclater les enveloppes
 import-local-free = Aperçu local gratuit
@@ -1303,6 +1303,7 @@ import-quick-preview-upload = { $count ->
 import-invalid-request = Vérifiez le nom, le dossier et les paramètres du fichier.
 import-service-unavailable = Cette région ne propose pas le service d’import nécessaire.
 import-rejected = Le serveur a refusé l’import. Le brouillon est conservé.
+import-price-failed = Pas de tarif pour « { $name } ». Rien n’a été envoyé, et le brouillon est conservé.
 import-error-http = Réponse HTTP { $status }
 import-error-code = Code : { $code }
 import-error-no-details = Le serveur n’a fourni aucun motif supplémentaire.
@@ -1320,6 +1321,20 @@ import-resume = Reprendre les fichiers restants
 import-local-live = Actualiser automatiquement
 import-preview = Aperçu
 import-preview-colors = Couleurs de l’aperçu
+import-preview-expand = Agrandir l’aperçu
+import-preview-collapse = Afficher les réglages (Échap)
+import-mesh-model-skeleton = Squelette seul
+import-mesh-model-help = Ce qui porte le mesh dans la vue Poids. Seul l’aperçu le montre : rien n’en est envoyé.
+import-mesh-pose = Pose
+import-mesh-pose-t = Pose en T
+import-mesh-pose-a = Pose en A
+import-mesh-pose-ao = De votre AO Aurora
+import-mesh-pose-from-ao = { $pose } · AO Aurora
+import-mesh-pose-ao-none = Ajoutez marche, position assise, etc. dans votre AO Aurora.
+import-mesh-pose-ao-missing = Absents de votre AO Aurora : { $poses }
+import-mesh-pose-ao-more = Plus de poses
+import-mesh-pose-ao-open = Configurer votre AO Aurora
+import-mesh-pose-help = Ce que fait le corps dans la vue Poids : une pose en T ou en A immobile, ou un mouvement pour lequel votre AO Aurora a une animation.
 import-reset-settings = Réinitialiser les paramètres
 import-preview-background = Fond
 import-preview-physics-fill = Surface physique
@@ -1360,6 +1375,8 @@ import-loop-out = Fin de boucle
 import-ease-in = Fondu d’entrée
 import-ease-out = Fondu de sortie
 import-reload = Recharger le fichier
+import-file-changed = Modifié ou manquant depuis l’import : { $file }. Remettez en place ce qui manque, puis rechargez avant d’envoyer.
+import-file-held = Lecture impossible pour l’instant : { $file }. Si un autre programme en est la cause, fermez-le, puis rechargez.
 import-reload-material-count = Le nombre de matériaux a changé. Ouvrez à nouveau le fichier.
 import-base-color = Couleur de base
 import-normal = Normales
@@ -1556,7 +1573,6 @@ inventory-tile-small = Petite
 inventory-tile-medium = Moyenne
 inventory-tile-large = Grande
 inventory-folder-empty = Le dossier est vide.
-inventory-column-modified = Modifié
 inventory-pill-link = Lien
 inventory-pill-protected = Verrouillé
 inventory-search-no-copy = pas de copie
@@ -1664,7 +1680,8 @@ inventory-details-picture = Changer la vignette
 inventory-details-in = { $kind } · dans { $folder }
 inventory-details-creator = Créateur
 inventory-details-owner = Propriétaire
-inventory-details-acquired = Acquis le
+inventory-details-acquired = Acquisition
+inventory-details-newest-item = Élément le plus récent
 inventory-details-your-rights = Vos droits
 inventory-details-next-owner = Prochain propriétaire
 inventory-move-folder-count = { $count ->
@@ -2851,6 +2868,21 @@ app-graphics-start-failed-advice =
     • redémarrer le PC.
 
     Détails : { $e }
+app-graphics-start-unlisted =
+    { $count ->
+        [one] Windows voit une carte graphique ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Le pilote Vulkan de la carte est probablement absent ou endommagé.
+       *[other] Windows voit des cartes graphiques ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Leurs pilotes Vulkan sont probablement absents ou endommagés.
+    }
+
+    À essayer :
+    { $count ->
+        [one] • installer le pilote le plus récent depuis le site du fabricant de la carte ({ $site }), avec son option d'installation propre s'il en a une : le pilote du fabricant de l'ordinateur ou de Windows Update peut être fourni sans Vulkan ;
+       *[other] • installer le pilote le plus récent de chaque carte depuis le site de son fabricant ({ $site }), avec son option d'installation propre s'il en a une : les pilotes du fabricant de l'ordinateur ou de Windows Update peuvent être fournis sans Vulkan ;
+    }
+    • redémarrer le PC ;
+    • si cela échoue encore, désactiver les programmes qui ajoutent un écran virtuel ou dessinent par-dessus les jeux, puis relancer Aurora Viewer.
+
+    Détails : { $e }
 app-graphics-start-log = Le journal de ce démarrage : { $log }
 app-graphics-start-log-session = Aurora Viewer n'a pas pu écrire son journal. Les lignes de ce démarrage sont dans une copie qui peut être supprimée dès la fermeture de ce message : { $log }
 app-graphics-start-no-log = Aurora Viewer n'a pas pu écrire de journal pour ce démarrage : son dossier des journaux est peut-être en lecture seule, ou le disque plein.
@@ -3109,6 +3141,11 @@ demo-hud-front = Avant
 ui-appearance-items-right-forearm = Avant-bras droit
 ui-appearance-items-left-forearm = Avant-bras gauche
 ui-options-avatars = Avatars
+ui-options-avatar-loading-mode = Autres avatars en chargement
+ui-options-avatar-loading-display-hint = L’affichage progressif conserve votre réglage du nuage et de la barre de progression. Vous pouvez aussi remplacer chaque avatar par le logo Aurora ou le masquer jusqu’à ce qu’il soit prêt. Votre propre avatar reste inchangé.
+ui-options-avatar-loading-progressive = Affichage progressif
+ui-options-avatar-loading-logo = Logo Aurora
+ui-options-avatar-loading-hide = Masquer
 ui-options-loading-avatars = Avatars en chargement
 ui-options-avatar-cache = Avatars depuis le cache
 ui-options-avatar-cache-help = Pendant que l'apparence et les objets portés d'un avatar arrivent, afficher sa forme, sa peau et ses objets tels qu'ils étaient la dernière fois qu'il a été vu (avec les animations que vos propres objets jouent sur vous), puis ceux de la région (propre à Aurora ; le Legacy Viewer affiche un nuage jusqu'à ce que la région les envoie)
@@ -4838,6 +4875,9 @@ ui-options-touch-click = Main de clic
 ui-options-touch-move = Main de déplacement
 ui-options-touch-pointer = Pointeur de souris normal
 ui-options-reading = Lecture
+ui-options-previews = Aperçus
+ui-options-preview-camera-buttons = Boutons de caméra sous les aperçus
+ui-options-preview-camera-buttons-help = Affiche des boutons pour tourner, monter, baisser et rapprocher les aperçus 3D (Inspecter, Recherche de zone, la fenêtre de l’AO, la fenêtre d’import), quand glisser est difficile. Sans eux, faites glisser l’aperçu, ou donnez-lui le focus et utilisez les flèches, + et -.
 ui-options-motion = Mouvement
 ui-options-hearing = Audition
 ui-options-high-contrast = Contraste élevé
@@ -4889,10 +4929,13 @@ ui-options-surface-color = Fond des fenêtres
 ui-options-surface-color-help = Les barres, les champs et les boutons en découlent.
 ui-options-text-color = Texte
 ui-options-text-color-help = Le texte secondaire en découle. Il est éclairci ou foncé si besoin pour rester lisible sur le fond.
+ui-options-teal-color = Couleur de mise en valeur
+ui-options-teal-color-help = Le turquoise du skin : les étiquettes de ce qui est porté ou actif, les titres de groupe dans les étiquettes de nom, les icônes des notifications, les étiquettes des menus et la fin des barres de progression. Les liens du chat ont leurs propres couleurs, dans l’onglet Couleurs.
 ui-options-all-interface-colors = Toutes les couleurs de l’interface
 ui-options-reset-all = Réinitialiser tout
 ui-options-interface-colors-text-adjusted = Le texte a été ajusté pour rester lisible sur ce fond (contraste de 4,5:1 au moins).
 ui-options-interface-colors-accent-adjusted = L’accent a été ajusté pour rester visible sur ce fond (contraste de 3:1 au moins).
+ui-options-interface-colors-teal-adjusted = La couleur de mise en valeur a été ajustée pour rester lisible sur ce fond (contraste de 4,5:1 au moins).
 ui-options-color-blindness = Daltonisme
 ui-options-color-blindness-help = Les couleurs de l'interface s'adaptent à votre vision des couleurs : ce qui se distingue par la couleur (en ligne, absent, occupé, réussite, avertissements, erreurs…) reste facile à distinguer. Les pastilles de statut se distinguent aussi par leur forme.
 ui-options-color-blindness-strength = Intensité
@@ -5290,6 +5333,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = Impossible de
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = Impossible de désactiver les scripts. Les dégâts sont autorisés dans toute la région. Pour que les armes fonctionnent, les scripts doivent être autorisés.
 ui-land-files-could-not-read-the-file = Impossible de lire le fichier.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Impossible de prendre des objets de plusieurs régions à la fois
+build-take-no-permitted-objects = Impossible de prendre les objets de cette sélection
+build-take-properties-unavailable = Impossible de prendre les objets : les permissions des objets n’ont pas été reçues. Réessayez.
+build-take-region-changed = Impossible de prendre les objets : la région a changé
+build-take-objects-changed = Impossible de prendre les objets : un objet n’est plus disponible ou ses permissions ou restrictions ont changé
+build-take-folder-changed = Impossible de prendre les objets : le dossier de destination n’est plus disponible
 build-copy-no-permission = La copie a échoué car vous ne disposez pas de l'autorisation nécessaire pour copier l'objet '{ $name }'.
 build-copy-no-permission-unnamed = La copie a échoué car vous ne disposez pas de l'autorisation nécessaire pour copier l'objet.
 world-groups-could-not-join-the-session-it-no-longer-exists = Impossible de rejoindre la session (elle n'existe plus).
@@ -5402,6 +5450,8 @@ stage-nearer = Plus près
 stage-further = Plus loin
 stage-reset = Revenir au début
 stage-hint = Glisser pour tourner, clic droit pour déplacer
+stage-hint-short = Glisser : tourner · Clic droit + glisser : déplacer · Double-clic dans le vide : rétablir
+stage-hint-reset = Double-clic dans le vide : rétablir
 stage-light = Fond clair
 stage-dark = Fond sombre
 stage-playing = AO
@@ -5495,7 +5545,7 @@ media-plugins-page-waiting = Téléchargement des plugins média : { $percent } 
 media-plugins-page-failed = Les plugins média n'ont pas encore pu être téléchargés (Préférences › Son et voix › Média)
 media-plugins-page-offer = Les pages web et les médias ont besoin du module web et média d'Aurora (environ { $size } Mo).
 media-plugins-consent-title = Télécharger le module web et média ?
-media-plugins-consent = Les pages web (profils, recherche, navigateur web) et les médias des objets ont besoin du module web et média d'Aurora : environ { $size } Mo, téléchargés une seule fois depuis GitHub et gardés sur cet ordinateur.
+media-plugins-consent-updates = Les pages web (profils, recherche, navigateur web) et les médias des objets ont besoin du module web et média d'Aurora : environ { $size } Mo, téléchargés depuis GitHub, gardés sur cet ordinateur et mis à jour avec le viewer.
 media-plugins-consent-later = Plus tard
 media-plugins-consent-later-hint = Vous pourrez le télécharger plus tard dans Préférences › Son et voix › Média, ou là où une page web ou un média s'afficherait.
 common-inventory = Inventaire
@@ -5580,6 +5630,7 @@ ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = La camér
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Après une téléportation dans la région, la caméra se replace derrière l'avatar. Désactivé, elle reste où elle est.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = La caméra suit l'avatar avec un retard : plus la valeur est haute, plus elle bouge doucement et lentement (1 par défaut, 0 = aucun)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = La caméra suit l'objet sur lequel elle est fixée quand il bouge
+app-inventory-thumbnail-snapshot-unavailable = Cet affichage ne peut pas être capturé : choisissez plutôt un fichier ou collez l’UUID d’une texture.
 app-inventory-thumbnail-invalid-capture = La capture est invalide.
 ui-land-dialogs-deeding-this-parcel-requires-the-group-to-permanently-have = La cession de cette parcelle requiert que le groupe dispose en permanence d'un crédit suffisant pour payer les frais d'occupation de terrain.{ $contribution }{ " Le prix d'achat du terrain n'est pas remboursé au propriétaire. Si une parcelle cédée est vendue, son prix de vente est redistribué à part égale entre les membres du groupe.\u000A\u000ACéder ces " }{ $value0 }{ " m² de terrain au groupe '" }{ $group }' ?
 session-connection-to-the-region-was-lost = La connexion avec la région a été perdue.
@@ -6801,6 +6852,9 @@ world-profiles-lifetime-premium = Premium à vie
 world-profiles-premium = Premium
 world-profiles-premium-plus = Premium Plus
 ui-context-take = Prendre
+ui-context-take-not-owned = Vous ne possédez pas tous les objets que vous allez prendre.
+ui-context-take-permissions-warning = Si vous continuez, les permissions du prochain propriétaire seront appliquées et pourront limiter votre capacité à modifier ou à copier ces objets.
+ui-context-take-question = Voulez-vous vraiment prendre ces objets ?
 world-notifications-take-l-from-your-account = Prendre des L$ de votre compte
 world-notifications-take-control-of-your-keys = Prendre le contrôle de vos touches
 ui-context-take-copy = Prendre une copie
@@ -6986,6 +7040,8 @@ build-ui-contents-refresh = Rafraîchir
 build-ui-contents-filters = Filtres du contenu
 build-ui-contents-next-owner-permissions = Permissions du prochain propriétaire
 build-contents-create-failed = Impossible de créer l’élément dans l’objet : { $message }
+build-contents-cant-modify-content = Vous n'avez pas le droit de modifier le contenu de cet objet.
+build-contents-delete-unavailable = Rien n'a été supprimé. Actualisez le contenu de l'objet et réessayez.
 build-ui-tools-random = Random
 keybinds-zoom-camera-in = Rapprocher la caméra
 ui-contacts-attach-to-conversations = Rattacher à Conversations
@@ -7433,12 +7489,16 @@ ui-options-network = Réseau
 ui-options-maximum-bandwidth = Bande passante maximale
 ui-options-maximum-bandwidth-hint = Ce que les simulateurs peuvent envoyer. Avec davantage, les objets, les avatars et ce qu'ils portent arrivent plus vite ; la demande baisse d'elle-même tant que des paquets se perdent.
 ui-options-download-connections = Connexions de téléchargement
-ui-options-download-connections-hint = Combien de textures et de maillages se téléchargent à la fois. Automatique suit la connexion ; Limité aide quand le réseau coupe pendant le chargement d'une région. Avec une carte réseau connue pour perdre sa connexion sous de nombreux téléchargements, ils restent toujours limités. Actif au prochain lancement.
+ui-options-download-connections-help = Combien de textures et de maillages se téléchargent à la fois. Automatique suit la connexion ; Limité aide quand le réseau coupe pendant le chargement d'une région ; Personnalisé vous laisse choisir le nombre. Avec une carte réseau connue pour perdre sa connexion sous de nombreux téléchargements, il n'y en a jamais plus de 24. Un changement s'applique aussitôt.
 ui-options-download-connections-detected = Sur cet ordinateur, les téléchargements restent limités : { $adapter } a été trouvée.
 ui-options-download-connections-blocked = Indisponible sur cet ordinateur : { $adapter } perd sa connexion quand trop de téléchargements tournent à la fois.
 ui-options-download-connections-automatic = Automatique
 ui-options-download-connections-adaptive = Suivre la connexion (le plus rapide)
 ui-options-download-connections-limited = Limité (24 à la fois)
+ui-options-download-connections-custom = Personnalisé
+ui-options-downloads-at-once = Téléchargements à la fois
+ui-options-downloads-at-once-help = Le nombre maximal de textures, de maillages et d'autres fichiers du monde qui se téléchargent en même temps, sur toutes les grilles. Un nombre plus bas aide avec un VPN ou une connexion faible. Un nombre plus élevé charge plus vite avec une bonne connexion, mais sur une grille OpenSim, un nombre élevé peut couper certaines connexions. S'applique aussitôt : les téléchargements déjà commencés se terminent d'abord.
+ui-options-downloads-at-once-most = Sur cet ordinateur, { $count } au maximum : { $adapter } perd sa connexion quand trop de téléchargements tournent à la fois.
 ui-options-no-neighbour-regions = Seulement la région où je suis
 ui-options-no-neighbour-regions-help = Ne pas se connecter aux régions voisines : plus léger pour le réseau et l'ordinateur, mais elles ne s'affichent pas, les passages de frontière à pied ou en véhicule sont moins fiables et un téléport peut être nécessaire. Pleinement actif après le prochain téléport.
 ui-perf-network-to-world = Réseau vers monde
@@ -7495,10 +7555,6 @@ appearance-xml-export-failed = Impossible d’enregistrer le fichier d’apparen
 appearance-xml-export-refused = L’export demande les droits de modification sur cet élément.
 appearance-xml-export-mine = Exporter mon apparence en XML…
 appearance-xml-saved = Apparence enregistrée dans { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 élément porté a été laissé de côté : l’export demande les droits de modification.
-   *[other] { $count } éléments portés ont été laissés de côté : l’export demande les droits de modification.
-    }
 common-unmute = Rétablir le son
 ui-options-restore-default-shortcuts = Rétablir les raccourcis par défaut
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Rétablit l'environnement local (ciel, eau, cycle du jour choisis) à la prochaine connexion
@@ -7965,6 +8021,13 @@ ui-options-sharp-textures-viewed-at-an-angle = Textures nettes vues de biais
 ui-options-maximum-texture-resolution = Résolution maximale des textures
 ui-options-world-textures-load-no-larger-more-fit-before-blurring = La plus grande taille des textures du monde : davantage tiennent dans la mémoire des textures avant que certaines deviennent floues
 ui-options-texture-resolution-pixels = { $size } pixels
+ui-options-pbr-rendering = Rendu PBR
+ui-options-pbr-rendering-hint = Désactivez cette option pour économiser de la mémoire vidéo. Aurora conserve la couleur de base et la transparence (alpha) des objets et du terrain, sans utiliser les textures PBR secondaires.
+ui-options-adaptive-texture-loading = Chargement adaptatif des textures
+ui-options-adaptive-texture-loading-auto = Automatique
+ui-options-adaptive-texture-loading-hint = Pour limiter les saccades à l’arrivée, en déplacement rapide ou quand beaucoup d’objets se chargent, les nouvelles textures du monde apparaissent d’abord moins détaillées, puis s’affinent. Les HUD et les textures cuites de votre avatar gardent leur netteté. Le mode automatique s’active avec un GPU intégré (hors puces Apple), moins de 2 Go de mémoire vidéo, moins de 8 Go de RAM ou une limite de 512 ou 1024 pixels.
+ui-options-world-texture-priority = Priorité aux textures du décor
+ui-options-world-texture-priority-hint = À taille comparable à l’écran, Aurora charge d’abord les textures du décor. Les textures des autres avatars et de leurs tenues peuvent apparaître plus tard.
 ui-options-textures-meshes-animations-shared-across-regions-objects-per-region = Textures, mesh, animations (partagés entre régions), objets par région, inventaire
 ui-place-details-title = Titre :
 ui-contacts-titles = Titres
@@ -11382,6 +11445,7 @@ ui-context-sit-stand = S'asseoir / Se lever
 ui-context-save-backup = Sauvegarde
 ui-context-save-collada = Collada
 ui-context-save-obj = OBJ
+ui-context-save-gltf = glTF
 ui-context-remove-from-display-exceptions = Retirer des exceptions d'affichage
 
 script-color-hint = Couleur possible : cliquer pour ouvrir le nuancier.
@@ -12320,8 +12384,8 @@ search-aurora-remind = Me prévenir
 ui-context-do-not-show-again = Ne plus afficher
 ui-options-confirm-teleports = Confirmer les téléportations
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Demander avant de se téléporter vers un repère, un lieu de l'historique ou un lien de téléportation
-ui-options-confirm-inventory-delete = Confirmer la suppression d'objets de l'inventaire
-ui-options-confirm-inventory-delete-help = Demander avant de déplacer des objets vers la corbeille. Les suppressions définitives depuis la corbeille demandent toujours.
+ui-options-confirm-delete-items = Confirmer avant de mettre des éléments à la corbeille ou de les supprimer d'un objet
+ui-options-confirm-delete-items-help = Demander avant de déplacer des objets vers la corbeille ou de les supprimer du contenu d'un objet. Les suppressions définitives depuis la corbeille demandent toujours.
 ui-options-warn-hypergrid-suitcase = Prévenir des objets portés laissés derrière soi
 ui-options-warn-hypergrid-suitcase-help = Avant une téléportation Hypergrid, nommer les objets portés qui ne sont pas dans My Suitcase : l'autre grille ne peut pas les charger
 ui-hypergrid-suitcase-title = Une partie de ce que vous portez reste ici
@@ -12684,11 +12748,16 @@ ui-land-p-of-max = sur { $max }
 ui-land-p-for = Durée
 ui-land-p-nearby = À proximité
 ui-land-p-nearby-tip = Bannir maintenant, pour la durée choisie au-dessus.
+ui-land-p-choose-tip = Choisir parmi vos amis, les personnes à proximité, une recherche par nom ou un UUID.
 ui-land-p-permanent = Définitif
 ui-land-p-sent = Les bannissements et les changements de liste partent tout de suite. Chacun peut être annulé.
 ui-land-people-tab = Personnes
 ui-land-p-undo-full = L'annulation rendrait une liste plus longue que { $max } résidents : rien n'a été changé.
 ui-land-p-did-ban = { $name } est banni.
+ui-land-p-did-ban-several = { $count ->
+    [one] { $count } résident est banni.
+   *[other] { $count } résidents sont bannis.
+    }
 ui-land-p-did-allow = { $name } est toujours autorisé.
 ui-land-p-did-remove = { $count ->
     [one] { $count } résident retiré de la liste.
@@ -16365,6 +16434,9 @@ object-export-collada = Collada (.dae)
 object-export-obj = Wavefront OBJ (.obj)
 object-export-collada-files = Fichier Collada
 object-export-obj-files = Fichier Wavefront OBJ
+object-export-gltf = glTF binaire (.glb)
+object-export-gltf-files = Fichier glTF binaire
+object-export-gltf-png = Un fichier glTF contient ses textures, en PNG.
 object-export-object-info = Informations de l'objet
 object-export-prims = Prims exportables : { $count }/{ $total }
 object-export-textures = Textures exportables : { $count }/{ $total }
@@ -18166,6 +18238,8 @@ import-checks-open = { $count ->
    *[other] { $count } points à voir
     }
 import-checks-nothing = Rien à corriger. Il peut partir tel quel.
+import-checks-nothing-unsure = Rien à corriger dans le fichier, mais il est peut-être déjà dans votre inventaire.
+import-checks-unsure = inventaire à vérifier
 import-check-leave = Ignorer
 import-check-undo = Annuler
 import-check-left = Ignoré : { $head }

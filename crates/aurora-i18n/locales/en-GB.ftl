@@ -178,6 +178,8 @@ ui-options-dlss-install-intro-linux = DLSS is made by NVIDIA and is not part of 
 
 ui-options-colored-sky-ambient = Coloured sky ambient
 
+ui-options-pbr-rendering-hint = Turn this off to save video memory. Aurora keeps the base colour and transparency (alpha) of objects and terrain and skips the secondary PBR texture maps.
+
 ui-options-colored-sky-ambient-help = Light with the sky’s ambient colour at full strength, as the first PBR viewers did, instead of a softened ambient that linear and HDR skies turn grey: warm or tinted skies colour the interiors again. Classic skies keep their colour either way and only get a little brighter. Differs from the Legacy Viewer.
 
 ui-options-planet-curvature-help = Draw the world on a round planet: open water falls away to a real horizon instead of running out to eye level, with the sky below it. Only the view changes: regions, physics and what others see stay flat. On the Earth the drop within the draw distance is a few centimetres; it shows on the far sea. Differs from the Legacy Viewer.
@@ -336,6 +338,12 @@ ui-options-interface-colors = Interface colours
 ui-options-interface-colors-high-contrast = High contrast is on: it keeps its own colours. These come back when it is disabled.
 
 ui-options-accent-color = Accent colour
+
+ui-options-teal-color = Highlight colour
+
+ui-options-teal-color-help = The skin’s teal: the tags of what is worn or active, the group titles in name tags, the notification icons, the tags in menus and the end of the progress bars. Links in chat have their own colours, on the Colours tab.
+
+ui-options-interface-colors-teal-adjusted = The highlight colour was adjusted to stay readable on this background (a 4.5:1 contrast at least).
 
 ui-options-all-interface-colors = Every interface colour
 
