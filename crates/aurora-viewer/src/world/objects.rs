@@ -214,6 +214,10 @@ pub struct Object {
     /// from a fresh one, while a repeated packet (a second honk) does
     /// restamp it.
     pub sound_asked: Option<Instant>,
+    /// Whether `sound_asked` came from an AttachedSound packet (the
+    /// deferred restore replays it as that packet's own deadline)
+    /// rather than from an object update's stamp.
+    pub sound_asked_by_packet: bool,
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
@@ -395,6 +399,7 @@ impl Object {
             sound: u.sound,
             sound_update: true,
             sound_asked: Some(Instant::now()),
+            sound_asked_by_packet: false,
             media_url: u.media_url,
         }
     }
@@ -453,6 +458,7 @@ impl Object {
         }
         if u.sound.id != self.sound.id || u.sound.flags != self.sound.flags {
             self.sound_asked = Some(Instant::now());
+            self.sound_asked_by_packet = false;
         }
         self.sound = u.sound;
         self.sound_update = true;
