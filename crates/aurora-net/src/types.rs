@@ -2745,7 +2745,17 @@ pub enum NetCommand {
         request: Uuid,
         change: crate::outfits::categories::Mutation,
     },
+    /// Take worn items off, each by its item (`DetachAttachmentIntoInv`). The
+    /// viewer replaces what it can with one `DetachObjects` as it sends this
+    /// (`World::detach_commands`).
     DetachAttachments(Vec<Uuid>),
+    /// Take our worn objects off with one `ObjectDetach`. Made from an already
+    /// checked `DetachAttachments`, at the end of the send: not for a feature
+    /// to send itself, the RLVa locks do not read it.
+    DetachObjects {
+        handle: RegionHandle,
+        local_ids: Vec<u32>,
+    },
     /// Detach an attachment without an inventory item, in its simulator.
     DetachObject {
         handle: RegionHandle,

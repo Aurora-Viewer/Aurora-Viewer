@@ -3845,15 +3845,8 @@ impl Session<'_> {
                 self.attach_queue.push(list, Instant::now());
                 self.send_queued_attachment(Instant::now());
             }
-            NetCommand::DetachObject { handle, local_id } => {
-                if let Some(addr) = self.sim_for_handle(handle) {
-                    self.send(
-                        addr,
-                        &crate::attachment_detach::packet(self.agent_id(), self.session_id(), local_id),
-                        true,
-                    );
-                }
-            }
+            NetCommand::DetachObject { handle, local_id } => self.send_object_detach(handle, &[local_id]),
+            NetCommand::DetachObjects { handle, local_ids } => self.send_object_detach(handle, &local_ids),
             NetCommand::DetachAttachments(items) => {
                 for item_id in items {
                     let mut m = DetachAttachmentIntoInv::default();
@@ -5164,6 +5157,17 @@ impl Session<'_> {
     }
 
     // --------------------------------------------------------- event queue
+
+    /// One reliable ObjectDetach for these attachments of ours, to the
+    /// simulator that gave their local ids.
+    fn send_object_detach(&mut self, handle: RegionHandle, local_ids: &[u32]) {
+        let Some(addr) = self.sim_for_handle(handle) else {
+            return;
+        };
+        for packet in crate::attachment_detach::packets(self.agent_id(), self.session_id(), local_ids) {
+            self.send(addr, &packet, true);
+        }
+    }
 
     /// The simulator of a region. A previous simulator retained as a
     /// neighbour can share the agent's region handle (`shadows_main`): the

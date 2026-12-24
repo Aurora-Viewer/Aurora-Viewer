@@ -1,6 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   [Second Life viewer] newview/llagentwearables.cpp,
+//   newview/llappearancemgr.cpp, newview/llattachmentsmgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/llviewerinventory.cpp, newview/llvoavatarself.cpp,
@@ -8,6 +12,12 @@
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, attachment locks)
+//   [Firestorm] newview/fslslbridge.cpp
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -90,6 +100,75 @@ impl World {
             handle: object.key.region,
             local_id: object.key.local_id,
         })
+    }
+
+    /// What a `DetachAttachments` that passed every check sends:
+    /// LLAgentWearables::userRemoveMultipleAttachments (llagentwearables.cpp)
+    /// takes all the objects off with one ObjectDetach, by their local ids in
+    /// the agent's region. Every object worn from an item comes off
+    /// (LLAgentWearables::findAttachmentsAddRemoveInfo), a second copy the
+    /// simulator put on included.
+    ///
+    /// DetachAttachmentIntoInv, by the item, is left for:
+    /// - a viewer's bridge, as FSLSLBridge sends it (fslslbridge.cpp);
+    /// - the object that asked for its own `@detachme=force`
+    ///   (RlvForceHandler, rlvhandler.cpp);
+    /// - an item with no object in our region (a region crossing): there is
+    ///   no local id to give, and the simulator knows the item.
+    ///
+    /// The Second Life viewer sends nothing before the avatar is fully loaded
+    /// (LLAppearanceMgr::updateAppearanceFromCOF) and forgets the removal:
+    /// the object stays on, out of the outfit. That guards its log-on, which
+    /// reapplies the outfit. Ours never takes anything off (`outfit.rs`): a
+    /// removal is always one the user or a script asked for, so it goes out.
+    /// `attachments_to_link` covers the objects still arriving.
+    pub fn detach_commands(&self, items: &[Uuid]) -> Vec<NetCommand> {
+        let mut worn: HashMap<Uuid, Vec<u32>> = HashMap::new();
+        if let Some(me) = self.objects.index_of_uuid(&self.agent_id).and_then(|i| self.objects.get(i)) {
+            for object in self.objects.children_of(&me.key).iter().filter_map(|i| self.objects.get(*i)) {
+                if Some(object.key.region) == self.main_region
+                    && object.is_attachment()
+                    && !object.is_client_preview()
+                    && let Some(item) = object.attachment_item_id()
+                {
+                    worn.entry(item).or_default().push(object.key.local_id);
+                }
+            }
+        }
+        let mut local_ids = Vec::new();
+        let mut by_item = Vec::new();
+        let mut seen = HashSet::new();
+        for item in items.iter().filter(|item| seen.insert(**item)) {
+            let named = super::bridge::viewer_bridge(self, *item, super::bridge::POINT)
+                || self.rlva.self_detach.is_some_and(|(_, own)| own == *item);
+            match worn.get(item).filter(|_| !named) {
+                Some(ids) => local_ids.extend(ids),
+                None => by_item.push(*item),
+            }
+        }
+        log::info!(
+            "attachments: taking {} object(s) off with one request, {} by their item",
+            local_ids.len(),
+            by_item.len()
+        );
+        let mut commands = Vec::new();
+        if let Some(handle) = self.main_region.filter(|_| !local_ids.is_empty()) {
+            commands.push(NetCommand::DetachObjects { handle, local_ids });
+        }
+        if !by_item.is_empty() {
+            commands.push(NetCommand::DetachAttachments(by_item));
+        }
+        commands
+    }
+
+    /// The objects that arrived and whose Current Outfit link is not made yet
+    /// (LLAttachmentsMgr::getPendingAttachments, which
+    /// LLAppearanceMgr::updateAppearanceFromCOF leaves on): not `linked_before`
+    /// the change being applied, nor ever seen linked or being taken off.
+    pub fn attachments_to_link(&self, linked_before: &HashSet<Uuid>) -> HashSet<Uuid> {
+        let mut items = self.outfit_attachment_items();
+        items.retain(|id| !linked_before.contains(id) && !self.attachment_inventory.registered.contains(id));
+        items
     }
 
     /// Keep healthy inventory removals on the normal outfit path. Recover
@@ -1246,6 +1325,112 @@ mod tests {
         let (commands, remaining) = world.recover_attachment_removal(appearance::Action::Remove(object.full_id), false);
         assert!(remaining.is_none());
         assert!(matches!(&commands[..], [NetCommand::DetachObject { local_id, .. }] if *local_id == object.local_id));
+    }
+
+    /// Wears one more object from `item`, on `point`.
+    fn wear(world: &mut World, like: &ObjectUpdate, n: u32, item: Uuid, point: u8) -> u32 {
+        let mut object = like.clone();
+        object.full_id = Uuid::from_u128(90_100 + u128::from(n));
+        object.local_id = like.local_id + n;
+        object.state = point.rotate_left(4);
+        object.name_values = format!("AttachItemID STRING RW SV {item}");
+        let local_id = object.local_id;
+        world.apply(NetEvent::ObjectUpdates {
+            handle: 1,
+            objects: vec![object],
+        });
+        local_id
+    }
+
+    /// userRemoveMultipleAttachments: one message for the whole outfit
+    /// change, with every object worn from its items and no other.
+    #[test]
+    fn several_attachments_come_off_with_one_object_detach() {
+        let (mut world, object, item) = fixture();
+        let earrings = Uuid::from_u128(718);
+        let kept = Uuid::from_u128(717);
+        let second = wear(&mut world, &object, 1, earrings, 13);
+        // the same item twice, as a simulator can put it on
+        let copy = wear(&mut world, &object, 2, earrings, 14);
+        wear(&mut world, &object, 3, kept, 6);
+        let commands = world.detach_commands(&[item.id, earrings, item.id]);
+        let [NetCommand::DetachObjects { handle: 1, local_ids }] = &commands[..] else {
+            panic!("{commands:?}");
+        };
+        let mut local_ids = local_ids.clone();
+        local_ids.sort_unstable();
+        assert_eq!(local_ids, [object.local_id, second, copy]);
+        assert!(world.detach_commands(&[]).is_empty());
+    }
+
+    /// FSLSLBridge detaches by the item, whichever viewer's bridge it is.
+    #[test]
+    fn a_bridge_comes_off_by_its_item_beside_the_others() {
+        use super::super::bridge::POINT;
+        let (mut world, object, item) = fixture();
+        let bridge = Uuid::from_u128(717);
+        let agent = world.agent_id;
+        appearance::seed_bridge(&mut world.inventory, agent, bridge);
+        wear(&mut world, &object, 1, bridge, POINT);
+        let commands = world.detach_commands(&[bridge, item.id]);
+        assert!(
+            matches!(
+                &commands[..],
+                [NetCommand::DetachObjects { local_ids, .. }, NetCommand::DetachAttachments(items)]
+                    if *local_ids == [object.local_id] && *items == [bridge]
+            ),
+            "{commands:?}"
+        );
+        // alone, as the bridge runtime asks
+        assert!(matches!(&world.detach_commands(&[bridge])[..], [NetCommand::DetachAttachments(items)] if *items == [bridge]));
+    }
+
+    /// RlvForceHandler of @detachme (rlvhandler.cpp) names the item.
+    #[test]
+    fn an_object_that_detaches_itself_comes_off_by_its_item() {
+        let (mut world, object, item) = fixture();
+        world.rlva.self_detach = Some((object.full_id, item.id));
+        assert!(matches!(&world.detach_commands(&[item.id])[..], [NetCommand::DetachAttachments(items)] if *items == [item.id]));
+        world.rlva.self_detach = None;
+        assert!(
+            matches!(&world.detach_commands(&[item.id])[..], [NetCommand::DetachObjects { local_ids, .. }] if *local_ids == [object.local_id])
+        );
+    }
+
+    /// Without an object of ours in the agent's region there is no local id
+    /// to give: the item goes, and no other object is ever addressed.
+    #[test]
+    fn an_item_without_an_object_here_comes_off_by_its_item() {
+        let (mut world, mut object, item) = fixture();
+        let absent = Uuid::from_u128(718);
+        assert!(matches!(&world.detach_commands(&[absent])[..], [NetCommand::DetachAttachments(items)] if *items == [absent]));
+        // the agent crossed, its objects still belong to the region it left
+        world.main_region = Some(2);
+        assert!(matches!(&world.detach_commands(&[item.id])[..], [NetCommand::DetachAttachments(items)] if *items == [item.id]));
+        world.main_region = Some(1);
+        // a prim on the ground that says it comes from the item
+        object.parent_id = 0;
+        world.apply(NetEvent::ObjectUpdates {
+            handle: 1,
+            objects: vec![object],
+        });
+        assert!(matches!(&world.detach_commands(&[item.id])[..], [NetCommand::DetachAttachments(items)] if *items == [item.id]));
+    }
+
+    /// LLAttachmentsMgr::getPendingAttachments: an edit of the Current
+    /// Outfit folder leaves an object that waits for its link on, and takes
+    /// off the one whose link it removed.
+    #[test]
+    fn an_outfit_edit_leaves_an_object_that_waits_for_its_link() {
+        let (mut world, object, item) = fixture();
+        let unlinked = Uuid::from_u128(717);
+        wear(&mut world, &object, 1, unlinked, 6);
+        world.inventory.add_items(vec![item.clone()]);
+        let before = HashSet::from([unlinked]);
+        assert_eq!(world.attachments_to_link(&before), HashSet::from([item.id]));
+        // its link was seen before, and is gone now: it is not waiting
+        world.attachment_inventory.registered.insert(item.id);
+        assert!(world.attachments_to_link(&before).is_empty());
     }
 
     fn with_lost_folder(world: &mut World, item: &InvItem) -> Uuid {

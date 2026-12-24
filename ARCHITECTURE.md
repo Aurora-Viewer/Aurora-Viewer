@@ -1076,6 +1076,13 @@ Manual removal recovers our worn roots through `ObjectDetach` when an item or
 the COF remains unavailable, following `LLSelectMgr::sendDetach`. Healthy outfit
 mutations retain their existing path. Recovery preserves RLVa point/source locks
 and refuses unknown folder or scripted nostrip decisions until metadata arrives.
+Outfit changes ask for removals by item (`DetachAttachments`), which the RLVa
+locks, the watchdog and the bridge read. The end of the app's send turns what is
+left into one `ObjectDetach` with every local id (`World::detach_commands`,
+following `userRemoveMultipleAttachments`); only a viewer's bridge, `@detachme`
+and an item with no object in our region go by item (`DetachAttachmentIntoInv`).
+An edit of the Current Outfit folder in the Inventory window leaves on an object
+that still waits for its link (`attachments_to_link`).
 
 `world/inventory/parents.rs` distinguishes normal creation from AIS orphan
 recovery. Following `processUpdateCreateInventoryItem` / `updateItem`, a newly

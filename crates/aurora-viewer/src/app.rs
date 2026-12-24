@@ -3967,19 +3967,26 @@ impl App {
                 });
                 return;
             }
-            // DetachAttachmentIntoInv names the item: the simulator kills the
-            // object worn from it, whatever its object id
+            // as on the grid: one ObjectDetach kills all its objects, and
+            // DetachAttachmentIntoInv names the item: the simulator kills
+            // the object worn from it, whatever its object id
             if let NetCommand::DetachAttachments(items) = &cmd {
-                let local_ids = items
-                    .iter()
-                    .filter_map(|id| self.world.worn_attachment(id))
-                    .filter_map(|idx| self.world.objects.get(idx))
-                    .map(|o| o.key.local_id)
-                    .collect();
-                self.world.apply(NetEvent::ObjectsKilled {
-                    handle: self.world.main_region.unwrap_or_default(),
-                    local_ids,
-                });
+                for command in self.world.detach_commands(items) {
+                    let (handle, local_ids) = match command {
+                        NetCommand::DetachObjects { handle, local_ids } => (handle, local_ids),
+                        NetCommand::DetachAttachments(items) => (
+                            self.world.main_region.unwrap_or_default(),
+                            items
+                                .iter()
+                                .filter_map(|id| self.world.worn_attachment(id))
+                                .filter_map(|idx| self.world.objects.get(idx))
+                                .map(|o| o.key.local_id)
+                                .collect(),
+                        ),
+                        _ => continue,
+                    };
+                    self.world.apply(NetEvent::ObjectsKilled { handle, local_ids });
+                }
                 return;
             }
             // ObjectDetach of a temporary attachment: there is no item to
@@ -4056,6 +4063,13 @@ impl App {
                 if let Some(e) = self.world.apply(ev) {
                     self.on_app_event(e);
                 }
+            }
+            return;
+        }
+        // (every rule has read the items: only now do they become objects)
+        if let NetCommand::DetachAttachments(items) = &cmd {
+            for command in self.world.detach_commands(items) {
+                self.net.send(command);
             }
             return;
         }
