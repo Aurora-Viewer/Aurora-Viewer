@@ -757,12 +757,13 @@ pub fn stop_place(f: f32) -> f32 {
 }
 
 /// The mark after (`dir` > 0) or before the place `u` of a dial whose marks
-/// are the whole numbers.
+/// are the whole numbers. The tolerance only takes in the rounding of a place
+/// on a mark: a tenth of an f-number at f/114 is 0.008 of a stop.
 pub fn next_place(u: f32, dir: i32) -> f32 {
     if dir > 0 {
-        (u + 0.01).floor() + 1.0
+        (u + 0.001).floor() + 1.0
     } else {
-        (u - 0.01).ceil() - 1.0
+        (u - 0.001).ceil() - 1.0
     }
 }
 
@@ -1292,6 +1293,9 @@ mod tests {
         // from between two stops (the slider's), the next one either way
         assert_eq!(step_aperture(3.8, 1), 4.0);
         assert_eq!(step_aperture(3.8, -1), 3.5);
+        // however close to a stop: it is not skipped
+        assert_eq!(step_aperture(114.1, -1), 114.0);
+        assert_eq!(step_aperture(113.9, 1), 114.0);
         assert_eq!(step_focal(50.0, 1, 10.0..=135.0), 53.0);
         assert_eq!(step_focal(10.0, -1, 10.0..=135.0), 10.0);
         assert_eq!(step_focal(12.0, 1, 10.0..=135.0), 13.0);
