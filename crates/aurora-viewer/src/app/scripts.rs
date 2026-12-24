@@ -162,6 +162,25 @@ fn include_use(mask: u32, library: bool, creator: Uuid, agent: Uuid) -> IncludeU
 }
 
 impl App {
+    pub(super) fn retry_script_running_confirmation(&mut self, target: ScriptTarget, running: bool) {
+        let editor_retry = self.script_editors.take_running_confirmation_retry(target, running);
+        let contents_retry = self.build.take_running_confirmation_retry(target.object, target.item, running);
+        if (editor_retry || contents_retry)
+            && let Some(handle) = self
+                .world
+                .objects
+                .index_of_uuid(&target.object)
+                .and_then(|index| self.world.objects.get(index))
+                .map(|object| object.key.region)
+        {
+            self.send(NetCommand::Build(BuildCmd::GetScriptRunning {
+                handle,
+                object_id: target.object,
+                item_id: target.item,
+            }));
+        }
+    }
+
     pub(super) fn demo_script_input(&self, raw: &mut egui::RawInput) {
         if !self.demo {
             return;

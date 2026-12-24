@@ -74,6 +74,7 @@ pub struct Contents {
     pub objects: HashMap<Uuid, TaskInventory>,
     /// ScriptRunningReply: (object, item) -> (running, compile target).
     pub running: HashMap<(Uuid, Uuid), (bool, Option<aurora_net::scripts::CompileTarget>)>,
+    pending_running_confirmation: HashMap<(Uuid, Uuid), (bool, bool)>,
 }
 
 /// "YYYY-MM-DD HH:MM:SS lsl2 script" (LLViewerAssetType::generateDescriptionFor:
@@ -524,6 +525,9 @@ impl BuildTool {
     pub fn set_script_running(&mut self, world: &World, idx: usize, item_id: Uuid, running: bool) {
         let Some(o) = world.objects.get(idx) else { return };
         let (handle, object_id) = (o.key.region, o.full_id);
+        self.contents
+            .pending_running_confirmation
+            .insert((object_id, item_id), (running, true));
         self.send(BuildCmd::SetScriptRunning {
             handle,
             object_id,
@@ -535,7 +539,35 @@ impl BuildTool {
             object_id,
             item_id,
         });
-        self.contents.running.insert((object_id, item_id), (running, None));
+    }
+
+    pub fn take_running_confirmation_retry(&mut self, object_id: Uuid, item_id: Uuid, running: bool) -> bool {
+        let key = (object_id, item_id);
+        let Some((expected, can_retry)) = self.contents.pending_running_confirmation.get(&key).copied() else {
+            return false;
+        };
+        if running == expected {
+            self.contents.pending_running_confirmation.remove(&key);
+            false
+        } else if can_retry {
+            self.contents.pending_running_confirmation.insert(key, (expected, false));
+            true
+        } else {
+            self.contents.pending_running_confirmation.remove(&key);
+            false
+        }
+    }
+
+    pub fn running_refused(&mut self, object_id: Uuid, item_id: Uuid, running: bool) {
+        let key = (object_id, item_id);
+        if self
+            .contents
+            .pending_running_confirmation
+            .get(&key)
+            .is_some_and(|(expected, _)| *expected == running)
+        {
+            self.contents.pending_running_confirmation.remove(&key);
+        }
     }
 
     /// Inventory dropped on the Contents tab, every item already accepted
