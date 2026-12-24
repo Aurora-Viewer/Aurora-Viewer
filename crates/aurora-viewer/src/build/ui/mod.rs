@@ -384,6 +384,36 @@ pub struct FloaterState {
     single_object: bool,
 }
 
+impl FloaterState {
+    /// The state for the next session: the windows' places and what they
+    /// show (tabs, channels, filters) stay, everything else goes, so that a
+    /// field added here is not carried over unless it is named below.
+    fn session_ended(&mut self) {
+        let old = std::mem::take(self);
+        *self = Self {
+            legacy_window: old.legacy_window,
+            layout: old.layout,
+            material_previews: old.material_previews,
+            tex_tab: old.tex_tab,
+            second: old.second,
+            detached_tabs: old.detached_tabs,
+            detached_shown: old.detached_shown,
+            body_height: old.body_height,
+            sectionless_body: old.sectionless_body,
+            pbr_channel: old.pbr_channel,
+            bp_channel: old.bp_channel,
+            contents_filters: old.contents_filters,
+            contents_rights: old.contents_rights,
+            weights_open: old.weights_open,
+            grid_options_open: old.grid_options_open,
+            planar_align: old.planar_align,
+            probe_warned: old.probe_warned,
+            object_profile: old.object_profile,
+            ..Self::default()
+        };
+    }
+}
+
 /// LLFloaterTools::refresh → LLPanelObjectInventory::refresh: with one
 /// object selected (one root, or one prim), the build window lists its
 /// contents whatever the tab, and asks again when its inventory serial
