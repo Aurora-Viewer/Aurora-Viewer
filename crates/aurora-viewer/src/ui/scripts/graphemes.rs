@@ -156,7 +156,7 @@ pub(super) fn ime_acts(event: &egui::Event, composing: bool) -> bool {
 /// preedit. egui keeps its own flag private (`TextEditCursorPurpose`), and
 /// its preedit range is no cursor to align: a frame with an IME event egui
 /// acts on counts too. Losing the focus ends it, and so does a press or a
-/// drag in the editor, which egui applies before the events: macOS and
+/// drag in the editor, which egui applies after the events: macOS and
 /// Windows send no event for it.
 pub(super) fn composing(ui: &egui::Ui, id: egui::Id, focused: bool) -> bool {
     let key = id.with("grapheme_ime");
@@ -319,9 +319,34 @@ pub(super) fn align_cursor(ctx: &egui::Context, id: egui::Id, text: &str, backwa
         ..range
     };
     if aligned != range {
+        realign_undo(&mut state, range, aligned, text);
         state.cursor.set_char_range(Some(aligned));
         state.store(ctx, id);
     }
+}
+
+/// When egui's last undo point is `text` with the cursor at `range`, it gets
+/// the `aligned` one. egui can save a point before the cursor is aligned
+/// (after 30 seconds without a pause); Ctrl+Z would go back to that point,
+/// see the aligned cursor as a new change and never go past it.
+fn realign_undo(state: &mut egui::text_edit::TextEditState, range: CCursorRange, aligned: CCursorRange, text: &str) {
+    let mut undo = state.undoer();
+    if undo.is_in_flux() {
+        return; // the last point is an older state
+    }
+    let point = (range, text.to_owned());
+    // on this copy, only a state other than the last point starts a change
+    undo.feed_state(0.0, &point);
+    if undo.is_in_flux() {
+        return;
+    }
+    if undo.undo(&point).is_some() {
+        undo.redo(&point); // `point` is no longer the last one: forgets it
+    } else {
+        undo = Default::default(); // it was the only one
+    }
+    undo.add_undo(&(aligned, point.1));
+    state.set_undoer(undo);
 }
 
 #[cfg(test)]

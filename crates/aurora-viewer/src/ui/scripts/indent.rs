@@ -395,6 +395,36 @@ mod tests {
     }
 
     #[test]
+    fn undo_goes_past_a_point_egui_saved_with_the_cursor_inside_a_character() {
+        // 30 seconds of typing without a one-second pause: egui saves an undo
+        // point at the next key, before the cursor it leaves between the CR
+        // and the LF (End), or inside the emoji (a letter then Right in one
+        // frame), goes to the character's edge
+        let right = vec![Event::Text("a".into()), key(Key::ArrowRight, Modifiers::NONE)];
+        for (original, last, at) in [
+            ("b\r\nc", vec![key(Key::End, Modifiers::NONE)], 35),
+            ("\u{1F3F5}\u{FE0F}y", right, 37),
+        ] {
+            let ctx = egui::Context::default();
+            let mut source = original.to_owned();
+            setup(&ctx, &mut source, 0, 0);
+            for i in 1..=34 {
+                frame(&ctx, &mut source, vec![Event::Text("a".into())], f64::from(i) * 0.9);
+            }
+            frame(&ctx, &mut source, last, 31.5);
+            let typed = source.clone();
+            let cursor = frame(&ctx, &mut source, vec![], 31.6);
+            assert_eq!((cursor.primary.index.0, cursor.is_empty()), (at, true));
+            let cursor = frame(&ctx, &mut source, vec![key(Key::Z, Modifiers::COMMAND)], 31.7);
+            assert_eq!(source, original, "one undo takes the typing back");
+            assert_eq!(cursor.primary.index.0, 0);
+            let cursor = frame(&ctx, &mut source, vec![key(Key::Y, Modifiers::COMMAND)], 31.8);
+            assert_eq!(source, typed, "and redo brings it again");
+            assert_eq!(cursor.primary.index.0, at);
+        }
+    }
+
+    #[test]
     fn mac_ctrl_b_and_f_step_like_the_arrows() {
         // #5753: on a Mac, Ctrl+B / Ctrl+F with a selection collapse it to
         // its side like Left / Right, so a letter typed in the same frame
