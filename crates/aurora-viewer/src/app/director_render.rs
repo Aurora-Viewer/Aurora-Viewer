@@ -10,6 +10,7 @@ use super::snapshot::PhotoFrame;
 use crate::director::{self, Mode};
 use crate::director_render::{self, Finishing, PngWriter, RENDER_TAG, RenderJob, Schedule, Step, Stopped, Writer};
 use crate::director_titles::{self, Place, Tint};
+use crate::film_memory::{self, Fit, Need, Room, Watch};
 use crate::film_sound::{self, SoundWriter};
 use crate::recorder::{self, Pace, Recording, Sink, Tool};
 use aurora_render::{FilmRequest, OverlayEffect, Renderer, SnapshotSpec};
@@ -123,6 +124,13 @@ pub(super) struct Films {
     /// size known).
     render_request: bool,
     job: Option<RenderJob>,
+    /// The video memory watched during it.
+    memory: Option<Watch>,
+    /// The window's size, and whether a render of the size chosen fits in
+    /// the video memory, as of the last frame: the renderer is not there
+    /// while the interface is drawn.
+    window: Option<(u32, u32)>,
+    fit: Fit,
     /// The renders started so far: the number of the one under way
     /// (`FrameParams::film_job`).
     jobs: u64,
@@ -286,8 +294,10 @@ impl App {
 
     /// Start the render asked: the track from its start, at the size and
     /// in the format chosen, into a new file (or folder of images) of the
-    /// films' folder.
-    fn director_render_start(&mut self, window: (u32, u32)) {
+    /// films' folder. Not when the video memory has no room for it: the
+    /// message says so, and the size stays the user's.
+    fn director_render_start(&mut self, renderer: &Renderer) {
+        let window = renderer.size();
         let d = &self.director.d;
         if !d.can_play() || self.director_restricted() || self.director.recording.is_some() || self.director_films_finishing() {
             return;
@@ -296,6 +306,21 @@ impl App {
         let fps = options.rate();
         let size = director_render::render_size(options.resolution, window, d.format.aspect(), options.format);
         let schedule = Schedule::new(d.track.duration(), fps);
+        let need = self.director_render_need(renderer, size);
+        let free = self.director_memory_free(renderer);
+        let fits = need.fits(free);
+        log::info!(
+            "director: a render of {}x{} takes {} MB of video memory, {} free: {}",
+            size.0,
+            size.1,
+            need.bytes() >> 20,
+            free.map_or("an unknown amount".to_owned(), |free| format!("{} MB", free >> 20)),
+            if fits { "it fits" } else { "not started" }
+        );
+        if !fits {
+            // (the Output section says why, `Films::fit`)
+            return;
+        }
         let folder = recorder::default_folder();
         if let Err(e) = std::fs::create_dir_all(&folder) {
             self.director.film = Some(Err(format!("{}: {e}", folder.display())));
@@ -360,6 +385,61 @@ impl App {
             Some((open, count)) => job.with_shutter(open, count),
             None => job,
         });
+        self.director.films.memory = Some(Watch::default());
+    }
+
+    /// The video memory a render of `size` takes beside what the viewer
+    /// holds.
+    fn director_render_need(&self, renderer: &Renderer, size: (u32, u32)) -> Need {
+        let shutter = self.director.d.motion_blur.is_some();
+        let per_pixel = film_memory::film_pixel(self.photo_target_memory(), self.photo_pixel_cost(renderer).0);
+        Need::new(size, per_pixel, shutter)
+    }
+
+    /// The video memory free, as last read: no driver call.
+    fn director_memory_free(&self, renderer: &Renderer) -> Option<u64> {
+        let budget = renderer.video_memory.free().map(|(free, _)| free);
+        film_memory::free(self.scene.textures.card_memory(), budget)
+    }
+
+    /// Whether a render of `size` fits in the memory `free`, and which of
+    /// the sizes offered does.
+    fn director_render_fit(&self, renderer: &Renderer, size: (u32, u32), free: Option<u64>) -> Fit {
+        let options = &self.settings.director_record;
+        let aspect = self.director.d.format.aspect();
+        let others = director_render::Resolution::ALL.map(|resolution| {
+            let size = director_render::render_size(resolution, renderer.size(), aspect, options.format);
+            ((resolution, size), self.director_render_need(renderer, size))
+        });
+        let need = self.director_render_need(renderer, size);
+        Fit::of(free, need, &others)
+    }
+
+    /// Each frame of a render: it waits while the video memory is short,
+    /// then stops.
+    fn director_render_room(&mut self, renderer: &Renderer) {
+        // (what is free now: the lowest budget of the last minute would keep
+        // it waiting long after the room is back)
+        let free = film_memory::free(self.scene.textures.card_memory(), renderer.video_memory.free_now());
+        let films = &mut self.director.films;
+        let (Some(job), Some(memory)) = (films.job.as_mut(), films.memory.as_mut()) else {
+            return;
+        };
+        let room = memory.update(free, Instant::now());
+        let free_mb = free.unwrap_or(0) >> 20;
+        let waits = room != Room::Enough;
+        if waits != job.waits {
+            if waits {
+                log::warn!("director: {free_mb} MB of video memory free, the render waits for room");
+            } else {
+                log::info!("director: {free_mb} MB of video memory free, the render goes on");
+            }
+            job.waits = waits;
+        }
+        if room == Room::Stop {
+            log::warn!("director: {free_mb} MB of video memory free, the room did not come back");
+            self.director_render_stop(Some(aurora_i18n::tr!("director-render-ran-short").to_owned()));
+        }
     }
 
     /// End the render: its writer finishes what it has (the frames written
@@ -368,6 +448,7 @@ impl App {
         let Some(job) = self.director.films.job.take() else {
             return;
         };
+        self.director.films.memory = None;
         let (done, count) = job.progress();
         match &why {
             None => log::info!("director: render of {count} frames drawn, finishing its files"),
@@ -396,8 +477,21 @@ impl App {
     /// Before the frame is sent: Render pressed starts one.
     pub(super) fn director_render_frame(&mut self, renderer: &Renderer) {
         if std::mem::take(&mut self.director.films.render_request) && !self.director_rendering() {
-            self.director_render_start(renderer.size());
+            self.director_render_start(renderer);
         }
+        self.director.films.window = Some(renderer.size());
+        self.director.films.fit = self.director_render_fit_now(renderer);
+    }
+
+    /// Whether a render of the size chosen fits, while the Director's
+    /// window can say so.
+    fn director_render_fit_now(&self, renderer: &Renderer) -> Fit {
+        let options = &self.settings.director_record;
+        if !self.panels.director || !options.render || self.director_rendering() {
+            return Fit::Whole;
+        }
+        let size = director_render::render_size(options.resolution, renderer.size(), self.director.d.format.aspect(), options.format);
+        self.director_render_fit(renderer, size, self.director_memory_free(renderer))
     }
 
     /// A frame of the live film is due: this frame's 3D view is asked of the
@@ -532,6 +626,7 @@ impl App {
                 self.director_render_stop(None);
             }
         }
+        self.director_render_room(renderer);
         if let Some(done) = self.director.films.finishing.as_mut().and_then(Finishing::done) {
             self.director.films.finishing = None;
             match &done {
@@ -760,21 +855,29 @@ impl App {
     /// What the Output section shows of a render.
     pub(super) fn director_render_state(&self) -> crate::ui::director_output::RenderState {
         let options = &self.settings.director_record;
-        let window = self.gfx.as_ref().map_or((1920, 1080), |g| g.renderer.size());
+        let window = self.director.films.window.unwrap_or((1920, 1080));
         let job = self.director.films.job.as_ref();
         let sound = match &self.director.ffmpeg {
             super::director::Ffmpeg::Ready(tool) => tool.audio_encoder(options.format),
             _ => None,
+        };
+        let size = job.map_or_else(
+            || director_render::render_size(options.resolution, window, self.director.d.format.aspect(), options.format),
+            |job| job.size,
+        );
+        // (during a render: what it does, not what a new one could)
+        let memory = match &self.director.films.memory {
+            Some(memory) if job.is_some() && memory.waits() => Fit::Waits,
+            _ if job.is_some() => Fit::Whole,
+            _ => self.director.films.fit,
         };
         crate::ui::director_output::RenderState {
             progress: job.map(|job| {
                 let (done, count) = job.progress();
                 (done, count, job.time_left(Instant::now()))
             }),
-            size: job.map_or_else(
-                || director_render::render_size(options.resolution, window, self.director.d.format.aspect(), options.format),
-                |job| job.size,
-            ),
+            size,
+            memory,
             can_render: self.director.d.can_play() && !self.director_restricted(),
             sound,
         }

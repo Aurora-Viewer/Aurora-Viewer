@@ -3104,6 +3104,23 @@ impl ShaderWork {
     }
 }
 
+/// The video memory of the render targets that follow the image's size, as
+/// last made (`RenderStats::target_memory`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetMemory {
+    /// The world's targets, and the pixels the world is drawn at: fewer than
+    /// the image's when it is upscaled.
+    pub world: u64,
+    pub world_pixels: u64,
+    /// The anti-aliasing's (TAA, FSR, DLSS), and the pixels it draws.
+    pub taa: u64,
+    pub taa_pixels: u64,
+    /// The lists of the exact blend order (`blend_exact.rs`) for the world's
+    /// pixels while that order is on, whether this view has made them yet or
+    /// not: a view makes them with its first blended face.
+    pub blend_lists: u64,
+}
+
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
@@ -3171,6 +3188,8 @@ pub struct RenderStats {
     /// when they were last made. A photo pass needs as much for each of its
     /// pixels, besides its output and readback.
     pub target_bytes_per_pixel: Option<f32>,
+    /// The same video memory in its two parts, measured then.
+    pub target_memory: Option<TargetMemory>,
     /// CPU time the main thread spent on the frame's rendering (ms): the
     /// whole encoding when the renderer runs on it, only the frame packet
     /// with a render thread.

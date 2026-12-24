@@ -331,6 +331,9 @@ pub struct RenderJob {
     shutter: Option<(f32, u32)>,
     /// Frames asked and not back, in order.
     asked: VecDeque<u64>,
+    /// No other frame is begun: the video memory is short
+    /// (`film_memory.rs`).
+    pub waits: bool,
     /// Frames back and not taken by the writer yet, in order.
     backlog: VecDeque<Png>,
     /// Frames handed to the writer.
@@ -370,6 +373,7 @@ impl RenderJob {
             sub: 0,
             shutter: None,
             asked: VecDeque::new(),
+            waits: false,
             backlog: VecDeque::new(),
             written: 0,
             writer,
@@ -434,6 +438,9 @@ impl RenderJob {
         let at = self.base.0 + Duration::from_secs_f32(time);
         let film = self.titles_until.is_none()
             && self.next < self.schedule.count()
+            // (a frame begun is drawn whole: the renderer lets go of the sum
+            // of its sub-frames when none comes for a while)
+            && (!self.waits || self.sub > 0)
             && self.asked.len() < IN_FLIGHT
             && self.backlog.is_empty()
             && now.saturating_duration_since(self.last_window) < WINDOW_EVERY
@@ -793,6 +800,27 @@ mod tests {
         assert!(matches!(job.plan(start + limit), Step::Window { .. } | Step::Film { n: 0, .. }));
         assert_eq!(job.titles_until, None);
         assert!(matches!(job.plan(start + limit), Step::Film { n: 0, .. }));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_told_to_wait_draws_the_frame_it_began_whole() {
+        let root = std::env::temp_dir().join(format!("aurora-render-wait-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 4);
+        let late = job.started;
+        assert!(matches!(job.plan(late), Step::Film { n: 0, .. }));
+        job.asked(0);
+        // short of memory after the first of four sub-frames
+        job.waits = true;
+        for sub in 1..4 {
+            let Step::Film { n: 0, shutter, .. } = job.plan(late) else {
+                panic!("sub-frame {sub} of the frame begun");
+            };
+            assert_eq!(shutter.map(|s| s.index), Some(sub));
+            job.asked(0);
+        }
+        assert!(matches!(job.plan(late), Step::Window { .. }), "no other frame is begun");
         let _ = std::fs::remove_dir_all(&root);
     }
 

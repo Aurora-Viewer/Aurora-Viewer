@@ -1659,7 +1659,14 @@ when unfocused") is ignored during a screenshot.
   too, which waits for it (`director: the first frame waited … ms for its
   titles`; five seconds at the most, then `a title could not be drawn in
   time`). The titles' fonts are read once, on a thread, when the Director
-  first opens (`director: the titles' fonts are loaded (… ms)`). With `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` (1 to 720) the
+  first opens (`director: the titles' fonts are loaded (… ms)`).
+  The log says what the render takes of the video memory and what
+  is free (`director: a render of 1920x1080 takes <n> MB of video memory,
+  <n> MB free: it fits`). With `AURORA_VRAM_BUDGET_MB=<n>` too low for it the
+  line ends in `not started`, no folder is made, and the Output section says
+  how much is needed, how much is free and the size that fits, with a button
+  that chooses it.
+  With `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` (1 to 720) the
   Director's motion blur is on at that shutter: its live view and live
   films blur along the motion vectors, and `render` draws each frame as
   sub-frames over the time the shutter stays open, averaged (the log adds

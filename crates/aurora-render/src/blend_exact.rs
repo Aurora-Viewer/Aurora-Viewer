@@ -258,6 +258,17 @@ pub(crate) fn fronts_size(pixels: u64, pages: u64, max_binding: u64) -> Option<u
     (size <= max_binding && size / 4 <= u64::from(u32::MAX) && pages <= POOL_MOST).then_some(size)
 }
 
+/// Bytes of the lists of a view of `pixels` as they are first made: the
+/// fronts, and the pass's targets (haze, range, depth). 0 when the device
+/// has no binding that large.
+pub(crate) fn first_bytes(pixels: u64, features: wgpu::Features, max_binding: u64) -> u64 {
+    let targets = [HAZE_FORMAT, range_format(features), wgpu::TextureFormat::Depth32Float]
+        .iter()
+        .map(|format| u64::from(format.block_copy_size(None).unwrap_or(4)))
+        .sum::<u64>();
+    fronts_size(pixels, pool_start(pixels), max_binding).map_or(0, |fronts| fronts + pixels * targets)
+}
+
 /// Times the cut of the pixels goes into the depth of the pass of the
 /// blended faces. Each cut is a draw over the screen: three of them, each
 /// run twice the one before, leave out most of what is hidden (2.6 ms of
@@ -651,6 +662,17 @@ mod tests {
         assert!(!source.contains("@fragment") && !source.contains("records["));
         let common = crate::common_wgsl();
         assert!(common.contains("const HDR_MAX: f32 = 65504.0;"));
+    }
+
+    #[test]
+    fn the_first_lists_take_as_much_as_measured() {
+        // 80 bytes a pixel in the fronts and 28 in the targets; a 4K view of
+        // the highest preset took 845 MB more with them than without
+        let uhd = 3840 * 2124;
+        assert_eq!(first_bytes(uhd, WIDE_RANGE, 1 << 31), uhd * 108 + 64);
+        assert_eq!(first_bytes(uhd, wgpu::Features::empty(), 1 << 31), uhd * 100 + 64);
+        // not made at all
+        assert_eq!(first_bytes(uhd, WIDE_RANGE, 1 << 27), 0);
     }
 
     #[test]

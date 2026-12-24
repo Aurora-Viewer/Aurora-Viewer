@@ -779,6 +779,15 @@ impl VideoMemoryProbe {
         Some((budget as i64 - sample.usage as i64, sample.began))
     }
 
+    /// As [`free`](Self::free), of the budget the driver reports now, not
+    /// the lowest of the last [`BUDGET_WINDOW`]: for who waits for memory
+    /// that comes back. No driver call.
+    pub fn free_now(&self) -> Option<i64> {
+        let (budget, usage, shared_budget, shared_usage) = self.sampler.reading()?.heaps;
+        let budget = gate_budget(forced_budget(), budget.saturating_add(shared_budget));
+        Some(budget as i64 - usage.saturating_add(shared_usage) as i64)
+    }
+
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
     /// (`gate_budget`), the usage, when the driver query of the sample
     /// began and wgpu's bytes allocated as it ran (None without them: a
