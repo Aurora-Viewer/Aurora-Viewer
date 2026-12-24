@@ -5,21 +5,22 @@
 //! (`App::sync_minimized_mute`) and gaming mode's rate out of sight
 //! (app/gaming_mode.rs) need it.
 //!
-//! A compositor does not answer the frame callback of a surface it does
-//! not draw (`wl_surface.frame`). The viewer keeps one callback of its own
+//! A compositor does not answer the frame callback of a surface it does not
+//! draw (`wl_surface.frame`). The viewer keeps one callback of its own
 //! asked of the main window's surface, on a queue of its own on winit's
 //! connection (wayland_queue.rs), and asks the next once the compositor
 //! answers. The request is pending state of the surface: it reaches the
-//! compositor with the surface's next commit, the swapchain's next
-//! present; the viewer never commits the surface itself. A callback the
-//! compositor has held for `UNANSWERED` makes the window not drawn:
-//! minimised, on another workspace, behind a lock screen, or its screen
-//! asleep; while the viewer has the focus (its window or one of its windows
-//! outside, `App::in_front`) it still counts as shown. The first answer
-//! draws it again. A loop that presents nothing hands the compositor no
-//! callback, and the window keeps its last state. A surface never answered
-//! yet (the window being mapped, when an answer can take most of a second)
-//! is not counted hidden.
+//! compositor with the surface's next commit, the swapchain's next present;
+//! the viewer never commits the surface itself. A callback the compositor
+//! has held for `UNANSWERED` makes the window not drawn: minimised, on
+//! another workspace, behind a lock screen, or its screen asleep; while the
+//! viewer has the focus (its window or one of its windows outside,
+//! `App::in_front`) it still counts as shown. The first answer draws it
+//! again. A loop that presents nothing hands the compositor no callback,
+//! and the window keeps its last state; but one whose presents wait for the
+//! compositor (present_gate.rs) says so, and counts as a callback held. A
+//! surface never answered yet (the window being mapped, when an answer can
+//! take most of a second) is not counted hidden.
 //!
 //! The compositor is asked nothing while no reader wants the state (the
 //! mute when minimised off and gaming mode off): no frame callback, no
@@ -156,6 +157,19 @@ const LATE_REREAD: Duration = Duration::from_millis(100);
 #[cfg(any(target_os = "linux", test))]
 const CARRIED: u8 = 2;
 
+/// What the longest gap between two reports of an image kept
+/// (`Watch::unshown`), or since the last one, counts for at most in the
+/// clock they run. The compositor may have the callback of the last present
+/// alone, not the one asked here, which leaves with the next: answered while
+/// the loop stands still, it changes nothing here before the loop runs
+/// again, so one stall proves nothing. The reports of a hidden window come
+/// once a frame, 50 ms apart (`WAIT`, aurora-render present_gate.rs) or 67
+/// at the default background limit: under 100 ms every gap counts whole, and
+/// a lower limit finds the window one frame later at most, 2 s at its
+/// lowest, 1 frame a second.
+#[cfg(any(target_os = "linux", test))]
+const STALL_COUNTED: Duration = Duration::from_millis(100);
+
 /// Presentation feedback asked and not resolved at most: a compositor that
 /// keeps them unresolved gets no more until it resolves some.
 #[cfg(any(target_os = "linux", test))]
@@ -275,6 +289,9 @@ struct Asked {
     presents: u8,
     /// Since when the compositor surely has it.
     held: Option<Instant>,
+    /// The renderer keeps the window's image: the compositor holds the
+    /// callback of the last present.
+    kept: Option<Kept>,
     /// `present_stalled` said so.
     stall_told: bool,
     /// Content updates the compositor discarded since it was asked.
@@ -282,6 +299,53 @@ struct Asked {
     /// A content update was presented since it was asked: the window is
     /// drawn, whatever the callback.
     shown: bool,
+}
+
+/// The clock of the reports of an image kept (`Watch::unshown`).
+#[derive(Debug, Clone, Copy)]
+#[cfg(any(target_os = "linux", test))]
+struct Kept {
+    /// When the first report came, later by what `presented` leaves out.
+    first: Instant,
+    /// When the last one came, or the present after it.
+    last: Instant,
+    /// The longest gap between two.
+    longest: Duration,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Kept {
+    fn longest(&self, now: Instant) -> Duration {
+        self.longest.max(now.saturating_duration_since(self.last))
+    }
+
+    /// The time counted at `now`: since the first report, the longest gap
+    /// for `STALL_COUNTED` at most.
+    fn counted(&self, now: Instant) -> Duration {
+        let stall = self.longest(now).saturating_sub(STALL_COUNTED);
+        now.saturating_duration_since(self.first).saturating_sub(stall)
+    }
+
+    /// The image went to the compositor at `now`, which had answered the
+    /// present before it: the time since the last report counts for
+    /// `STALL_COUNTED` at most, beside the longest gap, as the frame after a
+    /// stall can be slow too. The clock goes on: some compositors answer a
+    /// hidden window about once a second.
+    fn presented(&mut self, now: Instant) {
+        self.first += now.saturating_duration_since(self.last).saturating_sub(STALL_COUNTED);
+        self.last = now;
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Asked {
+    /// How long the compositor has left the window's callback unanswered,
+    /// at `now`: this one, or the last present's while the renderer keeps
+    /// the image.
+    fn waited(&self, now: Instant) -> Duration {
+        let held = self.held.map_or(Duration::ZERO, |held| now.saturating_duration_since(held));
+        held.max(self.kept.map_or(Duration::ZERO, |kept| kept.counted(now)))
+    }
 }
 
 /// The main window for the two that read it.
@@ -399,6 +463,7 @@ impl Watch {
             since: now,
             presents: 0,
             held: None,
+            kept: None,
             stall_told: false,
             discards: 0,
             shown: false,
@@ -410,7 +475,12 @@ impl Watch {
     /// keeps its last state.
     fn present_stalled(&mut self, now: Instant) -> bool {
         match &mut self.asked {
-            Some(asked) if asked.held.is_none() && !asked.stall_told && now.saturating_duration_since(asked.since) >= UNANSWERED => {
+            Some(asked)
+                if asked.held.is_none()
+                    && asked.kept.is_none()
+                    && !asked.stall_told
+                    && now.saturating_duration_since(asked.since) >= UNANSWERED =>
+            {
                 asked.stall_told = true;
                 true
             }
@@ -468,13 +538,32 @@ impl Watch {
 
     /// A frame reached the window (`RenderStats::presented`).
     fn presented(&mut self, now: Instant) {
-        if let Some(asked) = &mut self.asked
-            && asked.held.is_none()
-        {
-            asked.presents += 1;
-            if asked.presents >= CARRIED {
-                asked.held = Some(now);
+        if let Some(asked) = &mut self.asked {
+            if let Some(kept) = &mut asked.kept {
+                kept.presented(now);
             }
+            if asked.held.is_none() {
+                asked.presents += 1;
+                if asked.presents >= CARRIED {
+                    asked.held = Some(now);
+                }
+            }
+        }
+    }
+
+    /// The renderer keeps the window's image, the compositor holding the
+    /// frame callback of the last present (`RenderStats::unshown`,
+    /// present_gate.rs): nothing more is presented until it answers, so the
+    /// presents that start the clock (`CARRIED`) may never come. These reports
+    /// run a clock of their own, from the first one; a stall of the loop
+    /// counts for little in it (`STALL_COUNTED`).
+    fn unshown(&mut self, now: Instant) {
+        if let Some(asked) = &mut self.asked {
+            asked.kept = Some(Kept {
+                first: asked.kept.map_or(now, |kept| kept.first),
+                last: now,
+                longest: asked.kept.map_or(Duration::ZERO, |kept| kept.longest(now)),
+            });
         }
     }
 
@@ -486,10 +575,9 @@ impl Watch {
     fn state(&mut self, now: Instant, in_front: bool, locked: bool, screen: impl FnOnce() -> Option<bool>) -> State {
         if self.drawn_once
             && let Some(asked) = self.asked
-            && let Some(held) = asked.held
             && !asked.shown
         {
-            let waited = now.saturating_duration_since(held);
+            let waited = asked.waited(now);
             if waited >= UNANSWERED || (waited >= DISCARDED && asked.discards >= DISCARDS) {
                 self.undrawn = true;
             }
@@ -661,12 +749,10 @@ impl WindowHidden {
                 .state(now, in_front, locked.unwrap_or(false), || output.and_then(crate::screen_power::lit));
             if self.watch.undrawn != undrawn {
                 if self.watch.undrawn {
-                    let (waited, discards) = self.watch.asked.map_or((Duration::ZERO, 0), |asked| {
-                        (
-                            asked.held.map_or(Duration::ZERO, |held| now.saturating_duration_since(held)),
-                            asked.discards,
-                        )
-                    });
+                    let (waited, discards) = self
+                        .watch
+                        .asked
+                        .map_or((Duration::ZERO, 0), |asked| (asked.waited(now), asked.discards));
                     log::info!(
                         "window: the compositor stopped drawing the main window (its frame callback unanswered for {waited:?}, {discards} content updates discarded and none presented)"
                     );
@@ -718,6 +804,18 @@ impl WindowHidden {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = presented;
+    }
+
+    /// The renderer's report that it keeps the window's image
+    /// (`RenderStats::unshown`): as `presented`, only while the
+    /// compositor's answers are read.
+    pub fn unshown(&mut self, unshown: bool) {
+        #[cfg(target_os = "linux")]
+        if unshown && self.wayland.is_some() {
+            self.watch.unshown(Instant::now());
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = unshown;
     }
 
     /// A Wayland session, found the first time a reader wanted the state:
@@ -1053,6 +1151,157 @@ mod tests {
             assert!(!watch.state(at(start, frame * 16 + 10), false, false, LIT).hidden);
             watch.answered();
         }
+    }
+
+    /// The present gate lets one present go after the last the compositor
+    /// showed, then keeps the image: the second report never comes.
+    #[test]
+    fn an_image_kept_unshown_hides_the_window_whatever_was_presented() {
+        let start = Instant::now();
+        for presents in 0..=CARRIED {
+            let mut watch = drawn();
+            watch.asked(start);
+            for _ in 0..presents {
+                watch.presented(at(start, 10));
+            }
+            // (a report each frame, 50 ms apart: the clock counts from the
+            // first)
+            for ms in (60..60 + U).step_by(50) {
+                watch.unshown(at(start, ms));
+                if presents < CARRIED {
+                    assert!(
+                        !watch.state(at(start, ms), false, false, LIT).hidden,
+                        "{presents} presents, {ms} ms"
+                    );
+                }
+            }
+            let state = watch.state(at(start, 60 + U), false, false, LIT);
+            assert!(state.hidden && state.muted, "{presents} presents");
+            // shown again; the report of the frame before comes after it
+            watch.answered();
+            watch.asked(at(start, 70 + U));
+            watch.unshown(at(start, 70 + U));
+            assert!(!watch.state(at(start, 80 + U), false, false, LIT).hidden);
+            watch.answered();
+            watch.asked(at(start, 90 + U));
+            assert!(!watch.state(at(start, 10 * U), false, false, LIT).hidden);
+        }
+    }
+
+    /// The compositor shows the last present late, by `late` reports of an
+    /// image kept, then the loop stands still: the compositor answers that
+    /// present meanwhile, but the callback asked here waits for the next.
+    /// The frame that carries it may be slow too.
+    #[test]
+    fn a_stall_after_a_late_present_does_not_hide_the_window() {
+        let start = Instant::now();
+        for (presents, late, stall, slow) in (0..CARRIED).flat_map(|presents| {
+            (1..=5).flat_map(move |late| {
+                [U, 2 * U, 60 * U]
+                    .into_iter()
+                    .flat_map(move |stall| [16, U, 5 * U].map(|slow| (presents, late, stall, slow)))
+            })
+        }) {
+            let mut watch = drawn();
+            let shown = |watch: &mut Watch, ms: u64| {
+                assert!(
+                    !watch.state(at(start, ms), false, false, LIT).hidden,
+                    "{presents} presents, {late} reports, stalled {stall} ms, then a frame of {slow} ms: at {ms} ms"
+                );
+            };
+            watch.asked(start);
+            for _ in 0..presents {
+                watch.presented(at(start, 10));
+            }
+            let mut now = 10;
+            for _ in 0..late {
+                now += 50;
+                watch.unshown(at(start, now));
+                shown(&mut watch, now);
+            }
+            now += stall;
+            shown(&mut watch, now);
+            // the report of the frame before the stall, one late
+            watch.unshown(at(start, now + 1));
+            shown(&mut watch, now + 17);
+            // the image goes, with the callback asked here
+            now += 17 + slow;
+            watch.presented(at(start, now));
+            shown(&mut watch, now + 5);
+            watch.answered();
+            watch.asked(at(start, now + 16));
+            shown(&mut watch, now + 16);
+        }
+    }
+
+    /// Hidden under a low frame limit, one report a frame, each a frame
+    /// late: found one frame later at most than where every gap counts
+    /// whole, never by one gap between these reports, which may be a stall,
+    /// and soon enough after the focus was lost (`FOCUS_LOST`) to mute.
+    #[test]
+    fn a_hidden_window_is_found_under_a_low_frame_limit() {
+        let start = Instant::now();
+        for fps in 1..=20 {
+            // hidden before the frame that asks is shown, or after
+            for presents in [1, 2] {
+                let gap = 1010 / fps;
+                let mut watch = drawn();
+                watch.state(start, true, false, UNKNOWN);
+                let found = (0..=40).find_map(|frame| {
+                    let now = at(start, 10 + frame * gap);
+                    let state = watch.state(now, false, false, UNKNOWN);
+                    if frame == presents - 1 {
+                        watch.asked(now);
+                    }
+                    if (1..=presents).contains(&frame) {
+                        watch.presented(now);
+                    } else if frame > presents {
+                        watch.unshown(now);
+                    }
+                    state.hidden.then_some((frame, state.muted))
+                });
+                let (frame, muted) = found.expect("hidden");
+                let gaps = frame - (presents + 1);
+                // (two presents run their own clock, `CARRIED`)
+                let least = if presents == 1 { 2 } else { 0 };
+                assert!(
+                    (least..=U.div_ceil(gap) + 1).contains(&gaps),
+                    "{fps} fps, {presents} presents: after {gaps} gaps"
+                );
+                assert!(muted, "{fps} fps, {presents} presents: the focus lost just before");
+            }
+        }
+    }
+
+    /// Hidden on a compositor that answers about once a second all the same
+    /// and lets one present go each time: the answer and the present before
+    /// the next callback is asked, which then waits for the present after.
+    #[test]
+    fn a_hidden_window_let_through_once_a_second_is_found() {
+        let start = Instant::now();
+        let mut watch = drawn();
+        watch.presentation = true;
+        watch.asked(start);
+        watch.presented(at(start, 10));
+        let hidden = (1..=40).map(|report| 10 + report * 50).find(|&ms| {
+            let hidden = watch.state(at(start, ms), false, false, LIT).hidden;
+            if ms == 1010 {
+                watch.presented(at(start, ms));
+            } else {
+                watch.unshown(at(start, ms));
+            }
+            hidden
+        });
+        assert_eq!(hidden, Some(60 + U));
+    }
+
+    #[test]
+    fn an_image_kept_while_the_window_is_mapped_does_not_hide_it() {
+        let start = Instant::now();
+        let mut watch = Watch::default();
+        watch.asked(start);
+        watch.unshown(at(start, 60));
+        assert!(!watch.state(at(start, 2 * U), false, false, LIT).hidden);
     }
 
     #[test]

@@ -917,6 +917,39 @@ fn folder_names_fold_the_ascii_case_only() {
     assert_eq!(query(&mut l.world, issuer, "getinv:É wear=1").as_deref(), Some("Sub"));
 }
 
+/// RlvInventory::getSharedFolder (rlvinventory.cpp) walks a path with an
+/// exact name, then a contains match that skips only hidden folders. Old
+/// RLV kits named folders `/Fernis`; `@detachall:rlvhud/Fernis` still finds
+/// them. `@getinv` and `@findfolder` still hide a name that holds `/`.
+#[test]
+fn a_shared_path_finds_a_folder_whose_name_holds_a_slash() {
+    let mut l = linked();
+    let issuer = l.issuer;
+    let hud = outfit(&mut l, 0x5A01, "rlvhud");
+    let fernis = folder(&mut l.world, 0x5A02, hud, "/Fernis", -1);
+    folder(&mut l.world, 0x5A03, fernis, "/Aura", -1);
+    folder(&mut l.world, 0x5A04, hud, ".Fernis", -1);
+    assert!(super::shared_folder_exists(&l.world.inventory, "rlvhud/Fernis"));
+    assert!(super::shared_folder_exists(&l.world.inventory, "rlvhud/Fernis/Aura"));
+    assert!(super::shared_folder_exists(&l.world.inventory, "rlvhud//Fernis//Aura"));
+    assert!(!super::shared_folder_exists(&l.world.inventory, "rlvhud/Missing"));
+    assert_eq!(query(&mut l.world, issuer, "getinv:rlvhud=1").as_deref(), Some(""));
+    assert_eq!(query(&mut l.world, issuer, "findfolder:Fernis=1").as_deref(), Some(""));
+    assert_eq!(query(&mut l.world, issuer, "getinv:rlvhud/Fernis=1").as_deref(), Some(""));
+}
+
+/// An exact folder name still wins over a contains match, as
+/// getSharedFolder returns the equal name at once.
+#[test]
+fn a_shared_path_prefers_the_exact_folder_name() {
+    let mut l = linked();
+    let hud = outfit(&mut l, 0x5A11, "rlvhud");
+    folder(&mut l.world, 0x5A12, hud, "/Fernis", -1);
+    let exact = folder(&mut l.world, 0x5A13, hud, "Fernis", -1);
+    folder(&mut l.world, 0x5A14, exact, "Plain", -1);
+    assert_eq!(query(&mut l.world, l.issuer, "getinv:rlvhud/Fernis=1").as_deref(), Some("Plain"));
+}
+
 /// RlvHandler::processCommand (rlvhandler.cpp) retains commands only until
 /// the login completes; after it every query answers at once with what
 /// gInventory holds, while RlvInventory::fetchSharedInventory goes on.

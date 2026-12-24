@@ -17,7 +17,12 @@
 //! waiting or to close the viewer (logged out properly). The render
 //! thread's stack goes to the crash session, so a session closed now is
 //! reported as "GPU not responding" and the next start offers the safe
-//! graphics. When frames come again the box goes away by itself.
+//! graphics. When frames come again the box goes away by itself. A box the
+//! system could not show (no zenity on Linux, or one that cannot open its
+//! window, the alert or message box refused, no thread for it) is no answer:
+//! the viewer keeps waiting, as if nobody had answered yet, and tries the
+//! box again [`NOTICE_AGAIN`] later.
+//! Closing the window still closes the viewer (`gpu_stall.close`, app.rs).
 //! The notice counts only the time outside the render thread's setup
 //! (`Renderer::stalled_outside_setup`): NVIDIA's DLSS start after a driver
 //! update rebuilds its cache for seconds in one frame, on a card that
@@ -41,14 +46,59 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 /// No frame for this long and the notice shows.
 const NOTICE_AFTER: Duration = Duration::from_secs(6);
-/// Kept waiting from the notice: shown again after this long if still stuck.
+/// Kept waiting from the notice, or a notice that could not be shown: shown
+/// again after this long if still stuck.
 const NOTICE_AGAIN: Duration = Duration::from_secs(60);
 
-/// What the user answered.
+/// What came back from the notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
     Wait,
     Close,
+    /// The system could not show the box: nobody answered (#6976).
+    NotShown,
+}
+
+/// What a platform's box gave back, before it is read as an [`Answer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// Answered with its first button (Yes) or not.
+    Answered(bool),
+    /// Taken down from here (the GPU answered, the viewer ends).
+    // a box of Windows is taken down by its Yes button (`platform::close`)
+    #[cfg_attr(windows, allow(dead_code))]
+    Gone,
+    /// The system could not show it, or it went away with no answer.
+    Failed,
+}
+
+/// Yes keeps waiting; No and a box taken down close (a withdrawn box's
+/// answer is dropped anyway); a box that could not be shown waits.
+fn answer_of(shown: Shown) -> Answer {
+    match shown {
+        Shown::Answered(true) => Answer::Wait,
+        Shown::Answered(false) | Shown::Gone => Answer::Close,
+        Shown::Failed => Answer::NotShown,
+    }
+}
+
+/// The exit code zenity is asked for (`ZENITY_CANCEL`, `ZENITY_ESC`) when
+/// the user says No or closes the box. By default both are 1, which is also
+/// how GTK ends a zenity that cannot open its window; zenity's own codes are
+/// 0, 1, 5 and 255.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+const ZENITY_NO: i32 = 42;
+
+/// What zenity's exit code says (None: ended by a signal): 0 is the first
+/// button, [`ZENITY_NO`] the other one or the box closed; any other end
+/// (no display, its own error) is a box that was not shown.
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn zenity_outcome(code: Option<i32>) -> Shown {
+    match code {
+        Some(0) => Shown::Answered(true),
+        Some(ZENITY_NO) => Shown::Answered(false),
+        _ => Shown::Failed,
+    }
 }
 
 /// A message box shown on its own thread (it runs its own message loop).
@@ -68,8 +118,11 @@ pub(super) struct GpuStall {
     /// The notice of this stall has been due (log, crash session again).
     notice_noted: bool,
     notice: Option<Notice>,
-    /// When the user last chose to keep waiting.
+    /// When the user last chose to keep waiting, or the box could not be
+    /// shown.
     waited_at: Option<Instant>,
+    /// A box of this stall could not be shown, and that was logged.
+    not_shown_noted: bool,
     /// The device loss has been noted and its box shown.
     lost: bool,
     /// Closing was asked from the notice.
@@ -101,6 +154,36 @@ fn due(held: Duration, stalled: Duration, stall: &GpuStall, now: Instant) -> Due
         record: !stall.noted && held >= NOTICE_AFTER,
         notice: !stall.notice_noted && stalled >= NOTICE_AFTER,
         show: notice_due(stalled, stall.notice.is_some(), stall.waited_at, now),
+    }
+}
+
+/// What the notice's answer does; `withdrawn`: the box was taken down from
+/// here, so the answer is not the user's.
+fn take_answer(stall: &mut GpuStall, answer: Answer, withdrawn: bool, now: Instant) {
+    match answer {
+        _ if withdrawn => {}
+        Answer::Wait => stall.waited_at = Some(now),
+        // no answer is not a "No": the viewer waits as if the box were
+        // still up, and shows it again NOTICE_AGAIN later
+        Answer::NotShown => {
+            if !std::mem::replace(&mut stall.not_shown_noted, true) {
+                log::warn!("the graphics card notice could not be shown: the viewer keeps waiting");
+            }
+            stall.waited_at = Some(now);
+        }
+        Answer::Close => {
+            log::warn!("closing at the user's request while the graphics card does not answer");
+            stall.close = true;
+        }
+    }
+}
+
+/// Keeps the stall's box just opened with [`show`]; one whose thread could
+/// not be started was not shown either.
+fn take_box(stall: &mut GpuStall, opened: Option<Notice>, now: Instant) {
+    stall.notice = opened;
+    if stall.notice.is_none() {
+        take_answer(stall, Answer::NotShown, false, now);
     }
 }
 
@@ -198,7 +281,7 @@ impl App {
                 }
                 if box_due {
                     let (title, body) = text(held.as_secs(), self.options_ui.gpu_software.as_ref());
-                    stall.notice = show(title, body, true);
+                    take_box(stall, show(title, body, true), now);
                 }
             }
             None => {
@@ -208,6 +291,7 @@ impl App {
                     crate::crash::gpu_answered();
                 }
                 stall.waited_at = None;
+                stall.not_shown_noted = false;
                 if let Some(notice) = stall.notice.take() {
                     withdraw(&notice);
                 }
@@ -215,14 +299,7 @@ impl App {
         }
         if let Some(answer) = stall.notice.as_ref().and_then(|n| n.answer.try_recv().ok()) {
             let withdrawn = stall.notice.take().is_some_and(|n| n.withdrawn.load(Ordering::Acquire));
-            match answer {
-                _ if withdrawn => {}
-                Answer::Wait => stall.waited_at = Some(now),
-                Answer::Close => {
-                    log::warn!("closing at the user's request while the graphics card does not answer");
-                    stall.close = true;
-                }
-            }
+            take_answer(stall, answer, withdrawn, now);
         }
     }
 }
@@ -283,7 +360,9 @@ static CLOSING: AtomicBool = AtomicBool::new(false);
 static SHOWN: AtomicUsize = AtomicUsize::new(0);
 
 /// Opens the box on its own thread: nothing here waits for the answer. A
-/// box that does not `ask` has OK alone, answered as Close.
+/// box that does not `ask` has OK alone, answered as Close, shown or not
+/// (the device loss box: nothing will be drawn again). None when the thread
+/// could not be started.
 fn show(title: String, body: String, ask: bool) -> Option<Notice> {
     let (tx, answer) = std::sync::mpsc::channel();
     let thread = Arc::new(AtomicU32::new(0));
@@ -298,13 +377,13 @@ fn show(title: String, body: String, ask: bool) -> Option<Notice> {
     let spawned = std::thread::Builder::new().name("aurora-gpu-notice".into()).spawn(move || {
         thread.store(platform::thread_id(), Ordering::Release);
         let gone = || withdrawn.load(Ordering::Acquire) || CLOSING.load(Ordering::Acquire);
-        let wait = if ask {
-            platform::ask(&title, &body, &gone)
+        let answer = if ask {
+            answer_of(platform::ask(&title, &body, &gone))
         } else {
             platform::tell(&title, &body, &gone);
-            false
+            Answer::Close
         };
-        let _ = tx.send(if wait { Answer::Wait } else { Answer::Close });
+        let _ = tx.send(answer);
         SHOWN.fetch_sub(1, Ordering::AcqRel);
     });
     match spawned {
@@ -350,6 +429,7 @@ pub(crate) fn withdraw_all(within: Duration) {
 
 #[cfg(windows)]
 mod platform {
+    use super::Shown;
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumThreadWindows, IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MESSAGEBOX_RESULT,
@@ -376,10 +456,20 @@ mod platform {
         }
     }
 
-    /// Yes: keep waiting. A box with no Cancel button cannot be dismissed
-    /// any other way than by an answer. Withdrawn by `close`, not `gone`.
-    pub fn ask(title: &str, body: &str, _gone: &dyn Fn() -> bool) -> bool {
-        message_box(title, body, MB_YESNO | MB_ICONWARNING) == IDYES
+    /// Yes or No. A box with no Cancel button cannot be dismissed any other
+    /// way than by an answer. Withdrawn by `close`, not `gone`. 0 is a box
+    /// that could not be shown (MessageBoxW's failure).
+    pub fn ask(title: &str, body: &str, _gone: &dyn Fn() -> bool) -> Shown {
+        match message_box(title, body, MB_YESNO | MB_ICONWARNING) {
+            0 => {
+                log::warn!(
+                    "graphics card notice not shown: MessageBoxW failed ({})",
+                    std::io::Error::last_os_error()
+                );
+                Shown::Failed
+            }
+            answer => Shown::Answered(answer == IDYES),
+        }
     }
 
     /// OK alone: returns when it is pressed.
@@ -418,7 +508,7 @@ const POLL: Duration = Duration::from_millis(100);
 /// its thread can cancel it.
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::POLL;
+    use super::{POLL, Shown};
     use objc2_core_foundation::{
         CFDictionary, CFOptionFlags, CFString, CFUserNotification, kCFUserNotificationAlertHeaderKey, kCFUserNotificationAlertMessageKey,
         kCFUserNotificationAlternateButtonTitleKey, kCFUserNotificationCautionAlertLevel, kCFUserNotificationDefaultButtonTitleKey,
@@ -435,24 +525,29 @@ mod platform {
         0
     }
 
-    /// Yes: keep waiting; No, and a box that could not be shown, close.
-    pub fn ask(title: &str, body: &str, gone: &dyn Fn() -> bool) -> bool {
-        show(title, body, kCFUserNotificationCautionAlertLevel, Some(("Yes", "No")), gone) == Some(kCFUserNotificationDefaultResponse)
+    /// Yes or No.
+    pub fn ask(title: &str, body: &str, gone: &dyn Fn() -> bool) -> Shown {
+        match show(title, body, kCFUserNotificationCautionAlertLevel, Some(("Yes", "No")), gone) {
+            Ok(Some(button)) => Shown::Answered(button == kCFUserNotificationDefaultResponse),
+            Ok(None) => Shown::Gone,
+            Err(()) => Shown::Failed,
+        }
     }
 
     /// OK alone.
     pub fn tell(title: &str, body: &str, gone: &dyn Fn() -> bool) {
-        show(title, body, kCFUserNotificationStopAlertLevel, None, gone);
+        let _ = show(title, body, kCFUserNotificationStopAlertLevel, None, gone);
     }
 
-    /// The button pressed; None when the box went away or was not shown.
+    /// The button pressed; None when the box was taken down from here;
+    /// Err when it was not shown, or went away with no answer.
     fn show(
         title: &str,
         body: &str,
         level: CFOptionFlags,
         buttons: Option<(&str, &str)>,
         gone: &dyn Fn() -> bool,
-    ) -> Option<CFOptionFlags> {
+    ) -> Result<Option<CFOptionFlags>, ()> {
         let (header, message) = (CFString::from_str(title), CFString::from_str(body));
         let (yes, no) = buttons.map(|(y, n)| (CFString::from_str(y), CFString::from_str(n))).unzip();
         // SAFETY: CoreFoundation's constant keys, only read.
@@ -472,22 +567,22 @@ mod platform {
         // answered or cancelled.
         let Some(notice) = (unsafe { CFUserNotification::new(None, 0.0, level, &mut error, Some(fields.as_opaque())) }) else {
             log::warn!("graphics card notice not shown: CFUserNotificationCreate failed ({error})");
-            return None;
+            return Err(());
         };
         loop {
             if gone() {
                 notice.cancel();
-                return None;
+                return Ok(None);
             }
             let mut response: CFOptionFlags = 0;
             // SAFETY: `response` is a valid out pointer.
             match unsafe { notice.receive_response(POLL.as_secs_f64(), &mut response) } {
-                0 => return Some(response & BUTTON),
+                0 => return Ok(Some(response & BUTTON)),
                 TIMED_OUT => {}
                 e => {
                     log::warn!("graphics card notice: no answer ({e:#x})");
                     notice.cancel();
-                    return None;
+                    return Err(());
                 }
             }
         }
@@ -502,17 +597,16 @@ mod platform {
 /// ended when the box is to go away.
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    use super::POLL;
+    use super::{POLL, Shown, ZENITY_NO, zenity_outcome};
     use std::process::{Command, Stdio};
 
     pub fn thread_id() -> u32 {
         0
     }
 
-    /// Yes: keep waiting; No, closing the box, and a box that could not be
-    /// shown (no zenity) close.
-    pub fn ask(title: &str, body: &str, gone: &dyn Fn() -> bool) -> bool {
-        zenity("--question", title, body, gone) == Some(true)
+    /// Yes or No; closing the box (Esc, its close button) exits as No does.
+    pub fn ask(title: &str, body: &str, gone: &dyn Fn() -> bool) -> Shown {
+        zenity("--question", title, body, gone)
     }
 
     /// OK alone.
@@ -520,11 +614,13 @@ mod platform {
         zenity("--error", title, body, gone);
     }
 
-    /// Whether the box was answered with its first button; None when it
-    /// went away or was not shown.
-    fn zenity(kind: &str, title: &str, body: &str, gone: &dyn Fn() -> bool) -> Option<bool> {
+    /// Runs zenity until it is answered ([`zenity_outcome`]) or `gone`; no
+    /// zenity is a box that was not shown.
+    fn zenity(kind: &str, title: &str, body: &str, gone: &dyn Fn() -> bool) -> Shown {
         let mut child = match Command::new("zenity")
             .args(["--no-markup", kind, "--title", title, "--text", body])
+            .env("ZENITY_CANCEL", ZENITY_NO.to_string())
+            .env("ZENITY_ESC", ZENITY_NO.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -533,22 +629,28 @@ mod platform {
             Ok(child) => child,
             Err(e) => {
                 log::warn!("graphics card notice not shown (zenity): {e}");
-                return None;
+                return Shown::Failed;
             }
         };
         loop {
             if gone() {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Shown::Gone;
             }
             match child.try_wait() {
-                Ok(Some(status)) => return Some(status.success()),
+                Ok(Some(status)) => {
+                    let shown = zenity_outcome(status.code());
+                    if shown == Shown::Failed {
+                        log::warn!("graphics card notice not shown (zenity ended with {status})");
+                    }
+                    return shown;
+                }
                 Ok(None) => std::thread::sleep(POLL),
                 Err(e) => {
                     log::warn!("graphics card notice: no answer (zenity): {e}");
                     let _ = child.kill();
-                    return None;
+                    return Shown::Failed;
                 }
             }
         }
@@ -597,6 +699,97 @@ mod tests {
         // kept waiting a moment ago: not again at once, but later
         assert!(!notice_due(Duration::from_secs(30), false, Some(now), now));
         assert!(notice_due(Duration::from_secs(90), false, Some(now), now + NOTICE_AGAIN));
+    }
+
+    #[test]
+    fn a_box_that_could_not_be_shown_is_no_answer() {
+        assert_eq!(answer_of(Shown::Answered(true)), Answer::Wait);
+        assert_eq!(answer_of(Shown::Answered(false)), Answer::Close);
+        assert_eq!(answer_of(Shown::Gone), Answer::Close);
+        assert_eq!(answer_of(Shown::Failed), Answer::NotShown);
+    }
+
+    #[test]
+    fn a_zenity_that_could_not_open_its_window_is_not_a_no() {
+        assert_eq!(zenity_outcome(Some(0)), Shown::Answered(true));
+        assert_eq!(zenity_outcome(Some(ZENITY_NO)), Shown::Answered(false));
+        // 1: GTK found no display; 5 and 255: zenity's timeout and error;
+        // None: ended by a signal
+        for code in [Some(1), Some(5), Some(255), None] {
+            assert_eq!(zenity_outcome(code), Shown::Failed, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_notice_not_shown_keeps_waiting_and_is_due_again_after_60_s() {
+        let now = Instant::now();
+        let stalled = Duration::from_secs(30);
+        let mut stall = GpuStall::default();
+        take_answer(&mut stall, Answer::NotShown, false, now);
+        assert!(!stall.close, "nobody asked to close");
+        assert!(stall.not_shown_noted);
+        assert!(!notice_due(stalled, false, stall.waited_at, now), "not every frame");
+        assert!(!notice_due(
+            stalled,
+            false,
+            stall.waited_at,
+            now + NOTICE_AGAIN - Duration::from_secs(1)
+        ));
+        assert!(notice_due(stalled, false, stall.waited_at, now + NOTICE_AGAIN));
+        // not shown again a minute later: still waiting, from then on
+        let later = now + NOTICE_AGAIN;
+        take_answer(&mut stall, Answer::NotShown, false, later);
+        assert!(!stall.close);
+        assert_eq!(stall.waited_at, Some(later));
+    }
+
+    #[test]
+    fn a_box_with_no_thread_is_due_again_after_60_s_not_every_frame() {
+        let now = Instant::now();
+        let stalled = Duration::from_secs(30);
+        let mut stall = GpuStall::default();
+        take_box(&mut stall, None, now);
+        assert!(!stall.close && stall.notice.is_none() && stall.not_shown_noted);
+        let frame = now + Duration::from_millis(16);
+        assert!(!due(stalled, stalled, &stall, frame).show, "not every frame");
+        assert!(due(stalled, stalled, &stall, now + NOTICE_AGAIN).show);
+        // a box that opened is up: not due while it is, nothing waited for
+        let (_tx, answer) = std::sync::mpsc::channel();
+        let mut stall = GpuStall::default();
+        take_box(
+            &mut stall,
+            Some(Notice {
+                answer,
+                thread: Arc::default(),
+                withdrawn: Arc::default(),
+            }),
+            now,
+        );
+        assert!(stall.waited_at.is_none() && !stall.not_shown_noted);
+        assert!(!due(stalled, stalled, &stall, now + NOTICE_AGAIN).show);
+    }
+
+    #[test]
+    fn close_closes_and_wait_waits_60_s() {
+        let now = Instant::now();
+        let stalled = Duration::from_secs(30);
+        let mut closing = GpuStall::default();
+        take_answer(&mut closing, Answer::Close, false, now);
+        assert!(closing.close);
+        let mut waiting = GpuStall::default();
+        take_answer(&mut waiting, Answer::Wait, false, now);
+        assert!(!waiting.close && !waiting.not_shown_noted);
+        assert!(!notice_due(
+            stalled,
+            false,
+            waiting.waited_at,
+            now + NOTICE_AGAIN - Duration::from_secs(1)
+        ));
+        assert!(notice_due(stalled, false, waiting.waited_at, now + NOTICE_AGAIN));
+        // a box taken down from here: its answer is not the user's
+        let mut withdrawn = GpuStall::default();
+        take_answer(&mut withdrawn, Answer::Close, true, now);
+        assert!(!withdrawn.close && withdrawn.waited_at.is_none());
     }
 
     #[test]

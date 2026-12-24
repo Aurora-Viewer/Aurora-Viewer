@@ -339,6 +339,7 @@ pub mod region_flags {
     pub const BLOCK_LAND_RESELL: u32 = 1 << 7;
     pub const SKIP_SCRIPTS: u32 = 1 << 13;
     pub const BLOCK_FLY: u32 = 1 << 19;
+    pub const ALLOW_DIRECT_TELEPORT: u32 = 1 << 20;
     pub const ESTATE_SKIP_SCRIPTS: u32 = 1 << 21;
     pub const RESTRICT_PUSHOBJECT: u32 = 1 << 22;
     pub const ALLOW_PARCEL_CHANGES: u32 = 1 << 26;
@@ -786,6 +787,12 @@ pub enum NetEvent {
     AvatarRenderInfo {
         handle: RegionHandle,
         visibility: crate::render_info::Visibility,
+    },
+    /// The SimulatorFeatures World holds for a region came from a circuit
+    /// that is gone, and the one still holding the handle cannot ask its
+    /// own yet: they go back to a region's before any answer.
+    SimulatorFeaturesUnknown {
+        handle: RegionHandle,
     },
     /// SimulatorFeatures of a region (voice server type: "webrtc" / "vivox",
     /// RenderMaterials limits read by LLViewerRegion::resetMaterialsCapThrottle
@@ -2613,7 +2620,8 @@ pub enum NetCommand {
         request: Uuid,
         token: Uuid,
     },
-    /// Release a fee offer after its draft changes or is removed.
+    /// Release a fee offer, or the fee request of that id still waiting for
+    /// its turn, after its draft changes or is removed.
     DiscardMeshQuote(Uuid),
     RequestBalance,
     /// Estimate for buying `amount` L$ (XML-RPC getCurrencyQuote on the

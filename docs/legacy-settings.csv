@@ -1336,7 +1336,7 @@ MouseWarpMode,S32,unreviewed,,,"Controls warping of the mouse to the center of t
 MultiModeDoubleClickFolder,U32,unreviewed,,,"Sets the action for Double-click on folder in multi-folder view (0 - expands and collapses folder, 1 - opens a new window, 2 – stays in curr"
 MuteAmbient,Boolean,unreviewed,,,"Ambient sound effects, such as wind noise, play at 0 volume"
 MuteAudio,Boolean,unreviewed,,named in Aurora: aurora-viewer/src/ui/audio.rs:3,"All audio plays at 0 volume (streaming audio still takes up bandwidth, for example)"
-MuteListLimit,S32,unreviewed,,named in Aurora: aurora-net/src/session_social.rs:21,Maximum number of entries in the mute list
+MuteListLimit,S32,in-aurora,,mute_list_limit,Maximum number of entries in the mute list
 MuteMedia,Boolean,unreviewed,,,Media plays at 0 volume (streaming audio still takes up bandwidth)
 MuteMusic,Boolean,unreviewed,,,Music plays at 0 volume (streaming audio still takes up bandwidth)
 MuteSounds,Boolean,unreviewed,,,Sound effects play at 0 volume

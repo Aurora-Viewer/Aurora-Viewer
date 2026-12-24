@@ -906,6 +906,14 @@ pub fn panel(
     actions
 }
 
+/// The user puts the torn-off Contacts window back into Conversations:
+/// torn off again, it opens inside the viewer's window
+/// (`widgets::closed_by_user`).
+pub fn dock_back(ctx: &egui::Context, settings: &mut ContactsSettings) {
+    settings.torn_off = false;
+    widgets::closed_by_user(ctx, "contacts");
+}
+
 /// The torn-off Contacts window (floater_fs_contacts.xml, 396 × 390); its
 /// title bar button docks it back into Conversations. It shows what the
 /// docked tab shows (#961): People's friends tab in Aurora's look

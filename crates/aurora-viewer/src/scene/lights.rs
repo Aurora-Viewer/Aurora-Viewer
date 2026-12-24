@@ -749,4 +749,51 @@ mod tests {
         draw(&mut scene, center);
         assert_eq!(lit(&scene), [(prim, center)], "loaded again");
     }
+
+    /// A linked light that comes before its root has no place yet: listed,
+    /// it lit the corner of the region until the root came.
+    #[test]
+    fn a_linked_light_gives_no_light_before_its_root_comes() {
+        let (mut world, mut scene, prim, _) = crate::scene::picking::tests::scene_with_two_objects();
+        let region = world.objects.get(prim).unwrap().key.region;
+        let add = |world: &mut World, local_id: u32, parent_id: u32, position: Vec3| {
+            let mut u = crate::demo::action_avatar(false);
+            u.local_id = local_id;
+            u.full_id = Uuid::from_u128(local_id.into());
+            u.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+            u.name_values = String::new();
+            u.state = 0;
+            u.parent_id = parent_id;
+            u.position = position;
+            u.rotation = glam::Quat::IDENTITY;
+            world.objects.upsert(region, u)
+        };
+        let lamp = add(&mut world, 9_501, 9_500, Vec3::X);
+        world.objects.get_mut_untracked(lamp).unwrap().extra.light = Some(aurora_prim::extra::LightParams {
+            color: [1.0, 0.8, 0.5, 1.0],
+            radius: 5.0,
+            cutoff: 0.0,
+            falloff: 0.75,
+        });
+        scene.gpu.resize_with(world.objects.slots.len(), Default::default);
+        // (as `sync_object`: placed only where it has a transform)
+        let sync = |scene: &mut Scene, world: &World| {
+            if let Some((pos, _, _)) = scene.sync_transform(world, lamp, Instant::now(), None) {
+                scene.gpu[lamp].center = pos;
+            }
+        };
+        let view = camera(Vec3::new(1.0, 1.0, 2.0), Vec3::X);
+        let lit = |scene: &Scene, world: &World| {
+            let (mut objects, mut lights) = (scene.light_objects.iter().copied().collect(), Vec::new());
+            scene.light_candidates(world, &view, Instant::now(), &mut objects, &mut lights);
+            lights.iter().map(|c| (c.idx, c.light.position)).collect::<Vec<_>>()
+        };
+
+        sync(&mut scene, &world);
+        let waiting = lit(&scene, &world);
+        assert!(waiting.is_empty(), "its root is not known, yet lit at {waiting:?}");
+        add(&mut world, 9_500, 0, Vec3::new(3.0, 0.0, 50.0));
+        sync(&mut scene, &world);
+        assert_eq!(lit(&scene, &world), [(lamp, Vec3::new(4.0, 0.0, 50.0))], "its root came");
+    }
 }

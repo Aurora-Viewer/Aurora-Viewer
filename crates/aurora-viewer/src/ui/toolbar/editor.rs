@@ -604,10 +604,8 @@ impl ToolbarUi {
         if self.pending.is_none()
             && ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary))
             && let Some(drag) = &dragged
-            // found in the bars' points, the block a window on the screen
-            && let Some(pos) = crate::ui::bar_scale::scope(ctx, || {
-                super::drop_preview::floating_spot(ctx, drag, settings).map(|pos| crate::ui::bar_scale::to_screen_pos(ctx, pos))
-            })
+            // found in the bars' points, which the block is placed in too
+            && let Some(pos) = crate::ui::bar_scale::scope(ctx, || super::drop_preview::floating_spot(ctx, drag, settings))
         {
             self.pending = Some(Edit::FloatingNew(pos - Vec2::splat(22.0)));
             egui::DragAndDrop::clear_payload(ctx);
@@ -998,6 +996,19 @@ pub fn demo_settings(settings: &mut ToolbarSettings, layout: &Layout) {
                 }
             }
         }
+        return;
+    }
+    // the Aurora menu's button on another edge, the rest as by default
+    if mode.starts_with("aurora-menu-") {
+        *settings = ToolbarSettings::default();
+        settings.compose_top();
+        settings.compose_chat(layout);
+        let button = crate::ui::bars::top::button("aurora_menu", "wolf");
+        let mut transaction = ToolbarUi {
+            pending: Some(Edit::Insert(proximity_bar(mode), button, usize::MAX)),
+            ..Default::default()
+        };
+        transaction.commit(layout, settings);
         return;
     }
     if mode.starts_with("separators")
@@ -1606,7 +1617,7 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
     let Some(mode) = demo_mode() else {
         return Vec::new();
     };
-    if mode.starts_with("notecard-") {
+    if mode.starts_with("notecard-") || mode.starts_with("aurora-menu-") {
         return Vec::new();
     }
     if mode.starts_with("notice") {

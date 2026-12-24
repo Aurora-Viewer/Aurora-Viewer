@@ -308,9 +308,12 @@ fn quick_access(
             ui.painter()
                 .hline(response.rect.x_range(), response.rect.top(), egui::Stroke::new(2.0, p.violet));
         }
-        if let Some(moved) = handle
-            .dnd_release_payload::<PinDrag>()
-            .or_else(|| response.dnd_release_payload::<PinDrag>())
+        // asked only for a pin: egui takes the cargo before it checks its type,
+        // so an item or a folder let go here would never reach `folder_target`
+        if egui::DragAndDrop::has_payload_of_type::<PinDrag>(ui.ctx())
+            && let Some(moved) = handle
+                .dnd_release_payload::<PinDrag>()
+                .or_else(|| response.dnd_release_payload::<PinDrag>())
         {
             reorder(&mut prefs.pinned, moved.0, id);
             st.preferences_dirty = true;

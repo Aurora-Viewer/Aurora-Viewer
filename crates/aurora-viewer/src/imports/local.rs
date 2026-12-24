@@ -1221,8 +1221,10 @@ impl Imports {
             return;
         };
         entry.local_pending = true;
+        entry.local_again = false;
         entry.local_failed_generation = None;
         let generation = entry.preview_generation;
+        entry.local_job_generation = generation;
         let options = entry.options;
         let tx = self.tx.clone();
         let wake = ctx.clone();
@@ -1263,7 +1265,7 @@ impl Imports {
                 continue;
             };
             if entry.preview_generation != prepared.generation {
-                entry.local_pending = false;
+                entry.local_outdated(prepared.generation);
                 jobs.discard(prepared);
                 continue;
             }
@@ -1906,6 +1908,18 @@ mod tests {
         };
         imports.publish_local(id, &jobs, &ctx, None);
         assert!(imports.entries[0].local_pending);
+        // a first one dropped on the way (the preview's wearer or level
+        // changed) is asked for again, once
+        receive(&mut imports);
+        assert!(!imports.entries[0].wants_local(), "on its way");
+        imports.entries[0].invalidate_preview();
+        assert!(!imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
+        assert!(!imports.entries[0].local_published && imports.entries[0].wants_local());
+        imports.publish_local(id, &jobs, &ctx, None);
+        // (an older one coming back late leaves the new one its place)
+        let older = imports.entries[0].preview_generation - 1;
+        imports.entries[0].local_outdated(older);
+        assert!(imports.entries[0].local_pending && !imports.entries[0].local_again);
         receive(&mut imports);
         assert!(imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         let original = imports.entries[0].local_mesh_ids[0];
@@ -1921,7 +1935,7 @@ mod tests {
         assert!(!original_looks.is_empty() && original_looks.iter().all(|id| looks.peek(id).is_some()));
         assert!(streamer.meta(&original).is_some());
         assert!(imports.entries[0].local_published);
-        assert!(!imports.entries[0].local_pending);
+        assert!(!imports.entries[0].local_pending && !imports.entries[0].wants_local());
 
         imports.publish_local(id, &jobs, &ctx, None);
         receive(&mut imports);

@@ -691,6 +691,16 @@ fn frames_per_second(cx: &mut Cx) {
             tr!("ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing"),
             &field!(vsync),
         );
+        // (only where the driver has the slow path it leaves: elsewhere it
+        // would tear for nothing. Greyed with vsync, which wins)
+        cx.where_supported(cx.st.direct_present, |cx| {
+            cx.also_greyed(cx.s.vsync);
+            cx.experimental().wide().toggle(
+                tr!("ui-options-direct-present"),
+                tr!("ui-options-direct-present-tip"),
+                &field!(direct_present),
+            );
+        });
         cx.wide().toggle(
             tr!("ui-options-borderless-fullscreen"),
             tr!("ui-options-borderless-fullscreen-help"),
@@ -1026,8 +1036,9 @@ fn quality(cx: &mut Cx) {
         );
     });
     // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
-    // Alchemy draw every level of a mesh as uploaded. Marked experimental
-    // until it is validated on the grid (the human's request, 2026-12-09)
+    // Alchemy draw every level of a mesh as uploaded. Both are marked
+    // experimental (the human's request, 2026-12-09); the repair is off by
+    // default, the lighter versions are on (their request, 2026-12-22)
     cx.group(tr!("ui-options-mesh-optimization"), |cx| {
         cx.keywords("LOD mesh decimate simplify collapse optimization")
             .experimental()

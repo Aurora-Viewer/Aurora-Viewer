@@ -353,7 +353,7 @@ fn receive_link_properties(world: &World, tool: &mut BuildTool) {
     for (handle, local_ids) in tool.group_by_region(world, &tool.roots(world)) {
         for event in sim.reply(world, &BuildCmd::Select { handle, local_ids }) {
             if let NetEvent::ObjectProperties(props) = event {
-                tool.on_properties(world, props);
+                tool.on_properties(world, props, std::iter::empty());
             }
         }
     }

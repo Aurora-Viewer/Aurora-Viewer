@@ -616,6 +616,9 @@ impl LibraryUi {
         if let Some(size) = widgets::take_floater_resize(ctx, &id) {
             prefs.record_preview_size(material, size);
         }
+        if !open {
+            widgets::closed_by_user(ctx, &id);
+        }
         open
     }
 }

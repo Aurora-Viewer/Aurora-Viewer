@@ -288,6 +288,15 @@ fn open_contents_select_all_delete_is_scoped_and_readonly_and_repeats_are_safe()
             assert!(
                 matches!(&w.actions[..], [ContentsAction::Remove(object, ids)] if *object == w.object && ids == &vec![w.ids[0], w.ids[2], w.ids[3]])
             );
+            // the DeleteItems question comes next: the selection stays until
+            // it is confirmed, so a Cancel keeps it (Firestorm's
+            // onItemsRemovalConfirmation does nothing on Cancel)
+            w.show(Vec::new());
+            assert_eq!(w.selection(), std::collections::HashSet::from([w.ids[0], w.ids[2], w.ids[3]]));
+            contents_list::deselect(&w.ctx, Uuid::from_u128(0xdead));
+            assert_eq!(w.selection().len(), 3, "another object's confirmation leaves it");
+            contents_list::deselect(&w.ctx, w.object);
+            assert!(w.selection().is_empty(), "confirmed: the selection empties");
         } else {
             assert!(w.actions.is_empty());
         }
@@ -360,5 +369,147 @@ fn open_contents_accepts_a_multi_item_drop_into_an_empty_object_and_refuses_a_ba
         } else {
             assert!(matches!(&w.actions[..], [ContentsAction::Drop(object, dropped, false)] if *object == w.object && dropped == &ids));
         }
+    }
+}
+
+/// The Open window's Delete, asked then confirmed, follows the object's
+/// modify right alone, as Build › Contents does since #3701 (#5702's
+/// `contents_removable`): Firestorm's LLTaskInvFVBridge::isItemRemovable and
+/// removeItem ask `permModify()` (llpanelobjectinventory.cpp), never who owns
+/// the object nor the item's own rights, so the item deleted here goes
+/// with full, no copy, no transfer, no modify or no rights alike.
+/// A friend's object they let us modify (someone else owns it and its items)
+/// gives up the item through `contents_delete::delete_open_now`, the path of
+/// `App::remove_open_contents`; an object without modify, someone else's we
+/// may not modify, and one worn by another avatar (`worn_by_other`, even
+/// with the modify flag) offer no Delete, and a confirmation that comes
+/// anyway is refused with nothing sent. A confirmation for a window that
+/// lists another object, or is still loading, sends nothing either. RLVa's
+/// locked attachment:
+/// `world::rlva::tests::rlva_locked_attachment_refuses_a_confirmed_contents_delete`.
+#[test]
+fn open_contents_confirmed_delete_follows_the_object_modify_right() {
+    use crate::build::ui::contents_delete::{CantModify, delete_open_now};
+    use crate::ui::context::flags::{OBJECT_GROUP_OWNED, OBJECT_MODIFY, OBJECT_YOU_OWNER};
+    use aurora_net::NetCommand;
+    use aurora_net::build::BuildCmd;
+    let friend = Uuid::from_u128(4242);
+    let group = Uuid::from_u128(0x6409);
+    let masks = [
+        ("full", perm::COPY | perm::MODIFY | perm::TRANSFER),
+        ("no copy", perm::MODIFY | perm::TRANSFER),
+        ("no transfer", perm::COPY | perm::MODIFY),
+        ("no modify", perm::COPY | perm::TRANSFER),
+        ("none", 0),
+    ];
+    let cases = [
+        ("our own", true),
+        ("group-owned, modifiable", true),
+        ("someone else's, modifiable", true),
+        ("no modify", false),
+        ("someone else's, not modifiable", false),
+        ("worn by someone else, modify flag", false),
+    ];
+    for ((case, removable), (item_rights, mask)) in cases.into_iter().flat_map(|case| masks.map(|mask| (case, mask))) {
+        let case = format!("{case}, item {item_rights}");
+        let case = case.as_str();
+        let mut w = Window::new();
+        let idx = w.world.objects.index_of_uuid(&w.object).unwrap();
+        let theirs = |w: &mut Window, owner: Uuid| {
+            for item in w.state.contents.as_mut().unwrap().result.as_mut().unwrap().as_mut().unwrap() {
+                item.owner = owner;
+            }
+            w.world.objects.get_mut(idx).unwrap().owner_id = owner;
+        };
+        match case.split(", item").next().unwrap() {
+            "our own" => {}
+            "group-owned, modifiable" => {
+                theirs(&mut w, group);
+                for item in w.state.contents.as_mut().unwrap().result.as_mut().unwrap().as_mut().unwrap() {
+                    (item.group_id, item.group_owned) = (group, true);
+                }
+                w.world.objects.get_mut(idx).unwrap().update_flags = OBJECT_MODIFY | OBJECT_GROUP_OWNED;
+            }
+            "someone else's, modifiable" => {
+                theirs(&mut w, friend);
+                w.world.objects.get_mut(idx).unwrap().update_flags = OBJECT_MODIFY;
+                assert!(!w.build.contents_editable(&w.world, idx), "New Script stays theirs");
+            }
+            "no modify" => w.world.objects.get_mut(idx).unwrap().update_flags = OBJECT_YOU_OWNER,
+            "someone else's, not modifiable" => {
+                theirs(&mut w, friend);
+                w.world.objects.get_mut(idx).unwrap().update_flags = 0;
+            }
+            _ => {
+                // on the avatar who wears the demo's hat
+                let hat = w.world.objects.iter().find(|(_, o)| o.key.local_id == 9100).unwrap().1;
+                let wearer = w.world.objects.parent_of(hat).and_then(|i| w.world.objects.get(i)).unwrap();
+                let (wearer_id, wearer_local) = (wearer.full_id, wearer.key.local_id);
+                theirs(&mut w, wearer_id);
+                let o = w.world.objects.get_mut(idx).unwrap();
+                o.parent_id = wearer_local;
+                o.update_flags = OBJECT_MODIFY;
+                assert!(crate::build::worn_by_other(&w.world, idx), "worn by the hat's avatar");
+            }
+        }
+        w.state.contents.as_mut().unwrap().result.as_mut().unwrap().as_mut().unwrap()[1].owner_mask = mask;
+        assert_eq!(w.build.contents_removable(&w.world, idx), removable, "{case}");
+        w.click("Entry 001", Modifiers::NONE, PointerButton::Primary);
+        w.key(Key::Delete, Modifiers::NONE, false);
+        let target = (w.object, vec![w.ids[1]]);
+        if removable {
+            assert!(
+                matches!(&w.actions[..], [ContentsAction::Remove(object, ids)] if (*object, ids.clone()) == target),
+                "{case}: Delete asks"
+            );
+        } else {
+            assert!(w.actions.is_empty(), "{case}: no Delete");
+        }
+        let done = delete_open_now(&mut w.build, &w.world, w.state.contents.as_mut(), w.object, &target.1);
+        let sent: Vec<Uuid> = w
+            .build
+            .out
+            .iter()
+            .filter_map(|cmd| match cmd {
+                NetCommand::Build(BuildCmd::RemoveTaskInventory { item_id, .. }) => Some(*item_id),
+                _ => None,
+            })
+            .collect();
+        let listed: Vec<Uuid> = w
+            .state
+            .contents
+            .as_ref()
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|item| item.id)
+            .collect();
+        if removable {
+            assert_eq!(done, Ok(true), "{case}");
+            assert_eq!(sent, [w.ids[1]], "{case}");
+            assert_eq!(listed, [w.ids[0], w.ids[2], w.ids[3]], "{case}: the window drops it");
+        } else {
+            assert_eq!(done, Err(CantModify), "{case}: Firestorm's CantModifyContentInNoModTask");
+            assert!(sent.is_empty(), "{case}");
+            assert_eq!(listed, w.ids, "{case}");
+        }
+    }
+    // a confirmation for a window on another object, or one still loading,
+    // removes nothing (`App::remove_open_contents` then leaves the selection)
+    for loading in [false, true] {
+        let mut w = Window::new();
+        let listing = w.state.contents.as_mut().unwrap();
+        if loading {
+            listing.result = None;
+        } else {
+            listing.target.object = Uuid::from_u128(0xdead);
+        }
+        let done = delete_open_now(&mut w.build, &w.world, w.state.contents.as_mut(), w.object, &[w.ids[1]]);
+        assert_eq!(done, Ok(false), "loading: {loading}");
+        assert!(w.build.out.is_empty(), "loading: {loading}");
     }
 }

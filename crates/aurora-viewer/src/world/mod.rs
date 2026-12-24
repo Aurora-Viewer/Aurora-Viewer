@@ -80,8 +80,8 @@
 //     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
 //     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
 //     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus
-//     (FIRE-2434, unnamed objects marked) and Oren Hurvitz (FS:Oren, var
-//     region SLURLs)
+//     (FIRE-2434, unnamed objects marked), Oren Hurvitz (FS:Oren, var
+//     region SLURLs) and Armin Weatherwax (AW, OpenSim limits)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -120,6 +120,9 @@
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //   [Second Life viewer] newview/llvoavatarself.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llmessage/llregionflags.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/llviewerdisplayname.cpp
@@ -1055,6 +1058,10 @@ pub struct World {
     /// Library container until the simulator applies its new look, and the
     /// HUD pass leaves it out (`concealed`, `Scene::build_huds`).
     pub concealed_attachment: Uuid,
+    /// The HUDs that stay on screen, by the id of their root, while the
+    /// others are hidden (Show HUDs off: the ones RLVa locks); None while
+    /// every HUD shows. Set at each frame, read through `hud_put_away`.
+    pub kept_huds: Option<Vec<Uuid>>,
     /// Local dressing-room visibility; independent of photo choices.
     pub avatar_studio: bool,
     /// Avatar Studio's display-only hover height (metres) that our avatar's
@@ -1508,6 +1515,7 @@ impl World {
             parcel_env: Default::default(),
             photo_isolation: Default::default(),
             concealed_attachment: Uuid::nil(),
+            kept_huds: None,
             avatar_studio: false,
             avatar_studio_lift: 0.0,
             couple_hover: 0.0,
@@ -2180,6 +2188,47 @@ impl World {
 
     pub fn main(&self) -> Option<&Region> {
         self.main_region.and_then(|h| self.regions.get(&h))
+    }
+
+    /// LLViewerRegion::canManageEstate (Second Life viewer,
+    /// indra/newview/llviewerregion.cpp): a god, an estate manager of the
+    /// region or its owner.
+    pub fn can_manage_estate(&self, h: RegionHandle) -> bool {
+        self.god_level > 0
+            || self
+                .regions
+                .get(&h)
+                .and_then(|r| r.info.as_ref())
+                .is_some_and(|i| i.is_estate_manager || i.owner == self.agent_id)
+    }
+
+    /// Whether a teleport to coordinates in that region lands where asked:
+    /// its REGION_FLAGS_ALLOW_DIRECT_TELEPORT (Second Life viewer,
+    /// indra/llmessage/llregionflags.h), or an estate manager's override.
+    /// A region whose handshake has not come yet is left to the simulator.
+    ///
+    /// Only Second Life's flags are trusted: OpenSim's statistics message
+    /// rebuilds them without this one (`EstateManagementModule.
+    /// GetRegionFlags`), replacing the handshake's true value every few
+    /// seconds. Elsewhere the simulator decides, as the reference viewers
+    /// always let it.
+    pub fn allows_direct_teleport(&self, h: RegionHandle, second_life: bool) -> bool {
+        if !second_life {
+            return true;
+        }
+        let flags = self.regions.get(&h).and_then(|r| r.info.as_ref()).map(|i| i.region_flags);
+        Self::direct_teleport_allowed(flags, self.can_manage_estate(h))
+    }
+
+    fn direct_teleport_allowed(region_flags: Option<u32>, manages_estate: bool) -> bool {
+        manages_estate || region_flags.is_none_or(|f| f & aurora_net::region_flags::ALLOW_DIRECT_TELEPORT != 0)
+    }
+
+    /// The handle of the known region holding the global point under
+    /// `origin` plus `pos`, else `origin` itself: a large region's interior
+    /// 256 m tiles are not regions of their own.
+    pub fn containing_region(&self, origin: RegionHandle, pos: Vec3) -> RegionHandle {
+        self.region_at_offset(origin, pos).map_or(origin, |(r, _)| r.handle)
     }
 
     /// Cached inventory can precede arrival and the login seed's services.
@@ -2878,7 +2927,7 @@ impl World {
         let mut clipped = local - delta * factor;
         clipped.x = clipped.x.clamp(0.0, size.x - 1e-5);
         clipped.y = clipped.y.clamp(0.0, size.y - 1e-5);
-        clipped.z = clipped.z.clamp(0.0, 4096.0 - 1e-5);
+        clipped.z = clipped.z.clamp(0.0, self.max_object_height() - 1e-5);
         origin + clipped
     }
 
@@ -3771,6 +3820,7 @@ impl World {
                         first: l.first_name.clone(),
                         last: l.last_name.clone(),
                         grid,
+                        labels: self.chat_log.grid_labels().to_vec(),
                     });
                 }
                 // LLVOAvatar::getFullname, sent when an offline friendship
@@ -3934,6 +3984,27 @@ impl World {
                         self.tp_storage
                             .set_slurl(global, crate::slurl::make_on(Some(&grid), &region, local));
                     }
+                }
+                None
+            }
+            NetEvent::SimulatorFeaturesUnknown { handle } => {
+                // what a region has before its first SimulatorFeatures
+                // answer (ensure_region)
+                if let Some(r) = self.regions.get_mut(&handle) {
+                    r.features_known = false;
+                    r.animated_object_max_tris = 0;
+                    r.lsl_syntax_id = None;
+                    r.lua_scripts = false;
+                    r.grid_status = Default::default();
+                    r.currency_base_uri = String::new();
+                    r.opensim = Default::default();
+                    r.currency_symbol = String::new();
+                    r.export_supported = false;
+                    r.group_chat_post_links = false;
+                    r.game_control = false;
+                    r.voice_server = String::new();
+                    r.avatar_hover_height = false;
+                    r.materials_limits = Default::default();
                 }
                 None
             }
@@ -7339,6 +7410,16 @@ impl World {
         self.main().and_then(|r| r.max_link_children).unwrap_or(default) as usize + 1
     }
 
+    /// LLWorld::getRegionMaxHeight: how high an object may go, by the grid
+    /// logged in to (refreshLimits, isInOpenSim).
+    pub fn max_object_height(&self) -> f32 {
+        if self.home_grid.is_some() {
+            crate::build::OPENSIM_MAX_OBJECT_Z
+        } else {
+            crate::build::MAX_OBJECT_Z
+        }
+    }
+
     pub fn prim_limits(&self) -> crate::build::PrimLimits {
         crate::build::PrimLimits::from_extras(self.opensim_extras())
     }
@@ -9685,6 +9766,19 @@ mod motion_tests {
         assert_eq!(world.clip_to_visible_regions(start, end), end);
     }
 
+    /// Past the last region, the height stops at the grid's own limit.
+    #[test]
+    fn the_clip_at_the_last_region_keeps_the_height_the_grid_allows() {
+        let (mut world, _, _) = fixture();
+        let start = Vec3::new(255.0, 100.0, 6000.0);
+        let end = Vec3::new(258.0, 100.0, 6000.0);
+        assert!((world.clip_to_visible_regions(start, end).z - 4096.0).abs() < 0.01);
+        world.home_grid = Some("example.invalid:8002".into());
+        assert_eq!(world.clip_to_visible_regions(start, end).z, 6000.0);
+        let (from, above) = (Vec3::new(255.0, 100.0, 12_000.0), Vec3::new(258.0, 100.0, 12_000.0));
+        assert!((world.clip_to_visible_regions(from, above).z - 10_000.0).abs() < 0.01);
+    }
+
     /// LLHUDEffectResetSkeleton::update: only an avatar resetting itself.
     #[test]
     fn a_skeleton_reset_is_followed_only_for_an_avatar_resetting_itself() {
@@ -11509,6 +11603,42 @@ mod motion_tests {
         assert_eq!(world.take_origin_shift(), Vec3::ZERO);
     }
 
+    /// The features of a circuit that is gone go back to a region's before
+    /// any answer, so its Lua or hover flags are not lent to the circuit
+    /// still holding the handle.
+    #[test]
+    fn unknown_simulator_features_reset_the_region() {
+        let (mut world, here) = teleport_fixture();
+        world.apply(NetEvent::SimulatorFeatures {
+            handle: here,
+            animated_object_max_tris: 100_000,
+            voice_server_type: "webrtc".into(),
+            avatar_hover_height: true,
+            materials_rate: Some(1.0),
+            materials_max: Some(50),
+            lsl_syntax_id: Uuid::from_u128(5),
+            lua_scripts: true,
+            grid_status_feed: String::new(),
+            grid_status_page: String::new(),
+            currency_base_uri: String::new(),
+            opensim: Default::default(),
+            currency_symbol: String::new(),
+            export_supported: true,
+            group_chat_post_links: true,
+            game_control: true,
+        });
+        assert!(world.regions[&here].lua_scripts && world.regions[&here].features_known);
+
+        world.apply(NetEvent::SimulatorFeaturesUnknown { handle: here });
+
+        let r = &world.regions[&here];
+        assert!(!r.features_known && !r.lua_scripts && !r.avatar_hover_height);
+        assert!(!r.export_supported && !r.group_chat_post_links && !r.game_control);
+        assert_eq!(r.lsl_syntax_id, None);
+        assert_eq!(r.animated_object_max_tris, 0);
+        assert!(r.voice_server.is_empty());
+    }
+
     #[test]
     fn hover_editing_and_sending_recover_in_either_order_after_an_account_switch() {
         use aurora_net::NetCommand;
@@ -12211,5 +12341,70 @@ mod region_size_order_tests {
         assert_eq!(edges.east[256], Some(5.0));
         assert!(world.regions[&here].dirty_chunks.contains(&56));
         assert!(world.regions[&here].dirty_chunks.contains(&63));
+    }
+}
+
+#[cfg(test)]
+mod direct_teleport_tests {
+    use super::*;
+
+    /// REGION_FLAGS_ALLOW_DIRECT_TELEPORT of the destination, with the
+    /// estate manager's override of LLViewerRegion::canManageEstate.
+    #[test]
+    fn direct_teleport_needs_the_region_flag_unless_we_manage_its_estate() {
+        let allow = aurora_net::region_flags::ALLOW_DIRECT_TELEPORT;
+        assert!(World::direct_teleport_allowed(Some(allow), false));
+        assert!(!World::direct_teleport_allowed(Some(0), false));
+        assert!(World::direct_teleport_allowed(Some(0), true));
+        assert!(
+            World::direct_teleport_allowed(None, false),
+            "no handshake yet: the simulator decides"
+        );
+    }
+
+    #[test]
+    fn an_interior_slot_of_a_large_region_resolves_to_that_region() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let region = aurora_net::origin_to_handle(1000, 1000);
+        world.ensure_region(region, (512, 512));
+        let interior = aurora_net::origin_to_handle(1256, 1256);
+        assert_eq!(world.containing_region(interior, Vec3::new(10.0, 10.0, 20.0)), region);
+        let outside = aurora_net::origin_to_handle(2000, 2000);
+        assert_eq!(world.containing_region(outside, Vec3::new(10.0, 10.0, 20.0)), outside);
+    }
+
+    /// OpenSim's statistics message carries flags built by
+    /// EstateManagementModule.GetRegionFlags, which leaves
+    /// AllowDirectTeleport out: it replaces the handshake's true value, and
+    /// must not hold our recovery there.
+    #[test]
+    fn opensims_stats_flags_do_not_hold_direct_teleport() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut info = crate::demo::events()
+            .into_iter()
+            .find_map(|e| match e {
+                NetEvent::RegionHandshake(info) => Some((*info).clone()),
+                _ => None,
+            })
+            .expect("demo handshake");
+        let handle = info.handle;
+        info.region_flags |= aurora_net::region_flags::ALLOW_DIRECT_TELEPORT;
+        world.main_region = Some(handle);
+        world.ensure_region(handle, (256, 256));
+        world.apply(NetEvent::RegionHandshake(Arc::new(info)));
+        assert!(world.allows_direct_teleport(handle, true));
+        world.apply(NetEvent::RegionFlags {
+            handle,
+            flags: 0,
+            max_tasks: 15_000,
+        });
+        assert!(
+            !world.allows_direct_teleport(handle, true),
+            "Second Life reads the statistics flags"
+        );
+        assert!(
+            world.allows_direct_teleport(handle, false),
+            "OpenSim's statistics message leaves the flag out: the simulator decides"
+        );
     }
 }

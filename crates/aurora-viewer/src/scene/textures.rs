@@ -8517,6 +8517,7 @@ mod tests {
             key: 12,
             status: 0,
             complete: false,
+            total: None,
             offset: 0,
             data: Err("cancelled before it was sent".to_owned()),
             cancelled: true,
@@ -8542,6 +8543,7 @@ mod tests {
             key,
             status: 200,
             complete: true,
+            total: None,
             offset: 0,
             data: Ok(vec![7; 600]),
             cancelled: false,
@@ -8573,6 +8575,7 @@ mod tests {
             key: 21,
             status: 206,
             complete: false,
+            total: None,
             offset: 0,
             data: Ok(body.clone()),
             cancelled: false,
@@ -9591,6 +9594,7 @@ mod tests {
             key,
             status,
             complete: false,
+            total: None,
             offset: 0,
             data: Err(format!("status {status}")),
             cancelled: false,
@@ -10002,6 +10006,7 @@ mod tests {
             status: 0,
             offset: 0,
             complete: false,
+            total: None,
             data: Err("cancelled".into()),
             cancelled: true,
         });
@@ -10013,6 +10018,7 @@ mod tests {
             status: 200,
             offset: 0,
             complete: true,
+            total: None,
             data: Ok(vec![1]),
             cancelled: false,
         });
@@ -10038,6 +10044,7 @@ mod tests {
                     key: request.key,
                     status: 0,
                     complete: false,
+                    total: None,
                     offset: 0,
                     data: Err("worker stopped".into()),
                     cancelled: false,
@@ -10065,6 +10072,7 @@ mod tests {
             status: 200,
             offset: 0,
             complete: true,
+            total: None,
             data: Ok(vec![value]),
             cancelled: false,
         };
@@ -10089,6 +10097,7 @@ mod tests {
                 status,
                 offset,
                 complete,
+                total: None,
                 data: Ok(vec![1]),
                 cancelled: false,
             };
@@ -10102,6 +10111,7 @@ mod tests {
                 status: 200,
                 offset: 0,
                 complete: true,
+                total: None,
                 data: Ok(vec![2]),
                 cancelled: false,
             });
@@ -10260,6 +10270,7 @@ mod tests {
                 status: 503,
                 offset: 0,
                 complete: false,
+                total: None,
                 data: Err("range failed".into()),
                 cancelled: false,
             });
@@ -11087,6 +11098,7 @@ mod tests {
             status: 200,
             offset: 0,
             complete: true,
+            total: None,
             data: Ok(b"fresh".to_vec()),
             cancelled: false,
         });
@@ -11190,6 +11202,7 @@ mod tests {
                     status,
                     offset,
                     complete: true,
+                    total: None,
                     data: Ok(bytes.clone()),
                     cancelled: false,
                 });
@@ -11339,6 +11352,7 @@ mod tests {
             key: 77,
             status: 200,
             complete: true,
+            total: None,
             offset: 0,
             data: Ok(vec![4, 5, 6, 7]),
             cancelled: false,

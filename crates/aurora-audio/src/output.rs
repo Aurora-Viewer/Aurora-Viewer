@@ -196,6 +196,12 @@ impl OutputThread {
             let _ = tx.send(OutputCmd::SetVoiceDevice(name));
         }
     }
+
+    /// Leaves the thread to end by itself instead of waiting for it: it has
+    /// no sound playing to close, and the audio system may be holding it.
+    pub(crate) fn leave(&mut self) {
+        self.handle = None;
+    }
 }
 
 /// How long the engine waits for its output thread to end. The thread
@@ -206,8 +212,8 @@ impl OutputThread {
 ///
 /// The microphone instead hands its join to a closer thread and returns at
 /// once (`close_in_background`, `capture.rs`, #2635). That would not help
-/// here: the viewer creates the engine once (`AudioEngine::new_with_device`
-/// in app.rs), and its last clone goes with `App` at the end of `main`. A
+/// here: the viewer creates the engine once (`AudioEngine::start` in
+/// app.rs), and its last clone goes with `App` at the end of `main`. A
 /// closer thread would die with the process at once and give the stream no
 /// time to close, while a short bounded wait lets a normal close finish.
 const STOP_WAIT: Duration = Duration::from_secs(2);
@@ -224,9 +230,7 @@ impl Drop for OutputThread {
 
 /// Joins `h` if it ends within `limit`, otherwise leaves it running (stuck
 /// in the audio driver) and returns. The engine is dropped on the main
-/// thread at exit, and when its device fails to start (`spawn`'s error
-/// path, where the thread has already ended), so it must not wait for the
-/// driver.
+/// thread at exit, so it must not wait for the driver.
 /// Returns whether the thread was joined.
 fn join_or_detach(h: thread::JoinHandle<()>, limit: Duration) -> bool {
     let start = Instant::now();
@@ -298,35 +302,30 @@ fn discard(consumer: &mut Consumer<f32>, samples: usize) {
     }
 }
 
-/// Starts the output thread on `device` (`None` = default) and waits until
-/// the first stream is playing. `info` is kept up to date by the thread.
+/// Starts the output thread on `device` (`None` = default). Returns at once:
+/// the receiver gets the answer once the first stream plays, or once no
+/// device could be opened, which ends the thread. `info` is kept up to date
+/// by the thread.
 pub(crate) fn spawn(
     mixer: Arc<Mutex<Mixer>>,
     device: Option<String>,
     info: Arc<Mutex<OutputInfo>>,
     reference: EchoReference,
-) -> Result<OutputThread, AudioError> {
+) -> (OutputThread, Receiver<Result<(), AudioError>>) {
     let (ready_tx, ready_rx) = bounded::<Result<(), AudioError>>(1);
+    let not_started = ready_tx.clone();
     let (ctl_tx, ctl_rx) = unbounded::<OutputCmd>();
     let voice_ring = VoicePcmRing::new();
     let voice_separate = Arc::new(AtomicBool::new(false));
     let handle = thread::Builder::new()
         .name("aurora-audio-out".into())
         .spawn(move || output_main(mixer, device, info, ready_tx, ctl_rx, reference, voice_ring, voice_separate))
-        .map_err(|e| AudioError::Device(e.to_string()))?;
-    let mut out = OutputThread {
-        ctl: Some(ctl_tx),
-        handle: Some(handle),
-    };
-    match ready_rx.recv_timeout(Duration::from_secs(10)) {
-        Ok(Ok(())) => Ok(out),
-        Ok(Err(e)) => Err(e),
-        Err(_) => {
-            // Do not block on a wedged driver: detach the thread.
-            out.handle = None;
-            Err(AudioError::Device("audio device did not start".into()))
-        }
-    }
+        .inspect_err(|e| {
+            let _ = not_started.send(Err(AudioError::Device(e.to_string())));
+        })
+        .ok();
+    let out = OutputThread { ctl: Some(ctl_tx), handle };
+    (out, ready_rx)
 }
 
 fn output_main(
@@ -702,6 +701,9 @@ fn open_stream(
     let picked = devices::pick(Direction::Output, name).ok_or(AudioError::NoDevice)?;
     match open_device(mixer, &picked.device, reference, voice_ring, voice_separate) {
         Ok((stream, mut info, health)) => {
+            if picked.fallback {
+                log::warn!("audio output device {name:?} not found; using the system default");
+            }
             info.fallback = picked.fallback;
             Ok((stream, info, health, picked.device))
         }
@@ -812,6 +814,7 @@ where
         .build_output_stream::<T, _, _>(
             *config,
             move |data: &mut [T], info| {
+                crate::device_thread::enter();
                 let start = Instant::now();
                 let timestamp = info.timestamp();
                 let delay = timestamp.playback.duration_since(timestamp.callback).as_millis().min(500) as i32;
@@ -851,6 +854,7 @@ where
         .build_output_stream::<T, _, _>(
             *config,
             move |data: &mut [T], _| {
+                crate::device_thread::enter();
                 let start = Instant::now();
                 adapter.fill(&ring, data);
                 callback_health.record(start, previous.replace(start), data.len() / channels, rate);

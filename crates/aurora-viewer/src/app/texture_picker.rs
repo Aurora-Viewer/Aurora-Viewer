@@ -15,15 +15,10 @@ impl App {
         while self.color_pipette() {
             self.release_color_pipette();
         }
-        let hud = self
-            .settings
-            .show_huds
-            .then_some(self.scene.lists.hud_view)
-            .flatten()
-            .and_then(|view| {
-                self.scene
-                    .pipette_face_at_ray(&self.world, view.ray(self.cursor_pos.0, self.cursor_pos.1), true, f32::INFINITY)
-            });
+        let hud = self.huds_shown().then_some(self.scene.lists.hud_view).flatten().and_then(|view| {
+            self.scene
+                .pipette_face_at_ray(&self.world, view.ray(self.cursor_pos.0, self.cursor_pos.1), true, f32::INFINITY)
+        });
         let face = hud.or_else(|| {
             self.gfx
                 .as_ref()

@@ -146,7 +146,11 @@ impl Scene {
         if let (Some(id), Some(object)) = (id, object) {
             for lod in 0..4 {
                 let key = GeomKey::Mesh { id, lod, alt: 0 };
-                self.request_geom(key, object, MeshNeed { px: 512.0, own: false });
+                self.request_geom(key, object, || MeshNeed {
+                    px: 512.0,
+                    own: false,
+                    high: Default::default(),
+                });
                 self.geom_ref(key);
             }
         }

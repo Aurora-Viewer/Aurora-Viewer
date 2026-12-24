@@ -1,10 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterenvironmentadjust.cpp,
+//   [Firestorm] newview/llfloaterenvironmentadjust.cpp,
 //   newview/llfloaterenvironmentadjust.h,
 //   newview/llpanelsnapshotinventory.cpp, newview/llpanelsnapshotpostcard.cpp
 //     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/floater_snapshot.xml,
+//   newview/skins/default/xui/en/panel_snapshot_local.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Beq Janus (FS:Beq, optional timestamps in names) and
+//     Liny Odell (FS:LO, folder kept between sessions)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -207,11 +213,17 @@ pub struct View<'a> {
     /// The session's photos, shown instead of the folder's once there is
     /// one (None in the Legacy style).
     pub reel: Option<crate::ui::photo_reel::ReelView<'a>>,
-    pub folder: PathBuf,
+    /// The photos' folder, as shown.
+    pub folder: &'a str,
     /// The destination is the inventory.
     pub inventory: Option<InventoryView>,
     /// The message tells of a photo saved to the inventory ("Show").
     pub item_saved: bool,
+    /// The message is a notice (a refused dialog, an import), not a result:
+    /// no button of an earlier result beside it.
+    pub notice: bool,
+    /// That notice is a refused click: what to do is said in it.
+    pub refusal: bool,
     /// The destination is the profile feed.
     pub profile: Option<ProfileView>,
     /// The message tells of a post to the profile feed ("View").
@@ -557,23 +569,30 @@ impl SnapshotUi {
         });
         if let Some((fraction, what)) = &view.busy {
             widgets::progress(ui, p, "photo_progress", *fraction, ui.available_width(), what, None);
-        } else if let Some((text, true)) = view.message {
-            // an error has no button beside it: its reason wraps, never cut,
-            // and scrolls past a few lines (from its top: each message said,
-            // the same text again included, has its own place)
+        }
+        // under the progress too, a notice is said: a click refused meanwhile
+        // (a LUT import, its file dialog already open) is never silent. The
+        // outcome of an earlier photo waits for the end of the progress.
+        let message = view.message.filter(|_| !busy || view.notice);
+        if let Some((text, error)) = message.filter(|(_, error)| *error || view.refusal) {
+            // an error or a refusal has no button beside it: its reason
+            // wraps, never cut, and scrolls past a few lines (from its top:
+            // each message said, the same text again included, has its own
+            // place)
+            let color = if *error { p.danger } else { p.warn };
             crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("photo_error", view.message_seq))
                 .max_height(ERROR_MAX_HEIGHT)
                 .show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.danger)).wrap())
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap())
                 });
-        } else if let Some((text, error)) = view.message {
+        } else if let Some((text, _)) = message {
             // the button on the right, the text cut before it (a long file
             // name never widens the window)
             let line = Vec2::new(ui.available_width(), 26.0);
             ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = match () {
-                    _ if *error => None,
+                    _ if view.notice => None,
                     _ if view.item_saved => Some((aurora_i18n::tr!("photo-show-in-inventory"), Action::ShowItem)),
                     _ if view.profile_posted => Some((aurora_i18n::tr!("photo-profile-show"), Action::ShowProfile)),
                     _ => view
@@ -585,9 +604,8 @@ impl SnapshotUi {
                 {
                     out.push(action);
                 }
-                let color = if *error { p.danger } else { p.success };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate());
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.success)).truncate());
                 });
             });
         }
@@ -820,6 +838,8 @@ impl SnapshotUi {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-360-format")).color(p.ink));
                 });
+                // (the 360° image takes its own name: the region and the time)
+                file_rows(ui, p, s, view, false, out);
             }
             (None, None, None) => {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
@@ -835,6 +855,7 @@ impl SnapshotUi {
                         ui.add(egui::Slider::new(&mut s.jpeg_quality, 1..=100));
                     });
                 }
+                file_rows(ui, p, s, view, true, out);
             }
         }
 
@@ -976,6 +997,9 @@ impl SnapshotUi {
         {
             out.push(Action::TurnToCamera);
         }
+        row(ui, p, aurora_i18n::tr!("photo-sound"), None, |ui| {
+            widgets::switch(ui, p, &mut s.sound);
+        });
 
         section(ui, p, "focus-centered", aurora_i18n::tr!("photo-section-dof"));
         ui.add_enabled_ui(!self.pano, |ui| dof_rows(ui, p, &mut s.dof));
@@ -996,33 +1020,6 @@ impl SnapshotUi {
         if std::mem::take(&mut self.looks.reveal) {
             ui.scroll_to_rect(filter.with_max_y(ui.cursor().top()), Some(egui::Align::Center));
         }
-
-        ui.add_space(2.0);
-        widgets::collapsing(ui, p, "photo_file", aurora_i18n::tr!("photo-section-file"), false, |ui| {
-            row(ui, p, aurora_i18n::tr!("photo-base-name"), None, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.base_name).desired_width(150.0));
-            });
-            row(ui, p, aurora_i18n::tr!("photo-timestamp"), None, |ui| {
-                widgets::switch(ui, p, &mut s.timestamp_names);
-            });
-            row(
-                ui,
-                p,
-                aurora_i18n::tr!("photo-folder"),
-                Some(&view.folder.display().to_string()),
-                |ui| {
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-folder-change")).clicked() {
-                        out.push(Action::ChooseFolder);
-                    }
-                },
-            );
-            row(ui, p, aurora_i18n::tr!("photo-remember-folder"), None, |ui| {
-                widgets::switch(ui, p, &mut s.remember_folder);
-            });
-            row(ui, p, aurora_i18n::tr!("photo-sound"), None, |ui| {
-                widgets::switch(ui, p, &mut s.sound);
-            });
-        });
     }
 
     /// The warning before "Photo quality" is first turned on: it raises
@@ -1586,7 +1583,13 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             // the two arrows and the restore button after the list
             let gap = ui.spacing().item_spacing.x;
             let width = (ui.available_width() - 3.0 * (20.0 + gap) - 12.0).max(60.0);
-            if let Some(id) = super::environment::settings_list(ui, p, env.catalog, kind, shown, ("photo_env_list", kind as u8), width) {
+            // "Shared environment" stays a state label here: the photo's
+            // reset (the ↺ after the list) returns to the user's own
+            // environment, which need not be the shared one
+            let salt = ("photo_env_list", kind as u8);
+            if let Some(super::environment::ListPick::Item(id)) =
+                super::environment::settings_list(ui, p, env.catalog, kind, shown, salt, width, false)
+            {
                 l.env.pick(kind, Some(id));
             }
             let own = l.env.of(kind).is_some() || (kind == SettingsKind::Sky && l.env.time.is_some());
@@ -2009,6 +2012,42 @@ fn icon_image(ui: &mut egui::Ui, icon: &str, side: f32, tint: Color32) {
     }
 }
 
+/// The file rows of the Disk destination, under the destination rather
+/// than in a section of their own at the end of the settings (#5870): the
+/// folder and name options sit with saving to the computer, as in
+/// Firestorm's panel_snapshot_local.xml ("Persist location and filename",
+/// "Include date/time in filename"). The folder's own row, with Change… and
+/// Open the folder, is Aurora's: Firestorm asks for it in Save As….
+/// Alchemy keeps the Second Life viewer's panel_snapshot_local.xml, without
+/// these two options: Firestorm followed.
+/// `names`: the file name and the date in it, which the 360° image does not
+/// take (`app::capture_360`, the region and the time).
+fn file_rows(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View, names: bool, out: &mut Vec<Action>) {
+    row(ui, p, aurora_i18n::tr!("photo-folder"), Some(view.folder), |ui| {
+        if widgets::action_button(ui, p, "folder-open-filled", "", ActionKind::Flat, Vec2::new(30.0, 26.0))
+            .on_hover_text(aurora_i18n::tr!("photo-open-folder"))
+            .clicked()
+        {
+            out.push(Action::OpenFolder);
+        }
+        if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-folder-change")).clicked() {
+            out.push(Action::ChooseFolder);
+        }
+    });
+    row(ui, p, aurora_i18n::tr!("photo-remember-folder"), None, |ui| {
+        widgets::switch(ui, p, &mut s.remember_folder);
+    });
+    if !names {
+        return;
+    }
+    row(ui, p, aurora_i18n::tr!("photo-base-name"), None, |ui| {
+        ui.add(egui::TextEdit::singleline(&mut s.base_name).desired_width(150.0));
+    });
+    row(ui, p, aurora_i18n::tr!("photo-timestamp"), None, |ui| {
+        widgets::switch(ui, p, &mut s.timestamp_names);
+    });
+}
+
 /// A setting: its label (and a hint under it) on the left, its control on
 /// the right.
 fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
@@ -2122,9 +2161,11 @@ mod tests {
             last_saved: None,
             gallery: &[],
             reel: None,
-            folder: PathBuf::new(),
+            folder: "",
             inventory: None,
             item_saved: false,
+            notice: false,
+            refusal: false,
             profile: None,
             profile_posted: false,
             email: None,
@@ -2210,6 +2251,119 @@ mod tests {
                     ui.show(ctx, p, &mut true, settings, fov, crate::camera::DEFAULT_FOV, &view, classic);
                 },
             );
+        }
+    }
+
+    /// The texts painted by the photo window's shutter row and its line.
+    fn actions_texts(view: &View) -> Vec<String> {
+        let (galleys, _) = actions_galleys(view);
+        galleys.iter().map(|galley| galley.text().to_owned()).collect()
+    }
+
+    /// The same as laid out, with the palette they are painted in.
+    fn actions_galleys(view: &View) -> (Vec<std::sync::Arc<egui::Galley>>, Palette) {
+        fn texts(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::Galley>>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut panel = SnapshotUi::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(WIDTH);
+            panel.actions(ui, &p, view, &mut Vec::new());
+        });
+        output.textures_delta.clear();
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
+        (out, p)
+    }
+
+    /// A refusal is read whole, on several rows, in the warning colour; a
+    /// result keeps its one row in the success one.
+    #[test]
+    fn a_refusal_wraps_in_the_warning_colour() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let title = aurora_i18n::tr!("photo-folder-dialog");
+        let message = (aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned(), false);
+        let drawn = |refusal: bool| {
+            let view = View {
+                message: Some(&message),
+                notice: true,
+                refusal,
+                ..test_view(&catalog)
+            };
+            let (galleys, p) = actions_galleys(&view);
+            let line = galleys.iter().find(|galley| galley.text() == message.0).expect("the line is drawn");
+            (line.elided, line.rows.len() > 1, line.job.sections[0].format.color, p)
+        };
+        let (cut, wrapped, color, p) = drawn(true);
+        assert!(!cut && wrapped, "never cut");
+        assert_eq!(color, p.warn);
+        let (_, wrapped, color, p) = drawn(false);
+        assert!(!wrapped, "a result has one row");
+        assert_eq!(color, p.success);
+    }
+
+    /// A click refused while a photo is sent says so under the progress
+    /// (both window styles draw this row); the outcome of an earlier photo
+    /// is not said there.
+    #[test]
+    fn a_refusal_shows_under_the_progress_and_an_earlier_outcome_does_not() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let message = ("the line".to_owned(), false);
+        let said = |busy: bool, notice: bool| {
+            let view = View {
+                busy: busy.then(|| (0.5, "sending".to_owned())),
+                message: Some(&message),
+                notice,
+                ..test_view(&catalog)
+            };
+            actions_texts(&view).iter().any(|text| text == "the line")
+        };
+        assert!(said(true, true), "a refusal during the progress");
+        assert!(!said(true, false), "an earlier outcome during the progress");
+        assert!(said(false, true) && said(false, false), "nothing in progress");
+    }
+
+    /// A result has its action beside it (Show in inventory, View, Open);
+    /// a refusal said in its place offers none, and the result that comes
+    /// back once it ends has it again.
+    #[test]
+    fn a_result_shows_its_action_and_a_refusal_none() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let message = ("the line".to_owned(), false);
+        let photo = std::path::Path::new("photo.png");
+        let shown = |item_saved: bool, profile_posted: bool, notice: bool| {
+            let view = View {
+                message: Some(&message),
+                last_saved: Some(photo),
+                item_saved,
+                profile_posted,
+                notice,
+                ..test_view(&catalog)
+            };
+            let texts = actions_texts(&view);
+            assert!(texts.iter().any(|text| text == "the line"));
+            [
+                aurora_i18n::tr!("photo-show-in-inventory"),
+                aurora_i18n::tr!("photo-profile-show"),
+                aurora_i18n::tr!("photo-open"),
+            ]
+            .map(|label| texts.iter().any(|text| text == label))
+        };
+        for (item, profile, action) in [
+            (true, false, [true, false, false]),
+            (false, true, [false, true, false]),
+            (false, false, [false, false, true]),
+        ] {
+            assert_eq!(shown(item, profile, false), action, "a result");
+            assert_eq!(shown(item, profile, true), [false; 3], "a refusal");
         }
     }
 

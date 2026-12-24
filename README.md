@@ -534,8 +534,8 @@ are planned or in progress: they are not in the viewer yet.
 - **Windows that get out of the way**: double-click a window's title to
   collapse it into a movable bar, then restore it with its size and content.
   Hold Alt while dragging to attach windows together; Alt+Shift+U hides or
-  restores the interface, Alt+Shift+H the HUDs, and the bars hide
-  automatically in mouselook.
+  restores the interface, Alt+Shift+H or Alt+Shift+C the HUDs, and the bars
+  hide automatically in mouselook.
 - **Ready for your keyboard**: movement keys adapt to the keyboard layout on
   first launch (WASD or ZQSD), and letter shortcuts use the key that carries
   their letter (M is M on AZERTY too). The Legacy Viewer's menu shortcuts
@@ -904,7 +904,9 @@ Open **Appearance**, click the gear menu and choose **Export my appearance XMLâ€
 Choose where to save `appearance.xml`. The option becomes available when your
 own appearance has loaded. The file uses the Legacy Viewerâ€™s appearance XML
 format, including the shape parameters its wearable editor can import. It
-contains no texture or mesh files and does not change what you are wearing.
+holds the settings of everything you wear, items you may not modify included,
+as in the Second Life viewer. It contains no texture or mesh files and does
+not change what you are wearing.
 
 ### Hover height
 

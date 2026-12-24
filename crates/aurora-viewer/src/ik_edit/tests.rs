@@ -414,3 +414,63 @@ fn the_ik_edit_button_expands_a_minimized_window() {
     assert!(editor.open);
     assert!(crate::ui::widgets::floater_expand_asked(&ctx, window));
 }
+
+/// The IK Edit button closing its window, or the animation editor's with its
+/// timeline, forgets that it was outside; not when it expands a minimized
+/// one, nor when it goes from the poser to IK Edit.
+#[test]
+fn ik_edit_closed_by_its_button_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let id = |window: &str| egui::Id::unique(window);
+    let wanted = |window: &str| crate::outside::wanted(&ctx, id(window));
+    let mut editor = Editor::default();
+    editor.toggle_ik(&ctx);
+    crate::outside::want(&ctx, id("ik-edit"), true);
+    editor.toggle_ik(&ctx);
+    assert!(!editor.open && !wanted("ik-edit"));
+
+    crate::outside::want(&ctx, id("ik-edit"), true);
+    crate::outside::want(&ctx, id(clip::WINDOW), true);
+    crate::outside::want(&ctx, id(clip::TIMELINE_WINDOW), true);
+    editor.toggle_ik(&ctx);
+    editor.toggle_ik(&ctx);
+    assert!(wanted(clip::TIMELINE_WINDOW), "IK Edit has no timeline");
+    crate::outside::want(&ctx, id("ik-edit"), true);
+    editor.toggle_ik(&ctx);
+    editor.clip.active = true;
+    editor.toggle_ik(&ctx);
+    assert!(!editor.open && !wanted(clip::WINDOW) && !wanted(clip::TIMELINE_WINDOW));
+    assert!(wanted("ik-edit"), "the animation editor was the one closed");
+
+    editor.open_poser();
+    let poser = poser::window_id(editor.compact_mode());
+    crate::outside::want(&ctx, id(poser), true);
+    editor.toggle_ik(&ctx);
+    assert!(editor.open && !editor.posing());
+    assert!(wanted("ik-edit") && wanted(poser), "a switch closes nothing");
+    crate::ui::widgets::minimize_floater(&ctx, "ik-edit");
+    editor.toggle_ik(&ctx);
+    assert!(editor.open && wanted("ik-edit"), "it only expands");
+}
+
+/// Its button in Avatar Studio's bar closes the animation editor and its
+/// timeline for the user; leaving Avatar Studio does not.
+#[test]
+fn the_studio_s_animation_editor_closed_by_its_button_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let windows = [clip::WINDOW, clip::TIMELINE_WINDOW].map(egui::Id::unique);
+    for window in windows {
+        crate::outside::want(&ctx, window, true);
+    }
+    let mut editor = Editor {
+        open: true,
+        ..Default::default()
+    };
+    editor.clip.active = true;
+    editor.close_animation_editor_from_studio();
+    assert!(!editor.open && windows.iter().all(|w| crate::outside::wanted(&ctx, *w)));
+    editor.open = true;
+    editor.clip.active = true;
+    editor.close_animation_editor_by_button(&ctx);
+    assert!(!editor.open && !windows.iter().any(|w| crate::outside::wanted(&ctx, *w)));
+}

@@ -7,6 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aurora-mesh = { path = "../aurora-mesh" }
 aurora-llsd = { version = "0.1.0", path = "../aurora-llsd" }
 # the viewer's number from its Git tag, told to Streamline (dlss.rs) with `dlss`
 aurora-version = { version = "0.1.0", path = "../aurora-version", optional = true }
