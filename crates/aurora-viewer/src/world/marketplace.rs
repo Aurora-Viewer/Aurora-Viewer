@@ -418,6 +418,11 @@ impl MarketplaceData {
         if level > 16 {
             return STOCK_INFINITE;
         }
+        // stock folders may still be on their way: the reference viewers count
+        // without them, and could send an unlimited stock
+        if f.state != FetchState::Fetched {
+            return STOCK_NOT_EVALUATED;
+        }
         let mut current = STOCK_INFINITE;
         for child in &f.children {
             let count = self.stock_count_at(inv, root, *child, true, level + 1);
@@ -730,14 +735,25 @@ impl MarketplaceData {
     /// after the inventory changed: a listing folder moved out of the
     /// listings is disassociated, a version folder moved away is cleared, an
     /// empty listed version is unlisted, and the stock follows the inventory.
-    pub fn reconcile(&mut self, inv: &Inventory, root: Uuid) {
-        if !self.is_merchant() || self.fetch != Fetch::Done || root.is_nil() || self.pending.contains(&root) {
-            return;
+    /// False when a listing was left out because a request about it is on its
+    /// way: to be done again after the answer (`waiting`), the inventory not
+    /// having to change for it.
+    pub fn reconcile(&mut self, inv: &Inventory, root: Uuid) -> bool {
+        if !self.is_merchant() || self.fetch != Fetch::Done || root.is_nil() {
+            return true;
         }
+        if self.pending.contains(&root) {
+            return false;
+        }
+        let mut complete = true;
         let mut folders: Vec<Uuid> = self.records.keys().copied().collect();
         folders.sort();
         for listing in folders {
-            if self.pending.contains(&listing) || !inv.folders.contains_key(&listing) {
+            if self.pending.contains(&listing) {
+                complete = false;
+                continue;
+            }
+            if !inv.folders.contains_key(&listing) {
                 continue;
             }
             let depth = depth(inv, root, listing);
@@ -774,5 +790,11 @@ impl MarketplaceData {
                 self.update_count_on_hand(inv, root, listing);
             }
         }
+        complete
+    }
+
+    /// Requests about listings still wait for their answers.
+    pub fn waiting(&self) -> bool {
+        !self.pending.is_empty()
     }
 }

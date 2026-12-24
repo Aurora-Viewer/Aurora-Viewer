@@ -237,6 +237,10 @@ fn stock_counts_follow_compute_stock_count() {
     // a stock folder not loaded cannot be counted
     inv.folders.get_mut(&id(13)).unwrap().state = FetchState::Unknown;
     assert_eq!(data.stock_count(&inv, root, id(10), false), STOCK_NOT_EVALUATED);
+    // nor what an ordinary folder not loaded holds
+    inv.folders.get_mut(&id(13)).unwrap().state = FetchState::Fetched;
+    inv.folders.get_mut(&id(11)).unwrap().state = FetchState::Unknown;
+    assert_eq!(data.stock_count(&inv, root, id(10), false), STOCK_NOT_EVALUATED);
     assert!(data.activation_state(id(11)), "the version folder of a listed listing is active");
     assert!(data.is_version_folder(id(11)));
     assert_eq!(data.listing_url(&inv, root, id(101)), "https://m/7");
@@ -459,9 +463,14 @@ fn reconcile_waits_for_the_stock_folders() {
     folder.state = FetchState::Fetched;
     data.reconcile(&inv, root);
     assert!(data.take_requests(Instant::now()).is_empty());
-    // loaded and really empty: unlisted
+    // loaded and really empty, a request about the listing on its way: left
+    // for after the answer
     inv.folders.get_mut(&id(13)).unwrap().items.clear();
-    data.reconcile(&inv, root);
+    data.refresh_listing(&inv, root, id(10));
+    assert!(data.waiting() && !data.reconcile(&inv, root));
+    assert!(data.take_alerts().is_empty());
+    data.set_updating(id(10), false);
+    assert!(!data.waiting() && data.reconcile(&inv, root));
     assert_eq!(data.take_alerts(), vec![Alert::VersionEmpty]);
 }
 
