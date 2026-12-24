@@ -3000,8 +3000,8 @@ mod tests {
                 .inv
                 .folders
                 .values()
-                .find(|folder| folder.parent == root && folder.id != library)
-                .map(|folder| folder.id)
+                .find(|folder| folder.info.parent == root && folder.info.id != library)
+                .map(|folder| folder.info.id)
                 .expect("a folder in My Inventory");
             h.st.select_here(&h.inv, library);
             h.prefs.show_library = false;
