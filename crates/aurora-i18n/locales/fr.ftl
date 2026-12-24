@@ -2871,7 +2871,7 @@ app-graphics-start-failed-advice =
 app-graphics-start-unlisted =
     { $count ->
         [one] Windows voit une carte graphique ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Le pilote Vulkan de la carte est probablement absent ou endommagé.
-       *[other] Windows voit { $count } cartes graphiques ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Leurs pilotes Vulkan sont probablement absents ou endommagés.
+       *[other] Windows voit des cartes graphiques ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Leurs pilotes Vulkan sont probablement absents ou endommagés.
     }
 
     À essayer :

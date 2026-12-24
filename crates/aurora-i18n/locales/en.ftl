@@ -2865,7 +2865,7 @@ app-graphics-start-failed-advice =
 app-graphics-start-unlisted =
     { $count ->
         [one] Windows shows a graphics card ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. The card's Vulkan driver is probably missing or damaged.
-       *[other] Windows shows { $count } graphics cards ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. Their Vulkan drivers are probably missing or damaged.
+       *[other] Windows shows graphics cards ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. Their Vulkan drivers are probably missing or damaged.
     }
 
     What to try:

@@ -198,6 +198,8 @@ pub(super) fn text(failure: &Failure, windows: bool, log: &Log) -> (String, Stri
             }
             aurora_i18n::tr!(
                 "app-graphics-start-unlisted",
+                // (how many kinds: Windows gives a card once per output, so
+                // two of the same name are told as one)
                 count = cards.len(),
                 gpu = names.join(", "),
                 site = sites.join(", "),
@@ -292,7 +294,6 @@ mod tests {
         );
         assert!(!one.contains("amd.com") && !one.contains("intel.com"), "only its maker's: {one}");
         assert!(one.contains(error) && one.contains("aurora.log"), "{one}");
-        assert!(one.contains("shows a graphics card (NVIDIA"), "{one}");
         // a laptop with two: both, each site once
         let mut two = rtx().to_vec();
         two.push(Present {
@@ -304,7 +305,28 @@ mod tests {
             two.contains("SUPER, Intel(R) UHD Graphics") && two.contains("nvidia.com, intel.com"),
             "{two}"
         );
-        assert!(two.contains("2 graphics cards") && two.contains("driver of each card"), "{two}");
+    }
+
+    /// The words themselves, each language asked for by name: the tests run
+    /// in the system's.
+    #[test]
+    fn the_unlisted_cards_box_speaks_of_one_card_or_of_several() {
+        let said = |language: &str, count: usize| {
+            let mut args = aurora_i18n::Args::new();
+            args.set("count", count);
+            args.set("gpu", "A, B");
+            args.set("site", "nvidia.com");
+            args.set("e", "x");
+            aurora_i18n::format_in(language, "app-graphics-start-unlisted", &args)
+        };
+        for (language, one, several) in [
+            ("en", "a graphics card (", "driver of each card"),
+            ("fr", "une carte graphique (", "de chaque carte"),
+        ] {
+            let (single, two) = (said(language, 1), said(language, 2));
+            assert!(single.contains(one) && !single.contains(several), "{single}");
+            assert!(two.contains(several) && !two.contains(one), "{two}");
+        }
     }
 
     #[test]
