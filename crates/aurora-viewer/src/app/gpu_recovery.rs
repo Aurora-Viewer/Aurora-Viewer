@@ -40,6 +40,8 @@ impl App {
             crate::window_show::open_unseen(&window, plan.active, plan.maximized);
             crate::splash::mac::over(&window);
         }
+        // kept with the option off too: turning it on starts from this mode
+        crate::system_theme::window_theme(window.theme());
         Ok(window)
     }
 

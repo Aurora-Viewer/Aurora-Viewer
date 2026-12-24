@@ -236,6 +236,7 @@ mod audio_mute;
 mod avatar_render_settings;
 mod bridge;
 mod busy_pause;
+mod follow_system;
 mod gaming_mode;
 mod movelock;
 mod object_export;
@@ -1986,13 +1987,17 @@ fn shadow_overrides(settings: &mut Settings, quality: Option<&str>, soft_scenari
     }
 }
 
-/// The interface colours: the preferences', or in demo mode
-/// `AURORA_DEMO_COLORS` (a capture's, never saved).
+/// The interface colours: the preferences', with the system's when they
+/// are followed, or in demo mode `AURORA_DEMO_COLORS` (a capture's, never
+/// saved).
 fn wanted_interface_colors(settings: &Settings) -> crate::interface_colors::InterfaceColors {
     if std::env::var_os("AURORA_DEMO").is_some()
         && let Some(colors) = crate::interface_colors::demo_override()
     {
         return colors;
+    }
+    if crate::system_theme::following(settings) {
+        return crate::system_theme::colors(crate::system_theme::current(), &settings.interface_colors);
     }
     settings.interface_colors.clone()
 }
@@ -2390,6 +2395,9 @@ impl App {
         crate::colorblind::set(wanted_vision(&settings));
         crate::high_contrast::set(wanted_high_contrast(&settings));
         crate::disable_glass::set(wanted_disable_glass(&settings));
+        if crate::system_theme::following(&settings) {
+            crate::system_theme::start(true);
+        }
         crate::interface_colors::set(wanted_interface_colors(&settings));
         crate::scroll_bars::set(wanted_scroll_bars(&settings));
         ui::object_stage::set_camera_buttons(settings.preview_camera_buttons);
@@ -12779,6 +12787,7 @@ impl App {
             // from this pass on (a track press must not glide)
             crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         }
+        self.follow_system_theme();
 
         self.frame_profile.lap(Lap::Start);
         // ---- network events (time-boxed)
@@ -29458,6 +29467,7 @@ impl ApplicationHandler for App {
                     self.build.reset_selection_wheel();
                 }
             }
+            WindowEvent::ThemeChanged(theme) => crate::system_theme::window_theme(Some(*theme)),
             WindowEvent::Occluded(hidden) => {
                 self.occluded = *hidden;
                 // (at once, the loop's own reading coming a frame later:
