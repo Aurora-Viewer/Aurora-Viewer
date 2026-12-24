@@ -126,31 +126,34 @@ impl TextFilter {
         title: &mut String,
         body: Option<&mut String>,
         links: &mut [super::super::notification_history::NameLink],
+        title_links: &mut [super::super::notification_history::NameLink],
     ) {
         if !self.private_names && self.replacements.is_empty() {
             return;
         }
         // the names the notice links come first, then the filter's own
         let mut filter = TextFilter::default();
-        for link in links {
-            if let super::super::notification_history::NameTarget::Avatar(id) = link.target
-                && self.private_names
-                && !self.allowed_names.contains(&id)
-            {
-                let replacement = &names.anonymous(&id).display_name;
-                if *title == link.name {
-                    *title = replacement.clone();
-                }
-                if !filter
-                    .replacements
-                    .iter()
-                    .any(|(name, value)| name.eq_ignore_ascii_case(&link.name) && value == replacement)
+        for links in [links, title_links] {
+            for link in links {
+                if let super::super::notification_history::NameTarget::Avatar(id) = link.target
+                    && self.private_names
+                    && !self.allowed_names.contains(&id)
                 {
-                    filter.add(&link.name, replacement);
+                    let replacement = &names.anonymous(&id).display_name;
+                    if *title == link.name {
+                        *title = replacement.clone();
+                    }
+                    if !filter
+                        .replacements
+                        .iter()
+                        .any(|(name, value)| name.eq_ignore_ascii_case(&link.name) && value == replacement)
+                    {
+                        filter.add(&link.name, replacement);
+                    }
+                    link.name = replacement.clone();
+                } else if let Cow::Owned(text) = self.apply(&link.name) {
+                    link.name = text;
                 }
-                link.name = replacement.clone();
-            } else if let Cow::Owned(text) = self.apply(&link.name) {
-                link.name = text;
             }
         }
         filter.replacements.extend(self.replacements.iter().cloned());
@@ -307,6 +310,7 @@ impl World {
                 &mut notification.title,
                 text.rewritten.then_some(&mut notification.body),
                 &mut notification.name_links,
+                &mut notification.title_links,
             );
             if text.mentions != NameScope::Roster {
                 mentions.push((notification.id, text.rewritten));
@@ -1021,7 +1025,7 @@ mod tests {
         }];
         world
             .rlva_privacy
-            .redact_notice(&world.social.avatar_names, &mut title, Some(&mut body), &mut links);
+            .redact_notice(&world.social.avatar_names, &mut title, Some(&mut body), &mut links, &mut []);
         assert!(is_anonym(&title, jane) && is_anonym(&links[0].name, jane), "{title}");
         assert!(!body.contains("Janey"));
         // not cached: by the id, until the name comes
@@ -2039,9 +2043,13 @@ mod tests {
             assert_eq!(n.name_links[0].name == "Near Tester", shown, "{kind:?}");
             // what the notification centre keeps of it follows the same rule
             let mut kept = (n.title.clone(), n.body.clone(), [link()]);
-            world
-                .rlva_filter_in(kind.names())
-                .redact_notice(&world.social.avatar_names, &mut kept.0, Some(&mut kept.1), &mut kept.2);
+            world.rlva_filter_in(kind.names()).redact_notice(
+                &world.social.avatar_names,
+                &mut kept.0,
+                Some(&mut kept.1),
+                &mut kept.2,
+                &mut [],
+            );
             assert_eq!(kept.2[0].name == "Near Tester", shown, "{kind:?}");
         }
     }

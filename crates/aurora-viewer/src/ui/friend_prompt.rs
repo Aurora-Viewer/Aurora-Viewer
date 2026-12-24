@@ -152,7 +152,17 @@ impl FriendPromptUi {
                             }
                             // the name not known yet: the toast's own title
                             None => {
-                                super::notifications::text::show(ui, p, &n.title, &n.name_links, 15.0, p.ink, false, true, n.kind.names());
+                                super::notifications::text::show(
+                                    ui,
+                                    p,
+                                    &n.title,
+                                    n.title_links(),
+                                    15.0,
+                                    p.ink,
+                                    false,
+                                    true,
+                                    n.kind.names(),
+                                );
                             }
                         }
                         let message = n.body.trim();

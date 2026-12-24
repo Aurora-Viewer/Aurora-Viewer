@@ -399,6 +399,8 @@ pub struct Notification {
     pub title: String,
     pub body: String,
     pub name_links: Vec<NameLink>,
+    /// Links of the title alone, when its names differ from the body's.
+    pub title_links: Vec<NameLink>,
     pub read: bool,
     pub data: Data,
     /// llTextBox reply being typed.
@@ -499,6 +501,14 @@ fn place_link(text: &str) -> Option<String> {
 }
 
 impl Notification {
+    pub fn title_links(&self) -> &[NameLink] {
+        if self.title_links.is_empty() {
+            &self.name_links
+        } else {
+            &self.title_links
+        }
+    }
+
     /// Its history entry, once it left the list with `outcome`: what it was,
     /// and the action still useful (an offer gone cannot be accepted, what
     /// it was about can be opened).
@@ -520,6 +530,7 @@ impl Notification {
             title: self.title.clone(),
             body: self.body.clone(),
             name_links: self.name_links.clone(),
+            title_links: self.title_links.clone(),
             outcome,
             follow,
             // (`Notifications::take_departures` knows)
@@ -708,6 +719,7 @@ impl Notifications {
                 entry.body.clone_from(body);
             }
             entry.name_links.clone_from(&name_links);
+            entry.title_links.clear();
         }
         if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
             if let Some(title) = title {
@@ -717,6 +729,7 @@ impl Notifications {
                 n.body = body;
             }
             n.name_links = name_links;
+            n.title_links.clear();
         }
     }
 
@@ -821,6 +834,7 @@ impl Notifications {
             title: title.into(),
             body: body.into(),
             name_links: Vec::new(),
+            title_links: Vec::new(),
             read: false,
             data,
             text: String::new(),
@@ -882,6 +896,7 @@ impl Notifications {
         );
         if let Some(n) = self.list.iter_mut().find(|n| n.id == question) {
             n.name_links = invitation.name_links;
+            n.title_links = invitation.title_links;
         }
         Some(question)
     }
@@ -898,6 +913,22 @@ impl Notifications {
             let link = NameLink { name, target };
             if !n.name_links.contains(&link) {
                 n.name_links.push(link);
+            }
+        }
+    }
+
+    /// A link that belongs to the title alone, even when the same text also
+    /// stands in the body.
+    pub fn link_title(&mut self, id: u64, name: impl Into<String>, target: NameTarget) {
+        let name = name.into();
+        let (NameTarget::Avatar(key) | NameTarget::Group(key) | NameTarget::Experience(key) | NameTarget::Object(key)) = target;
+        if name.is_empty() || key.is_nil() {
+            return;
+        }
+        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+            let link = NameLink { name, target };
+            if !n.title_links.contains(&link) {
+                n.title_links.push(link);
             }
         }
     }
@@ -1034,6 +1065,7 @@ impl Notifications {
         if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
             n.time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(e.time);
             n.name_links = e.name_links.clone();
+            n.title_links = e.title_links.clone();
         }
         if e.named {
             self.name_resident(id);

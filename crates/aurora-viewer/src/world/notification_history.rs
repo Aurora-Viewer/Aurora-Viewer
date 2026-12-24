@@ -89,6 +89,16 @@ pub struct NameLink {
     pub target: NameTarget,
 }
 
+impl Entry {
+    pub fn title_links(&self) -> &[NameLink] {
+        if self.title_links.is_empty() {
+            &self.name_links
+        } else {
+            &self.title_links
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     /// When it arrived (seconds since the epoch).
@@ -101,6 +111,9 @@ pub struct Entry {
     pub body: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub name_links: Vec<NameLink>,
+    /// Links of the title alone, when its names differ from the body's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub title_links: Vec<NameLink>,
     #[serde(default = "read")]
     pub outcome: Outcome,
     #[serde(default)]
@@ -317,6 +330,7 @@ mod tests {
             title: title.into(),
             body: String::new(),
             name_links: Vec::new(),
+            title_links: Vec::new(),
             outcome: Outcome::Read,
             follow: Follow::Restore,
             named: false,

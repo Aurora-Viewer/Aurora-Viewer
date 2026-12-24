@@ -882,6 +882,7 @@ pub(super) fn history_list(
                     &mut e.title,
                     text.rewritten.then_some(&mut e.body),
                     &mut e.name_links,
+                    &mut e.title_links,
                 );
             }
             (query.is_empty() || e.title.to_lowercase().contains(&query) || e.body.to_lowercase().contains(&query)).then_some((i, e))
@@ -1046,7 +1047,7 @@ fn presence_toasts(
                                     super::presence::Status::Offline
                                 };
                                 super::presence::paint_dot(ui.painter(), p, pic, status, p.panel);
-                                name_hover = cards::text::show(ui, p, &n.title, &n.name_links, 12.5, p.ink, true, false, n.kind.names());
+                                name_hover = cards::text::show(ui, p, &n.title, n.title_links(), 12.5, p.ink, true, false, n.kind.names());
                             });
                         })
                         .response
@@ -1180,7 +1181,7 @@ fn history_card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, world: &World, e:
                         let time = hhmm(e.time);
                         let w = (ui.available_width() - 12.0 - cards::time_width(ui, &time)).max(40.0);
                         ui.allocate_ui(Vec2::new(w, 18.0), |ui| {
-                            cards::text::show(ui, p, &e.title, &e.name_links, 12.5, p.ink, true, true, entry_text(e).names);
+                            cards::text::show(ui, p, &e.title, e.title_links(), 12.5, p.ink, true, true, entry_text(e).names);
                         });
                         ui.label(RichText::new(time).size(10.5).color(p.muted_dim));
                     });
