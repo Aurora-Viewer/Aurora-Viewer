@@ -396,6 +396,13 @@ impl Video {
             None => self.player(options),
         }
     }
+
+    /// The same page going through `list`, a checked playlist id (the id
+    /// "videoseries" starts at its first video).
+    fn playlist_page(&self, list: &str, options: &PlayerOptions) -> String {
+        // both forms of `player_page` already have a query
+        format!("{}&list={list}", self.player_page(options))
+    }
 }
 
 /// The page holding a video's player, for `id` (checked) from `start`.
@@ -404,8 +411,12 @@ impl Video {
 /// player is ready it gets the volume kept, and each change made with the
 /// player's own slider goes back to the viewer (`/volume`), so the next
 /// video starts at the same level (#848).
-fn player_page(id: &str, start: u32, options: &PlayerOptions, port: u16) -> String {
-    let player = Video { id: id.to_owned(), start }.player(options);
+fn player_page(id: &str, start: u32, list: Option<&str>, options: &PlayerOptions, port: u16) -> String {
+    let mut player = Video { id: id.to_owned(), start }.player(options);
+    if let Some(list) = list {
+        player.push_str("&list=");
+        player.push_str(list);
+    }
     let volume = options.volume.min(100);
     // The page also tells where the video is (`/time`), a few times a
     // second: only for the player that asked for it.
@@ -452,7 +463,8 @@ fn player_answer(request: &str, port: u16) -> Option<String> {
         language: param("hl").and_then(language_code).unwrap_or_else(|| "en".to_owned()),
         clock: param("clock") == Some("1"),
     };
-    Some(player_page(&id, start, &options, port))
+    let list = param("list").filter(|v| playlist_id(v));
+    Some(player_page(&id, start, list, &options, port))
 }
 
 /// Where a player's page says its video is (`GET /time?t=<seconds>&s=<state>`,
@@ -504,6 +516,18 @@ pub fn take_video_volume() -> Option<f32> {
     (v >= 0).then(|| v as f32 / 100.0)
 }
 
+/// The HTTP answer holding `page`, or "not found".
+fn http_page(page: Option<String>) -> String {
+    match page {
+        Some(page) => format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
+            page.len()
+        ),
+        None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+    }
+}
+
 /// The loopback server of the player pages, started once; its port.
 fn player_server() -> Option<u16> {
     static PORT: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
@@ -544,17 +568,7 @@ fn player_server() -> Option<u16> {
                     let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
                     continue;
                 }
-                let answer = match player_answer(line, port)
-                    .or_else(|| clip_answer(line))
-                    .or_else(|| music::player_answer(line))
-                {
-                    Some(page) => format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
-                         Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
-                        page.len()
-                    ),
-                    None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
-                };
+                let answer = http_page(player_answer(line, port).or_else(|| clip_answer(line)));
                 let _ = stream.write_all(answer.as_bytes());
             }
         });
@@ -587,6 +601,10 @@ fn in_domain(host: &str, domain: &str) -> bool {
 }
 
 /// A YouTube video id: 11 letters, digits, `-` or `_`.
+fn playlist_id(s: &str) -> bool {
+    (12..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn video_id(s: &str) -> Option<String> {
     (s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| s.to_owned())
 }
@@ -1831,6 +1849,30 @@ mod tests {
                 .unwrap()
                 .contains("hl=en&amp;origin")
         );
+    }
+
+    /// A YouTube Music link keeps its playlist and takes the player kept for
+    /// videos, with its volume and subtitles; only a checked playlist id goes in.
+    #[test]
+    fn a_youtube_music_link_keeps_its_playlist_and_the_player_choices() {
+        let list = "PLRBp0Fe2Gpgmdybd_lCTM_lqLihVncsHT";
+        let Some(Target::Music(music)) = target(&format!("https://music.youtube.com/playlist?list={list}")) else {
+            panic!("a music playlist")
+        };
+        let options = PlayerOptions {
+            volume: 30,
+            subtitles: Some("de".into()),
+            ..PlayerOptions::default()
+        };
+        let page = music.player_page("unused", &options);
+        for part in ["/videoseries", "vol=30", "cc=de", &format!("&list={list}")] {
+            assert!(page.contains(part), "{part} in {page}");
+        }
+        let held = player_answer(&format!("GET /youtube/videoseries?vol=30&list={list} HTTP/1.1"), 4321).unwrap();
+        assert!(held.contains(&format!("&list={list}")));
+        assert!(held.contains("v=30"));
+        let refused = player_answer("GET /youtube/videoseries?list=abc\"onload=alert HTTP/1.1", 4321).unwrap();
+        assert!(!refused.contains("&list=") && !refused.contains("onload"));
     }
 
     /// The page reports the player's volume to `/volume`, a number from 0

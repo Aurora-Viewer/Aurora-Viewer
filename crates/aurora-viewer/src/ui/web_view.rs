@@ -532,7 +532,14 @@ impl WebView {
                     _ => ev.clicked_url(),
                 };
                 if let Some(page) = link.and_then(crate::link_preview::spotify_catalog_from_click) {
-                    super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(page));
+                    // the system browser, under the rules of a page's new
+                    // window: once per press, never over a link warning
+                    if new_windows_open(ui.ctx()) && take_gesture(&mut self.gesture, Instant::now()) {
+                        let open = super::context::CtxAction::OpenNewWindowUrl { url: page, external: true };
+                        super::context::request(ui.ctx(), open);
+                    } else {
+                        log::info!("web view: a Spotify page the resident did not ask for is not opened");
+                    }
                     continue;
                 }
             }

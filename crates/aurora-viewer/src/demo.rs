@@ -2090,7 +2090,8 @@ pub fn bubbles_lines(world: &mut crate::world::World, view: Bubbles) {
             }
             // AURORA_DEMO_CONV_PREVIEWS=1|states|videos|clips|music: links with their
             // cards (#538, #739, #848), made here without network
-            // (`link_preview::demo`)
+            // (`link_preview::demo`); `music` is the exception: its details
+            // and players come from the real providers
             let preview_lines = std::env::var("AURORA_DEMO_CONV_PREVIEWS").ok().map(|mode| {
                 let with = |key: &str, url: &str| format!("{key} {url}");
                 if mode == "net" {

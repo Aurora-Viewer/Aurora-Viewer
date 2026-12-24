@@ -1,8 +1,11 @@
 //! Provider-hosted players for music links shared in conversations.
 
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use reqwest::Url;
 
-use super::{Failure, Picture};
+use super::{Failure, Picture, PlayerOptions, Video};
 
 pub struct Info {
     pub title: String,
@@ -240,7 +243,8 @@ impl Music {
         }
     }
 
-    pub async fn metadata(&self, client: &reqwest::Client) -> Result<Info, Failure> {
+    /// `allowed`: whether the permission behind this load still stands.
+    pub async fn metadata(&self, client: &reqwest::Client, allowed: &AtomicBool) -> Result<Info, Failure> {
         let page = self.public_page().ok_or(Failure::Unavailable)?;
         // Suno streams collection share tags into the body. Keep the same
         // bounded read, but do not stop at </head> for those pages.
@@ -284,8 +288,8 @@ impl Music {
         };
         let title = data.title.ok_or(Failure::Unavailable)?;
         let cover = match data.artwork {
-            Some(url) => super::fetch_picture_sized(client, url.as_str(), 96).await.ok(),
-            None => None,
+            Some(url) if allowed.load(Ordering::Relaxed) => super::fetch_picture_sized(client, url.as_str(), 96).await.ok(),
+            _ => None,
         };
         Ok(Info {
             title,
@@ -294,8 +298,31 @@ impl Music {
         })
     }
 
-    pub fn player_page(&self, original: &str) -> String {
-        super::player_server()
+    /// The video and playlist of a YouTube Music link.
+    fn youtube(&self) -> Option<(Video, String)> {
+        if self.provider != Provider::YouTubeMusic {
+            return None;
+        }
+        let query = |key| {
+            self.embed
+                .query_pairs()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.into_owned())
+        };
+        let video = Video {
+            id: self.embed.path().strip_prefix("/embed/")?.to_owned(),
+            start: query("start").and_then(|value| value.parse().ok()).unwrap_or(0),
+        };
+        Some((video, query("list")?))
+    }
+
+    /// YouTube Music takes the videos' player, with the volume and subtitles
+    /// kept; the others their provider's, on an origin of its own.
+    pub fn player_page(&self, original: &str, options: &PlayerOptions) -> String {
+        if let Some((video, list)) = self.youtube() {
+            return video.playlist_page(&list, options);
+        }
+        music_server()
             .and_then(|port| Url::parse_with_params(&format!("http://127.0.0.1:{port}/music"), [("url", original)]).ok())
             .map_or_else(|| self.embed.to_string(), String::from)
     }
@@ -412,7 +439,36 @@ fn apple_credit(html: &str) -> Option<String> {
     None
 }
 
-pub(super) fn player_answer(request: &str) -> Option<String> {
+/// The loopback server of the music players, apart from the videos' one: a
+/// provider's script then never shares the origin that takes the players'
+/// reports (volume, time, shape).
+fn music_server() -> Option<u16> {
+    static PORT: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
+    *PORT.get_or_init(|| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| log::warn!("link previews: no music player server: {e}"))
+            .ok()?;
+        let port = listener.local_addr().ok()?.port();
+        std::thread::Builder::new()
+            .name("music-page".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]);
+                    let line = request.lines().next().unwrap_or("");
+                    let _ = stream.write_all(super::http_page(player_answer(line)).as_bytes());
+                }
+            })
+            .map_err(|e| log::warn!("link previews: no music player server: {e}"))
+            .ok()?;
+        Some(port)
+    })
+}
+
+fn player_answer(request: &str) -> Option<String> {
     let path = request.strip_prefix("GET ")?.split(' ').next()?;
     if !path.starts_with("/music?") {
         return None;

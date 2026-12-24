@@ -35,6 +35,7 @@ use egui::{Color32, RichText, Vec2};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -187,6 +188,9 @@ struct Playing {
     /// What the player window adds around the picture (its title bar), as
     /// last measured: its edges keep the picture's shape while dragged.
     chrome: Vec2,
+    /// The room its card gives back when it closes, as last drawn in the
+    /// conversation (`view::reveal_player`).
+    room: egui::Rect,
 }
 
 /// What the player needs of the app: the media plugins, the browser's
@@ -246,6 +250,9 @@ pub struct Previews {
     clients: Option<(reqwest::Client, reqwest::Client)>,
     music_details_client: Option<reqwest::Client>,
     music_details_prompt: Option<lp::MusicProvider>,
+    /// Whether each provider's permission still stands, for the automatic
+    /// loads already running: removing it stops their next request.
+    music_grants: HashMap<lp::MusicProvider, Arc<AtomicBool>>,
     /// Messages whose preview was asked for (their "Show" clicked).
     asked: HashSet<u64>,
     hidden: HashSet<u64>,
@@ -281,6 +288,7 @@ impl Default for Previews {
             clients: None,
             music_details_client: None,
             music_details_prompt: None,
+            music_grants: HashMap::new(),
             asked: HashSet::new(),
             hidden: HashSet::new(),
             revealed: HashSet::new(),
@@ -470,6 +478,10 @@ impl Previews {
     /// Answers in, downloads out; the player of a card no longer drawn
     /// stops. Once per frame, before the lines are drawn.
     pub fn update(&mut self, ctx: &egui::Context) {
+        for (provider, allowed) in &self.music_grants {
+            let stands = self.settings.load != lp::Load::Never && self.settings.music_details.contains(provider);
+            allowed.store(stands, Ordering::Relaxed);
+        }
         while let Ok((url, result)) = self.rx.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
             let entry = match result {
@@ -625,6 +637,16 @@ impl Previews {
         } else {
             any.clone()
         };
+        // an automatic load under a provider's permission asks again before
+        // each further request; any other was asked for
+        let allowed = match &target {
+            Target::Music(music) if provider_consent => {
+                let allowed = self.music_grants.entry(music.provider).or_default();
+                allowed.store(true, Ordering::Relaxed);
+                allowed.clone()
+            }
+            _ => Arc::new(AtomicBool::new(true)),
+        };
         let tx = self.tx.clone();
         self.in_flight += 1;
         rt.spawn(async move {
@@ -638,7 +660,7 @@ impl Previews {
                     aspect: None,
                 })),
                 Target::Page(_) => lp::fetch_page(&client, &url, trusted_only).await,
-                Target::Music(music) => music.metadata(&client).await.map(Content::Music),
+                Target::Music(music) => music.metadata(&client, &allowed).await.map(Content::Music),
             };
             let _ = tx.send((url, result));
         });
@@ -729,6 +751,7 @@ impl Previews {
             aspect: DEFAULT_ASPECT,
             fitted: false,
             chrome: Vec2::new(0.0, TITLE_BAR),
+            room: egui::Rect::NOTHING,
         });
         true
     }
@@ -1286,7 +1309,7 @@ fn compact_card<R>(
     p: &Palette,
     width: f32,
     icon: &str,
-    cover: Option<(&Shown, bool)>,
+    cover: Option<(&Shown, bool, &mut bool)>,
     title: &str,
     subtitle: impl FnOnce(&mut egui::Ui),
     end: impl FnOnce(&mut egui::Ui) -> R,
@@ -1299,9 +1322,17 @@ fn compact_card<R>(
             ui.set_width(width - 24.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
+                let (r, thumb) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
                 ui.painter().rect_filled(r, ui.visuals().window_corner_radius, p.panel);
-                if let Some((cover, blur)) = cover {
+                if let Some((cover, blur, reveal)) = cover {
+                    // a blurred cover shows when clicked, as the pictures do
+                    if blur {
+                        *reveal = thumb
+                            .interact(egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(aurora_i18n::tr!("ui-chat-preview-see"))
+                            .clicked();
+                    }
                     let texture = if blur { &cover.blurred } else { &cover.frames[0].0 };
                     egui::Image::new(texture)
                         .uv(thumbnail_uv(cover.size, 1.0))
@@ -1332,8 +1363,7 @@ fn compact_card<R>(
 
 fn compact_note(ui: &mut egui::Ui, p: &Palette, note: &str) {
     if !note.is_empty() {
-        ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).truncate())
-            .on_hover_text(note);
+        ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).wrap());
     }
 }
 
@@ -1406,17 +1436,20 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     let mut always_details = false;
     let offer_consent = !can_load && pv.settings.load == lp::Load::Trusted && !pv.settings.music_details.contains(&music.provider);
     let blur_cover = pv.place == Place::Group && pv.settings.blur_groups && !pv.revealed.contains(&k);
+    let mut reveal_cover = false;
     let resp = ui.vertical(|ui| {
         compact_card(
             ui,
             p,
             width,
             "music",
-            cover.map(|cover| (cover, blur_cover)),
+            cover.map(|cover| (cover, blur_cover, &mut reveal_cover)),
             title,
             |ui| {
                 if can_load {
-                    compact_note(ui, p, note);
+                    // one line: an album's description can be long
+                    ui.add(egui::Label::new(RichText::new(note).size(11.5).color(p.muted)).truncate())
+                        .on_hover_text(note);
                 } else {
                     let label = aurora_i18n::tr!("ui-chat-preview-music-show-details");
                     show_details = ui
@@ -1444,6 +1477,10 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     if open {
         crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::OpenUrlExternal(external_page));
     }
+    if reveal_cover {
+        pv.revealed.insert(k);
+        ui.ctx().request_repaint();
+    }
     if always_details {
         pv.music_details_prompt = Some(music.provider);
     }
@@ -1451,27 +1488,38 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         pv.asked.insert(k);
         ui.ctx().request_repaint();
     }
+    // the player this click replaces, when its card is above in this pass
+    let mut closing = None;
     if resp.inner {
         let title = title.to_owned();
         pv.revealed.insert(k);
+        closing = pv.playing.as_ref().filter(|v| !v.window && v.drawn == pass).map(|v| v.room);
         let mut web = if spotify { WebView::spotify_preview() } else { WebView::default() };
-        web.navigate(&music.player_page(url));
+        let mut options = pv.settings.player_options(aurora_i18n::language());
+        if let Some(v) = demo_video_volume() {
+            options.volume = v;
+        }
+        web.navigate(&music.player_page(url, &options));
+        // YouTube Music follows the choice of the YouTube videos
+        let window = music.provider == lp::MusicProvider::YouTubeMusic && pv.settings.player == lp::Player::Window;
         pv.playing = Some(Playing {
             key: k,
             link: url.to_owned(),
             title,
             web,
-            window: false,
+            window,
             drawn: pass,
-            aspect: size.x / size.y,
+            aspect: if window { DEFAULT_ASPECT } else { size.x / size.y },
             fitted: false,
             chrome: Vec2::new(0.0, TITLE_BAR),
+            room: egui::Rect::NOTHING,
         });
     }
-    if let Some(player) = pv.playing.as_mut().filter(|player| player.key == k) {
+    if let Some(player) = pv.playing.as_mut().filter(|player| player.key == k && !player.window) {
         if ui.is_visible() {
             player.drawn = pass;
         }
+        let gap = ui.spacing().item_spacing.y;
         let rect = if let Some(web) = &pv.web
             && ui.is_visible()
         {
@@ -1479,8 +1527,9 @@ fn music_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         } else {
             ui.allocate_space(size).1
         };
+        player.room = egui::Rect::from_min_size(rect.min, rect.size() + Vec2::new(0.0, gap));
         if resp.inner && ui.is_visible() {
-            super::view::reveal_player(ui, rect);
+            super::view::reveal_player(ui, rect, closing);
         }
     }
     if stop {
@@ -1551,6 +1600,7 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
         (None, false) => format!("{channel} · YouTube"),
     };
     let here = pv.playing.as_ref().filter(|v| v.key == k).map(|v| v.window);
+    let idle_width = width;
     let width = if here == Some(false) {
         (width * PLAYING_SCALE).min(ui.available_width().max(width))
     } else {
@@ -1582,6 +1632,8 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
             match (here, pv.playing.as_mut(), pv.web.as_ref()) {
                 (Some(false), Some(v), Some(web)) => {
                     v.drawn = pass;
+                    let grown = size.y - video_size(idle_width, aspect).y;
+                    v.room = egui::Rect::from_min_size(area.min, Vec2::new(size.x, grown.max(0.0)));
                     web.show(&mut v.web, &mut child, p, size);
                 }
                 _ => {
@@ -1738,6 +1790,7 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
             aspect,
             fitted: false,
             chrome: Vec2::new(0.0, TITLE_BAR),
+            room: egui::Rect::NOTHING,
         });
     }
     if detach && let Some(v) = pv.playing.as_mut() {
