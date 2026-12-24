@@ -280,6 +280,10 @@ fn create_listing_takes_the_only_version_folder() {
             count: 0
         }
     );
+    // the stock loads before the answer, which holds the count sent: the
+    // inventory is read again after it
+    inv.folders.get_mut(&id(13)).unwrap().state = FetchState::Fetched;
+    assert!(data.waiting() && !data.reconcile(&inv, root));
     data.apply(
         &inv,
         root,
@@ -290,6 +294,11 @@ fn create_listing_takes_the_only_version_folder() {
     assert_eq!(data.listing_id(id(10)), 9);
     assert!(!data.is_updating(&inv, root, id(10)));
     assert!(!data.create_listing(&inv, root, id(10)), "a folder has one listing");
+    assert!(!data.waiting() && data.reconcile(&inv, root));
+    assert!(matches!(
+        data.take_requests(Instant::now())[..],
+        [SlmRequest::Update { id: 9, count: 3, .. }]
+    ));
 }
 
 #[test]

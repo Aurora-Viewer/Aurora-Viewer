@@ -735,9 +735,9 @@ impl MarketplaceData {
     /// after the inventory changed: a listing folder moved out of the
     /// listings is disassociated, a version folder moved away is cleared, an
     /// empty listed version is unlisted, and the stock follows the inventory.
-    /// False when a listing was left out because a request about it is on its
-    /// way: to be done again after the answer (`waiting`), the inventory not
-    /// having to change for it.
+    /// False when requests are on their way: the listing each is about is
+    /// left out, and one being created is not known yet. To be done again
+    /// after the answers (`waiting`), the inventory not having to change.
     pub fn reconcile(&mut self, inv: &Inventory, root: Uuid) -> bool {
         if !self.is_merchant() || self.fetch != Fetch::Done || root.is_nil() {
             return true;
@@ -745,15 +745,11 @@ impl MarketplaceData {
         if self.pending.contains(&root) {
             return false;
         }
-        let mut complete = true;
+        let complete = !self.waiting();
         let mut folders: Vec<Uuid> = self.records.keys().copied().collect();
         folders.sort();
         for listing in folders {
-            if self.pending.contains(&listing) {
-                complete = false;
-                continue;
-            }
-            if !inv.folders.contains_key(&listing) {
+            if self.pending.contains(&listing) || !inv.folders.contains_key(&listing) {
                 continue;
             }
             let depth = depth(inv, root, listing);
