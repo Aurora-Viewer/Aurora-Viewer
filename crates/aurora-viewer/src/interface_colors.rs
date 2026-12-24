@@ -1,8 +1,9 @@
 //! Interface colours (Preferences › Appearance › Skin): the user picks the
-//! accent, the windows' background and the text, and every other colour of
-//! the skin's palette follows from them, so that a theme of one's own (a
-//! pink interface, say) needs no hand-edited `theme.json`. Aurora's own;
-//! the Legacy Viewer has no such option.
+//! accent, the windows' background and the text, and the other colours of
+//! the skin's palette follow from them, so that a theme of one's own (a
+//! pink interface, say) needs no hand-edited `theme.json`. The teal is
+//! picked apart, and nothing follows from it. Aurora's own; the Legacy
+//! Viewer has no such option.
 //!
 //! The other colours keep the relations the skin gives them with their
 //! base, so that the skin's own bases give back every colour exactly
@@ -23,12 +24,12 @@
 //! `on_accent` is the skin's (white) while it reads at least as well on
 //! the new accent as on the skin's own, else the skin's navy.
 //!
-//! The state colours (danger, success, warn, amber, rose) and the links'
-//! teal keep their hue but move in lightness, like the text, to read 4.5:1
-//! on a chosen background; so do the configurable colours of the chat
-//! (`on_panel`, read by `ui::colors::text`). The high contrast palette
-//! (`crate::high_contrast`) ignores these choices: its colours are
-//! measured for poor vision.
+//! The state colours (danger, success, warn, amber, rose) and the teal,
+//! the skin's or a chosen one, keep their hue but move in lightness, like
+//! the text, to read 4.5:1 on the background; so do the configurable
+//! colours of the chat (`on_panel`, read by `ui::colors::text`). The high
+//! contrast palette (`crate::high_contrast`) ignores these choices: its
+//! colours are measured for poor vision.
 //!
 //! The choice is process-wide (`set`), read where the palette is built
 //! (`Theme::palette_for`), before the colour blindness adaptation.
@@ -46,6 +47,7 @@ pub struct InterfaceColors {
     pub accent: Option<Rgba>,
     pub surface: Option<Rgba>,
     pub text: Option<Rgba>,
+    pub teal: Option<Rgba>,
 }
 
 impl InterfaceColors {
@@ -58,6 +60,7 @@ static CURRENT: RwLock<InterfaceColors> = RwLock::new(InterfaceColors {
     accent: None,
     surface: None,
     text: None,
+    teal: None,
 });
 /// The skin's palette of the last build, for the page's swatches.
 static SKIN: Mutex<Option<Palette>> = Mutex::new(None);
@@ -82,8 +85,8 @@ pub fn skin() -> Option<Palette> {
     SKIN.lock().ok().and_then(|s| *s)
 }
 
-/// `AURORA_DEMO_COLORS=accent:#14B8A6,surface:#3A2433,text:#FCE7F3`
-/// (demo mode only, any of the three): this run's choice, never saved.
+/// `AURORA_DEMO_COLORS=accent:#14B8A6,surface:#3A2433,text:#FCE7F3,teal:#F472B6`
+/// (demo mode only, any of the four): this run's choice, never saved.
 pub fn demo_override() -> Option<InterfaceColors> {
     std::env::var("AURORA_DEMO_COLORS").ok().map(|raw| parse(&raw))
 }
@@ -97,6 +100,7 @@ fn parse(raw: &str) -> InterfaceColors {
             "accent" => &mut out.accent,
             "surface" => &mut out.surface,
             "text" => &mut out.text,
+            "teal" => &mut out.teal,
             _ => continue,
         };
         *slot = Some([c[0], c[1], c[2], 255]);
@@ -109,6 +113,7 @@ fn parse(raw: &str) -> InterfaceColors {
 pub struct Adjusted {
     pub text: bool,
     pub accent: bool,
+    pub teal: bool,
 }
 
 /// The skin's palette with `colors` applied (see the module).
@@ -197,6 +202,13 @@ pub fn derive(skin: Palette, colors: &InterfaceColors) -> (Palette, Adjusted) {
                 *c = readable(*c, p.panel, TEXT);
             }
         }
+    }
+    // One teal for all its uses, the group's share in the land legends
+    // included: no mark keeps the skin's, unlike the accent's (the human's
+    // choice, 2026-12-24). It colours text, hence the text minimum.
+    if let Some(teal) = colors.teal.map(rgb) {
+        p.teal = readable(teal, p.panel, TEXT);
+        adjusted.teal = p.teal != teal;
     }
     let wanted = colors.accent.map(rgb);
     if wanted.is_some() || surface.is_some() {

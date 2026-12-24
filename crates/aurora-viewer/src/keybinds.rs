@@ -541,7 +541,8 @@ pub enum Action {
     /// Aurora's held shortcut for dragging a visible HUD with the left button.
     HudDrag,
     /// HUD attachments shown or hidden (the Legacy Viewer's View › Show HUD
-    /// Attachments, Alt+Shift+H, `View.ShowHUDAttachments`).
+    /// Attachments, Alt+Shift+H, `View.ShowHUDAttachments`; Alt+Shift+C too
+    /// in Aurora).
     ShowHuds,
     /// "Show transparency" (Firestorm Ctrl+Alt+T).
     ShowTransparency,
@@ -1564,8 +1565,12 @@ impl KeyBindings {
             (Action::RenderObjects, [kalt(K::Digit9, true, true), None]),
             (Action::RenderGrass, [kalt(K::Digit0, true, true), None]),
             (Action::RenderClouds, [kalt(K::Minus, true, true), None]),
-            // menu_viewer.xml: Show HUD Attachments, shortcut="alt|shift|H"
-            (Action::ShowHuds, [kalt(K::KeyH, false, true), None]),
+            // menu_viewer.xml: Show HUD Attachments, shortcut="alt|shift|H".
+            // Alt+Shift+C is Aurora's own second key (human request,
+            // 2026-12-24): the Second Life viewer and Alchemy leave it free,
+            // and in Firestorm it is a hidden entry that only says "Cookies!"
+            // (Advanced › HUD Info › Cookies).
+            (Action::ShowHuds, [kalt(K::KeyH, false, true), kalt(K::KeyC, false, true)]),
             // Aurora's direct HUD gesture must leave Alt to Firestorm's camera (#266).
             (Action::HudDrag, [k(K::ControlLeft), None]),
             (
@@ -1732,6 +1737,9 @@ pub fn text_field_keeps(code: KeyCode, mods: Mods) -> bool {
     if !mods.ctrl && !mods.alt {
         return false;
     }
+    if types_cedilla(code, mods, cfg!(target_os = "macos")) {
+        return true;
+    }
     use KeyCode as K;
     match code {
         K::KeyA | K::KeyQ | K::KeyC | K::KeyX | K::KeyV | K::KeyY => mods.ctrl && !mods.alt && !mods.shift,
@@ -1740,6 +1748,13 @@ pub fn text_field_keeps(code: KeyCode, mods: Mods) -> bool {
         K::ArrowLeft | K::ArrowRight | K::ArrowUp | K::ArrowDown | K::Home | K::End | K::Backspace | K::Delete => true,
         _ => false,
     }
+}
+
+/// Option+Shift+C types a capital C with a cedilla on a Mac: a focused field
+/// keeps it for its text, and the shortcut of the HUDs on the same keys
+/// (`Action::ShowHuds`) runs everywhere else.
+fn types_cedilla(code: KeyCode, mods: Mods, mac: bool) -> bool {
+    mac && code == KeyCode::KeyC && mods.alt && mods.shift && !mods.ctrl
 }
 
 /// [`text_field_keeps`] for a real key press: a Latin letter is judged by
@@ -2096,6 +2111,26 @@ impl KeyBindings {
                 }
             }
         }
+    }
+
+    /// Settings-version 58 migration: Show / hide HUDs gets its second
+    /// default key (Alt+Shift+C). Not when its first key was changed or
+    /// cleared, when it already has a second one, or when another action
+    /// uses the new key: the user's own choices stay.
+    pub fn add_second_huds_key(&mut self) {
+        let [first, second] = KeyBindings::default().get(Action::ShowHuds);
+        if let Some(key) = &second
+            && self.get(Action::ShowHuds) == [first, None]
+            && self.rivals(Action::ShowHuds, key).is_empty()
+        {
+            self.set(Action::ShowHuds, 1, second);
+        }
+    }
+
+    /// The first key an action has, as the menus write it at the end of its
+    /// row (empty without one).
+    pub fn menu_keys(&self, a: Action) -> String {
+        self.get(a).iter().flatten().next().map(|b| b.label()).unwrap_or_default()
     }
 
     /// Settings-version 12 migration: a shortcut still on its former default,
@@ -3405,6 +3440,97 @@ mod tests {
         assert_eq!(Action::Fly.time_of_day(), None);
         kb.set(Action::EnvMidnight, 0, None);
         assert_eq!(kb.sanitized().get(Action::EnvMidnight)[0], None);
+    }
+
+    /// Alt+Shift+H, the Legacy Viewer's, and Alt+Shift+C both show or hide
+    /// the HUDs; the other chords of C keep what they do.
+    #[test]
+    fn huds_have_two_default_keys() {
+        let kb = KeyBindings::default();
+        let mods = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+        for key in [KeyCode::KeyH, KeyCode::KeyC] {
+            let input = Input::key(letter(key));
+            assert_eq!(kb.triggered(&input, mods(false, true, true)), Some(Action::ShowHuds), "{key:?}");
+        }
+        let c = Input::key(letter(KeyCode::KeyC));
+        assert_eq!(kb.triggered(&c, mods(true, true, false)), Some(Action::CameraControls));
+        assert_eq!(kb.triggered(&c, mods(true, true, true)), Some(Action::ContactSets));
+        assert_eq!(kb.triggered(&c, mods(false, false, true)), None);
+        // C alone still goes down, and Alt+Shift+C does not
+        let down = HashSet::from([Input::key(KeyCode::KeyC)]);
+        assert!(kb.held(Action::Down, &down, mods(false, false, false)));
+        if letter(KeyCode::KeyC) == KeyCode::KeyC {
+            assert!(!kb.held(Action::Down, &down, mods(false, true, true)));
+        }
+    }
+
+    /// On a Mac, a text field keeps Option+Shift+C, which types a letter
+    /// there; the other keys of the HUDs, and every other system, run the
+    /// shortcut while typing.
+    #[test]
+    fn a_mac_text_field_keeps_the_cedilla_of_the_second_huds_key() {
+        let alt_shift = Mods {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert!(types_cedilla(KeyCode::KeyC, alt_shift, true));
+        assert!(!types_cedilla(KeyCode::KeyC, alt_shift, false));
+        assert!(!types_cedilla(KeyCode::KeyH, alt_shift, true));
+        let contact_sets = Mods { ctrl: true, ..alt_shift };
+        assert!(!types_cedilla(KeyCode::KeyC, contact_sets, true));
+        assert_eq!(text_field_keeps(KeyCode::KeyC, alt_shift), cfg!(target_os = "macos"));
+        let typed = winit::keyboard::Key::Character("\u{c7}".into());
+        assert_eq!(
+            text_field_keeps_key(KeyCode::KeyC, Some(&typed), alt_shift),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    /// A profile from before the second key gets it once, unless the user
+    /// changed the shortcut or uses the key for something else.
+    #[test]
+    fn existing_profiles_get_the_second_huds_key_and_choices_stay() {
+        let default = KeyBindings::default();
+        let [first, second] = default.get(Action::ShowHuds);
+        let mut former = default.clone();
+        former.set(Action::ShowHuds, 1, None);
+
+        let mut kb = former.clone();
+        kb.add_second_huds_key();
+        assert_eq!(kb.get(Action::ShowHuds), [first.clone(), second.clone()]);
+
+        // the first key cleared or changed
+        for own in [None, kalt(KeyCode::F7, false, true)] {
+            let mut kb = former.clone();
+            kb.set(Action::ShowHuds, 0, own.clone());
+            kb.add_second_huds_key();
+            assert_eq!(kb.get(Action::ShowHuds), [own, None]);
+        }
+        // a second key of the user's own
+        let own = kalt(KeyCode::F7, false, true);
+        let mut kb = former.clone();
+        kb.set(Action::ShowHuds, 1, own.clone());
+        kb.add_second_huds_key();
+        assert_eq!(kb.get(Action::ShowHuds), [first.clone(), own]);
+        // Alt+Shift+C already used for something else
+        let mut kb = former;
+        kb.set(Action::Mouselook, 1, second.clone());
+        kb.add_second_huds_key();
+        assert_eq!(kb.get(Action::ShowHuds), [first, None]);
+        assert_eq!(kb.get(Action::Mouselook)[1], second);
+    }
+
+    /// The menus name the first key an action has.
+    #[test]
+    fn menus_write_the_first_key_an_action_has() {
+        let mut kb = KeyBindings::default();
+        let [first, second] = kb.get(Action::ShowHuds).map(|b| b.expect("default key").label());
+        assert_eq!(kb.menu_keys(Action::ShowHuds), first);
+        kb.set(Action::ShowHuds, 0, None);
+        assert_eq!(kb.menu_keys(Action::ShowHuds), second);
+        kb.set(Action::ShowHuds, 1, None);
+        assert_eq!(kb.menu_keys(Action::ShowHuds), "");
     }
 
     #[test]

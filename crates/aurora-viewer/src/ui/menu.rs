@@ -928,7 +928,11 @@ fn row_presented(
             End::Check(value) | End::CheckKeys(value, _) => Some(value),
             _ => None,
         };
-        return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked);
+        let keys = match end {
+            End::Keys(keys) | End::CheckKeys(_, keys) => keys,
+            _ => "",
+        };
+        return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked, keys);
     }
     if !filter_row(ui, p, label) {
         return hidden(ui);
@@ -1114,7 +1118,9 @@ pub(crate) fn editable_row(
 }
 
 /// A catalogue menu row: always its icon and its label, so it needs no
-/// tooltip repeating the label.
+/// tooltip repeating the label, and the keys of its shortcut (an empty
+/// `keys` shows none).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn command_row(
     ui: &mut Ui,
     p: &Palette,
@@ -1123,6 +1129,7 @@ pub(crate) fn command_row(
     enabled: bool,
     checked: Option<bool>,
     editable: bool,
+    keys: &str,
 ) -> egui::Response {
     let sense = if editable {
         Sense::click_and_drag()
@@ -1131,7 +1138,12 @@ pub(crate) fn command_row(
     } else {
         Sense::hover()
     };
-    let end = checked.map_or(End::None, End::Check);
+    let end = match checked {
+        Some(on) if keys.is_empty() => End::Check(on),
+        Some(on) => End::CheckKeys(on, keys),
+        None if keys.is_empty() => End::None,
+        None => End::Keys(keys),
+    };
     row_presented(ui, p, Lead::Icon(icon), label, label, enabled, end, false, sense)
 }
 
@@ -1606,7 +1618,7 @@ pub(crate) fn command_submenu(
 /// `command_submenu`, one copy for every body (`widgets::dyn_body`).
 fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool, body: &mut dyn FnMut(&mut Ui)) -> egui::Response {
     if super::toolbar::commands::scanning() {
-        let response = super::toolbar::commands::row(ui, icon, label, enabled, true, None);
+        let response = super::toolbar::commands::row(ui, icon, label, enabled, true, None, "");
         super::toolbar::commands::descend(ui, enabled, &mut *body);
         return response;
     }
