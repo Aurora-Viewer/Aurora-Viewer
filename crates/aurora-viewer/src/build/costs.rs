@@ -95,6 +95,13 @@ impl BuildTool {
         self.cap(handle, "GetObjectCost", false, body, CapPurpose::ObjectCost(ids));
     }
 
+    /// Fetch the simulator's physics shape and material values for one object
+    /// via `GetObjectPhysicsData`, without changing the current selection.
+    pub fn request_physics_data(&mut self, handle: RegionHandle, id: Uuid) {
+        let body = llsd_map! { "object_ids" => Llsd::Array(vec![Llsd::from(id)]) };
+        self.cap(handle, "GetObjectPhysicsData", false, body, CapPurpose::PhysicsData(vec![id]));
+    }
+
     /// Land impact of the selection: the linkset cost of each distinct root
     /// (LLSelectMgr::getSelectedLinksetCost, attachments excluded), or
     /// None while one is unknown.

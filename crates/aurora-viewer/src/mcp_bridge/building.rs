@@ -529,18 +529,63 @@ impl App {
                 op.get("name").and_then(Value::as_str),
                 op.get("description").and_then(Value::as_str),
             )?,
-            "physics" => self.handle_mcp_prim_set_physics_properties(
-                local_id,
-                op.get("physics").and_then(Value::as_bool),
-                op.get("temporary").and_then(Value::as_bool),
-                op.get("phantom").and_then(Value::as_bool),
-                op.get("shape_type").and_then(Value::as_str),
-                op.get("density").and_then(Value::as_f64).map(|v| v as f32),
-                op.get("friction").and_then(Value::as_f64).map(|v| v as f32),
-                op.get("restitution").and_then(Value::as_f64).map(|v| v as f32),
-                op.get("gravity_multiplier").and_then(Value::as_f64).map(|v| v as f32),
-                op.get("animated_mesh").and_then(Value::as_bool),
-            )?,
+            "physics" => {
+                let Some(handle) = self.world.main_region else {
+                    return Err(McpError::NotInWorld);
+                };
+                let (_idx, object_uuid) = self.resolve_prim_by_local_id(local_id)?;
+                let shape_type = match op.get("shape_type").and_then(Value::as_str) {
+                    Some(st) => match st.trim().to_ascii_lowercase().as_str() {
+                        "prim" => Some(0),
+                        "none" => Some(1),
+                        "convex_hull" | "convexhull" | "hull" => Some(2),
+                        other => {
+                            return Err(McpError::InvalidParams(format!(
+                                "Unknown physics shape_type '{other}'. Use prim, none, or convex_hull."
+                            )));
+                        }
+                    },
+                    None => None,
+                };
+                let density = op.get("density").and_then(Value::as_f64).map(|v| v as f32);
+                let friction = op.get("friction").and_then(Value::as_f64).map(|v| v as f32);
+                let restitution = op.get("restitution").and_then(Value::as_f64).map(|v| v as f32);
+                let gravity_multiplier = op.get("gravity_multiplier").and_then(Value::as_f64).map(|v| v as f32);
+                let has_physics_params = shape_type.is_some()
+                    || density.is_some()
+                    || friction.is_some()
+                    || restitution.is_some()
+                    || gravity_multiplier.is_some();
+                let all_five = shape_type.is_some()
+                    && density.is_some()
+                    && friction.is_some()
+                    && restitution.is_some()
+                    && gravity_multiplier.is_some();
+                let all_materials = density.is_some() && friction.is_some() && restitution.is_some() && gravity_multiplier.is_some();
+                let cached = self.build.physics.get(&local_id).copied();
+                let materials_ok = all_materials || self.build.physics_materials_known.contains(&local_id);
+                if has_physics_params && !all_five && !(cached.is_some() && materials_ok) {
+                    self.build.request_physics_data(handle, object_uuid);
+                    self.flush_build();
+                    return Err(McpError::InvalidParams(format!(
+                        "physics data for local_id {local_id} is not cached yet; retry after fetch or use prim_set_physics_properties"
+                    )));
+                }
+                self.apply_mcp_physics_edit(
+                    handle,
+                    local_id,
+                    op.get("physics").and_then(Value::as_bool),
+                    op.get("temporary").and_then(Value::as_bool),
+                    op.get("phantom").and_then(Value::as_bool),
+                    shape_type,
+                    density,
+                    friction,
+                    restitution,
+                    gravity_multiplier,
+                    op.get("animated_mesh").and_then(Value::as_bool),
+                    cached,
+                )?
+            }
             "prim_media" => self.handle_mcp_prim_set_media(
                 local_id,
                 op.get("face").and_then(Value::as_u64).unwrap_or(0) as u8,

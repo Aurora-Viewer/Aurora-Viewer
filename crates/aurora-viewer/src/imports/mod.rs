@@ -1570,21 +1570,21 @@ impl Imports {
         prefs: &crate::ui::inventory::InventoryPreferences,
         permission_prefs: &Preferences,
         prices: &Prices,
-    ) {
+    ) -> bool {
         if self.busy() {
-            return;
+            return false;
         }
         if !self.folder_plan_ready(world) {
             self.message = aurora_i18n::tr!("import-invalid-request").into();
-            return;
+            return false;
         }
         let Some(total) = self.total(prices) else {
             self.message = aurora_i18n::tr!("import-price-unavailable").into();
-            return;
+            return false;
         };
         if total > 0 && world.balance.is_none_or(|balance| balance < total) {
             self.message = aurora_i18n::tr!("import-insufficient-balance").into();
-            return;
+            return false;
         }
         if self
             .entries
@@ -1602,7 +1602,7 @@ impl Imports {
             })
         {
             self.message = aurora_i18n::tr!("import-invalid-request").into();
-            return;
+            return false;
         }
         let mut images = HashSet::new();
         for entry in self
@@ -1700,6 +1700,7 @@ impl Imports {
         self.confirm = false;
         self.spent = 0;
         self.message.clear();
+        true
     }
     pub fn cancel_remaining(&mut self) {
         self.pending_confirmed = None;

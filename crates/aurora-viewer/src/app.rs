@@ -8801,6 +8801,7 @@ impl App {
         // FSFloaterPoseStand::onClose(app_quitting): the AO back on
         self.close_pose_stand();
         if self.in_world() {
+            self.flush_mcp_object_releases();
             self.release_bridge();
             self.send_waiting_rights();
             self.net.send(NetCommand::Logout);
