@@ -476,6 +476,8 @@ pub struct LandUi {
     dialog_for: Option<Asked>,
     picker: AvatarPicker,
     pick_for: Option<PickFor>,
+    /// The parcel the open resident picker is choosing for.
+    picker_parcel: Option<(RegionHandle, i32)>,
     /// Demo captures: the resident picker of People's allowed list, once
     /// the parcel is known.
     pick_once: bool,
@@ -1060,6 +1062,17 @@ impl LandUi {
         }
         dialogs::show(ctx, p, self, &view, world);
         scripts::show(ctx, p, &mut self.scripts, &view, world);
+        // residents are chosen for the parcel the picker was opened on: it
+        // closes when another one comes in, as the dialogs do
+        if !self.picker.open {
+            self.picker_parcel = None;
+        } else if let Some(now) = people::parcel_here(world)
+            && *self.picker_parcel.get_or_insert(now) != now
+        {
+            self.picker.open = false;
+            self.pick_for = None;
+            self.picker_parcel = None;
+        }
         if let Some(ids) = self.picker.show(ctx, p, world) {
             match self.pick_for.take() {
                 Some(PickFor::Access) => access::add_allowed(world, &ids),

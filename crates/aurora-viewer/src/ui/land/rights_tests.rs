@@ -291,6 +291,36 @@ fn a_question_does_not_pass_to_another_parcel() {
     }
 }
 
+/// The resident picker, and the ban's duration after it, are for the parcel
+/// they were opened on.
+#[test]
+fn a_resident_is_not_chosen_for_another_parcel() {
+    for classic in [true, false] {
+        for pick in [PickFor::Access, PickFor::Ban] {
+            let mut h = sale(classic, ME, ESTATE, false, 0);
+            h.land.pick_for = Some(pick);
+            h.land.picker.open("land_avatar_picker", pick == PickFor::Ban);
+            h.frame(vec![]);
+            assert!(h.land.picker.open);
+            h.parcel().local_id += 1;
+            h.frame(vec![]);
+            assert!(!h.land.picker.open && h.land.pick_for.is_none(), "classic {classic}");
+        }
+        let mut h = sale(classic, ME, ESTATE, false, 0);
+        h.land.dialog = Some(Dialog::BanDuration {
+            ids: vec![TENANT],
+            temporary: false,
+            hours: 1,
+            replace: false,
+        });
+        h.frame(vec![]);
+        assert!(h.land.dialog.is_some());
+        h.parcel().local_id += 1;
+        h.frame(vec![]);
+        assert!(h.land.dialog.is_none(), "classic {classic}");
+    }
+}
+
 /// A purchase waiting for approval: Manage changes neither the deed's
 /// settings nor the rest.
 #[test]
