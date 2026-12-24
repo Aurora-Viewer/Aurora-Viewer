@@ -474,18 +474,18 @@ impl Updater {
         // its answer could start a download the new one waits for. Either
         // way the release of the channel left goes: kept, a check that
         // fails would leave the login blocked by an update it required.
-        // Only what both channels require stays (`required_on`).
+        // Only what both channels require stays (`required_everywhere`).
         if settings.update_channel != self.channel && matches!(self.state, State::Checking) {
             self.channel = settings.update_channel;
             let (manual, open) = (self.manual, self.open);
             self.state = State::Idle;
-            self.release = self.release.take().filter(|r| required_on(r, self.channel));
+            self.release = self.release.take().filter(required_everywhere);
             self.check(runtime, manual);
             self.open = open;
         }
         if settings.update_channel != self.channel && !self.busy() {
             self.channel = settings.update_channel;
-            self.release = self.release.take().filter(|r| required_on(r, self.channel));
+            self.release = self.release.take().filter(required_everywhere);
             if matches!(self.state, State::Offer | State::Ready) {
                 self.prepared.take();
                 self.state = State::Idle;
@@ -867,12 +867,11 @@ fn blocked_without_probe(packaged: bool, installs_here: bool) -> Option<Failure>
     }
 }
 
-/// A required update already found is required on `channel` too: the Beta
-/// channel offers the stable releases as well, so a stable release that this
-/// version needs to sign in is not dropped by joining it. A beta is dropped
-/// by leaving its channel.
-fn required_on(release: &Release, channel: Channel) -> bool {
-    release.required && channel == Channel::Beta && !release.version.contains('-')
+/// A required update already found is required on every channel: a stable
+/// release, which the Beta channel offers too. One this version needs to
+/// sign in is not dropped by a change of channel; a beta is.
+fn required_everywhere(release: &Release) -> bool {
+    release.required && !release.version.contains('-')
 }
 
 fn should_offer(required: bool, manual: bool, mode: Mode, ignored: &str, tag: &str) -> bool {
@@ -1163,13 +1162,20 @@ mod tests {
         }
     }
 
-    /// A stable release this version needs is offered on the Beta channel
-    /// too: joining it with no network does not let the login go on.
+    /// A stable release this version needs is offered on both channels:
+    /// changing it with no network does not let the login go on.
     #[test]
-    fn a_stable_release_required_stays_so_on_the_beta_channel() {
+    fn a_stable_release_required_stays_so_on_the_other_channel() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        for (during, tag, blocks) in [(true, "v0.3.0", true), (false, "v0.3.0", true), (false, "v0.3.0-beta.1", false)] {
-            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        let (stable, beta) = (Channel::Stable, Channel::Beta);
+        for (from, to, during, tag, blocks) in [
+            (stable, beta, true, "v0.3.0", true),
+            (stable, beta, false, "v0.3.0", true),
+            (beta, stable, true, "v0.3.0", true),
+            (beta, stable, false, "v0.3.0", true),
+            (beta, stable, false, "v0.3.0-beta.1", false),
+        ] {
+            let mut updater = Updater::new(rt.handle(), from);
             updater.enabled = true;
             updater.state = State::Offer;
             updater.release = Some(release(tag, true));
@@ -1177,12 +1183,12 @@ mod tests {
                 updater.check(rt.handle(), false);
             }
             let mut settings = Settings {
-                update_channel: Channel::Beta,
+                update_channel: to,
                 ..Settings::default()
             };
             let mut info = LoginInfo::preview_release("0.2.0");
             updater.poll(&mut settings, &mut info, rt.handle());
-            assert!(updater.channel == Channel::Beta && matches!(updater.state, State::Checking));
+            assert!(updater.channel == to && matches!(updater.state, State::Checking));
             checked(&updater, Err(Failure::Network));
             updater.poll(&mut settings, &mut info, rt.handle());
             assert_eq!(updater.required(), blocks, "{tag}, during {during}");
