@@ -16724,6 +16724,39 @@ What the inventory must show with these scenarios:
     off the view draws no emission on opaque PBR faces (common.wgsl
     `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
     compare the two with HDR on.
+  - `ambiance` (with the traced indirect light): a face takes from the
+    traced light the share of its ambient that the sky's reflection probe
+    ambiance says, 1 at most, and keeps the rest of the sky's ambient
+    whatever stands over it, as the Second Life viewer mixes its probes
+    with it (gi.rs `ambient_share`; the view's pixels and what a
+    reflection shows alike), and the bounced light is of the light that
+    arrives alone (`bounce`); then all of the ambient from the traced
+    light and the kept ambient bounced, as before. With the global
+    illumination probes, under a sky with no sun, a strong ambient and an
+    ambiance of 0.15, or under a sky without an ambiance (classic or
+    linear lighting), the demo's closed room was a twentieth as bright as
+    without the traced indirect light, and a place's faces blotched by the
+    bounced light's grain; without the probes the room was 2.6 times as
+    bright. Nothing changes under a sky
+    whose ambiance is 1 or more. The demos: `AURORA_DEMO_NEON_ROOM=closed`
+    (and `=1`, the room with its doorway) with `AURORA_DEMO_TOD=0` and
+    `AURORA_DEMO_SKY=0.8,0.8,1.83,0.15,0`, or
+    `AURORA_DEMO_SKY=1.08,0.8,2.04` for a sky without an ambiance; with
+    `AURORA_GI=0` for the same without the probes, and against
+    `AURORA_RT_GI=0`, the lighting without the traced indirect light,
+    whose brightness the room keeps (the logged `average luminance`).
+  - `bounce` (with `ambiance` in): a hit of the traced indirect light
+    sends back the light that arrives there alone (the sun's, the lamps',
+    a glow, the sky's ambient where the probes see the sky), never the
+    ambient a face keeps whatever stands over it, and a face takes that
+    bounced light whole under every sky (gi.rs `traced_shares`); then the
+    kept ambient bounces as light and a face takes the bounced light by
+    the ambient's share, the Second Life viewer's weight of a probe, so
+    none under a sky without an ambiance. Under a sky whose ambiance is
+    under 1 every hit is lit by the pass, none copied from the screen (in
+    the demo room, the indirect light's trace 0.37 ms for 0.32). Look in
+    the demos of `ambiance` for the neons' glow on the wall, which only
+    the first state has under a sky without an ambiance.
 
   The reflections' names:
   - `grain`: a normal map whose texels are no larger than a pixel widens

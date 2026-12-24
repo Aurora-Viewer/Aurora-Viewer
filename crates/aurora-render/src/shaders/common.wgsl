@@ -165,6 +165,7 @@ struct Frame {
     tex_slots: vec4<u32>,       // cloud, sun, moon, water normal map
     sky_ll: vec4<f32>,          // x classic sky (1 = no reflection probe ambiance), y distance multiplier, z 1 = PBR materials' occlusion applied, w 1 = specular occlusion from GTAO's bent normal (in ao_tex.gba)
     sky_obj_light: vec4<f32>,   // rgb sun / moon color lighting objects (mSunDiffuse, max component <= 1), w colored sky ambient
+    // (w: `traced_ambient`)
     sky_optics: vec4<f32>,      // x moisture level (rainbow), y droplet radius, z ice level (22Â° halo)
     sky_optics_tex: vec4<u32>,  // x rainbow texture slot, y halo texture slot (0: none)
     // night sky (stars.rs StarFrame): region directions of the catalogue's
@@ -3103,6 +3104,35 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
     return (textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb * share + foreground) * ao + fiber;
 }
 
+// How much of its ambient a face takes from the traced global illumination
+// (`screen_sky` of the sky's ambient), the rest the sky's ambient as it is,
+// whatever stands over the face: the sky's reflection probe ambiance, 1 at
+// most (gi.rs `ambient_share`), as the Second Life viewer mixes a probe's
+// irradiance with the sky's ambient (reflectionProbeF.glsl
+// `tapIrradianceMap`). A place under a sky of a low ambiance is lit for the
+// sky's ambient indoors too: by the probes' sight of the sky alone, a shop
+// under a sky with no sun was left a third as bright, lit by little more
+// than the bounced light's grain. None under a sky without an ambiance,
+// whose ambient that viewer gives every place whole (`classic_mode`).
+// `frame.sky_optics.w` holds it, and 2 more for `traced_bounced` (gi.rs
+// `traced_shares`); 1 without the traced indirect light.
+fn traced_ambient() -> f32 {
+    let w = frame.sky_optics.w;
+    return select(w, w - 2.0, w >= 2.0);
+}
+
+// How much of the traced indirect light (`screen_indirect`) a face takes:
+// all of it under every sky, where that light is of what arrives alone (the
+// sun's, the lamps', a glow, the sky's where the probes see it; never the
+// ambient `traced_ambient` leaves a face whatever stands over it, gi.rs
+// `traced_shares`). Aurora's own over the Legacy Viewer's lighting, as the
+// screen-space indirect light is. `traced_ambient`'s share where the kept
+// ambient bounces too (the diagnosis `AURORA_RT_AB=bounce` taken out).
+fn traced_bounced() -> f32 {
+    let w = frame.sky_optics.w;
+    return select(w, 1.0, w >= 2.0);
+}
+
 // `screen_sky` and `screen_open` in a reflection pass, which has no screen
 // of the traced light: how open the place the pass is drawn from is, for
 // all its faces (rt_gi.wgsl `gi_points`: texel 0 a probe's capture, 1 the
@@ -3126,7 +3156,7 @@ fn reflection_open() -> f32 {
 // traced indirect light's (`screen_indirect`), so that none is counted
 // twice. An Aurora difference, with the traced indirect light only: the
 // Legacy Viewer's sky ambient reaches every place alike, darkened by its
-// screen-space occlusion alone.
+// screen-space occlusion alone. The ambient takes it by `traced_ambient`.
 fn screen_sky(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
@@ -3419,8 +3449,8 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     if (env_of_sky) {
         occl *= sky;
     }
-    col += diffuse_color * amb * ao * mat_ao * sky;
-    col += diffuse_color * screen_indirect(frag) * mat_ao;
+    col += diffuse_color * amb * ao * mat_ao * mix(1.0, sky, traced_ambient());
+    col += diffuse_color * screen_indirect(frag) * mat_ao * traced_bounced();
     if (legacy) {
         return col;
     }
@@ -4133,8 +4163,9 @@ fn ll_ssao(irr: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     let ao = screen_ao(frag);
     let occluded = min(irr * 0.6, vec3<f32>(0.18));
     let effect = occluded - vec3<f32>(0.2 * (occluded.r + occluded.g + occluded.b) / 3.0);
-    // (and the traced probes' sight of the sky, `screen_sky`)
-    return mix(effect, irr, ao) * screen_sky(frag);
+    // (and the traced probes' sight of the sky, `screen_sky`, by
+    // `traced_ambient`: none of it under a classic or a linear sky)
+    return mix(effect, irr, ao) * mix(1.0, screen_sky(frag), traced_ambient());
 }
 
 // softenLightF.glsl final_scale: 1.1 on classic skies, applied to the whole
@@ -4159,13 +4190,13 @@ fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2
         let irr = ll_ssao(a.amblit * ll_ambient_lighting(n), frag);
         let sun_contrib = vec3<f32>(classic_shadowed(pow(nl_sun, 1.2), shadow));
         // GTAO's indirect light (Aurora's own: the Legacy Viewer has none)
-        return (srgb_to_linear(irr * 0.9 + ll_linear_to_srgb(sun_contrib) * sunlit * 0.7) + screen_indirect(frag)) * base;
+        return (srgb_to_linear(irr * 0.9 + ll_linear_to_srgb(sun_contrib) * sunlit * 0.7) + screen_indirect(frag) * traced_bounced()) * base;
     }
     // linear mode: grey sky ambient, linear sunlight, plain lambert
     let amb_lin = srgb_to_linear(a.amblit * ll_ambient_lighting(n));
     let amb_grey = vec3<f32>(dot(amb_lin, vec3<f32>(0.2126, 0.7152, 0.0722)));
     let irr = ll_ssao(select(amb_grey, amb_lin, colored_sky_ambient()), frag);
-    return (irr + classic_shadowed(nl_sun, shadow) * srgb_to_linear(a.sunlit) * sun_glass + screen_indirect(frag)) * base;
+    return (irr + classic_shadowed(nl_sun, shadow) * srgb_to_linear(a.sunlit) * sun_glass + screen_indirect(frag) * traced_bounced()) * base;
 }
 
 // Local lights on a classic surface (multiPointLightF): light color x n.l x
@@ -4233,7 +4264,7 @@ fn ll_classic_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughne
     }
     var col = srgb_to_linear(ll_linear_to_srgb(irr * diffuse_color) + ll_linear_to_srgb(final_sun) * 1.1);
     // GTAO's indirect light (Aurora's own: the Legacy Viewer has none)
-    col += diffuse_color * screen_indirect(frag) * mat_ao;
+    col += diffuse_color * screen_indirect(frag) * mat_ao * traced_bounced();
     // pbrBaseLight adds the image based specular (pbrIbl: radiance x
     // (F0 x brdf.x + brdf.y) x ao) on classic skies too. LL samples its
     // reflection probes; without them the radiance is the sky reflection,

@@ -14117,7 +14117,9 @@ impl Backend {
         u.sky_ll = [ll_mode, s.distance_multiplier, if pbr_occlusion_now() { 1.0 } else { 0.0 }, 0.0];
         // w: colored sky ambient (common.wgsl colored_sky_ambient)
         u.sky_obj_light = s.object_sunlight.extend(if s.colored_ambient { 1.0 } else { 0.0 }).to_array();
-        u.sky_optics = [s.moisture_level, s.droplet_radius, s.ice_level, 0.0];
+        // w: common.wgsl `traced_ambient`, all of it without the traced
+        // indirect light
+        u.sky_optics = [s.moisture_level, s.droplet_radius, s.ice_level, 1.0];
         u.sky_optics_tex = [s.rainbow_texture, s.halo_texture, 0, 0];
         u.sky_stars = s.stars.uniform();
         u.sky_star_pass = [0.0; 4];
@@ -16689,6 +16691,9 @@ impl Backend {
             main.light_sets.mode[3] |= 0x100;
         }
         if rt_gi_now {
+            // (common.wgsl `traced_ambient`, `traced_bounced`; without the
+            // probes `screen_sky` is 1, and the ambient whole)
+            main.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky);
             main.light_sets.mode[3] |= 0x200;
         }
         // (common.wgsl LOCAL_TRACED, TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
@@ -19234,6 +19239,7 @@ impl Backend {
                 pbr_occlusion: pbr_occlusion_now(),
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                traced_ambient: crate::rt_shadows::traced_ambient(&f.sky),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
             };
@@ -20512,6 +20518,7 @@ impl Backend {
                         pbr_occlusion: pbr_occlusion_now(),
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                        traced_ambient: crate::rt_shadows::traced_ambient(&f.sky),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
                     };

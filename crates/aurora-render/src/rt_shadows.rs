@@ -3156,6 +3156,10 @@ struct Ab {
     hair: bool,
     /// `glowmap`: a hit's emission by its emissive map.
     glow_map: bool,
+    /// `ambiance`: the traced ambient weighed by the sky's probe ambiance.
+    ambiance: bool,
+    /// `bounce`: the bounced light is of the light that arrives alone.
+    bounce: bool,
     /// `grain`: the reflections' roughness on a normal map's fine grain.
     grain: bool,
     /// `steady`: the mirror rays' memory where the normal turns fast.
@@ -3201,6 +3205,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         strands: false,
         hair: false,
         glow_map: false,
+        ambiance: false,
+        bounce: false,
         grain: false,
         steady: false,
         mask: false,
@@ -3229,6 +3235,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "strands" => ab.strands = true,
             "hair" => ab.hair = true,
             "glowmap" => ab.glow_map = true,
+            "ambiance" => ab.ambiance = true,
+            "bounce" => ab.bounce = true,
             "grain" => ab.grain = true,
             "steady" => ab.steady = true,
             "mask" => ab.mask = true,
@@ -3441,6 +3449,19 @@ fn ab_hair_off() -> bool {
 /// `emissive_color`).
 fn ab_glow_map_off() -> bool {
     ab_out().is_some_and(|ab| ab.glow_map)
+}
+
+/// What the shaders take of the traced global illumination's shares this
+/// frame ([`crate::gi::traced_shares`]): all of a face's ambient and the
+/// kept ambient bounced, as they were, while `ambiance` is taken out; the
+/// kept ambient bounced and weighed by the ambient's share while `bounce`
+/// is.
+pub(crate) fn traced_ambient(sky: &crate::types::SkyParams) -> f32 {
+    let out = ab_out();
+    if out.is_some_and(|ab| ab.ambiance) {
+        return 1.0;
+    }
+    crate::gi::traced_shares(sky, !out.is_some_and(|ab| ab.bounce))
 }
 
 /// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
@@ -4282,6 +4303,9 @@ pub(crate) struct TraceLight<'a> {
     /// reflected face the view does not show takes the volume's light
     /// times it too.
     pub indirect_strength: f32,
+    /// How much of a face's ambient the traced global illumination gives
+    /// ([`traced_ambient`]).
+    pub traced_ambient: f32,
     /// Where the hits find the lying snow (rt_hit_light.rs `snow_rows`),
     /// and the weather's memory they read it from (shaders/rt_snow.wgsl).
     pub snow: crate::rt_hit_light::SnowRows,
@@ -4302,6 +4326,8 @@ impl TraceLight<'_> {
             self.sky_horizon,
             self.ground_color,
         ]);
+        // (rt_light.wgsl `sky_reach`)
+        lit[2][3] = self.traced_ambient;
         // (rt_light.wgsl `HitLight.ground_color`'s w: the diagnosis alone)
         lit[4][3] = if ab_glow_map_off() { 1.0 } else { 0.0 };
         let sky_end = 5 + crate::rt_hit_light::SKY_ROWS;
@@ -10584,6 +10610,8 @@ fn rule(v: vec4<f32>) -> f32 {{
             strands: false,
             hair: false,
             glow_map: false,
+            ambiance: false,
+            bounce: false,
             grain: false,
             steady: false,
             mask: false,
@@ -10614,6 +10642,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
         assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
         assert_eq!(ab_of("glowmap"), Ok(Ab { glow_map: true, ..none }));
+        assert_eq!(ab_of("ambiance"), Ok(Ab { ambiance: true, ..none }));
+        assert_eq!(ab_of("bounce"), Ok(Ab { bounce: true, ..none }));
         assert_eq!(ab_of("grain"), Ok(Ab { grain: true, ..none }));
         assert_eq!(ab_of("steady"), Ok(Ab { steady: true, ..none }));
         assert_eq!(ab_of("mask"), Ok(Ab { mask: true, ..none }));
@@ -10639,6 +10669,8 @@ fn rule(v: vec4<f32>) -> f32 {{
                 strands: false,
                 hair: false,
                 glow_map: false,
+                ambiance: false,
+                bounce: false,
                 grain: false,
                 steady: false,
                 mask: false,
@@ -10761,6 +10793,83 @@ fn rule(v: vec4<f32>) -> f32 {{
                 "{name} takes no emission without its map"
             );
         }
+    }
+
+    /// The traced light's shares, in the view and at the hits (gi.rs
+    /// `ambient_share`, `traced_shares`). The view and what mirrors it (a
+    /// reflection's hit) take the sky's ambient alike, by the probes' sight
+    /// of the sky for the traced light's share of it and whole for the
+    /// rest, under every lighting model (a classic sky's ambient is the
+    /// view's `ll_ssao`, its hits' `open`). A hit of the indirect light
+    /// sends back the light that arrives alone, so it is never the screen's
+    /// colour where that holds the ambient a face keeps; and every face
+    /// takes the bounced light by one weight.
+    #[test]
+    fn the_traced_ambient_is_the_views_and_the_bounced_light_is_of_what_arrives() {
+        let norm = |s: &str| s.replace("\r\n", "\n");
+        let common = norm(include_str!("shaders/common.wgsl"));
+        let ambient = crate::blend_tests::shader_function(&common, "traced_ambient", &[]);
+        assert!(ambient.contains("return select(w, w - 2.0, w >= 2.0);"), "{ambient}");
+        let bounced = crate::blend_tests::shader_function(&common, "traced_bounced", &[]);
+        assert!(bounced.contains("return select(w, 1.0, w >= 2.0);"), "{bounced}");
+        assert_eq!(crate::gi::ARRIVING, 2.0);
+        let shade = crate::blend_tests::shader_function(&common, "shade_pbr", &[]);
+        assert!(
+            shade.contains("col += diffuse_color * amb * ao * mat_ao * mix(1.0, sky, traced_ambient());"),
+            "{shade}"
+        );
+        let ssao = crate::blend_tests::shader_function(&common, "ll_ssao", &[]);
+        assert!(ssao.contains("* mix(1.0, screen_sky(frag), traced_ambient());"), "{ssao}");
+        // no face takes the bounced light but by its weight
+        assert_eq!(
+            common.matches("screen_indirect(frag)").count(),
+            common.matches("screen_indirect(frag) * traced_bounced()").count()
+                + common.matches("screen_indirect(frag) * mat_ao * traced_bounced()").count(),
+        );
+        assert_eq!(common.matches("* traced_bounced()").count(), 4);
+        let light = norm(include_str!("shaders/rt_light.wgsl"));
+        let share = crate::blend_tests::shader_function(&light, "traced_share", &[]);
+        assert!(share.contains("return select(w, w - 2.0, w >= 2.0);"), "{share}");
+        let arriving = crate::blend_tests::shader_function(&light, "bounce_of_arriving", &[]);
+        assert!(arriving.contains("return lit.sky_zenith.w >= 2.0;"), "{arriving}");
+        let reach = crate::blend_tests::shader_function(&light, "sky_reach", &[]);
+        assert!(reach.contains("return mix(1.0, open, traced_share(lit));"), "{reach}");
+        let diffuse = crate::blend_tests::shader_function(&light, "hit_diffuse", &[]);
+        assert!(
+            diffuse.contains("let bounced = around * select(traced_share(lit), 1.0, bounce_of_arriving(lit));"),
+            "{diffuse}"
+        );
+        // (its one use of the light around, for the three models)
+        assert_eq!(diffuse.matches("around").count(), 2, "{diffuse}");
+        // the indirect light's hits and the probes': the sky's ambient that
+        // arrives
+        let hit = norm(include_str!("shaders/gi_hit.wgsl"));
+        let arrives = crate::blend_tests::shader_function(&hit, "hit_reach", &[]);
+        assert!(arrives.contains("return sky_reach(lit, open);"), "{arrives}");
+        assert!(
+            arrives.contains("return select(traced_share(lit), open, gi.frame.y != 0u);"),
+            "{arrives}"
+        );
+        assert!(hit.contains("hemisphere(lit, s.normal) * hit_reach(lit, open)"));
+        assert!(hit.contains("let reach = hit_reach(lit, open);"));
+        assert_eq!(hit.matches("direct, ambient, reach, around)").count(), 2);
+        let gi = norm(include_str!("shaders/rt_gi.wgsl"));
+        assert!(gi.contains("hemisphere(params.lit, s.normal) * hit_reach(params.lit, open)"));
+        // never the screen's colour where it holds the kept ambient, and
+        // before either use of what the screen shows
+        let copy = "        var before = seen_before(hit, dir);\n";
+        let gate = "        if (bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0) {\n            before.seen = false;\n        }\n";
+        let (at, gated) = (gi.find(copy).expect("the screen's copy"), gi.find(gate).expect("its gate"));
+        assert!(
+            at < gated && !gi[at + copy.len()..gated].contains("before.seen"),
+            "the gate comes first"
+        );
+        assert_eq!(gi.matches("seen_before(hit, dir)").count(), 1);
+        // a reflection's hit: as the view shows the face
+        let reflect = norm(include_str!("shaders/rt_reflect.wgsl"));
+        assert!(reflect.contains("let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;"));
+        assert!(reflect.contains("ambient_at(params.lit, hit, s.normal) * open, open,"));
+        assert!(!reflect.contains("hit_reach"));
     }
 
     /// No traced pass's SPIR-V gives a ray query a null value. naga 30

@@ -1050,6 +1050,14 @@ fn gi_trace_pixel(id: vec3<u32>) {
         var one = vec3<f32>(0.0);
         var facing = vec3<f32>(0.0);
         var before = seen_before(hit, dir);
+        // Under a sky that leaves a face part of its ambient whatever
+        // stands over it, the screen's colour holds that part, which is no
+        // light that arrives (gi_hit.wgsl `hit_reach`): copied, the fill
+        // of each wall lit the others, frame after frame. Every hit is
+        // lit here then, the ones the view shows as the others.
+        if (bounce_of_arriving(params.lit) && traced_share(params.lit) < 1.0) {
+            before.seen = false;
+        }
         // a hit the lying snow covers is lit here, on the screen or not
         // (rt_snow.wgsl): the screen's colour lacks the flat snow (drawn
         // after the copy) and holds deep snow, and brightening it by the
@@ -1186,7 +1194,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                     direct = d;
                 }
                 let open = gi_sky_share(gathered);
-                let ambient = hemisphere(params.lit, s.normal) * open;
+                let ambient = hemisphere(params.lit, s.normal) * hit_reach(params.lit, open);
                 one = gi_shade_hit(params.lit, s, dir * t, base, snow, params.half.z, gathered, open, ambient, direct);
             }
             facing = s.normal;

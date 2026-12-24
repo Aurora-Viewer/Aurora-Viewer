@@ -270,10 +270,11 @@ fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
 // `ray`: from where the reflected ray left to the hit.
 fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, occlusion: f32, hit: vec3<f32>, ray: vec3<f32>, offset: f32, lamps: Lamps) -> vec3<f32> {
     let r = gi_read(hit, s.normal, -ray, 0.0);
-    let open = gi_sky_share(r) * occlusion;
+    let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;
     let direct = hit_direct(params.lit, s, hit, offset, params.mode.x, params.mode.y > 0.5, lamps);
     return hit_diffuse(params.lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
-                       ambient_at(params.lit, hit, s.normal) * open, open, gi_bounced(r) * (occlusion * params.indirect.x));
+                       ambient_at(params.lit, hit, s.normal) * open, open,
+                       gi_bounced(r) * (occlusion * params.indirect.x));
 }
 
 // `t`: how far the ray went from where it left to the hit.

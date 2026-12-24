@@ -34,6 +34,8 @@ struct HitLight {
     light: vec4<f32>,
     // the sun's radiance and the hemisphere's ambient
     sun_color: vec4<f32>,
+    // (w: how much of its ambient a face takes from the traced global
+    // illumination, `sky_reach`)
     sky_zenith: vec4<f32>,
     sky_horizon: vec4<f32>,
     // (w: 1 while the diagnosis `AURORA_RT_AB=glowmap` takes the emissive
@@ -309,8 +311,9 @@ fn ll_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 // `base` and `metallic`: the face's; `v`: towards where it is seen from;
 // `ambient`: the sky's ambient there in the tone-mapped model, what hides
 // the sky from the face taken out of it; `open`: the share of the sky's
-// ambient that reaches the face, for the classic models, whose ambient is
-// the sky's own; `around`: the light the faces around bounce onto it, over
+// ambient that reaches the face (`sky_reach`), for the classic models, whose
+// ambient is the sky's own; `around`: the light the faces around bounce
+// onto it, over
 // pi (common.wgsl `screen_indirect`).
 //
 // A sky with a reflection probe ambiance (`lit.sunlit.w` 0), common.wgsl
@@ -321,16 +324,45 @@ fn ll_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 // final scale and multiPointLightF's (`ll_final_scale`, `ll_local_scale`).
 // Not here: the ambient occlusion and the sun through a tinted pane, which
 // are the view's.
+// The traced light's share of a face's ambient, as the view's pixels take
+// it (common.wgsl `traced_ambient`; gi.rs `ambient_share`):
+// `lit.sky_zenith.w`, which holds 2 more for `bounce_of_arriving`.
+fn traced_share(lit: HitLight) -> f32 {
+    let w = lit.sky_zenith.w;
+    return select(w, w - 2.0, w >= 2.0);
+}
+
+// Whether the bounced light is of the light that arrives alone, and is
+// taken whole (gi.rs `traced_shares`; common.wgsl `traced_bounced`).
+fn bounce_of_arriving(lit: HitLight) -> bool {
+    return lit.sky_zenith.w >= 2.0;
+}
+
+// The share of the sky's ambient a face shows where its place sees `open`
+// of the sky (gi_sample.wgsl `gi_sky_share`), as the view's pixels take it
+// (common.wgsl `screen_sky` by `traced_ambient`): the ambient the face
+// keeps whatever stands over it, and the probes' sight of the sky for the
+// rest. All of the sky's ambient under a sky without a probe ambiance. For
+// a hit that is shown (a reflection's); one of the indirect light takes
+// gi_hit.wgsl `hit_reach`.
+fn sky_reach(lit: HitLight, open: f32) -> f32 {
+    return mix(1.0, open, traced_share(lit));
+}
+
 fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
                ambient: vec3<f32>, open: f32, around: vec3<f32>) -> vec3<f32> {
     let model = lit.sunlit.w;
     // common.wgsl `shadow_lift`
     let lifted = d.free + (1.0 - d.free) * lit.more.y;
+    // (the bounced light as the view's pixels take it, common.wgsl
+    // `traced_bounced`; the caller's `ambient` and `open` by `sky_reach` or
+    // `hit_reach`)
+    let bounced = around * select(traced_share(lit), 1.0, bounce_of_arriving(lit));
     if (model < 0.5) {
         if (pbr) {
-            return base * (1.0 - metallic) * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + around);
+            return base * (1.0 - metallic) * (ambient + lit.sun_color.rgb * (d.nl * lifted / PI) + d.lamps + bounced);
         }
-        return base * (ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + around);
+        return base * (ambient + lit.sun_color.rgb * (d.nl * lifted / 3.0) + d.lamps + bounced);
     }
     let classic = model < 1.5;
     let final_scale = select(1.0, 1.1, classic);
@@ -349,7 +381,7 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         let irr = srgb_to_linear(amblit * (open * 0.9));
         let sun_light = srgb_to_linear(ll_linear_to_srgb(vec3<f32>(sun)) * lit.sunlit.rgb * (1.35 * 0.7));
         let final_sun = clamp(sun_light * (vec3<f32>(1.0) - fresnel) * color * lifted, vec3<f32>(0.0), vec3<f32>(10.0));
-        let col = srgb_to_linear(ll_linear_to_srgb(irr * color) + ll_linear_to_srgb(final_sun) * 1.1) + color * around;
+        let col = srgb_to_linear(ll_linear_to_srgb(irr * color) + ll_linear_to_srgb(final_sun) * 1.1) + color * bounced;
         // (`lamp_light` is over pi: pbrCalcPointLightOrSpotLight's diffuse)
         return col * final_scale + color * d.lamps * local_scale;
     }
@@ -364,7 +396,7 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         }
         light = sky * open + srgb_to_linear(lit.sunlit.rgb) * (d.nl * lifted);
     }
-    return base * ((light + around) * final_scale + d.lamps * local_scale);
+    return base * ((light + bounced) * final_scale + d.lamps * local_scale);
 }
 
 // A lit colour `col` at `rel` from the eye, behind the haze between them,

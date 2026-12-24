@@ -675,3 +675,43 @@ fn the_update_passes_fold_the_rays_into_the_tiles() {
         assert_eq!(state[i as usize] != 0, kept, "probe {i}");
     }
 }
+
+// The traced light's share of the ambient is the sky's probe ambiance, as
+// the Second Life viewer mixes a probe with the sky's ambient
+// (`min(refParams.x, 1.0)`): a sky of a low ambiance keeps most of its own
+// ambient indoors, one of 1 or more gives the probes the whole, and a sky
+// without one, which that viewer lights with no probe, keeps all of its
+// own.
+#[test]
+fn the_traced_ambient_follows_the_skys_probe_ambiance() {
+    let sky = |classic, probe_ambiance: f32| crate::types::SkyParams {
+        classic,
+        no_post: probe_ambiance == 0.0,
+        probe_ambiance,
+        ..Default::default()
+    };
+    assert_eq!(ambient_share(&sky(false, 0.15)), 0.15);
+    assert_eq!(ambient_share(&sky(false, 0.6)), 0.6);
+    assert_eq!(ambient_share(&sky(false, 1.0)), 1.0);
+    assert_eq!(ambient_share(&sky(false, 4.0)), 1.0);
+    // no ambiance: classic (no key) and linear (a key at 0)
+    for none in [sky(true, 0.0), sky(false, 0.0), sky(true, 1.0)] {
+        assert_eq!(ambient_share(&none), 0.0);
+    }
+    // (the sky a renderer starts with is a classic one)
+    assert_eq!(ambient_share(&crate::types::SkyParams::default()), 0.0);
+    // what the shaders take: the share, and whether the bounced light is of
+    // the light that arrives alone, each read back whatever the other is
+    for s in [sky(true, 0.0), sky(false, 0.0), sky(false, 0.15), sky(false, 1.0), sky(false, 4.0)] {
+        let share = ambient_share(&s);
+        assert_eq!(traced_shares(&s, false), share);
+        assert_eq!(traced_shares(&s, true), share + ARRIVING);
+        // (the shaders' test: `w >= 2.0`)
+        assert!(traced_shares(&s, false) < ARRIVING && traced_shares(&s, true) >= ARRIVING);
+    }
+    // a sky's file is a resident's: no value of it darkens or blows the light
+    assert_eq!(ambient_share(&sky(false, -2.0)), 0.0);
+    for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(ambient_share(&sky(false, odd)), 1.0, "{odd}");
+    }
+}
