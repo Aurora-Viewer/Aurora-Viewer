@@ -1,4 +1,11 @@
-## Community catalog. See #4335 for wording review and follow-up.
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
+## Indonesian localization based on the contribution by SmurfCat1234 in Aurora-Viewer/Aurora-Viewer#5542.
 
 language-name = Bahasa Indonesia
 avatar-studio-title = Avatar Studio
