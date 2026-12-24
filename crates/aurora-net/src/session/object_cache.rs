@@ -596,4 +596,122 @@ mod tests {
         assert_eq!(RegionObjectCache::load(&dir, other).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A compressed prim that can be read, as the simulator sends it.
+    fn prim(local_id: u32) -> Vec<u8> {
+        let mut data = vec![0; 84];
+        data[16..20].copy_from_slice(&local_id.to_le_bytes());
+        data[20] = 9; // LL_PCODE_VOLUME
+        // no extra parameter, the volume parameters, no texture entry
+        data.extend_from_slice(&[0; 1 + 23 + 4]);
+        data
+    }
+
+    /// The `(CacheMissType, id)` blocks of the next RequestMultipleObjects;
+    /// None when nothing comes.
+    async fn requested(simulator: &UdpSocket) -> Option<Vec<(u8, u32)>> {
+        let mut datagram = [0; 4096];
+        let (size, _) = tokio::time::timeout(Duration::from_millis(300), simulator.recv_from(&mut datagram))
+            .await
+            .ok()?
+            .expect("datagram");
+        let packet = parse_packet(&datagram[..size]).expect("packet");
+        assert_eq!(packet.id, RequestMultipleObjects::ID);
+        let m: RequestMultipleObjects = packet.decode().expect("request");
+        Some(m.object_data.iter().map(|o| (o.cache_miss_type, o.id)).collect())
+    }
+
+    /// #5955: each object is asked for with the type of its miss, as
+    /// LLViewerRegion::probeCache and requestCacheMisses do.
+    #[tokio::test]
+    async fn an_announced_object_is_asked_for_with_the_type_of_its_miss() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let simulator = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour");
+        let addr = simulator.local_addr().expect("address");
+        let neighbour_addr = neighbour.local_addr().expect("address");
+        sock.writable().await.expect("socket ready");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = event_queue_tests::shared(crate::EventSender(events));
+        let mut session = event_queue_tests::two_regions(&sh, sock, addr, neighbour_addr);
+        // only the agent's region has a cache
+        let mut cache = RegionObjectCache::empty(&temp_dir(), Uuid::new_v4());
+        cache.put(1, 10, 0, &prim(1));
+        cache.put(2, 20, 0, &prim(2));
+        cache.put(3, 30, 0, &[1, 2, 3]);
+        session.object_cache.caches.insert(addr, cache);
+        let announce = |session: &mut Session, from: SocketAddr, objects: &[(u32, u32)]| {
+            let mut m = ObjectUpdateCached::default();
+            m.object_data = objects
+                .iter()
+                .map(|&(id, crc)| object_update_cached::ObjectData {
+                    id,
+                    crc,
+                    ..Default::default()
+                })
+                .collect();
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(&m, 1, true, false, &[], &mut bytes);
+            session
+                .dispatch(from, &parse_packet(&bytes).expect("packet"))
+                .expect("announcement");
+        };
+
+        // held with the same CRC: shown from the cache, nothing is asked
+        announce(&mut session, addr, &[(1, 10)]);
+        assert_eq!(requested(&simulator).await, None);
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, e)| matches!(e, NetEvent::ObjectUpdates { objects, .. } if objects.len() == 1 && objects[0].local_id == 1))
+        );
+        // not held
+        announce(&mut session, addr, &[(4, 40)]);
+        assert_eq!(requested(&simulator).await, Some(vec![(0, 4)]));
+        // held with another CRC, and still so until the new data comes
+        for _ in 0..2 {
+            announce(&mut session, addr, &[(2, 21)]);
+            assert_eq!(requested(&simulator).await, Some(vec![(1, 2)]));
+        }
+        // held with the same CRC, but its data cannot be read
+        announce(&mut session, addr, &[(3, 30)]);
+        assert_eq!(requested(&simulator).await, Some(vec![(0, 3)]));
+        // all of them at once: one message, in the order announced
+        announce(&mut session, addr, &[(2, 21), (1, 10), (4, 40), (3, 31), (5, 0)]);
+        assert_eq!(requested(&simulator).await, Some(vec![(1, 2), (0, 4), (1, 3), (0, 5)]));
+        assert_eq!(requested(&simulator).await, None);
+        // a region without a cache
+        announce(&mut session, neighbour_addr, &[(2, 21)]);
+        assert_eq!(requested(&neighbour).await, Some(vec![(0, 2)]));
+
+        // asked for by id (Reload avatar, Derender…): a total miss, even for
+        // an object the cache holds
+        let handle = session.sims[&addr].handle;
+        session.on_command(NetCommand::RequestObjects {
+            handle,
+            local_ids: vec![1, 2],
+        });
+        assert_eq!(requested(&simulator).await, Some(vec![(0, 1), (0, 2)]));
+    }
+
+    /// The types stay with their objects across messages of 255 blocks.
+    #[tokio::test]
+    async fn a_long_request_keeps_the_type_of_each_object() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let simulator = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let addr = simulator.local_addr().expect("address");
+        sock.writable().await.expect("socket ready");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = event_queue_tests::shared(crate::EventSender(events));
+        let mut session = event_queue_tests::two_regions(&sh, sock, addr, "127.0.0.1:13002".parse().expect("address"));
+        let objects: Vec<_> = (0..300u32)
+            .map(|id| (id, if id % 3 == 0 { CacheMiss::Crc } else { CacheMiss::Total }))
+            .collect();
+        session.request_objects(addr, &objects);
+        let first = requested(&simulator).await.expect("first message");
+        let second = requested(&simulator).await.expect("second message");
+        assert_eq!((first.len(), second.len()), (255, 45));
+        let expected: Vec<_> = (0..300u32).map(|id| (u8::from(id % 3 == 0), id)).collect();
+        assert_eq!([first, second].concat(), expected);
+    }
 }
