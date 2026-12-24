@@ -129,6 +129,7 @@ pub(crate) mod task_selection;
 pub mod thumbnail;
 pub(crate) mod tree;
 pub(crate) mod view;
+pub mod wardrobe;
 pub use aurora::{DEMO_FOLDER_WINDOW as AURORA_DEMO_FOLDER_WINDOW, demo_place as aurora_demo};
 
 /// A demo scenario written for the Legacy Viewer's window (its tabs, its
@@ -366,6 +367,16 @@ pub enum InvAction {
     },
     /// The window's dual-panel button: two panes side by side, or one.
     DualPanel,
+    /// "Add to Wardrobe…", from any inventory window: the dialog is drawn
+    /// with the main one's (`wardrobe::overlays`).
+    WardrobeAdd(Uuid),
+    /// The creator tool saves a Wardrobe card as a notecard of the
+    /// product's folder (`wardrobe/creator.rs`).
+    WardrobeCard {
+        parent: Uuid,
+        name: String,
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Default)]
@@ -386,6 +397,12 @@ pub struct Facts {
     /// Worn objects that handle touches (enable_attachment_touch).
     pub touchable: HashSet<Uuid>,
     pub names: std::collections::HashMap<Uuid, String>,
+    /// The creators the Wardrobe names, RLVa's `@shownames` stand-ins
+    /// included (`wardrobe::creator_name`): `names` also holds real names,
+    /// for the fields and the searches that apply the rule themselves.
+    pub wardrobe_names: std::collections::HashMap<Uuid, String>,
+    /// Those of them `@shownames` hides: no way to their profile.
+    pub wardrobe_hidden: HashSet<Uuid>,
     pub pane_texts: std::sync::Arc<std::collections::HashMap<PaneKey, PaneText>>,
     /// The creator column's names by creator and owner (`None`: not known
     /// yet), RLVa's `@shownames` stand-ins included.
@@ -425,6 +442,8 @@ impl Facts {
             appearance_busy,
             touchable: world.touchable_attachment_items(),
             names: Default::default(),
+            wardrobe_names: Default::default(),
+            wardrobe_hidden: Default::default(),
             pane_texts: Default::default(),
             creator_names: no_creator_names(),
             hidden_names: Default::default(),
@@ -1235,6 +1254,8 @@ pub struct InventoryUi {
     pub content_save: Option<(Uuid, Vec<u8>, String)>,
     pub close_after_save: bool,
     pub wanted_images: HashSet<Uuid>,
+    /// The Wardrobe mode of Aurora's window (`wardrobe.rs`).
+    pub wardrobe: wardrobe::State,
     pub wanted_hover_images: HashSet<Uuid>,
     /// Residents whose profile picture the give confirmation wants.
     pub wanted_pics: HashSet<Uuid>,
@@ -1653,6 +1674,8 @@ impl InventoryUi {
         self.copied_pin = None;
         self.copied_row = None;
         self.copied_free = false;
+        // its row is in the list
+        self.wardrobe.leave = true;
         self.reveal_item(inv, id);
     }
 
@@ -1947,6 +1970,8 @@ impl InventoryUi {
     /// `id` selected and revealed on the tab and filters in use, where
     /// `show_original` moves to the All tab and clears them.
     fn select_here(&mut self, inv: &Inventory, id: Uuid) {
+        // its row is in the list
+        self.wardrobe.leave = true;
         self.pending_select = None;
         self.copied_pin = None;
         self.keyboard_selection = false;
@@ -2122,6 +2147,8 @@ impl InventoryUi {
     fn show_original_in(&mut self, inv: &Inventory, id: Uuid, tab: usize) {
         self.pending_select = None;
         self.copied_pin = None;
+        // its row is in the list
+        self.wardrobe.leave = true;
         self.switch_filter_tab(tab);
         self.keyboard_selection = false;
         // first: leaving advanced mode puts the quick-search text back
@@ -2286,6 +2313,8 @@ impl InventoryUi {
     /// Find similar: like Find all links, the filters in place come back
     /// when its chip is removed.
     pub(crate) fn find_similar(&mut self, query: smart::SmartQuery) {
+        // what it finds is in the list
+        self.wardrobe.leave = true;
         self.switch_filter_tab(0);
         if self.saved_filters.is_none() {
             self.saved_filters = Some(self.filters.clone());
@@ -4220,6 +4249,8 @@ pub fn show(
         || st.detach_delete.is_some()
         || st.move_to.is_some()
         || st.demo_menu.is_some()
+        // a try goes on in the list and with the window closed
+        || st.wardrobe.follows_outfit()
         || st.windows.iter().any(|w| {
             !w.hosted()
                 || w.state.dialog.is_some()
@@ -4283,6 +4314,19 @@ pub fn show(
         }
     }
     st.wanted_pics.extend(wanted);
+    // the creators the Wardrobe names (stores, Browse by, the review sheet)
+    if *open || st.wardrobe.creator.open || st.wardrobe.shows_names() {
+        st.wardrobe.follow_privacy(world.social.avatar_names.privacy_key());
+        for resident in st.wardrobe.wanted_names.iter().filter(|id| !id.is_nil()) {
+            world.social.want_name(*resident);
+            if let Some(name) = wardrobe::creator_name(world, *resident) {
+                facts.wardrobe_names.insert(*resident, name);
+            }
+            if !wardrobe::creator_shown(world, *resident) {
+                facts.wardrobe_hidden.insert(*resident);
+            }
+        }
+    }
     // Aurora's details of the selection name its creator and owner.
     if !classic && *open {
         for state in std::iter::once(&*st).chain(dual.as_deref()) {
@@ -4471,10 +4515,54 @@ pub fn show(
     } else {
         egui::pos2(screen.right() - DEFAULT_SIZE.x - 20.0, 56.0)
     };
-    let mut floater = super::widgets::Floater::new("inventory", aurora_i18n::tr!("common-inventory"), default_position, default_size)
-        .compact_header()
-        .help(aurora_i18n::tr!("ui-inventory-right-click-item-actions-ctrl-shift-multi-select"));
+    let mut floater =
+        super::widgets::Floater::new("inventory", aurora_i18n::tr!("common-inventory"), default_position, default_size).compact_header();
     let (mut widen, mut narrow) = (false, false);
+    let dual_layout = dual.is_some();
+    wardrobe::step(st, inv, &facts, &mut actions);
+    // the menus offer "Show in Wardrobe" only where there is one (the
+    // window closed too, whose right pane is left out of `dual`)
+    crate::world::wardrobe::with(|shared| shared.no_mode = classic || st.dual_layout);
+    // "Show in inventory" from elsewhere (a notification, an upload, a
+    // copied folder): before the first draw, so that its row is there
+    if std::mem::take(&mut st.wardrobe.leave) && !classic && !dual_layout && prefs.wardrobe.open {
+        prefs.wardrobe.open = false;
+        st.preferences_dirty = true;
+    }
+    // "Show in Wardrobe", from a menu of the list or of the world
+    if classic || dual_layout {
+        // the Legacy style and the dual panels have no Wardrobe to show it in
+        st.wardrobe.forget_show();
+    } else if st.wardrobe.wants_to_show() && !prefs.wardrobe.open {
+        prefs.wardrobe.open = true;
+        st.preferences_dirty = true;
+    }
+    let wardrobe_open = !classic && !dual_layout && prefs.wardrobe.open;
+    // Inventory, Wardrobe, Furniture: the modes of Aurora's window
+    // (docs/WARDROBE.md); the last one waits for its tab. The dual-panel
+    // layout keeps its two lists.
+    let modes = [
+        super::widgets::TitleMode {
+            icon: "list-filled",
+            tip: aurora_i18n::tr!("wardrobe-mode-list"),
+            enabled: true,
+        },
+        super::widgets::TitleMode {
+            icon: "hanger-2-filled",
+            tip: aurora_i18n::tr!("wardrobe-mode-wardrobe"),
+            enabled: true,
+        },
+        super::widgets::TitleMode {
+            icon: "armchair",
+            tip: aurora_i18n::tr!("wardrobe-mode-furniture"),
+            enabled: false,
+        },
+    ];
+    let mut mode = usize::from(wardrobe_open);
+    // the Wardrobe's title bar holds its modes and nothing else to learn
+    if !wardrobe_open {
+        floater = floater.help(aurora_i18n::tr!("ui-inventory-right-click-item-actions-ctrl-shift-multi-select"));
+    }
     if !classic {
         // The title bar follows the width the window had last frame.
         let layout = aurora::Layout::of_window(ctx, "inventory");
@@ -4485,21 +4573,27 @@ pub fn show(
             let (dot, text) = aurora::sync_state(p, inv, st);
             floater = floater.title_state(dot, text);
         }
-        let button_layout = if dual.is_some() {
-            if widgets::floater_size(ctx, "inventory").is_some_and(|size| size.x <= DUAL_COMPACT_WIDTH) {
-                aurora::Layout::Compact
+        if !wardrobe_open {
+            let button_layout = if dual.is_some() {
+                if widgets::floater_size(ctx, "inventory").is_some_and(|size| size.x <= DUAL_COMPACT_WIDTH) {
+                    aurora::Layout::Compact
+                } else {
+                    aurora::Layout::Medium
+                }
             } else {
-                aurora::Layout::Medium
-            }
-        } else {
-            layout
-        };
-        floater = title_width_action(floater, button_layout, &mut widen, &mut narrow);
+                layout
+            };
+            floater = title_width_action(floater, button_layout, &mut widen, &mut narrow);
+        }
+        if !dual_layout {
+            floater = floater.modes(&modes, &mut mode);
+        }
     }
     // Ctrl+W closes the focused pane's tab while it has others, the window
     // with its last (Explorer's; `close_key` gives the key to the frontmost
-    // window before the lists read their keys)
-    if !classic && !super::close_key::closes_every_window(ctx) {
+    // window before the lists read their keys). The Wardrobe shows no tab:
+    // the window closes.
+    if !classic && !wardrobe_open && !super::close_key::closes_every_window(ctx) {
         let right = dual
             .as_deref()
             .is_some_and(|dual| ctx.memory(|m| m.has_focus(clipboard::focus_id(dual))));
@@ -4561,6 +4655,8 @@ pub fn show(
         } else if classic {
             st.aurora = None;
             inventory_contents(ui, p, icons, inv, st, prefs, &facts, &mut actions);
+        } else if wardrobe_open {
+            wardrobe::contents(ui, p, inv, st, prefs, &facts, images, &mut actions);
         } else {
             aurora::contents(ui, p, icons, inv, st, prefs, &facts, images, &mut actions);
         }
@@ -4575,6 +4671,20 @@ pub fn show(
     } else if narrow {
         aurora::narrow(ctx, "inventory");
     }
+    if !classic {
+        let chosen = if std::mem::take(&mut st.wardrobe.leave) { false } else { mode == 1 };
+        if !dual_layout && chosen != prefs.wardrobe.open {
+            prefs.wardrobe.open = chosen;
+            st.preferences_dirty = true;
+        }
+        if let Some(creator) = st.wardrobe.profile.take().filter(|id| !facts.wardrobe_hidden.contains(id)) {
+            actions.push(InvAction::Profile(creator));
+        }
+        if crate::world::wardrobe::CARDS {
+            wardrobe::creator::show(ctx, p, inv, st, &facts, &mut actions);
+        }
+    }
+    wardrobe::overlays(ctx, p, inv, st, &facts, images);
     st.hover.show(p, inv, prefs, images, hover_images, &mut st.wanted_hover_images);
     st.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
     controls::dialogs(ctx, p, st, prefs);
@@ -7496,6 +7606,24 @@ mod tests {
         assert_eq!(st.filters.smart, rules);
         st.leave_advanced();
         assert_eq!(st.search, "recent");
+    }
+
+    #[test]
+    fn what_shows_an_item_of_the_list_leaves_the_wardrobe() {
+        let inv = Inventory::default();
+        let mut st = InventoryUi::default();
+        st.show_original(&inv, Uuid::from_u128(1));
+        assert!(std::mem::take(&mut st.wardrobe.leave));
+        st.show_notified(&inv, Uuid::from_u128(1));
+        assert!(std::mem::take(&mut st.wardrobe.leave));
+        st.show_copied_folder(&inv, &InventoryPreferences::default(), Uuid::from_u128(1));
+        assert!(std::mem::take(&mut st.wardrobe.leave));
+        // an upload on Recent Items keeps the tab, and shows the list too
+        st.tab = RECENT_TAB;
+        st.show_uploaded(&inv, Uuid::from_u128(1), true);
+        assert!(std::mem::take(&mut st.wardrobe.leave));
+        st.find_similar(smart::SmartQuery::default());
+        assert!(st.wardrobe.leave);
     }
 
     #[test]

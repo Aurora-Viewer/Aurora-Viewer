@@ -1035,6 +1035,18 @@ impl App {
                 self.thumbnail_copied(item, asset, clipboard);
             }
             InvAction::Thumbnail { request, item, input } => self.inventory_image_action(request, item, input),
+            InvAction::WardrobeAdd(item) => self.inventory_ui.wardrobe.add_by_hand(&self.world.inventory, item),
+            InvAction::WardrobeCard { parent, name, data } => {
+                if rules::destination(&self.world.inventory, parent) {
+                    self.send(NetCommand::CreateNotecardItem {
+                        request: Uuid::new_v4(),
+                        parent,
+                        name: name.trim().chars().take(63).collect(),
+                        data,
+                        permissions: None,
+                    });
+                }
+            }
             InvAction::TeleportLandmark(_) => {}
             InvAction::Gesture(action) => self.gesture_action(action),
         }
