@@ -385,7 +385,9 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
         let stem = (0.28 + 0.18 * gc_rand(&h)) * tall * (1.0 - 0.6 * flat);
         let shake = vec2<f32>(sin(t * 9.0 + f32(h & 255u) * 0.1), cos(t * 7.0 + f32((h >> 8u) & 255u) * 0.1));
         let lean = facing * 0.03 + sway * stem * 0.6 + select(facing, away, length(away) > 0.5) * stem * 0.9 * flat + shake * stem * 0.25 * jig;
-        let head = vec3<f32>(xy + lean, root_z + stem * grow);
+        // at the bent stem's tip (gc_blade lowers it as it leans)
+        let stem_h = stem * grow;
+        let head = vec3<f32>(xy + lean, root_z + stem_h * (1.0 - 0.25 * min(length(lean) / max(stem_h, 1e-3), 1.0)));
         if (part == 2u) {
             // the stem
             s = gc_blade(vec3<f32>(xy, root_z), q, corner, facing, lean, stem * grow, 0.012, 0.2);

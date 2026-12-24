@@ -16312,10 +16312,10 @@ impl Backend {
         // footprints while snow lies and they are wanted, and for the ground
         // cover prototype's trodden grass (ground_cover.rs)
         let snow_about = snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
-        // (under lying snow the cover takes the snow's prints only: the
-        // Weather window's footprints switch rules them, as the viewer's)
-        let lying = self.rain_wet.snow > RAIN_WET_DRY;
-        let mut trail_on = (f.rain_look.footprints && snow_about || crate::ground_cover::enabled() && !lying) && !f.cutout;
+        // (with snow about the cover takes the snow's prints only: the
+        // Weather window's footprints switch rules the map, which the snow
+        // reads too)
+        let mut trail_on = (f.rain_look.footprints && snow_about || crate::ground_cover::enabled() && !snow_about) && !f.cutout;
         // the footprints' map and deep snow's base map their size only while
         // they are drawn (32 MB each, and deep snow's grid textures about
         // 55 MB more with its base map), one texel a side otherwise; a size

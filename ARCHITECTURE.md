@@ -4282,7 +4282,7 @@ cell within 36 m, thinned with distance, and picks what grows from that colour
 (green, rock, snow, earth, the shore) and never under a floor the shelter map
 holds. Where avatars tread, the snow footprints map (`scene/snow_trail.rs`,
 which presses prints while the cover is on, filling in over about 30 s
-without snow; under lying snow only the snow's own prints) lays it flat, and the newest prints (`touches`) make it jiggle.
+without snow; while snow falls or lies only the snow's own prints) lays it flat, and the newest prints (`touches`) make it jiggle.
 
 ### Legacy Places inventory commands
 
