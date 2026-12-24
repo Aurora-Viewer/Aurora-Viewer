@@ -10122,7 +10122,8 @@ Viewer's upload window.
   held by the dialog naming the offers still waiting (`quit-anyway`: the
   quit goes on, as "Quit anyway"). The offers still
   waiting when the run ends are kept in the demo account's folder
-  (`waiting_friend_offers.json`), and the next run with this variable
+  (`waiting_friend_offers-demo.json`; on a grid the file is
+  `waiting_friend_offers-<grid>.json`), and the next run with this variable
   shows them again once in the world (entry, card in the middle, card in
   the conversation); `kept` sends no new offer, to see only those. Without
   the variable the demo neither reads nor writes that file. Capture with `AURORA_FPS_LIMIT=60` at 800 (and 960 with

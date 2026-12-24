@@ -26,7 +26,7 @@
 //! The Second Life viewer forgets an offer still waiting when the session
 //! ends: OfferFriendship is not one of the notifications it keeps across a
 //! logout (`persist`, LLPersistentNotificationStorage). Aurora keeps them,
-//! per account on this computer ([`FILE`], never sent anywhere): the exit
+//! per account on this computer ([`file_name`], never sent anywhere): the exit
 //! dialog names the offers still waiting (`World::waiting_friend_offers`),
 //! and the next login shows them again, entry, prompt and card, answered as
 //! the live offer was: AcceptFriendship / DeclineFriendship with the offer's
@@ -48,8 +48,13 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-/// The offers still waiting when the last session of the account ended.
-pub const FILE: &str = "waiting_friend_offers.json";
+/// The account's file of the offers still waiting when its last session on
+/// `grid` (`chat_log::grid_name`) ended: an account id says nothing of the
+/// grid (`settings::accounts_dir`), and an offer is only answered on the
+/// grid that made it.
+pub fn file_name(grid: &str) -> String {
+    format!("waiting_friend_offers-{grid}.json")
+}
 /// A kept offer older than this is dropped: the resident has likely
 /// withdrawn or forgotten it (30 days, like the notification history).
 const MAX_KEPT_AGE_SECS: u64 = 30 * 24 * 3600;
@@ -85,7 +90,7 @@ pub struct Offer {
     pub tx: Uuid,
     /// When it was sent (Unix time).
     pub sent: u32,
-    /// Shown again from the last session ([`FILE`]).
+    /// Shown again from the last session ([`file_name`]).
     pub carried: bool,
     /// The body the server keeps, when an Omnifilter rule changed the one
     /// shown: what its Chat Service row pairs with (#4891).
@@ -96,7 +101,7 @@ pub struct Offer {
     pub received: u32,
 }
 
-/// An offer kept from one session to the next ([`FILE`]).
+/// An offer kept from one session to the next ([`file_name`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     pub from: Uuid,
@@ -116,6 +121,21 @@ pub struct Kept {
     pub received: u32,
 }
 
+/// How much later than a kept offer's `sent` an offline copy without a
+/// transaction may be dated and still be that offer (the clocks of the
+/// server's offline store and of the live IM).
+const SAME_OFFER_MARGIN_SECS: u32 = 120;
+
+/// `im` is the offer `v` delivered again: its transaction, or, for an
+/// offline message that has none (`ReadOfflineMsgs` may give none,
+/// aurora-net `offline_im.rs`), not dated clearly after it.
+fn same_offer(v: &Offer, im: &InstantMessage) -> bool {
+    if !im.session_id.is_nil() {
+        return v.tx == im.session_id;
+    }
+    im.offline && (im.timestamp == 0 || im.timestamp <= v.sent.saturating_add(SAME_OFFER_MARGIN_SECS))
+}
+
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -126,7 +146,16 @@ pub fn load(path: &Path) -> Vec<Kept> {
     crate::saves::wait_for(path, crate::saves::BEFORE_READ);
     let kept = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice::<Vec<Kept>>(&bytes).unwrap_or_else(|e| {
-            log::warn!("cannot read the friendship offers kept at the last logout: {e}");
+            // set aside, not left for the next logout to replace: what it
+            // held can still be read by hand
+            let aside = damaged_name(path);
+            log::warn!(
+                "cannot read the friendship offers kept at the last logout ({e}); file kept as {}",
+                aside.display()
+            );
+            if let Err(e) = std::fs::rename(path, &aside) {
+                log::warn!("cannot set the unreadable friendship offers file aside: {e}");
+            }
             Vec::new()
         }),
         Err(e) => {
@@ -140,6 +169,13 @@ pub fn load(path: &Path) -> Vec<Kept> {
     kept.into_iter()
         .filter(|k| !k.from.is_nil() && now.saturating_sub(u64::from(k.sent)) <= MAX_KEPT_AGE_SECS)
         .collect()
+}
+
+/// Where an unreadable file of kept offers is set aside.
+fn damaged_name(path: &Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".unreadable");
+    path.with_file_name(name)
 }
 
 /// Keep the offers still waiting as the session ends, on a save thread
@@ -288,8 +324,10 @@ impl World {
     /// The entry `notification` of a friendship offer was answered:
     /// `accepted` only when AcceptFriendship was sent (every other answer,
     /// closing included, declines it, `Notifications::respond`). Its card
-    /// says so.
+    /// says so; accepted, the resident's other offers close
+    /// ([`World::friend_offers_settled`]).
     pub(super) fn friend_offer_answered(&mut self, notification: u64, accepted: bool) {
+        let mut settled = None;
         if let Some(v) = self
             .friend_offers
             .list
@@ -297,15 +335,27 @@ impl World {
             .find(|v| v.notification == notification && v.answer == Answer::Pending)
         {
             v.answer = if accepted { Answer::Accepted } else { Answer::Declined };
+            if accepted {
+                settled = Some(v.from);
+            }
+        }
+        if let Some(from) = settled {
+            self.friend_offers_settled(from);
         }
     }
 
-    /// Each frame: a conversation closed while its offer waits drops the
-    /// card with its lines (`World::leave_session`); opened again, from
-    /// anywhere, it shows the card again, at its end and not counted as
-    /// unread (the user opened it). Like the first card, it stays out of
-    /// the transcript. Its Chat Service capture comes back with it, so the
-    /// service's copy of the offer still pairs with the card (#4891).
+    /// `from` is a friend now (an offer of theirs accepted, or ours
+    /// accepted by them): their other offers still waiting answer nothing
+    /// any more. Their entries go, with no answer sent, and their cards
+    /// say they no longer wait, so neither the prompt nor the exit dialog
+    /// asks about a friend.
+    pub(super) fn friend_offers_settled(&mut self, from: Uuid) {
+        self.notifications
+            .list
+            .retain(|n| !matches!(n.data, Data::Friend { from: f, .. } if f == from));
+        self.close_orphan_friend_offers();
+    }
+
     /// The pending offers take their card's capture again from the views,
     /// as the grid's clock may have refined it since (#6215), before a
     /// closed conversation's view goes.
@@ -324,6 +374,12 @@ impl World {
         }
     }
 
+    /// Each frame: a conversation closed while its offer waits drops the
+    /// card with its lines (`World::leave_session`); opened again, from
+    /// anywhere, it shows the card again, at its end and not counted as
+    /// unread (the user opened it). Like the first card, it stays out of
+    /// the transcript. Its Chat Service capture comes back with it, so the
+    /// service's copy of the offer still pairs with the card (#4891).
     pub(super) fn restore_friend_cards(&mut self) {
         let mut restored = Vec::new();
         for v in &self.friend_offers.list {
@@ -418,18 +474,19 @@ impl World {
     /// `im` offers friendship while the offer kept from the last session
     /// still waits from the same resident: the same offer delivered again
     /// (the server's offline copy, or its transaction), shown once. A new
-    /// offer made online since is another one, and shows.
+    /// offer made since, online or while we were offline, is another one,
+    /// and shows.
     pub(super) fn friend_offer_shown_already(&self, im: &InstantMessage) -> bool {
         self.friend_offers.carrying.is_none()
             && self
                 .friend_offers
                 .list
                 .iter()
-                .any(|v| v.from == im.from_agent_id && v.carried && v.answer == Answer::Pending && (im.offline || v.tx == im.session_id))
+                .any(|v| v.from == im.from_agent_id && v.carried && v.answer == Answer::Pending && same_offer(v, im))
     }
 
     /// The offers still waiting as the session ends, to show again at the
-    /// next login ([`FILE`]), with those of the last session not shown again
+    /// next login ([`file_name`]), with those of the last session not shown again
     /// yet (a loading cancelled before the world). One per resident: the
     /// newest, whose transaction the server waits on.
     pub fn kept_friend_offers(&self) -> Vec<Kept> {
@@ -456,7 +513,9 @@ impl World {
                     received,
                 }
             })
-            .chain(self.friend_offers.carried.iter().cloned());
+            .chain(self.friend_offers.carried.iter().cloned())
+            // a friend by now: nothing left to ask (`friend_offers_settled`)
+            .filter(|k| !self.social.is_friend(&k.from));
         let mut newest: Vec<Kept> = Vec::new();
         for k in all {
             match newest.iter_mut().find(|n| n.from == k.from) {
@@ -475,7 +534,8 @@ impl World {
             .list
             .iter()
             .filter_map(|n| match n.data {
-                Data::Friend { from, .. } => Some(from),
+                // a friend by now asks nothing (`friend_offers_settled`)
+                Data::Friend { from, .. } if !self.social.is_friend(&from) => Some(from),
                 _ => None,
             })
             .fold(Vec::new(), |mut residents, from| {
@@ -708,7 +768,7 @@ mod tests {
         assert_eq!(kept[0].name, "Jin Ichibara");
         assert_eq!(kept[0].message, "Would you be my friend?");
         assert_eq!(kept[0].tx, Uuid::from_u128(0x10));
-        let path = w.root.join("account").join(FILE);
+        let path = w.root.join("account").join(file_name("agni"));
         save(&path, kept.clone());
         assert_eq!(load(&path), kept);
         // too old: dropped
@@ -725,9 +785,12 @@ mod tests {
         save(&path, w.kept_friend_offers());
         crate::saves::wait_for(&path, std::time::Duration::from_secs(10));
         assert!(!path.exists());
-        // a damaged file keeps nothing
+        // a damaged file keeps nothing, and is set aside rather than
+        // replaced at the next logout
         std::fs::write(&path, b"not a list").expect("write");
         assert!(load(&path).is_empty());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(damaged_name(&path)).expect("set aside"), b"not a list");
     }
 
     /// An offer kept from the last session comes back once in the world
@@ -808,6 +871,125 @@ mod tests {
             matches!(&out[..], [NetCommand::AcceptFriendship { transaction, .. }] if *transaction == Uuid::from_u128(0x20)),
             "{out:?}"
         );
+        // a friend now: the kept offer asks nothing more
+        assert!(w.waiting_friend_offers().is_empty());
+        assert_eq!(w.friend_offers.get(pending[0]).expect("kept").answer, Answer::Gone);
+    }
+
+    /// An offline copy delivered after a kept offer shown again: its
+    /// transaction, or with none its date, tells the same offer (shown
+    /// once) from a new one made while we were away (shown, and the one
+    /// kept at the next logout).
+    #[test]
+    fn an_offer_made_offline_after_a_kept_one_is_not_lost() {
+        let offline = |w: &mut World, tx: u128, timestamp: u32| {
+            w.on_im(InstantMessage {
+                from_agent_id: JIN,
+                from_name: "Jin Ichibara".into(),
+                to_agent_id: ME,
+                dialog: im::FRIENDSHIP_OFFERED,
+                session_id: Uuid::from_u128(tx),
+                message: "Still friends?".into(),
+                offline: true,
+                from_group: false,
+                binary_bucket: Vec::new(),
+                timestamp,
+            });
+        };
+        let pending = |w: &World| w.friend_offers.list.iter().filter(|v| v.answer == Answer::Pending).count();
+        let now = u32::try_from(unix_now()).expect("time");
+        let first = Kept {
+            received: now - 3600,
+            ..kept(0x10, now - 3600)
+        };
+        // a new offer, no transaction, dated an hour later: shows
+        let mut w = world();
+        w.friend_offers.carried = vec![first.clone()];
+        w.record_notification_history();
+        offline(&mut w, 0, now - 60);
+        assert_eq!(pending(&w), 2, "the new offer shows");
+        assert_eq!(w.waiting_friend_offers(), vec![JIN]);
+        let saved = w.kept_friend_offers();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].sent, now - 60, "the newest is kept");
+        // the same offer again: no transaction, its own date
+        let mut w = world();
+        w.friend_offers.carried = vec![first.clone()];
+        w.record_notification_history();
+        offline(&mut w, 0, now - 3600);
+        assert_eq!(pending(&w), 1, "shown once");
+        // the same offer again: its transaction, whatever its date
+        let mut w = world();
+        w.friend_offers.carried = vec![first.clone()];
+        w.record_notification_history();
+        offline(&mut w, 0x10, now - 60);
+        assert_eq!(pending(&w), 1, "shown once");
+        // another transaction: a new offer
+        let mut w = world();
+        w.friend_offers.carried = vec![first];
+        w.record_notification_history();
+        offline(&mut w, 0x20, now - 3600);
+        assert_eq!(pending(&w), 2, "the new offer shows");
+    }
+
+    /// Two offers from one resident, the newest accepted: the other closes
+    /// with no decline sent, and nothing waits any more.
+    #[test]
+    fn accepting_one_offer_closes_the_others_of_that_resident() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        offer(&mut w, 0x20);
+        let ids: Vec<u64> = w.friend_offers.list.iter().map(|v| v.id).collect();
+        let out = w.answer_friend_offer(ids[1], true);
+        assert!(
+            matches!(&out[..], [NetCommand::AcceptFriendship { transaction, .. }] if *transaction == Uuid::from_u128(0x20)),
+            "{out:?}"
+        );
+        assert_eq!(w.friend_offers.get(ids[0]).expect("first").answer, Answer::Gone);
+        assert_eq!(w.friend_offers.get(ids[1]).expect("second").answer, Answer::Accepted);
+        assert!(w.waiting_friend_offers().is_empty());
+        assert!(w.kept_friend_offers().is_empty());
+        assert!(!w.notifications.list.iter().any(|n| matches!(n.data, Data::Friend { .. })));
+    }
+
+    /// The resident accepts our own offer while theirs waits ("Later"):
+    /// theirs closes, with nothing sent, and the exit dialog names no one.
+    #[test]
+    fn their_acceptance_of_our_offer_closes_their_waiting_offer() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        let id = card(&w);
+        w.on_im(InstantMessage {
+            from_agent_id: JIN,
+            from_name: "Jin Ichibara".into(),
+            to_agent_id: ME,
+            dialog: im::FRIENDSHIP_ACCEPTED,
+            session_id: Uuid::from_u128(0x30),
+            message: String::new(),
+            offline: false,
+            from_group: false,
+            binary_bucket: Vec::new(),
+            timestamp: 0,
+        });
+        assert!(w.social.is_friend(&JIN));
+        assert_eq!(w.friend_offers.get(id).expect("offer").answer, Answer::Gone);
+        assert!(w.waiting_friend_offers().is_empty());
+        assert!(w.kept_friend_offers().is_empty());
+    }
+
+    /// The kept offers are per grid: an account id is the same on the
+    /// main and the beta grid, and an offer is answered only where it
+    /// was made.
+    #[test]
+    fn the_kept_offers_are_per_grid() {
+        assert_ne!(file_name("agni"), file_name("aditi"));
+        let w = world();
+        let dir = w.root.join("account");
+        let path = dir.join(file_name("agni"));
+        save(&path, vec![kept(0x10, u32::try_from(unix_now()).expect("time"))]);
+        crate::saves::wait_for(&path, std::time::Duration::from_secs(10));
+        assert_eq!(load(&path).len(), 1);
+        assert!(load(&dir.join(file_name("aditi"))).is_empty());
     }
 
     /// A pending offer lists its entry and who offered, for the toast

@@ -5453,8 +5453,12 @@ impl App {
                 }
                 // the friendship offers still waiting at the last logout,
                 // shown again once in the world (world/friend_offers.rs)
+                // on the grid of the login (the demo's own name in the demo)
                 self.world.friend_offers.carried = if !self.demo || crate::demo::friend_prompt::mode().is_some() {
-                    crate::world::friend_offers::load(&crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::FILE))
+                    let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
+                    crate::world::friend_offers::load(
+                        &crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::file_name(&grid)),
+                    )
                 } else {
                     Vec::new()
                 };
@@ -9066,8 +9070,9 @@ impl App {
         // the friendship offers still waiting come back at the next login
         // (world/friend_offers.rs; AURORA_DEMO_FRIEND_PROMPT keeps the demo's)
         if self.in_world() && (!self.demo || crate::demo::friend_prompt::mode().is_some()) {
+            let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
             crate::world::friend_offers::save(
-                &crate::settings::account_dir(&self.world.agent_id).join(crate::world::friend_offers::FILE),
+                &crate::settings::account_dir(&self.world.agent_id).join(crate::world::friend_offers::file_name(&grid)),
                 self.world.kept_friend_offers(),
             );
         }

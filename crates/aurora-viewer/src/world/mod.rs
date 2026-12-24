@@ -6454,6 +6454,8 @@ impl World {
                     String::new(),
                     Data::None,
                 );
+                // their own offer still waiting asks nothing of a friend
+                self.friend_offers_settled(im.from_agent_id);
             }
             d::INVENTORY_ACCEPTED | d::INVENTORY_DECLINED => {
                 let verb = if im.dialog == d::INVENTORY_ACCEPTED {
