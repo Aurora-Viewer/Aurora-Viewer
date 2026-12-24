@@ -77,6 +77,35 @@ LLEvents:on("touch_start", function(events)
 end)
 "#;
 
+/// A script long enough that the minimap compresses hundreds of lines.
+fn long_script_source() -> String {
+    let mut source = String::from("integer counter = 0;\n\ndefault {\n    state_entry() {\n        llSetTimerEvent(1.0);\n    }\n");
+    for step in 0..80 {
+        source.push_str(&format!(
+            "    timer_{step}(integer value_{step}) {{\n        integer local_{step} = value_{step} * 2;\n        if (local_{step} > 0) llSay(PUBLIC_CHANNEL, \"step {step}: \" + (string)local_{step});\n        llSetTimerEvent(0.5);\n    }}\n"
+        ));
+    }
+    source.push_str("}\n");
+    source
+}
+
+const COMPLETION_DEMO_SOURCE: &str = r#"integer count = 0;
+string greet(string who) { return "Bonjour, " + who; }
+
+default {
+    state_entry() {
+        count = 0;
+        llSay(PUBLIC_CHANNEL, greet("Avatar"));
+        llSay(0, (string)count);
+        f
+    }
+    touch_start(integer total) {
+        count += total;
+        llSay(PUBLIC_CHANNEL, "count=" + (string)count);
+    }
+}
+"#;
+
 const WORD_WRAP_DEMO_SOURCE: &str = r#"// A long comment stays readable when the editor is resized: each continuation belongs to the same source line, and saving or copying keeps the original text exactly as written.
 string message = "This long string wraps visually inside the script editor without inserting any newline into the script or changing the string sent to nearby chat.";
 default
@@ -162,12 +191,12 @@ fn include_use(mask: u32, library: bool, creator: Uuid, agent: Uuid) -> IncludeU
 }
 
 impl App {
-    pub(super) fn demo_script_input(&self, raw: &mut egui::RawInput) {
+    pub(super) fn demo_script_input(&mut self, raw: &mut egui::RawInput) {
         if !self.demo {
             return;
         }
         let Ok(mode) = std::env::var("AURORA_DEMO_SCRIPTS") else { return };
-        if matches!(mode.as_str(), "insert-filter" | "insert-empty") {
+        if matches!(mode.as_str(), "insert-filter" | "insert-empty" | "insert-docs" | "hover-docs") {
             raw.events
                 .extend(self.script_editors.demo_insertion_events(&self.egui_ctx, self.frame_count, &mode));
         }
@@ -230,6 +259,24 @@ impl App {
                 modifiers: egui::Modifiers::NONE,
             });
         }
+        if matches!(self.frame_count, 322 | 324) && mode == "aids" {
+            self.script_editors.demo_aids_caret(&self.egui_ctx);
+        }
+        if self.frame_count == 321 && mode == "completion" {
+            raw.events.push(egui::Event::Text("y".into()));
+        }
+        if self.frame_count == 321 && mode == "snippet" {
+            raw.events.push(egui::Event::Text("o".into()));
+        }
+        if self.frame_count == 324 && mode == "snippet" {
+            raw.events.push(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
         if self.frame_count == 321 && matches!(mode.as_str(), "indent" | "object-indent") {
             raw.events.push(egui::Event::Key {
                 key: egui::Key::Enter,
@@ -273,6 +320,10 @@ impl App {
                 | "word-wrap"
                 | "no-word-wrap"
                 | "word-wrap-preferences"
+                | "completion"
+                | "snippet"
+                | "aids"
+                | "long"
                 | "slua"
         );
         if self.frame_count == 280 {
@@ -297,6 +348,7 @@ impl App {
                     | "experience-save"
                     | "object-workbench"
                     | "object-preprocessor"
+                    | "object-running"
             ) {
                 crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
                 let item = Uuid::from_u128(8102);
@@ -335,19 +387,20 @@ impl App {
                     self.demo_script_sources.insert(target, LUA_DEMO_SOURCE.into());
                 }
                 if syntax_demo {
-                    self.demo_script_sources.insert(
-                        target,
-                        if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
-                            COLORS_DEMO_SOURCE
-                        } else if matches!(mode.as_str(), "word-wrap" | "no-word-wrap" | "word-wrap-preferences") {
-                            WORD_WRAP_DEMO_SOURCE
-                        } else if mode == "slua" {
-                            SLUA_DEMO_SOURCE
-                        } else {
-                            SYNTAX_DEMO_SOURCE
-                        }
-                        .into(),
-                    );
+                    let source: String = if matches!(mode.as_str(), "colors" | "color-picker" | "color-accept" | "color-cancel") {
+                        COLORS_DEMO_SOURCE.to_owned()
+                    } else if matches!(mode.as_str(), "word-wrap" | "no-word-wrap" | "word-wrap-preferences") {
+                        WORD_WRAP_DEMO_SOURCE.to_owned()
+                    } else if matches!(mode.as_str(), "completion" | "snippet" | "aids") {
+                        COMPLETION_DEMO_SOURCE.to_owned()
+                    } else if mode == "long" {
+                        long_script_source()
+                    } else if mode == "slua" {
+                        SLUA_DEMO_SOURCE.to_owned()
+                    } else {
+                        SYNTAX_DEMO_SOURCE.to_owned()
+                    };
+                    self.demo_script_sources.insert(target, source);
                 }
                 self.open_script(target);
             }
@@ -366,6 +419,7 @@ impl App {
                     | "both"
                     | "object-workbench"
                     | "object-preprocessor"
+                    | "object-running"
             ) {
                 let idx = self
                     .world
@@ -399,6 +453,11 @@ impl App {
                         if syntax_demo {
                             self.demo_script_sources.insert(target, SYNTAX_DEMO_SOURCE.into());
                         }
+                        if mode == "object-running" {
+                            // A running reply from the simulator: the pause
+                            // icon and the bar's green running dot.
+                            self.script_editors.running(target, true, None);
+                        }
                         self.open_script(target);
                     }
                 }
@@ -412,7 +471,12 @@ impl App {
         {
             self.script_editors.demo_selection(&self.egui_ctx, mode == "multiline-outdent");
         }
-        if self.frame_count == 300 && matches!(mode.as_str(), "preprocessor" | "processed" | "object-preprocessor") {
+        if self.frame_count == 300
+            && matches!(
+                mode.as_str(),
+                "preprocessor" | "processed" | "object-preprocessor" | "optimizations"
+            )
+        {
             crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
             if let Some(mut include) = self.world.inventory.items.get(&Uuid::from_u128(8102)).cloned() {
                 include.id = Uuid::from_u128(8103);
@@ -438,18 +502,23 @@ impl App {
                     | "search-outside"
                     | "preferences"
                     | "word-wrap-preferences"
+                    | "completion"
+                    | "snippet"
+                    | "aids"
                     | "help"
                     | "preprocessor"
                     | "processed"
                     | "object-preprocessor"
                     | "preprocessor-error"
+                    | "optimizations"
+                    | "optimizations-preferences"
             )
             && let Some(target) = self.script_editors.documents.first().map(|e| e.target)
         {
             self.script_editors
                 .demo_tools(target, &self.egui_ctx, &mode, &mut self.settings.script_editor);
         }
-        if self.frame_count == 430 && mode == "processed" {
+        if self.frame_count == 430 && matches!(mode.as_str(), "processed" | "optimizations") {
             self.script_editors.demo_processed(&self.egui_ctx);
         }
         if self.frame_count == 320
@@ -489,7 +558,12 @@ impl App {
                 self.apply_script_action(action);
             }
         }
-        if self.frame_count == 320 && matches!(mode.as_str(), "error" | "save" | "object-save") {
+        // save-status edits after the world shows, so the save button's
+        // spinner can be caught on screen; the others save through the
+        // loading overlay.
+        if (self.frame_count == 320 && matches!(mode.as_str(), "error" | "save" | "object-save"))
+            || (self.frame_count == 800 && mode == "save-status")
+        {
             let target = if mode == "object-save" {
                 let Some(target) = self
                     .script_editors
@@ -519,7 +593,7 @@ impl App {
         if self.frame_count == 360
             && matches!(
                 mode.as_str(),
-                "save" | "object-save" | "experience-save" | "preprocessor" | "processed" | "object-preprocessor"
+                "save" | "object-save" | "experience-save" | "preprocessor" | "processed" | "object-preprocessor" | "optimizations"
             )
         {
             let Some(target) = self.script_editors.documents.first().map(|e| e.target) else {

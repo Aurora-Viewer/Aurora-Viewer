@@ -107,12 +107,46 @@ impl ColorRole {
 pub struct ScriptSettings {
     pub colors: BTreeMap<ColorRole, [u8; 4]>,
     pub font_size: f32,
+    /// Editor font family name; empty is the built-in monospace.
+    pub editor_font_family: String,
+    /// Spaces per tab stop in the script editor.
+    pub tab_size: i32,
+    pub completion_popup: bool,
+    pub indent_guides: bool,
+    pub change_bars: bool,
+    pub highlight_word: bool,
+    pub highlight_bracket: bool,
+    pub highlight_current_line: bool,
     pub word_wrap: bool,
+    pub param_pills: bool,
+    pub minimap: bool,
+    pub minimap_width: u16,
+    pub minimap_opacity: u8,
     pub search_prefer_left: bool,
     pub search_inline: bool,
     pub convert_tabs: bool,
     pub preprocessor: bool,
+    /// Remove unused functions and globals from the uploaded script (the
+    /// pass Firestorm's optimizer switch has always controlled).
     pub optimize: bool,
+    /// Drop `= 0`-style initializers whose omission yields the same value.
+    pub optimize_defaults: bool,
+    /// Drop casts that provably cannot change the value.
+    pub optimize_casts: bool,
+    /// Replace never-reassigned globals by their constant value.
+    pub optimize_const_globals: bool,
+    /// Shorten user-defined names in the uploaded script.
+    pub optimize_short_names: bool,
+    /// Inline void helpers that are called exactly once.
+    pub optimize_inline: bool,
+    /// Fold constant expressions and remove dead branches.
+    pub optimize_folding: bool,
+    /// Replace never-reassigned locals by their value; drop dead locals.
+    pub optimize_local_constants: bool,
+    /// Rewrite `x = x + 1` on integers as `++x` (and the `- 1` form).
+    pub optimize_increments: bool,
+    /// Fold pure builtin calls whose arguments are constant.
+    pub optimize_builtin_folds: bool,
     pub switches: bool,
     pub lazy_lists: bool,
     pub disk_includes: bool,
@@ -141,12 +175,33 @@ impl Default for ScriptSettings {
         Self {
             colors: BTreeMap::new(),
             font_size: 13.0,
+            editor_font_family: String::new(),
+            tab_size: 4,
+            completion_popup: true,
+            indent_guides: true,
+            change_bars: true,
+            highlight_word: true,
+            highlight_bracket: true,
+            highlight_current_line: true,
             word_wrap: true,
+            param_pills: true,
+            minimap: true,
+            minimap_width: 60,
+            minimap_opacity: 100,
             search_prefer_left: false,
             search_inline: false,
             convert_tabs: true,
             preprocessor: false,
             optimize: true,
+            optimize_defaults: false,
+            optimize_casts: false,
+            optimize_const_globals: false,
+            optimize_short_names: false,
+            optimize_inline: false,
+            optimize_folding: false,
+            optimize_local_constants: false,
+            optimize_increments: false,
+            optimize_builtin_folds: false,
             switches: true,
             lazy_lists: true,
             disk_includes: false,
@@ -163,6 +218,16 @@ impl Default for ScriptSettings {
 }
 
 impl ScriptSettings {
+    /// The tab width in columns, never below one.
+    pub fn tab_width(&self) -> usize {
+        self.tab_size.clamp(1, 8) as usize
+    }
+
+    /// The editor's font: the chosen family at the chosen size (8–32).
+    pub fn editor_font(&self, ctx: &egui::Context) -> egui::FontId {
+        crate::ui::fonts::editor_font(ctx, &self.editor_font_family, self.font_size)
+    }
+
     pub fn color(&self, role: ColorRole, p: &Palette) -> Color32 {
         self.colors.get(&role).map_or_else(
             || role.default_color(p),
@@ -179,9 +244,35 @@ mod tests {
         let mut settings: ScriptSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings, ScriptSettings::default());
         assert!(settings.word_wrap);
+        assert!(settings.param_pills, "parameter pills start on for existing profiles");
         assert!(!settings.search_prefer_left && !settings.search_inline);
         assert!(settings.convert_tabs && settings.optimize && settings.switches && settings.lazy_lists);
+        // the newer optimization passes start off, so a profile written
+        // before them keeps its current upload behavior
+        assert!(
+            !settings.optimize_defaults
+                && !settings.optimize_casts
+                && !settings.optimize_const_globals
+                && !settings.optimize_short_names
+                && !settings.optimize_inline
+                && !settings.optimize_folding
+                && !settings.optimize_local_constants
+                && !settings.optimize_increments
+                && !settings.optimize_builtin_folds
+        );
         assert!(!settings.preprocessor && !settings.disk_includes && !settings.owner_say_debug && !settings.recompile);
+        // the reading aids and completion start on, tab stops at four,
+        // the built-in monospace until a family is picked
+        assert!(
+            settings.completion_popup
+                && settings.indent_guides
+                && settings.change_bars
+                && settings.highlight_word
+                && settings.highlight_bracket
+                && settings.highlight_current_line
+        );
+        assert_eq!(settings.tab_width(), 4);
+        assert!(settings.editor_font_family.is_empty());
         // the editor sync: off (stricter than the Legacy Viewer), port 9020,
         // run-time errors forwarded
         assert!(!settings.websocket_sync && settings.websocket_forward_debug);
@@ -189,11 +280,43 @@ mod tests {
         let p = crate::theme::Theme::default().palette();
         settings.colors.insert(ColorRole::Function, p.teal.to_srgba_unmultiplied());
         settings.preprocessor = true;
+        settings.optimize_defaults = true;
+        settings.optimize_casts = true;
+        settings.optimize_const_globals = true;
+        settings.optimize_short_names = true;
+        settings.optimize_inline = true;
+        settings.optimize_folding = true;
+        settings.optimize_local_constants = true;
+        settings.optimize_increments = true;
+        settings.optimize_builtin_folds = true;
         settings.word_wrap = false;
         settings.search_prefer_left = true;
         settings.search_inline = true;
         let restored: ScriptSettings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(restored, settings);
         assert_eq!(restored.color(ColorRole::Function, &p), p.teal);
+    }
+
+    #[test]
+    fn new_fields_round_trip_and_tab_size_clamps_when_read() {
+        let settings = ScriptSettings {
+            tab_size: 2,
+            completion_popup: false,
+            indent_guides: false,
+            editor_font_family: "Fira Code".into(),
+            ..ScriptSettings::default()
+        };
+        let restored: ScriptSettings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored, settings);
+        assert_eq!(restored.tab_width(), 2);
+        // whatever a settings file holds, the width read back is at least 1
+        for held in [0, -3, i32::MIN] {
+            let read: ScriptSettings = serde_json::from_str(&format!("{{\"tab_size\":{held}}}")).unwrap();
+            assert_eq!(read.tab_width(), 1, "held {held}");
+        }
+        let read: ScriptSettings = serde_json::from_str("{\"tab_size\":8}").unwrap();
+        assert_eq!(read.tab_width(), 8);
+        let read: ScriptSettings = serde_json::from_str("{\"tab_size\":1000000}").unwrap();
+        assert_eq!(read.tab_width(), 8, "the supported bound applies at the read boundary");
     }
 }

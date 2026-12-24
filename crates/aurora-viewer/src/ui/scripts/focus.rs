@@ -26,6 +26,9 @@ struct Claim {
 #[derive(Clone, Default)]
 struct State {
     claims: Vec<Claim>,
+    /// Source fields that could complete on Ctrl+Space when last drawn:
+    /// the source claims the chord only while it can complete.
+    completion: Vec<(Id, u64)>,
     active: Option<Id>,
     keyboard: Option<Id>,
     frame: u64,
@@ -69,6 +72,35 @@ fn resolve(ctx: &egui::Context, state: &State) -> Option<Id> {
         return ctx.read_response(field).and_then(|r| owner(r.layer_id));
     }
     state.active
+}
+
+/// Register a source field that can complete while it has the focus.
+pub(super) fn claim_completion(ctx: &egui::Context, owner: Id) {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<State>(state_id());
+        state.completion.retain(|(id, claimed)| *id != owner && claimed + 1 >= frame);
+        state.completion.push((owner, frame));
+    });
+}
+
+/// Drop a source's claim at once (the caret left a completable word), so
+/// the chord is the viewer's again this frame, not after the tolerance.
+pub(super) fn release_completion(ctx: &egui::Context, owner: Id) {
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<State>(state_id());
+        state.completion.retain(|(id, _)| *id != owner);
+    });
+}
+
+/// Whether the field with the keyboard focus is a source that claimed
+/// Ctrl+Space for completion: a search field or a source that cannot
+/// complete leaves the viewer's chord (the texture library) its own.
+pub fn completion_source_focused(ctx: &egui::Context) -> bool {
+    let state = ctx.data(|d| d.get_temp::<State>(state_id())).unwrap_or_default();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let focused = ctx.memory(|m| m.focused());
+    focused.is_some_and(|field| state.completion.iter().any(|(id, claimed)| *id == field && claimed + 1 >= frame))
 }
 
 /// Used by the app's Ctrl+F arbitration before it runs the viewer shortcut.

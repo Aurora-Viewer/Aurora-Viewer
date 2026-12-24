@@ -3417,9 +3417,17 @@ When accounts exceed the central capacity, neighbours remain visible at reduced 
 
 The derez transition emits one login request after 0.1 seconds while centering the chosen card in 0.62 seconds and finishing fragments by 0.7 seconds. Its action-area snapshot anchors live server progress, preserving the Aurora background until authentication returns. Fragment preparation never delays the connection request. Login success/failure clears this presentation before region loading or a credential challenge; first/Add forms display the same progress helper and disable editing while pending.
 
-`ui/scripts/indent.rs` handles the four-column stops for Tab and Backspace
-and keeps the indentation on Enter in both editors, with egui's native cursor
-and undo history. Pasting stays exact. `ui/scripts/experiences.rs` tracks the
+`ui/scripts/indent.rs` handles the tab stops for Tab and Backspace
+(four columns in the shared editors, the script editor's own tab-size
+setting in scripts) and keeps the indentation on Enter in both editors, with
+egui's native cursor and undo history. Pasting stays exact.
+`ui/scripts/completion.rs` holds the script editor's completion list (the
+catalogue in use, the names that hold at the caret, the script's own words
+and the snippets), snippet fills, and the pure helpers behind its reading
+aids (indent levels, changed lines, zoom steps); the same scans also back
+the hover popover's own-name declarations and go-to-definition. `view.rs`
+paints the popup and the aids and owns the status bar's zoom, wrap and
+minimap controls. `ui/scripts/experiences.rs` tracks the
 association and the choices available in object scripts;
 `aurora-net/src/scripts/experiences.rs` loads GetMetadata /
 GetCreatorExperiences / GetExperienceInfo in the background. The chosen
@@ -3460,7 +3468,11 @@ parsed once by `lsl_keywords::lua`.
 The lexical analysis and the formats stay cached per document as long as the
 source, the theme, the font and that catalogue do not change; the
 source sent to the simulator keeps its bytes exactly when the preprocessor is
-disabled.
+disabled. `ui/scripts/arg_pills.rs` finds each call's arguments (in code
+tokens only, LSL `<...>` literals counting as one argument) and resolves
+their names from the catalogue signatures or the script's own declarations;
+`view.rs` reserves each pill's room as leading space in the layout job being
+built and paints the pills into it, so the text itself never changes.
 
 `editor_sync.rs` (tests in `editor_sync/tests.rs`) is the viewer's side of
 the external script editor sync (`aurora-editor-sync`): the server started
@@ -3533,7 +3545,17 @@ all together or per object.
 `ui/scripts/preprocessor/` prepares the save on a separate thread: lexing,
 C macros and conditional expressions, includes of scripts from the
 inventory, optional local includes, LSL transformations of extended lists
-and `switch`, removal of unused functions/variables. The include requests
+and `switch`, then the optimization passes of
+`preprocessor/passes.rs` on the lowered standard LSL, each behind its own
+switch in the script preferences (`settings.rs`: inlining of single-use
+void helpers, constant-global substitution, pure-builtin and constant
+expression folding with dead-branch removal, local constant propagation
+and dead locals, removal of default initializers and redundant casts,
+integer `++`/`--` rewriting, removal of unused functions/variables,
+name shortening, in that order; the unused-code pass is the long-standing
+`lsl::optimize`). The passes rewrite spans of the generated text only and
+skip whatever they cannot prove safe, so line markers and the wrapped
+original source survive. The include requests
 and their replies go through the editor's actions; no network or file wait
 blocks a frame. The original source is wrapped with Firestorm's markers and
 decoded on opening, while the simulator compiles the preprocessed result.

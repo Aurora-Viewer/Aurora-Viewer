@@ -595,7 +595,12 @@ script-preferences-colors = Editor colours
 
 script-preferences-reset-colors = Theme colours
 
-script-preferences-optimize = Script optimiser
+script-preferences-page-optimizations = Optimisations
+
+script-opt-defaults = Remove default initialisers
+
+script-opt-defaults-hint = `integer x = 0` is uploaded as `integer x` (per-type default values only).
+
 
 script-preproc-directive = Invalid or unrecognised preprocessor directive.
 

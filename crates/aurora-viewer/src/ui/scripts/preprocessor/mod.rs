@@ -62,6 +62,7 @@ mod expression;
 mod lex;
 mod lsl;
 mod macros;
+mod passes;
 
 const START: &str = "//start_unprocessed_text\n/*";
 const END: &str = "*/\n//end_unprocessed_text";
@@ -190,7 +191,15 @@ pub(super) fn start(source: String, name: String, settings: ScriptSettings, envi
                 Err(reason) => Err(reason),
             }
         };
-        let result = process(&source, &name, &settings, &environment, &mut loader);
+        let result = process_inner(
+            &source,
+            &name,
+            &settings,
+            &environment,
+            &mut loader,
+            Some(Instant::now() + Duration::from_secs(60)),
+            &stop,
+        );
         let _ = done_tx.send(result);
     });
     Job { done, includes, cancelled }
@@ -213,12 +222,28 @@ struct Processor<'a, F> {
     files: Vec<String>,
 }
 
+#[cfg(test)]
 pub(super) fn process<F>(
     source: &str,
     name: &str,
     settings: &ScriptSettings,
     environment: &Environment,
     loader: &mut F,
+) -> Result<Output, String>
+where
+    F: FnMut(&str, &str) -> Result<Include, String>,
+{
+    process_inner(source, name, settings, environment, loader, None, &AtomicBool::new(false))
+}
+
+fn process_inner<F>(
+    source: &str,
+    name: &str,
+    settings: &ScriptSettings,
+    environment: &Environment,
+    loader: &mut F,
+    deadline: Option<Instant>,
+    cancelled: &AtomicBool,
 ) -> Result<Output, String>
 where
     F: FnMut(&str, &str) -> Result<Include, String>,
@@ -267,8 +292,59 @@ where
     if settings.switches || processor.definitions.contains_key("USE_SWITCHES") {
         generated = lsl::switches(&generated)?;
     }
+    // Optimization passes, in this order, on the lowered standard LSL:
+    // inlining first (its copied body can then use the constant and
+    // cast passes), constant globals next (a substituted reference can
+    // make another global's initializer a literal, and a cast around
+    // it removable), pure builtin folding, constant-expression
+    // folding with dead-branch and unreachable-code removal (now the
+    // substituted and inlined text is literal), local constant
+    // propagation and dead locals, default initializers, redundant
+    // casts, integer increment rewriting, the long-standing
+    // unused-code removal, and name shortening last so it only sees
+    // code that survives. Each pass is independent: with every switch
+    // off the generated text is the plain preprocessed output, and
+    // with only `optimize` on it is exactly the output this pipeline
+    // produced before the other passes existed. The passes rewrite
+    // spans of the generated text only, so the line markers (and with
+    // them the origins) of untouched text survive, and the original
+    // source wrapped below is never rewritten.
+    // The job was cancelled (its editor closed): stop here rather
+    // than spending the worker's time on passes nobody will read.
+    // The loop passes also watch the deadline between iterations and
+    // return their current, still valid text when it passes.
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(aurora_i18n::tr!("script-preproc-cancelled").into());
+    }
+    if settings.optimize_inline {
+        generated = passes::inline_helpers_by(&generated, deadline);
+    }
+    if settings.optimize_const_globals {
+        generated = passes::const_globals_by(&generated, deadline);
+    }
+    if settings.optimize_builtin_folds {
+        generated = passes::fold_builtin_calls_by(&generated, deadline);
+    }
+    if settings.optimize_folding {
+        generated = passes::fold_constants_by(&generated, deadline);
+    }
+    if settings.optimize_local_constants {
+        generated = passes::local_constants_by(&generated, deadline);
+    }
+    if settings.optimize_defaults {
+        generated = passes::remove_defaults(&generated);
+    }
+    if settings.optimize_casts {
+        generated = passes::remove_casts(&generated);
+    }
+    if settings.optimize_increments {
+        generated = passes::rewrite_increments(&generated);
+    }
     if settings.optimize {
         generated = lsl::optimize(&generated);
+    }
+    if settings.optimize_short_names {
+        generated = passes::short_names(&generated);
     }
     let (generated, generated_origins) = strip_markers(&generated, &processor.files);
     // FSLSLPreprocessor puts the unprocessed copy first, so the compiler's
@@ -807,5 +883,195 @@ mod tests {
                 origin(Some("lib.lsl"), 10)
             ]
         );
+    }
+
+    #[test]
+    fn optimization_switches_generate_code_and_keep_the_original_and_origins() {
+        let source = "integer UNUSED_VALUE_HERE = 5;\ninteger CHANNEL_VALUE_HERE = 42;\ninteger tally_counter = 0;\ndefault {\n    state_entry() {\n        integer local_channel = 7;\n        tally_counter = tally_counter + 1;\n        llSay(local_channel, (string)(40 + 2));\n        llSay(0, (string)llStringLength(\"abcd\"));\n        bad_token_here;\n    }\n}";
+        let base = ScriptSettings {
+            optimize: false,
+            lazy_lists: false,
+            switches: false,
+            ..Default::default()
+        };
+        let plain = process(source, "main", &base, &Environment::default(), &mut |_, _| unreachable!()).unwrap();
+        assert!(plain.generated.contains("CHANNEL_VALUE_HERE"), "plain:\n{}", plain.generated);
+        assert!(plain.generated.contains("40 + 2"), "plain:\n{}", plain.generated);
+        // only the long-standing unused-code switch: prior behavior
+        let only_unused = ScriptSettings {
+            optimize: true,
+            lazy_lists: false,
+            switches: false,
+            ..Default::default()
+        };
+        let prior = process(source, "main", &only_unused, &Environment::default(), &mut |_, _| unreachable!()).unwrap();
+        assert!(!prior.generated.contains("UNUSED_VALUE_HERE"), "prior:\n{}", prior.generated);
+        assert!(
+            !prior.generated.contains("CHANNEL_VALUE_HERE"),
+            "prior: the unused pass already drops it:\n{}",
+            prior.generated
+        );
+        assert!(prior.generated.contains("40 + 2"), "prior:\n{}", prior.generated);
+        assert!(
+            prior.generated.contains("tally_counter = tally_counter + 1"),
+            "prior:\n{}",
+            prior.generated
+        );
+        // every optimization switch on
+        let all = ScriptSettings {
+            optimize: true,
+            optimize_defaults: true,
+            optimize_casts: true,
+            optimize_const_globals: true,
+            optimize_short_names: true,
+            optimize_inline: true,
+            optimize_folding: true,
+            optimize_local_constants: true,
+            optimize_increments: true,
+            optimize_builtin_folds: true,
+            lazy_lists: false,
+            switches: false,
+            ..Default::default()
+        };
+        let output = process(source, "main", &all, &Environment::default(), &mut |_, _| unreachable!()).unwrap();
+        assert!(!output.generated.contains("UNUSED_VALUE_HERE"), "all:\n{}", output.generated);
+        assert!(!output.generated.contains("CHANNEL_VALUE_HERE"), "all:\n{}", output.generated);
+        assert!(!output.generated.contains("local_channel"), "all:\n{}", output.generated);
+        assert!(!output.generated.contains("40 + 2"), "all:\n{}", output.generated);
+        assert!(!output.generated.contains("llStringLength"), "all:\n{}", output.generated);
+        assert!(output.generated.contains("++"), "all:\n{}", output.generated);
+        assert!(!output.uploaded.contains('\u{1}'), "no marker is uploaded");
+        assert_eq!(decode(&output.uploaded), source, "the original source round-trips");
+        assert_eq!(output.origins.len(), output.uploaded.lines().count());
+        // a compiler error on the rewritten bad line still leads to
+        // its line in the editable source (line 10, 1-based)
+        let lines: Vec<&str> = output.uploaded.split('\n').collect();
+        let at = lines.iter().rposition(|l| l.contains("bad_token_here")).expect("bad line");
+        let (error, in_source) = map_error(&format!("({at}, 4) : ERROR : Syntax error"), &output.origins);
+        assert!(in_source, "{error}");
+        assert!(error.starts_with("(9, 4)"), "{error}:\n{}", output.generated);
+    }
+
+    /// Times the whole pipeline on a generated many-helper script.
+    /// Ignored: a measurement, not a correctness check. Run with
+    /// `cargo test --workspace many_helpers_processing_time -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "performance measurement"]
+    fn many_helpers_processing_time() {
+        let mut source = String::new();
+        for i in 0..240 {
+            source.push_str(&format!("integer global_value_{i} = {i};\n"));
+        }
+        for i in 0..240 {
+            source.push_str(&format!(
+                "announce_helper_{i}(integer channel_value_{i}) {{ llSay(channel_value_{i}, \"x\"); }}\n"
+            ));
+        }
+        source.push_str("default { state_entry() {\n");
+        for i in 0..240 {
+            source.push_str(&format!(
+                "integer local_value_{i} = global_value_{i};\nannounce_helper_{i}((integer)local_value_{i});\n"
+            ));
+        }
+        source.push_str("} }");
+        let settings = ScriptSettings {
+            optimize: true,
+            optimize_defaults: true,
+            optimize_casts: true,
+            optimize_const_globals: true,
+            optimize_short_names: true,
+            optimize_inline: true,
+            optimize_folding: true,
+            optimize_local_constants: true,
+            optimize_increments: true,
+            optimize_builtin_folds: true,
+            lazy_lists: false,
+            switches: false,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let output = process(&source, "main", &settings, &Environment::default(), &mut |_, _| unreachable!()).unwrap();
+        eprintln!(
+            "many-helpers process: {:?} (source {} chars, generated {} chars)",
+            start.elapsed(),
+            source.len(),
+            output.generated.len()
+        );
+    }
+
+    #[test]
+    fn each_optimization_switch_works_on_its_own_through_the_pipeline() {
+        let source = "integer CHANNEL_VALUE_HERE = 42;\ninteger tally_counter = 0;\nannounce_greeting(integer channel_to_use) { llSay(channel_to_use, \"Hello\"); }\ndefault {\n    state_entry() {\n        integer local_channel = 7;\n        announce_greeting((integer)CHANNEL_VALUE_HERE);\n        tally_counter = tally_counter + 1;\n        llSay(local_channel, (string)(40 + 2));\n        llSay(0, (string)llStringLength(\"abcd\"));\n    }\n}";
+        let base = ScriptSettings {
+            optimize: false,
+            lazy_lists: false,
+            switches: false,
+            ..Default::default()
+        };
+        let cases: [(&str, fn(&mut ScriptSettings)); 9] = [
+            ("defaults", |s| s.optimize_defaults = true),
+            ("casts", |s| s.optimize_casts = true),
+            ("const globals", |s| s.optimize_const_globals = true),
+            ("short names", |s| s.optimize_short_names = true),
+            ("inline", |s| s.optimize_inline = true),
+            ("folding", |s| s.optimize_folding = true),
+            ("local constants", |s| s.optimize_local_constants = true),
+            ("increments", |s| s.optimize_increments = true),
+            ("builtin folds", |s| s.optimize_builtin_folds = true),
+        ];
+        for (name, turn_on) in cases {
+            let mut settings = base.clone();
+            turn_on(&mut settings);
+            let output = process(source, "main", &settings, &Environment::default(), &mut |_, _| unreachable!())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(decode(&output.uploaded), source, "{name}");
+            assert!(!output.uploaded.contains('\u{1}'), "{name}: no marker is uploaded");
+            let generated = &output.generated;
+            match name {
+                "defaults" => {
+                    assert!(generated.contains("integer tally_counter;"), "{name}:\n{generated}");
+                    assert!(generated.contains("CHANNEL_VALUE_HERE"), "{name}:\n{generated}");
+                    assert!(generated.contains("40 + 2"), "{name}:\n{generated}");
+                }
+                "casts" => {
+                    assert!(generated.contains("announce_greeting(CHANNEL_VALUE_HERE)"), "{name}:\n{generated}");
+                    assert!(generated.contains("tally_counter = tally_counter + 1"), "{name}:\n{generated}");
+                }
+                "const globals" => {
+                    assert!(!generated.contains("CHANNEL_VALUE_HERE"), "{name}:\n{generated}");
+                    assert!(generated.contains("announce_greeting((integer)42)"), "{name}:\n{generated}");
+                }
+                "short names" => {
+                    assert!(!generated.contains("CHANNEL_VALUE_HERE"), "{name}:\n{generated}");
+                    assert!(!generated.contains("tally_counter"), "{name}:\n{generated}");
+                    assert!(generated.contains("llStringLength"), "{name}:\n{generated}");
+                    assert!(generated.contains("40 + 2"), "{name}:\n{generated}");
+                }
+                "inline" => {
+                    assert!(!generated.contains("announce_greeting"), "{name}:\n{generated}");
+                    assert!(generated.contains("CHANNEL_VALUE_HERE"), "{name}:\n{generated}");
+                }
+                "folding" => {
+                    assert!(!generated.contains("40 + 2"), "{name}:\n{generated}");
+                    assert!(generated.contains("\"42\""), "{name}:\n{generated}");
+                    assert!(generated.contains("CHANNEL_VALUE_HERE"), "{name}:\n{generated}");
+                }
+                "local constants" => {
+                    assert!(!generated.contains("local_channel"), "{name}:\n{generated}");
+                    assert!(generated.contains("llSay(7,"), "{name}:\n{generated}");
+                    assert!(generated.contains("CHANNEL_VALUE_HERE"), "{name}:\n{generated}");
+                }
+                "increments" => {
+                    assert!(generated.contains("++tally_counter;"), "{name}:\n{generated}");
+                    assert!(generated.contains("40 + 2"), "{name}:\n{generated}");
+                }
+                "builtin folds" => {
+                    assert!(!generated.contains("llStringLength"), "{name}:\n{generated}");
+                    assert!(generated.contains("(string)4"), "{name}:\n{generated}");
+                    assert!(generated.contains("40 + 2"), "{name}:\n{generated}");
+                }
+                other => panic!("unknown pipeline case {other}"),
+            }
+        }
     }
 }

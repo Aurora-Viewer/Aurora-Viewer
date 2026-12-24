@@ -89,6 +89,25 @@ struct Token {
     kind: Kind,
 }
 
+/// How a token may be read by a caller that scans code structure: a word, a
+/// literal atom, one punctuation character, or a token whose inside is not
+/// code (space, comment, preprocessor line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lex {
+    Word,
+    Atom,
+    Punct,
+    Space,
+    Comment,
+    Directive,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Lexed {
+    pub bytes: Range<usize>,
+    pub kind: Lex,
+}
+
 pub(super) fn matching_open_brace(source: &str, close: usize) -> Option<usize> {
     let mut stack = Vec::new();
     for token in tokens(source, false) {
@@ -285,6 +304,29 @@ fn tokens(source: &str, lua: bool) -> Vec<Token> {
     let mut result = if lua { lua_lex(source) } else { lsl_lex(source) };
     resolve(source, &mut result, lua);
     result
+}
+
+/// The tokens of `source` as [`Lexed`], in order, covering every byte.
+pub(super) fn lexed(source: &str, lua: bool) -> Vec<Lexed> {
+    tokens(source, lua)
+        .into_iter()
+        .map(|token| {
+            let kind = match token.kind {
+                Kind::String | Kind::Number | Kind::Float => Lex::Atom,
+                Kind::Comment => Lex::Comment,
+                Kind::Preprocessor => Lex::Directive,
+                Kind::Plain => {
+                    if source[token.bytes.clone()].chars().all(char::is_whitespace) {
+                        Lex::Space
+                    } else {
+                        Lex::Punct
+                    }
+                }
+                _ => Lex::Word,
+            };
+            Lexed { bytes: token.bytes, kind }
+        })
+        .collect()
 }
 
 fn lsl_lex(source: &str) -> Vec<Token> {
@@ -534,6 +576,43 @@ pub(crate) fn highlight(source: &str) -> Vec<(Range<usize>, ColorRole)> {
         .collect()
 }
 
+pub(super) fn overview_lines(source: &str, lua: bool, tab: usize) -> Vec<(Option<(usize, usize)>, ColorRole)> {
+    let spans = tokens(source, lua);
+    let mut token = 0;
+    let mut start = 0;
+    source
+        .split('\n')
+        .map(|line| {
+            let trimmed = line.trim_end();
+            let content = trimmed.trim_start();
+            let byte = start + trimmed.len() - content.len();
+            while token < spans.len() && spans[token].bytes.end <= byte {
+                token += 1;
+            }
+            let role = spans
+                .get(token)
+                .filter(|span| span.bytes.contains(&byte))
+                .map_or(ColorRole::Text, |span| span.kind.role());
+            let columns = |text: &str| {
+                let tab = tab.max(1);
+                let mut column = 0usize;
+                for ch in text.chars() {
+                    column += if ch == '\t' { super::indent::next_stop(column, tab) } else { 1 };
+                }
+                column
+            };
+            let bar = if content.is_empty() {
+                None
+            } else {
+                let left = columns(&trimmed[..trimmed.len() - content.len()]);
+                Some((left, columns(trimmed)))
+            };
+            start += line.len() + 1;
+            (bar, role)
+        })
+        .collect()
+}
+
 #[derive(PartialEq)]
 struct Style {
     font: FontId,
@@ -696,6 +775,26 @@ impl Highlighter {
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[test]
+    fn overview_preserves_lines_indentation_and_syntax_colors() {
+        let lines = overview_lines("// comment\n\tinteger n = 1;\n\n", false, 4);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].1, ColorRole::Comment);
+        assert_eq!(lines[1].0, Some((4, 18)));
+        assert_eq!(lines[1].1, ColorRole::Type);
+        assert_eq!(lines[2].0, None);
+        assert_eq!(overview_lines("-- comment", true, 4)[0].1, ColorRole::Comment);
+        // mixed tabs and spaces follow the same next-stop columns at any width
+        assert_eq!(overview_lines("a\tb", false, 8)[0].0, Some((0, 9)));
+        assert_eq!(overview_lines("a\tb", false, 2)[0].0, Some((0, 3)));
+        assert_eq!(overview_lines(" \tc", false, 4)[0].0, Some((4, 5)));
+        assert_eq!(
+            overview_lines(" a\tb", false, 4)[0].0,
+            Some((1, 5)),
+            "the right end expands tabs from the line start"
+        );
+    }
 
     #[test]
     fn detects_only_literal_rgb_vectors_including_endpoints_and_numeric_notation() {
