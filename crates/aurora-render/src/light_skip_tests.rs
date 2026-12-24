@@ -39,13 +39,24 @@ var<private> reflection_probe: bool = false;
 const PI: f32 = 3.14159265359;
 ",
     );
+    // the light sets' size, which `LightWalk` uses
+    let words = common
+        .lines()
+        .find(|l| l.starts_with("const LIGHT_WORDS"))
+        .expect("production LIGHT_WORDS");
+    source += &format!(
+        "{words}
+"
+    );
     for name in ["Light", "LightWalk", "LightAt", "ProbeLookup", "ProbePair", "LLAtmos"] {
         source += &shader_struct(common, name);
     }
     source += "
 fn light_walk(world_pos: vec3<f32>, frag: vec2<f32>) -> LightWalk {
-    return LightWalk(vec2<u32>(1u, 0u), vec2<u32>(2u, 0u));
+    return LightWalk(1u, 0u, 1u, 0xffffffffu, vec3<u32>(0u));
 }
+fn light_word(k: u32, cell: vec3<u32>, flip: u32) -> u32 { return select(2u, 1u, flip != 0u); }
+fn projector_words() -> u32 { return 1u; }
 fn local_share(frag: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 fn shared_light(i: i32, share: vec3<f32>) -> Light {
     return Light(vec4<f32>(1.0, 2.0, 3.0, 10.0), vec4<f32>(3.0, 2.0, 1.0, 0.5));
@@ -586,4 +597,87 @@ fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
     assert!(body.contains(
         "    m.n = n;\n    if (!lean || rec.tex.y != 1u) {\n        let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);\n        if (rec.tex.y != 1u) {\n            m.n = mapped;\n        }\n    }\n"
     ));
+}
+
+/// The production walk gives every light of a fragment once, in the list's
+/// order, across the words of the set: the point lights then, apart, the
+/// projectors, with the sets and without them.
+#[test]
+fn the_light_walk_crosses_the_words_of_the_set_in_order_gpu() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let words = common
+        .lines()
+        .find(|l| l.starts_with("const LIGHT_WORDS"))
+        .expect("production LIGHT_WORDS");
+    let mut source = format!("{words}\n");
+    for name in ["LightMask", "LightWalk"] {
+        source += &shader_struct(&common, name);
+    }
+    source += "
+struct Frame {
+    params: vec4<f32>,
+    light_grid: vec4<f32>,
+    light_forward: vec4<f32>,
+    light_mode: vec4<u32>,
+    light_columns: array<LightMask, 2>,
+    light_rows: array<LightMask, 2>,
+    light_slices: array<LightMask, 2>,
+    light_projectors: LightMask,
+}
+var<private> frame: Frame;
+fn tile_cell(world_pos: vec3<f32>, frag: vec2<f32>, grid: vec2<f32>, forward: vec3<f32>) -> vec3<u32> { return vec3<u32>(1u); }
+";
+    for name in [
+        "light_set_word",
+        "light_word",
+        "light_words",
+        "projector_words",
+        "light_walk",
+        "projector_walk",
+        "next_light",
+        "any_light",
+    ] {
+        source += &shader_function(&common, name, &[]);
+    }
+    source += "
+// v: which light of the walk, the length of the list, 1 for the projectors,
+// 1 with the sets (the lights out of them: every third)
+fn rule(v: vec4<f32>) -> f32 {
+    let n = u32(v.y);
+    frame.params.w = v.y;
+    frame.light_mode.x = u32(v.w);
+    for (var i = 0u; i < n; i++) {
+        let word = i >> 5u;
+        let bit = 1u << (i & 31u);
+        frame.light_columns[1].w[word >> 2u][word & 3u] |= bit;
+        frame.light_slices[1].w[word >> 2u][word & 3u] |= bit;
+        if (i % 3u != 1u) { frame.light_rows[1].w[word >> 2u][word & 3u] |= bit; }
+        if (i % 5u == 0u) { frame.light_projectors.w[word >> 2u][word & 3u] |= bit; }
+    }
+    if (any_light(vec3<f32>(0.0), vec2<f32>(0.0)) != (n > 0u)) { return -2.0; }
+    var walk = light_walk(vec3<f32>(0.0), vec2<f32>(0.0));
+    if (v.z > 0.0) { walk = projector_walk(walk); }
+    var found = -1;
+    for (var k = 0u; k <= u32(v.x); k++) { found = next_light(&walk); }
+    return f32(found);
+}";
+    let (mut inputs, mut expected) = (Vec::new(), Vec::new());
+    for n in [0usize, 1, 31, 32, 33, 64, 65, 200, 256] {
+        for projectors in [false, true] {
+            for sets in [false, true] {
+                let lights = (0..n).filter(|i| (i % 5 == 0) == projectors && !(sets && i % 3 == 1));
+                // and past the end: none
+                for (k, light) in lights.map(|i| i as f32).chain([-1.0, -1.0]).enumerate() {
+                    inputs.push([k as f32, n as f32, f32::from(u8::from(projectors)), f32::from(u8::from(sets))]);
+                    expected.push(light);
+                }
+            }
+        }
+    }
+    let Some(results) = evaluate(&source, &inputs) else {
+        return;
+    };
+    for ((input, light), result) in inputs.iter().zip(&expected).zip(&results) {
+        assert_eq!(result, light, "{input:?}");
+    }
 }

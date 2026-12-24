@@ -2082,11 +2082,16 @@ pub struct Settings {
     pub others_attached_lights: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
-    /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
-    /// Legacy Viewer's slider goes to 8192 with 256 by default: every value
-    /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
-    /// Viewer's Low.
+    /// RenderLocalLightCount). 0 to the 256 the renderer holds, the Legacy
+    /// Viewer's default (its slider goes to 8192): every value from 256 up
+    /// draws the same lights here. 8 in Potato, as the Legacy Viewer's Low.
+    /// Saved under a key of its own since version 58: an earlier build caps
+    /// `local_light_count` at its 64 and would write that back.
+    #[serde(rename = "nearby_light_count")]
     pub local_light_count: u32,
+    /// The count under its key before version 58, read once (`sanitized`).
+    #[serde(rename = "local_light_count", skip_serializing)]
+    pub(crate) former_local_light_count: Option<u32>,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
     /// Screen-space contact shadows of the sun or the moon, beyond the
@@ -2598,7 +2603,13 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 57;
+pub(crate) const SETTINGS_VERSION: u32 = 58;
+
+/// A light count saved before version 58: the renderer held 64 lights, so 64
+/// was "all of them", and takes the 256 it holds now.
+pub(crate) fn light_count_before_58(n: u32) -> u32 {
+    if n == 64 { crate::scene::lights::MAX_LIGHTS as u32 } else { n }
+}
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3449,6 +3460,7 @@ impl Default for Settings {
             projector_shadows: true,
             others_attached_lights: true,
             local_light_count: crate::scene::lights::MAX_LIGHTS as u32,
+            former_local_light_count: None,
             projector_shadow_limit: 2,
             contact_shadows: false,
             soft_shadows: false,
@@ -4189,6 +4201,19 @@ impl Settings {
             // new default: the chat bar keeps the keyboard after sending
             // (every file wrote the old "off")
             self.chat_keep_focus = true;
+        }
+        let former_lights = self.former_local_light_count.take();
+        if self.settings_version < 58 {
+            // the renderer held 64 lights, so 64 was "all of them": the list
+            // now holds 256, and a count still at the former top takes it,
+            // the saved profiles' too. Before the level upgrades below, which
+            // compare the count with levels that now hold 256
+            if let Some(n) = former_lights {
+                self.local_light_count = light_count_before_58(n);
+            }
+            for saved in self.graphics_saved.values_mut() {
+                saved.quality.local_light_count = light_count_before_58(saved.quality.local_light_count);
+            }
         }
         if self.settings_version < 18 {
             // Deluxe now takes GTAO: a profile still exactly on the former
@@ -7175,6 +7200,61 @@ mod tests {
         let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
         assert!(reloaded.water_effects.enabled, "a choice made after the update stays");
         assert!(reloaded.colored_sky_ambient, "a choice made after the update stays");
+    }
+
+    /// 64 was every light the renderer held: a file still there takes the
+    /// 256 it holds now, its saved profiles too; a lower count chosen by
+    /// hand stays.
+    #[test]
+    fn nearby_lights_at_the_former_top_take_the_new_one() {
+        let all = crate::scene::lights::MAX_LIGHTS as u32;
+        let load = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("load settings").sanitized();
+        let former = |count: u32| load(serde_json::json!({ "settings_version": 53, "local_light_count": count }));
+        assert_eq!(former(64).local_light_count, all);
+        assert_eq!(former(20).local_light_count, 20);
+        let chosen = load(serde_json::json!({ "settings_version": SETTINGS_VERSION, "nearby_light_count": 64 }));
+        assert_eq!(chosen.local_light_count, 64, "a 64 chosen after the update stays");
+        // an earlier build saving this file writes its own capped key and
+        // keeps the new one it does not know: the new one wins
+        let both = load(serde_json::json!({
+            "settings_version": SETTINGS_VERSION, "nearby_light_count": all, "local_light_count": 64
+        }));
+        assert_eq!(both.local_light_count, all);
+        let saved = |count: u32| {
+            let mut profile = crate::graphics_presets::saved::Saved::default();
+            profile.quality.local_light_count = count;
+            serde_json::to_value(profile).expect("profile serializes")
+        };
+        let file = load(serde_json::json!({
+            "settings_version": 53, "graphics_saved": { "all": saved(64), "few": saved(20) }
+        }));
+        assert_eq!(file.graphics_saved["all"].quality.local_light_count, all);
+        assert_eq!(file.graphics_saved["few"].quality.local_light_count, 20);
+    }
+
+    /// An earlier file holds its count under the former key, at the former
+    /// top: the level upgrades, which compare it, still find their level.
+    #[test]
+    fn level_upgrades_read_the_former_light_count() {
+        use crate::graphics_presets::{Preset, deluxe_v45};
+        let path = scratch_settings_file();
+        let former = |version: u32, level: &dyn Fn(&mut Settings)| {
+            let mut s = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            level(&mut s);
+            let mut file = serde_json::to_value(s).expect("synthetic saved settings");
+            let map = file.as_object_mut().expect("settings object");
+            map.remove("ray_tracing");
+            map.remove("nearby_light_count");
+            map.insert("local_light_count".into(), 64.into());
+            let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+            s.finished(newer)
+        };
+        assert_eq!(Preset::matching(&former(44, &|s| deluxe_v45().write(s))), Some(Preset::High));
+        let low = former(38, &|s| Preset::Low.apply(s));
+        assert_eq!(low.blend_order, Preset::Low.values().blend_order, "Low keeps its sorted order");
     }
 
     #[test]

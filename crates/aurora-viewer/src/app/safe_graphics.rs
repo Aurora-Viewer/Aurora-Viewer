@@ -151,6 +151,10 @@ fn queue_path() -> std::path::PathBuf {
 struct Backup {
     #[serde(flatten)]
     values: Values,
+    /// The settings' version the values are of, 0 in a file written before
+    /// it was kept ([`Backup::upgraded`]).
+    #[serde(default)]
+    settings_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     weather_quality: Option<crate::weather::WeatherQuality>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,15 +178,30 @@ impl Backup {
         let saved_profile = s.graphics_saved_active.clone();
         Backup {
             values: Values::read(s),
+            settings_version: crate::settings::SETTINGS_VERSION,
             weather_quality: Some(s.weather.quality),
             saved_profile_entry: saved_profile.as_ref().and_then(|name| s.graphics_saved.get(name)).cloned(),
             saved_profile,
         }
     }
 
+    /// The settings kept aside by an earlier version, as `sanitized` brings
+    /// the settings' own up to date.
+    fn upgraded(mut self) -> Backup {
+        if self.settings_version < 58 {
+            let entry = self.saved_profile_entry.as_mut().map(|saved| &mut saved.quality);
+            for values in std::iter::once(&mut self.values).chain(entry) {
+                values.local_light_count = crate::settings::light_count_before_58(values.local_light_count);
+            }
+        }
+        self.settings_version = crate::settings::SETTINGS_VERSION;
+        self
+    }
+
     fn write(self, s: &mut crate::settings::Settings) {
         let Backup {
             values,
+            settings_version: _,
             weather_quality,
             saved_profile,
             saved_profile_entry,
@@ -834,7 +853,11 @@ fn load_kept(path: &std::path::Path) -> std::io::Result<Kept> {
         crate::atomic_file::Published::Absent => return Err(std::io::ErrorKind::NotFound.into()),
         crate::atomic_file::Published::Refused(e) => return Err(e),
     };
-    serde_json::from_slice(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    let kept: Kept = serde_json::from_slice(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    Ok(Kept {
+        backup: kept.backup.upgraded(),
+        ..kept
+    })
 }
 
 /// `backup` written to `path` by the save thread of `queue` ([`queue_path`]),
@@ -1464,6 +1487,34 @@ mod tests {
         assert!(!left_by_hand(false, Preset::matching(&settings)), "nothing kept aside");
         // new trouble still offers the safe graphics
         assert_eq!(at_start(true, false, false, false, None), Some(SafeGraphics::Offer));
+    }
+
+    /// Settings kept aside when the renderer held 64 lights: 64 was all of
+    /// them and comes back as the 256 it holds now, the saved profile's too;
+    /// a lower count, or a 64 chosen since, comes back as it was.
+    #[test]
+    fn a_light_count_kept_aside_by_an_earlier_version_is_brought_up_to_date() {
+        let all = crate::scene::lights::MAX_LIGHTS as u32;
+        let back = |count: u32, earlier: bool| {
+            let mut settings = crate::settings::Settings {
+                local_light_count: count,
+                ..Default::default()
+            };
+            let profile = crate::graphics_presets::saved::Saved::capture(&settings);
+            settings.graphics_saved.insert("mine".into(), profile);
+            settings.graphics_saved_active = Some("mine".into());
+            let mut file = serde_json::to_value(Backup::read(&settings)).expect("backup serializes");
+            if earlier {
+                file.as_object_mut().expect("an object").remove("settings_version");
+            }
+            let kept: Backup = serde_json::from_value(file).expect("backup read");
+            let kept = kept.upgraded();
+            let entry = kept.saved_profile_entry.expect("the profile's entry");
+            (kept.values.local_light_count, entry.quality.local_light_count)
+        };
+        assert_eq!(back(64, true), (all, all));
+        assert_eq!(back(20, true), (20, 20));
+        assert_eq!(back(64, false), (64, 64));
     }
 
     #[test]

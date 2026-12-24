@@ -85,7 +85,7 @@
 // the beam unshadowed, as the Legacy Viewer's blended faces (alphaF.glsl).
 // The Legacy Viewer shadows two projectors, by
 // maps (spotLightF.glsl, pipeline.cpp RenderShadowDetail); traced, every
-// projector of the list casts, at any distance.
+// projector of the traced head of the list casts, at any distance.
 //
 // Glass: a ray that nothing stops goes on through the blended faces on its
 // way (`lamp_trace`), and what they leave of the light's red, green and
@@ -442,7 +442,7 @@ fn unpack_reset(z: u32) -> vec4<f32> {
 }
 
 // Sets of lights, a bit each in the list's order, as common.wgsl walks
-// them (`light_set`, `next_light`). A pixel walked the whole list, three
+// them (`light_set_word`, `next_light`). A pixel walked the whole list, three
 // times and more where many lights reach it, for the few whose sphere holds
 // it: it walks the lights of its screen tile and its depth, which the frame
 // has sorted for the shading. The same lights in the same order, so the
