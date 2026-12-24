@@ -139,6 +139,64 @@ fn the_user_colours_are_daltonised() {
     assert_eq!(adapt(faint, full(d)).a(), 90);
 }
 
+/// Linear RGB form of [`adapt`] (no sRGB round-trip, no mid-path clamp):
+/// what the post-pass matrix applies.
+fn linear_daltonize(c: Rgb, v: Vision) -> Rgb {
+    use super::{apply_post_matrix, post_matrix};
+    apply_post_matrix(&post_matrix(v), c)
+}
+
+#[test]
+fn post_matrix_matches_adapt_in_linear_rgb() {
+    use super::{IDENTITY3, daltonize_linear_matrix, mat3_add, mat3_scale};
+    let probes: [Rgb; 5] = [
+        linear(Color32::from_rgb(220, 60, 60)),
+        linear(Color32::from_rgb(60, 180, 60)),
+        linear(Color32::from_rgb(60, 120, 220)),
+        linear(Color32::from_rgb(200, 200, 40)),
+        linear(Color32::from_rgb(40, 200, 200)),
+    ];
+    for d in [Deficiency::Protan, Deficiency::Deutan, Deficiency::Tritan, Deficiency::Mono] {
+        for strength in [0.25, 1.0] {
+            let v = Vision::new(d, strength);
+            let target = daltonize_linear_matrix(d);
+            let blended = mat3_add(&mat3_scale(&IDENTITY3, 1.0 - strength), &mat3_scale(&target, strength));
+            for c in probes {
+                let expected = mul(&blended, c);
+                let got = linear_daltonize(c, v);
+                for ch in 0..3 {
+                    assert!(
+                        (expected[ch] - got[ch]).abs() < 1e-5,
+                        "{d:?} {strength} ch {ch}: {got:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn color_blindness_world_setting_round_trips() {
+    use crate::settings::Settings;
+    let mut s = Settings::default();
+    assert!(!s.color_blindness_world);
+    s.color_blindness_world = true;
+    let json = serde_json::to_string(&s).expect("serialize");
+    let loaded: Settings = serde_json::from_str(&json).expect("deserialize");
+    assert!(loaded.color_blindness_world);
+    let legacy: Settings = serde_json::from_str(r#"{"color_blindness":"Off"}"#).expect("legacy");
+    assert!(!legacy.color_blindness_world);
+}
+
+#[test]
+fn post_matrix_off_is_identity() {
+    use super::{apply_post_matrix, post_matrix};
+    let m = post_matrix(Vision::OFF);
+    let rgb = [0.2, 0.5, 0.9];
+    assert_eq!(apply_post_matrix(&m, rgb), rgb);
+    assert_eq!(post_matrix(Vision::new(Deficiency::Deutan, 0.0)), m);
+}
+
 #[test]
 fn the_choice_is_stored_and_read_back() {
     for d in Deficiency::ALL {

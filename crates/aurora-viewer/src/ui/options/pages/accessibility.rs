@@ -104,6 +104,11 @@ pub fn page(cx: &mut Cx) {
                     changed
                 },
             );
+            cx.toggle(
+                tr!("ui-options-color-blindness-world"),
+                tr!("ui-options-color-blindness-world-help"),
+                &field!(color_blindness_world),
+            );
         });
         cx.link_as("accessibility.color_blindness_preview").wide().row(
             tr!("ui-options-color-blindness-preview"),

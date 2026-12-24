@@ -1863,6 +1863,9 @@ pub struct Settings {
     pub color_blindness: crate::colorblind::Deficiency,
     /// How strongly (0–1, 1 by default: the full correction).
     pub color_blindness_strength: f32,
+    /// Preferences › Accessibility › Colour blindness: daltonize the 3D
+    /// world in the post pass as well (off by default: the interface only).
+    pub color_blindness_world: bool,
     /// Preferences › Accessibility › Vision: the high contrast palette
     /// (`crate::high_contrast`, #906) instead of the skin's colours, off by
     /// default.
@@ -3371,6 +3374,7 @@ impl Default for Settings {
             preview_camera_buttons: false,
             color_blindness: crate::colorblind::Deficiency::Off,
             color_blindness_strength: 1.0,
+            color_blindness_world: false,
             high_contrast: false,
             disable_glass: false,
             scroll_bars: crate::scroll_bars::ScrollBars::DEFAULT,

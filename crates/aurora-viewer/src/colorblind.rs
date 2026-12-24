@@ -280,6 +280,83 @@ fn lightness_to_luminance(l: f32) -> f32 {
 }
 
 /// The palette for a vision (see the module's comment).
+pub(crate) const IDENTITY3: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// Column-major `mat3x3` columns for the post pass (WGSL `vec4` padding).
+pub fn post_matrix_columns(m: &[[f32; 3]; 3]) -> [[f32; 4]; 3] {
+    [
+        [m[0][0], m[1][0], m[2][0], 0.0],
+        [m[0][1], m[1][1], m[2][1], 0.0],
+        [m[0][2], m[1][2], m[2][2], 0.0],
+    ]
+}
+
+pub(crate) fn mat3_add(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            out[i][j] = a[i][j] + b[i][j];
+        }
+    }
+    out
+}
+
+pub(crate) fn mat3_scale(a: &[[f32; 3]; 3], s: f32) -> [[f32; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            out[i][j] = a[i][j] * s;
+        }
+    }
+    out
+}
+
+/// Linear RGB daltonization as in [`adapt`], without clamp or sRGB round trip.
+pub(crate) fn daltonize_linear_matrix(d: Deficiency) -> [[f32; 3]; 3] {
+    match d {
+        Deficiency::Off => IDENTITY3,
+        Deficiency::Mono => {
+            let w = [0.2126, 0.7152, 0.0722];
+            [[w[0], w[1], w[2]], [w[0], w[1], w[2]], [w[0], w[1], w[2]]]
+        }
+        d => {
+            let s = match d {
+                Deficiency::Protan => &PROTAN,
+                Deficiency::Deutan => &DEUTAN,
+                Deficiency::Tritan => &TRITAN,
+                _ => unreachable!(),
+            };
+            let loss = mat3_add(&IDENTITY3, &mat3_scale(s, -1.0));
+            let mut m = IDENTITY3;
+            if d == Deficiency::Tritan {
+                for j in 0..3 {
+                    m[0][j] += loss[0][j] + 0.7 * loss[2][j];
+                    m[1][j] += loss[1][j] + 0.7 * loss[2][j];
+                }
+            } else {
+                for j in 0..3 {
+                    m[1][j] += 0.7 * loss[0][j] + loss[1][j];
+                    m[2][j] += 0.7 * loss[0][j] + loss[2][j];
+                }
+            }
+            m
+        }
+    }
+}
+
+/// The daltonize matrix for the 3D post pass (linear RGB): identity when
+/// [`Vision::active`] is false.
+pub fn post_matrix(v: Vision) -> [[f32; 4]; 3] {
+    let v = Vision::new(v.deficiency, v.strength);
+    if !v.active() {
+        return post_matrix_columns(&IDENTITY3);
+    }
+    let target = daltonize_linear_matrix(v.deficiency);
+    let s = v.strength;
+    let blended = mat3_add(&mat3_scale(&IDENTITY3, 1.0 - s), &mat3_scale(&target, s));
+    post_matrix_columns(&blended)
+}
+
 pub fn palette(mut p: Palette, v: Vision) -> Palette {
     if !v.active() {
         return p;
@@ -350,6 +427,11 @@ pub fn palette(mut p: Palette, v: Vision) -> Palette {
         }
     }
     p
+}
+
+#[cfg(test)]
+pub(crate) fn apply_post_matrix(columns: &[[f32; 4]; 3], c: Rgb) -> Rgb {
+    [0, 1, 2].map(|i| (0..3).map(|j| columns[j][i] * c[j]).sum::<f32>().clamp(0.0, 1.0))
 }
 
 #[cfg(test)]

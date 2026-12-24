@@ -2819,6 +2819,10 @@ pub struct FrameParams {
     /// The land past the draw distance (far_terrain.rs, Aurora's own); None:
     /// none, at no cost.
     pub far_terrain: Option<crate::far_terrain::FarFrame>,
+    /// Daltonize matrix for the post pass (`post.wgsl`), column-major
+    /// `mat3x3` columns with `vec4` padding; identity when the world filter
+    /// is off.
+    pub colorblind: [[f32; 4]; 3],
 }
 
 /// The volumetric clouds' inputs that are not in the sky: where the camera

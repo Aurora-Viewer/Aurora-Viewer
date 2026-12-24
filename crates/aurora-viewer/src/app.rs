@@ -15427,6 +15427,11 @@ impl App {
                     .and_then(|slot| gfx.renderer.textures.revision_of(slot))
                     .unwrap_or(0),
             ),
+            colorblind: crate::colorblind::post_matrix(if self.settings.color_blindness_world {
+                wanted_vision(&self.settings)
+            } else {
+                crate::colorblind::Vision::new(crate::colorblind::Deficiency::Off, 1.0)
+            }),
         };
         // the Director's fades and titles, drawn into the picture
         fp.rlva_overlays.extend(self.director_finish_overlays((w, h)));

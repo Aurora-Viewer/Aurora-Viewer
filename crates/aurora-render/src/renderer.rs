@@ -428,6 +428,9 @@ struct PostU {
     /// The key color of a cut-out live view (`FrameParams::cutout_key`),
     /// linear RGB.
     cutout_key: [f32; 4],
+    colorblind0: [f32; 4],
+    colorblind1: [f32; 4],
+    colorblind2: [f32; 4],
 }
 
 /// One step of a color channel of `format`, for the noise the post pass
@@ -17237,6 +17240,9 @@ impl Backend {
             },
             photo_part: photo_part(f.photo_tile),
             cutout_key: f.cutout_key.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
+            colorblind0: f.colorblind[0],
+            colorblind1: f.colorblind[1],
+            colorblind2: f.colorblind[2],
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
         if let (true, Some(t)) = (self.contact_now, &self.targets.contact) {

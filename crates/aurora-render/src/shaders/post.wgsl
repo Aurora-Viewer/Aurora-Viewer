@@ -91,6 +91,10 @@ struct PostParams {
     photo_part: vec4<f32>,
     // the key color of a cut-out live view (FrameParams::cutout_key), linear
     cutout_key: vec4<f32>,
+    // linear RGB daltonize for the 3D world (accessibility), identity when off
+    colorblind0: vec4<f32>,
+    colorblind1: vec4<f32>,
+    colorblind2: vec4<f32>,
 };
 @group(0) @binding(2) var<uniform> post: PostParams;
 // Blurred glow (512x512, display space), see glow.wgsl.
@@ -448,6 +452,13 @@ fn fs_post(in: Out) -> @location(0) vec4<f32> {
         m = mix(checker, m, cutout_cover(in.uv));
     } else if (post.cutout > 0.5) {
         alpha = cutout_cover(in.uv);
+    }
+    if (post.debug_glow < 0.5) {
+        m = clamp(
+            post.colorblind0.xyz * m.x + post.colorblind1.xyz * m.y + post.colorblind2.xyz * m.z,
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
     }
     // (the debug view is read by its numbers: no noise on it)
     let steps = select(post.dither, 0.0, post.debug_glow > 0.5);
