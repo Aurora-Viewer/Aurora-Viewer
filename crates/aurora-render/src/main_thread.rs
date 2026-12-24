@@ -2204,6 +2204,9 @@ impl Renderer {
             return RenderStats {
                 render_thread: true,
                 wait_render_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                // (a slow arrival is not a card without timers: the draw
+                // distance steps wait for its first measure)
+                gpu_timed: self.last_stats.gpu_timed,
                 ..Default::default()
             };
         }
