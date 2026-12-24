@@ -2794,7 +2794,7 @@ app-graphics-start-failed-advice =
 
     詳細：{ $e }
 app-graphics-start-unlisted =
-    Windowsはグラフィックカード（{ $gpu }）を認識していますが、Auroraビューアが描画に使うVulkanはカードを１つも検出していません。カードのVulkanドライバがないか、壊れている可能性があります。
+    Windowsはグラフィックカード{ $count }枚（{ $gpu }）を認識していますが、Auroraビューアが描画に使うVulkanはカードを１つも検出していません。カードのVulkanドライバがないか、壊れている可能性があります。
 
     試すべきこと：
     ・カードのメーカーのウェブサイト（{ $site }）から最新のドライバをインストールしてください。「クリーンインストール」を選べる場合は選んでください。ＰＣメーカーやWindows UpdateのドライバにはVulkanが含まれていないことがあります。
