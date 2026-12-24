@@ -46,8 +46,11 @@
 //!   asset's inverse bind matrices, its vertices placed by its bind shape
 //!   matrix (the bind pose of LLSkinningUtil, `inverse_bind × bind_shape`:
 //!   glTF has no bind shape), and each vertex's joints and weights. Every
-//!   skin also lists the file's other joints, so the tools build one
-//!   armature from mPelvis. The mesh is written in its bind pose.
+//!   skin also lists its skeleton's other joints, so the tools build one
+//!   armature from mPelvis. The mesh is written in its bind pose, where the
+//!   skeleton has it: the object's place in the region is not the rig's.
+//!   Two meshes that bind the same joint differently cannot both rest on one
+//!   skeleton: the second gets one of its own (`rigs`).
 
 use super::model::Model;
 use super::{Settings, TextureFiles};
@@ -163,7 +166,7 @@ fn written_bind(skeleton: &Skeleton, name: &str, inverse: glam::Mat4) -> glam::M
 /// The joint nodes of the rigged meshes' skins, under the root (node 0):
 /// each joint they name and its parents up to mPelvis, in the skeleton's
 /// tree. A joint a mesh weights stands at its bind transform, the inverse
-/// of the mesh's inverse bind matrix (the first mesh that names it), so
+/// of the mesh's inverse bind matrix (`rigs`: the same for each mesh), so
 /// every tool shows the mesh in its bind pose: a body kit bound in an
 /// A-pose stays in it (on the default T-pose skeleton its arms were pulled
 /// 45° away). A parent no mesh weights stands at its default place
@@ -178,6 +181,44 @@ struct Joints {
     /// The skeleton's joint nodes in order, each with its rest transform in
     /// the grid's frame (the root's turn to Y up left out).
     rest: Vec<(usize, glam::Mat4)>,
+}
+
+/// How far apart two binds of a joint may be, as matrices, and still be the
+/// same: a millimetre, or as much at a metre from the joint.
+const SAME_BIND: f32 = 1e-3;
+
+/// The skins (their places in `skins`) that share a skeleton: those that bind
+/// every joint they have in common at the same place. One for the parts of a
+/// body kit; a mesh bound in another pose has its own, or it would show
+/// deformed at rest.
+fn rigs(skeleton: &Skeleton, skins: &[&SkinInfo]) -> Vec<Vec<usize>> {
+    let mut rigs: Vec<(Vec<usize>, HashMap<String, glam::Mat4>)> = Vec::new();
+    for (i, skin) in skins.iter().enumerate() {
+        let mut binds: HashMap<String, glam::Mat4> = HashMap::new();
+        for (name, inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
+            let bind = written_bind(skeleton, name, *inverse).inverse();
+            if bind.is_finite() {
+                // (a name and its alias are one joint)
+                let joint = skeleton.find(name).map_or(name, |j| &skeleton.joints[j].name);
+                binds.entry(joint.clone()).or_insert(bind);
+            }
+        }
+        let agrees = |rig: &HashMap<String, glam::Mat4>| {
+            binds
+                .iter()
+                .all(|(joint, bind)| rig.get(joint).is_none_or(|b| b.abs_diff_eq(*bind, SAME_BIND)))
+        };
+        match rigs.iter_mut().find(|(_, rig)| agrees(rig)) {
+            Some((members, rig)) => {
+                members.push(i);
+                for (joint, bind) in binds {
+                    rig.entry(joint).or_insert(bind);
+                }
+            }
+            None => rigs.push((vec![i], binds)),
+        }
+    }
+    rigs.into_iter().map(|(members, _)| members).collect()
 }
 
 fn joint_nodes(skeleton: &Skeleton, skins: &[&SkinInfo], nodes: &mut Vec<Value>) -> Joints {
@@ -459,59 +500,66 @@ pub fn write_glb(
     }
 
     // Each skin: the joints it weights, with the asset's bind pose, then
-    // every other joint of the file's skeleton, with the inverse of its rest
+    // every other joint of its skeleton, with the inverse of its rest
     // transform (no vertex follows them): one armature from mPelvis for all
-    // the rigged meshes in tools that build one per skin root (Blender).
-    let mut gltf_skins: Vec<Value> = Vec::new();
+    // the meshes of a rig in tools that build one per skin root (Blender).
+    let mut gltf_skins: Vec<Value> = vec![Value::Null; skins.len()];
     if let Some(skeleton) = skeleton.filter(|_| !skins.is_empty()) {
-        let joints = joint_nodes(skeleton, &skins, &mut nodes);
-        for skin in &skins {
-            let mut list: Vec<usize> = Vec::new();
-            let mut bind: Vec<[f32; 16]> = Vec::new();
-            for (name, inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
-                // (joint_nodes made one for every skin name; a name it ever
-                // misses gets a node of its own rather than a panic that
-                // would stop the export, under the root so that it stays in
-                // the scene's tree)
-                let mut node = match joints.by_name.get(name) {
-                    Some(&node) => node,
-                    None => {
-                        nodes.push(json!({ "name": name }));
-                        let own = nodes.len() - 1;
-                        if let Some(children) = nodes[0]["children"].as_array_mut() {
-                            children.push(json!(own));
+        for rig in rigs(skeleton, &skins) {
+            let members: Vec<&SkinInfo> = rig.iter().map(|&i| skins[i]).collect();
+            let joints = joint_nodes(skeleton, &members, &mut nodes);
+            for (&at, skin) in rig.iter().zip(&members) {
+                let mut list: Vec<usize> = Vec::new();
+                let mut bind: Vec<[f32; 16]> = Vec::new();
+                for (name, inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
+                    // (joint_nodes made one for every skin name; a name it ever
+                    // misses gets a node of its own rather than a panic that
+                    // would stop the export, under the root so that it stays in
+                    // the scene's tree)
+                    let mut node = match joints.by_name.get(name) {
+                        Some(&node) => node,
+                        None => {
+                            nodes.push(json!({ "name": name }));
+                            let own = nodes.len() - 1;
+                            if let Some(children) = nodes[0]["children"].as_array_mut() {
+                                children.push(json!(own));
+                            }
+                            own
                         }
-                        own
+                    };
+                    let inverse = written_bind(skeleton, name, *inverse);
+                    if let Some(first) = list.iter().position(|n| *n == node) {
+                        // a name and its alias both listed: glTF wants each joint
+                        // once, so the second gets a node of its own on the first,
+                        // at its own bind
+                        let local = glam::Mat4::from_cols_array(&bind[first]) * inverse.inverse();
+                        let local = if local.is_finite() { local } else { glam::Mat4::IDENTITY };
+                        nodes.push(json!({ "name": name, "matrix": local.to_cols_array() }));
+                        let own = nodes.len() - 1;
+                        if let Some(children) = nodes[node]["children"].as_array_mut() {
+                            children.push(json!(own));
+                        } else {
+                            nodes[node]["children"] = json!([own]);
+                        }
+                        node = own;
                     }
-                };
-                if list.contains(&node) {
-                    // a name and its alias both listed: glTF wants each joint
-                    // once, so the second gets a node of its own on the first
-                    nodes.push(json!({ "name": name }));
-                    let own = nodes.len() - 1;
-                    if let Some(children) = nodes[node]["children"].as_array_mut() {
-                        children.push(json!(own));
-                    } else {
-                        nodes[node]["children"] = json!([own]);
+                    list.push(node);
+                    bind.push(inverse.to_cols_array());
+                }
+                for (node, rest) in &joints.rest {
+                    if !list.contains(node) {
+                        list.push(*node);
+                        bind.push(rest.inverse().to_cols_array());
                     }
-                    node = own;
                 }
-                list.push(node);
-                bind.push(written_bind(skeleton, name, *inverse).to_cols_array());
+                let matrices = accessor(
+                    &mut buffer,
+                    &floats(&bind),
+                    None,
+                    json!({ "componentType": FLOAT, "count": bind.len(), "type": "MAT4" }),
+                );
+                gltf_skins[at] = json!({ "inverseBindMatrices": matrices, "joints": list });
             }
-            for (node, rest) in &joints.rest {
-                if !list.contains(node) {
-                    list.push(*node);
-                    bind.push(rest.inverse().to_cols_array());
-                }
-            }
-            let matrices = accessor(
-                &mut buffer,
-                &floats(&bind),
-                None,
-                json!({ "componentType": FLOAT, "count": bind.len(), "type": "MAT4" }),
-            );
-            gltf_skins.push(json!({ "inverseBindMatrices": matrices, "joints": list }));
         }
     }
 
@@ -1022,6 +1070,68 @@ mod tests {
         let (pelvis_node, _) = node_named(&doc, "mPelvis");
         let pelvis = skeleton().expect("skeleton").joints[skeleton().expect("skeleton").find("mPelvis").expect("mPelvis")].pos;
         assert!(global(&doc, pelvis_node).w_axis.truncate().abs_diff_eq(pelvis, 1e-5));
+    }
+
+    /// Every joint of every skin stands where its mesh was bound: the node's
+    /// transform cancels the inverse bind matrix.
+    fn assert_bind_pose(doc: &Value, bin: &[u8]) {
+        for (s, skin) in doc["skins"].as_array().expect("skins").iter().enumerate() {
+            let matrices = accessor_floats(doc, bin, skin["inverseBindMatrices"].as_u64().expect("ibm") as usize);
+            for (k, joint) in skin["joints"].as_array().expect("joints").iter().enumerate() {
+                let ibm = glam::Mat4::from_cols_slice(&matrices[k * 16..k * 16 + 16]);
+                let pose = global(doc, joint.as_u64().expect("joint") as usize) * ibm;
+                assert!(pose.abs_diff_eq(glam::Mat4::IDENTITY, 2e-3), "skin {s}, joint {k}: {pose:?}");
+            }
+        }
+    }
+
+    fn joint_list(doc: &Value, skin: usize) -> &Vec<Value> {
+        doc["skins"][skin]["joints"].as_array().expect("joints")
+    }
+
+    #[test]
+    fn meshes_bound_in_other_poses_do_not_share_a_skeleton() {
+        let glb_of = |change: &dyn Fn(&mut SkinInfo)| {
+            let (mut model, skin) = rigged_model();
+            let mut other = (*skin).clone();
+            change(&mut other);
+            let mut second = model.prims[0].clone();
+            second.skin = Some(std::sync::Arc::new(other));
+            model.prims.push(second);
+            read(&write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb"))
+        };
+        let pelvises = |doc: &Value| {
+            let nodes = doc["nodes"].as_array().expect("nodes");
+            nodes.iter().filter(|n| n["name"] == "mPelvis").count()
+        };
+        // the same binds: one skeleton for both
+        let (doc, bin) = glb_of(&|_| {});
+        assert_eq!((pelvises(&doc), doc["skins"].as_array().expect("skins").len()), (1, 2));
+        assert_eq!(joint_list(&doc, 0), joint_list(&doc, 1));
+        assert_bind_pose(&doc, &bin);
+        // as good as the same
+        let (doc, bin) = glb_of(&|skin| skin.inverse_bind[0].w_axis.x += 1e-4);
+        assert_eq!(pelvises(&doc), 1);
+        assert_bind_pose(&doc, &bin);
+        // mChest bound turned: a skeleton of its own, both in their bind pose
+        let (doc, bin) = glb_of(&|skin| skin.inverse_bind[0] = glam::Mat4::from_rotation_x(0.8) * skin.inverse_bind[0]);
+        assert_eq!((pelvises(&doc), doc["skins"].as_array().expect("skins").len()), (2, 2));
+        assert!(joint_list(&doc, 0).iter().all(|j| !joint_list(&doc, 1).contains(j)));
+        assert_bind_pose(&doc, &bin);
+    }
+
+    #[test]
+    fn a_joint_listed_again_by_an_alias_keeps_its_own_bind() {
+        let (mut model, skin) = rigged_model();
+        let skeleton = skeleton().expect("skeleton");
+        let chest = &skeleton.joints[skeleton.find("mChest").expect("mChest")];
+        let mut twice = (*skin).clone();
+        twice.joint_names[1] = chest.aliases.first().expect("mChest has an alias").clone();
+        twice.inverse_bind[1] = glam::Mat4::from_translation(Vec3::new(0.1, 0.0, -1.3));
+        model.prims[0].skin = Some(std::sync::Arc::new(twice));
+        let (doc, bin) = read(&write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb"));
+        assert_ne!(joint_list(&doc, 0)[0], joint_list(&doc, 0)[1]);
+        assert_bind_pose(&doc, &bin);
     }
 
     #[test]
