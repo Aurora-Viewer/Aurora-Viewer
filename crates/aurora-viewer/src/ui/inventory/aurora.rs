@@ -812,6 +812,12 @@ fn explorer_list(
             groups::GroupBy::None
         };
         st.plain.set_group(group, st.view.context_fingerprint());
+        // so does a closed group
+        if let Some(id) = st.reveal
+            && !waits(st, id)
+        {
+            st.plain.open_group_of(id);
+        }
         if let Some(frame) = &mut st.aurora {
             frame.explorer = true;
         }
@@ -837,7 +843,7 @@ fn explorer_list(
         if banded {
             marquee::end(ui, p, st, list_rect, out.id, out.inner_rect);
         }
-        // nor is one in a closed group ever drawn
+        // nor is one the groups do not list ever drawn
         if group != groups::GroupBy::None
             && let Some(id) = st.reveal
             && !waits(st, id)
@@ -2908,10 +2914,39 @@ mod tests {
         for _ in 0..2 {
             resize(&mut h, DEFAULT_SIZE.x);
             assert!(h.st.visible.contains(&Uuid::from_u128(30_000_100)), "the tree shows the selection");
+            // a search made and emptied there changes nothing
+            h.st.search = "sample".into();
+            h.frames(4);
+            h.st.search.clear();
+            controls::after_search(&h.inv, &mut h.st, true);
+            h.frames(20);
             resize(&mut h, 800.0);
             assert_eq!(h.st.browse, folder);
             assert!(h.st.history.can_forward());
         }
+    }
+
+    /// An explorer in the selection's own folder shows it again when the
+    /// window is wide again, wherever it is by then.
+    #[test]
+    fn the_selection_moved_in_the_narrow_window_is_shown_in_the_wide_one() {
+        let mut h = dated_folders_harness(800.0, 0, false);
+        let item = Uuid::from_u128(30_000_100);
+        h.st.show_original(&h.inv, item);
+        h.frames(20);
+        assert_eq!(rules::parent(&h.inv, item), Some(h.st.browse));
+        widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(DEFAULT_SIZE.x, 720.0));
+        h.frames(20);
+        let folder = Uuid::from_u128(20_000_050);
+        assert_ne!(h.st.browse, folder);
+        let mut moved = h.inv.items[&item].clone();
+        moved.parent = folder;
+        h.inv.server_updated(vec![], vec![moved]);
+        h.frames(20);
+        widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(800.0, 720.0));
+        h.frames(20);
+        assert_eq!(h.st.browse, folder);
+        assert!(h.st.visible.contains(&item));
     }
 
     /// An entry shown in the explorer's folder while its filter hides it, or
@@ -2937,11 +2972,11 @@ mod tests {
             h.st.show_received(&h.inv, &h.prefs, COPIED);
             h.frames(20);
             assert_eq!(h.st.reveal, None, "grouped {grouped}");
-            if !grouped {
-                assert_eq!(h.st.folder_filter.as_deref(), Some(""), "the filter gives way");
-                assert_eq!(h.st.selected, Some(COPIED));
-                assert!(h.st.visible.contains(&COPIED));
-            }
+            assert_eq!(h.st.selected, Some(COPIED), "grouped {grouped}");
+            assert!(
+                h.st.visible.contains(&COPIED),
+                "the filter or the group gives way, grouped {grouped}"
+            );
             let elsewhere = Uuid::from_u128(20_000_000);
             h.st.browse = elsewhere;
             h.frames(4);

@@ -228,6 +228,8 @@ pub struct PlainTree {
     pub groups: Vec<(String, usize)>,
     /// The groups closed, by name.
     closed_groups: HashSet<String>,
+    /// The entry whose group opens at the next listing (`open_group_of`).
+    opening: Option<Uuid>,
     /// The filter or a closed group hid entries since the list was last
     /// drawn: the selection drops what is no longer shown (`take_hidden`).
     hid: bool,
@@ -266,6 +268,14 @@ impl PlainTree {
             self.hid = true;
         }
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Opens the group holding `id`, to show it there.
+    pub fn open_group_of(&mut self, id: Uuid) {
+        if !self.closed_groups.is_empty() {
+            self.opening = Some(id);
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     /// Whether entries were hidden since the last call.
@@ -501,8 +511,12 @@ impl PlainTree {
             });
             return;
         }
+        let opening = self.opening.take();
         for (group, members) in super::groups::split(inv, view, &kept, self.group.0, super::view::now()) {
             let index = self.groups.len();
+            if opening.is_some_and(|id| members.contains(&id)) {
+                self.closed_groups.remove(&group.label);
+            }
             let open = !self.closed_groups.contains(&group.label);
             self.groups.push((group.label, members.len()));
             self.rows.push(Row {

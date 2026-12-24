@@ -1083,8 +1083,9 @@ pub struct InventoryUi {
     pub selected: Option<Uuid>,
     rename: Option<InlineRename>,
     reveal: Option<Uuid>,
-    /// The selection the explorer had when the window became the tree, which
-    /// revealed it (`reveal_in_new_layout`).
+    /// The selection when the window became the tree, which revealed it, if
+    /// the explorer was in another folder than its own
+    /// (`reveal_in_new_layout`).
     explorer_left: Option<Uuid>,
     /// A selection waiting for its row to be drawn (`show_copied_folder`).
     pending_select: Option<PendingSelect>,
@@ -1646,15 +1647,15 @@ impl InventoryUi {
     /// The window just went from the explorer to the tree (`compact`) or
     /// back: each has its own list, and only the one drawn had shown the
     /// selection. The other one reveals it now. A search or a filter lists
-    /// its results in both. Back in the explorer, the folder it had shown
-    /// stays, unless something else was chosen in the tree meanwhile; so does
-    /// an explorer already inside the selected folder.
+    /// its results in both. An explorer the user had taken to another folder
+    /// than the selection's comes back to it, unless something else was
+    /// chosen in the tree meanwhile; one inside the selected folder stays.
     fn reveal_in_new_layout(&mut self, inv: &Inventory, compact: bool) {
         let left = self.explorer_left.take();
         if self.result_view() {
             return;
         }
-        if !compact && left.is_some() && left == self.selected {
+        if !compact && left.is_some() && left == self.selected && rules::parent(inv, left.unwrap_or_default()) != Some(self.browse) {
             if self.reveal == left {
                 // the tree's own, not drawn yet
                 self.reveal = None;
@@ -1675,7 +1676,7 @@ impl InventoryUi {
         let listed = (inv.items.contains_key(&id) || inv.folders.contains_key(&id)) && (base == inv.root || rules::under(inv, id, base));
         if listed && (compact || !rules::under(inv, self.browse, id)) {
             self.reveal_item(inv, id);
-            self.explorer_left = compact.then_some(id);
+            self.explorer_left = (compact && rules::parent(inv, id) != Some(self.browse)).then_some(id);
         }
     }
 
