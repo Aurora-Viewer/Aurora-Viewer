@@ -1270,6 +1270,7 @@ mod tests {
     }
 
     /// The token in a transaction folder's name.
+    #[cfg(windows)]
     fn token_of(work: &Path) -> String {
         let name = work.file_name().and_then(|n| n.to_str()).expect("name");
         name.strip_prefix(".aurora-update-").expect("transaction").to_owned()
