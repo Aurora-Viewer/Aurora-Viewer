@@ -466,6 +466,13 @@ impl App {
     /// cursor without having it (`click_pick`), it asks for it and returns:
     /// `resolve_clicks` runs it again with the answer.
     fn run_click(&mut self, click: Click) {
+        // the select-traces demo benchmark (demo.rs, build/demo.rs)
+        // logs each press run with its counters; a press that waits for
+        // the depth runs twice and logs twice, which the log shows
+        let traced = std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some();
+        if traced {
+            self.scene.take_exact_tests();
+        }
         let started = Instant::now();
         self.clicks.running = Some(click);
         match click {
@@ -493,6 +500,16 @@ impl App {
             "run"
         };
         self.note_pick(format_args!("{click:?} {run} in {ms:.2} ms"));
+        if traced {
+            let counts = self.scene.take_exact_tests();
+            log::info!(
+                "demo select-traces press ({click:?} {run}): took {ms:.3} ms, triangles {}, hierarchies {}, selected {:?}, drag {}",
+                counts[2],
+                counts[3],
+                self.build.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                self.build.manip.drag.is_some()
+            );
+        }
     }
 
     /// The cursor ray and the depth under the cursor for the click being
@@ -866,10 +883,27 @@ impl App {
         {
             p.forget(&mut g.renderer);
         }
+        // a queued build release discarded here never completes, so a
+        // slots restore tied to it (picking.rs) would wait for ever:
+        // end the pause now instead
+        self.scene.restore_pick_slots_now_if_pending();
         self.clicks.held.clear();
         self.build.drop_press();
         // nor does a click on our own plate run its action
         self.own_plate_click = None;
+    }
+
+    /// How many releases already wait behind the current click: the
+    /// demo script's slots restore (app.rs) is tied to the release
+    /// queued after them, not to the next one to complete. Every held
+    /// release counts, build or left: both complete through
+    /// `finish_build_release`, so each one consumes a skip.
+    pub(super) fn queued_releases(&self) -> u32 {
+        self.clicks
+            .held
+            .iter()
+            .filter(|held| matches!(held, Held::BuildRelease(_) | Held::LeftRelease(_)))
+            .count() as u32
     }
 
     /// The build tools' release of a demo script, behind its press.
