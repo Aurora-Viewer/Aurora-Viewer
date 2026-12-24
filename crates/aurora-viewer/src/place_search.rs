@@ -290,6 +290,10 @@ impl Results {
 /// (recent first) and nothing else.
 pub fn search(all: &[Candidate], text: &str, limits: &Limits) -> Results {
     let q = Query::smart(text);
+    let typed = text.trim().to_lowercase();
+    // the name typed to the letter goes before one that only folds to it
+    // ("Café", "Cafe")
+    let to_the_letter = |h: &Hit| h.exact_region && all[h.index].region.trim().to_lowercase() == typed;
     let mut out = Results::default();
     for s in SOURCES {
         if q.is_empty() && !matches!(s, Source::Recent | Source::Saved) {
@@ -303,18 +307,16 @@ pub fn search(all: &[Candidate], text: &str, limits: &Limits) -> Results {
             .collect();
         // an empty text keeps the order of the source (the newest first)
         if !q.is_empty() {
-            v.sort_by(|a, b| b.full.cmp(&a.full).then(b.score.cmp(&a.score)));
+            // the region of that name is kept however busy the others are
+            v.sort_by_key(|h| std::cmp::Reverse((h.full, s == Source::Region && to_the_letter(h), h.score)));
         }
         v.truncate(limits.of(s));
         out.hits.extend(v);
     }
-    // the name typed to the letter goes before one that only folds to it
-    // ("Café", "Cafe")
-    let typed = text.trim().to_lowercase();
     for s in [Source::Region, Source::Recent, Source::Saved, Source::Destination] {
         let exact = |h: &Hit| h.exact_region && all[h.index].source == s;
-        let to_the_letter = |h: &Hit| exact(h) && all[h.index].region.trim().to_lowercase() == typed;
-        out.top = out.hits.iter().position(to_the_letter).or_else(|| out.hits.iter().position(exact));
+        let literal = out.hits.iter().position(|h| exact(h) && to_the_letter(h));
+        out.top = literal.or_else(|| out.hits.iter().position(exact));
         if out.top.is_some() {
             break;
         }

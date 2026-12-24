@@ -269,6 +269,12 @@ fn a_region_named_with_a_little_word_is_itself() {
         let r = search(&all, typed, &Limits::default());
         assert_eq!(r.top.map(|i| all[r.hits[i].index].name.as_str()), Some(name));
     }
+    // kept however many of the others there are, and however busy
+    let mut all: Vec<Candidate> = ["Café", "Càfé", "Cáfé", "Cafê"].map(|name| region(name, 90)).into();
+    all.push(region("Cafe", 0));
+    let r = search(&all, "cafe", &Limits::default());
+    assert_eq!(r.hits.len(), Limits::default().region);
+    assert_eq!(r.top.map(|i| all[r.hits[i].index].name.as_str()), Some("Cafe"));
 }
 
 #[test]

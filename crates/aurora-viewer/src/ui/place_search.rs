@@ -158,6 +158,9 @@ pub struct Picker {
     rows: Vec<RowKind>,
     /// Chosen with the arrows (None: no row, Enter decides by the text).
     chosen: Option<usize>,
+    /// The hit chosen when the index last changed, and the revision that
+    /// still has its place.
+    still_there: Option<(usize, u64)>,
     /// The arrows moved the choice this frame (the row scrolls into view).
     moved: bool,
     /// The list offers "Find regions named …" (the location field, Ctrl+J;
@@ -187,11 +190,19 @@ impl Picker {
             return;
         }
         let same_text = self.key.as_ref().is_some_and(|k| k.0 == key.0);
-        let chosen = self.chosen.and_then(|c| self.rows.get(c).copied()).filter(|_| same_text);
-        // a place chosen stays under the arrows: the list keeps its rows, or
-        // a region found meanwhile would put another one there for Enter
-        if matches!(chosen, Some(RowKind::Hit(_))) {
-            return;
+        let mut chosen = self.chosen.and_then(|c| self.rows.get(c).copied()).filter(|_| same_text);
+        if let Some(RowKind::Hit(i)) = chosen {
+            // a place chosen stays under the arrows: the list keeps its rows,
+            // or a region found meanwhile would put another one there for
+            // Enter
+            let there = |c: &Candidate| self.hits.get(i).is_some_and(|hit| hit.target == c.target);
+            if self.still_there == Some((i, key.1)) || index.candidates.iter().any(there) {
+                self.still_there = Some((i, key.1));
+                return;
+            }
+            // gone (its region is down, its landmark deleted): no row chosen,
+            // rather than the one that takes its row
+            chosen = None;
         }
         let results = index.search(&key.0, limits);
         let candidate = |i: usize| results.hits.get(i).and_then(|h| index.candidates.get(h.index));
@@ -775,6 +786,13 @@ mod tests {
         assert_eq!(list.enter(&ctx, "harbour"), go("Harbour Quay"));
         list.refresh(&after, "harbour", &limits);
         assert_eq!(list.enter(&ctx, "harbour"), go("Harbour Quay"));
+        // the place itself is gone: its row goes, and the choice does not
+        // pass to the one that takes it
+        let without = Index::new(vec![region("Harbour Bay"), region("Harbour Point"), region("Harbour Rock")], 3);
+        list.refresh(&without, "harbour", &limits);
+        assert_eq!((list.chosen, list.hits.len()), (None, 3));
+        assert_eq!(list.enter(&ctx, "harbour"), Some(Pick::Lookup("harbour".into())));
+        list.chosen = Some(1);
         // no row chosen: the new regions join at once
         list.drop_choice();
         list.refresh(&after, "harbour", &limits);
