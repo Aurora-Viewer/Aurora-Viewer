@@ -859,6 +859,13 @@ fn joints_are_fitted_past_one_still_off_as_a_load_does() {
                 "{names:?}, {}: {late:?} {at_once:?}",
                 rig.canonical_names[bone]
             );
+            let (late, at_once) = (&session.pose, &posed.pose);
+            assert!(late.positions[bone].abs_diff_eq(at_once.positions[bone], 1e-5), "{names:?}, {bone}");
+            assert_eq!(
+                (late.scales[bone], late.enabled[bone], late.unfitted[bone]),
+                (at_once.scales[bone], at_once.enabled[bone], at_once.unfitted[bone]),
+                "{names:?}, {bone}"
+            );
         }
         for &bone in &joints {
             let above = rig.parent[bone].unwrap();
