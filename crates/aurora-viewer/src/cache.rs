@@ -1,5 +1,5 @@
-//! Rolling disk cache: textures, meshes, materials, animations, sounds and
-//! environment settings (shared by every region, keyed by asset id),
+//! Rolling disk cache: textures, meshes, materials, animations, sounds,
+//! gestures and environment settings (shared by every region, keyed by asset id),
 //! per-region object caches, the inventory cache and copied pictures. A background thread
 //! keeps the total under the size limit by evicting the least recently used
 //! files. The directories are only walked at startup, when the bytes written
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// Sub-directories managed by the cache. Every folder written through
 /// [`write`] belongs here, or the walks never see it: never trimmed, never
 /// counted.
-pub const DIRS: [&str; 10] = [
+pub const DIRS: [&str; 11] = [
     "tex",
     "mesh",
     "mat",
@@ -24,6 +24,7 @@ pub const DIRS: [&str; 10] = [
     "sound",
     "settings",
     "terrain",
+    "gesture",
     CLIPBOARD_IMAGES,
 ];
 

@@ -26,6 +26,8 @@
 // See NOTICE.md.
 
 //! Gesture lifecycle and routing; no I/O or network waits on the frame thread.
+mod disk;
+
 use super::App;
 use crate::gestures::{Effect, Entry, Manager};
 use crate::ui::gestures::{Action, GesturesUi};
@@ -53,6 +55,25 @@ pub(super) struct State {
     known_items: BTreeSet<Uuid>,
     /// Our voice's gesticulation step (#3476).
     voice: crate::gestures::voice_level::VoiceGesticulation,
+    disk: disk::Disk,
+    /// `update_gestures` has asked for the items of the gestures active at
+    /// login: only then may their loads finish and leave `pending`.
+    items_asked: bool,
+}
+
+/// Loads nobody waits for (the Gestures window's list, the active gestures
+/// at login) under way at once, on the disk or on the network.
+const BACKGROUND_LOADS: usize = 32;
+
+/// How far a load is: the disk cache first, then the network.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Stage {
+    #[default]
+    Queued,
+    Reading,
+    /// Not in the disk cache.
+    Missed,
+    Requested,
 }
 
 #[derive(Default)]
@@ -61,7 +82,11 @@ struct Load {
     open: bool,
     play: bool,
     active: Option<bool>,
-    requested: bool,
+    stage: Stage,
+    /// Requested ahead of the background loads.
+    hurried: bool,
+    /// When the resident opened or played it, for the log.
+    asked: Option<Instant>,
     inform: bool,
     /// The resident asked for it (open, play, their own activation), unlike
     /// the window's background loads, the login restore and outfit changes.
@@ -75,7 +100,66 @@ struct Save {
     metadata: bool,
 }
 
+impl Load {
+    /// The resident waits for it.
+    fn urgent(&self) -> bool {
+        self.open || self.play
+    }
+}
+
 impl State {
+    /// Move loads on from a stage to the next: those the resident waits for,
+    /// all of them, then the active gestures, then the window's list.
+    fn advance(&mut self, from: Stage, to: Stage) -> Vec<(Uuid, Uuid, bool)> {
+        let busy = self.pending.values().filter(|load| load.stage == to && !load.urgent()).count();
+        let mut room = BACKGROUND_LOADS.saturating_sub(busy);
+        let mut ready: Vec<_> = self.pending.iter_mut().filter(|(_, load)| load.stage == from).collect();
+        ready.sort_by_key(|(_, load)| (!load.urgent(), load.active != Some(true)));
+        let mut moved = Vec::new();
+        for (item, load) in ready {
+            let urgent = load.urgent();
+            if !urgent {
+                if room == 0 {
+                    break;
+                }
+                room -= 1;
+            }
+            load.stage = to;
+            moved.push((*item, load.asset, urgent));
+        }
+        moved
+    }
+
+    /// The loads to ask the network for, and whether each goes ahead of the
+    /// others. One already requested for the list that the resident now
+    /// opens or plays is asked again, ahead: its first request may still be
+    /// waiting behind the list's, and the first answer is the one used.
+    fn next_requests(&mut self) -> Vec<(Uuid, Uuid, bool)> {
+        let mut requests: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, load)| load.stage == Stage::Requested && load.urgent() && !load.hurried)
+            .map(|(item, load)| (*item, load.asset, true))
+            .collect();
+        requests.extend(self.advance(Stage::Missed, Stage::Requested));
+        for (item, _, _) in requests.iter().filter(|(_, _, urgent)| *urgent) {
+            if let Some(load) = self.pending.get_mut(item) {
+                load.hurried = true;
+            }
+        }
+        requests
+    }
+
+    /// The disk cache does not have it: the network is next.
+    fn disk_missed(&mut self, item: Uuid, asset: Uuid) {
+        if let Some(load) = self.pending.get_mut(&item)
+            && load.asset == asset
+            && load.stage == Stage::Reading
+        {
+            load.stage = Stage::Missed;
+        }
+    }
+
     fn queue_load(&mut self, item: Uuid, asset: Uuid, open: bool, play: bool, active: Option<bool>, inform: bool) {
         let load = self.pending.entry(item).or_insert_with(|| Load {
             asset,
@@ -90,6 +174,9 @@ impl State {
         load.open |= open;
         load.play |= play;
         load.user |= open || play;
+        if load.urgent() && load.asked.is_none() {
+            load.asked = Some(Instant::now());
+        }
         if active.is_some() {
             load.active = active;
             load.inform = inform;
@@ -215,6 +302,17 @@ impl App {
         self.gesture_state.manager.changed();
         match result {
             Ok(definition) => {
+                if let Some(asked) = load.asked {
+                    let source = if load.stage == Stage::Requested {
+                        "downloaded"
+                    } else {
+                        "disk cache"
+                    };
+                    log::info!(
+                        "gesture {item}: ready {} ms after it was asked for ({source})",
+                        asked.elapsed().as_millis()
+                    );
+                }
                 if load.open
                     && let Some(editor) = self.gesture_state.ui.editors.get_mut(&item)
                     && editor.definition.is_none()
@@ -236,6 +334,37 @@ impl App {
                 let name = self.world.inventory.items.get(&item).map_or("", |it| it.name.as_str());
                 self.gesture_state.load_failed(item, asset, name, load.user, error);
                 self.world.active_gestures.clone_from(&self.gesture_state.manager.active);
+            }
+        }
+    }
+
+    /// The network's answer: kept on disk as it came, for the next sessions.
+    pub(super) fn gesture_downloaded(&mut self, item: Uuid, asset: Uuid, raw: Vec<u8>, result: Result<Gesture, String>) {
+        if result.is_ok() {
+            self.gesture_state.disk.write(self.scene.textures.cache_dir(), asset, raw);
+        }
+        self.gesture_loaded(item, asset, result);
+    }
+
+    /// Every frame: the gestures read from the disk cache, then the next
+    /// reads and requests. A gesture opened or played starts here at once,
+    /// not at the next half-second poll (#3683).
+    fn load_gestures(&mut self) {
+        for (item, asset, gesture) in self.gesture_state.disk.finished() {
+            match gesture {
+                Some(gesture) => self.gesture_loaded(item, asset, Ok(gesture)),
+                None => self.gesture_state.disk_missed(item, asset),
+            }
+        }
+        if self.gesture_state.pending.is_empty() || !self.gesture_state.items_asked {
+            return;
+        }
+        for (item, asset, _) in self.gesture_state.advance(Stage::Queued, Stage::Reading) {
+            self.gesture_state.disk.read(self.scene.textures.cache_dir(), item, asset);
+        }
+        if self.demo || self.world.viewer_asset_url().is_some() {
+            for (item, asset, urgent) in self.gesture_state.next_requests() {
+                self.send(NetCommand::LoadGesture { item, asset, urgent });
             }
         }
     }
@@ -563,26 +692,12 @@ impl App {
                 .filter(|id| !self.world.inventory.items.contains_key(id))
                 .copied()
                 .collect();
-            if !missing.is_empty() && self.gesture_state.generation != Some(self.world.inventory.generation) {
+            let first = !std::mem::replace(&mut self.gesture_state.items_asked, true);
+            if !missing.is_empty() && (first || self.gesture_state.generation != Some(self.world.inventory.generation)) {
                 self.send(NetCommand::FetchItems {
                     items: missing,
                     owner: self.world.agent_id,
                 });
-            }
-            let capacity = 32usize.saturating_sub(self.gesture_state.pending.values().filter(|load| load.requested).count());
-            let pending: Vec<_> = self
-                .gesture_state
-                .pending
-                .iter_mut()
-                .filter(|(_, p)| !p.requested)
-                .take(capacity)
-                .map(|(id, p)| {
-                    p.requested = true;
-                    (*id, p.asset)
-                })
-                .collect();
-            for (item, asset) in pending {
-                self.send(NetCommand::LoadGesture { item, asset });
             }
         }
         if self.gesture_state.generation != Some(self.world.inventory.generation) {
@@ -658,6 +773,7 @@ impl App {
             log::info!("demo gesture one-shot: play at frame {}", self.frame_count);
             self.gesture_play(Uuid::from_u128(DEMO_ONCE), None);
         }
+        self.load_gestures();
         self.tick_gestures();
     }
 
@@ -682,7 +798,7 @@ impl App {
                 }
             }
             self.gesture_state.ui.refresh_catalog(&self.world.inventory);
-            let capacity = 32usize.saturating_sub(self.gesture_state.pending.len());
+            let capacity = BACKGROUND_LOADS.saturating_sub(self.gesture_state.pending.len());
             let to_load: Vec<_> = self
                 .gesture_state
                 .ui
@@ -852,6 +968,9 @@ impl App {
             Ok(saved) => {
                 self.gesture_state.manager.changed();
                 let asset = saved.asset_id;
+                if !self.demo {
+                    self.gesture_state.disk.write(self.scene.textures.cache_dir(), asset, save.data);
+                }
                 self.world.inventory.add_items(vec![saved]);
                 if let Some(editor) = self.gesture_state.ui.editors.get_mut(&item) {
                     editor.saved = Some(save.definition.clone());
@@ -885,7 +1004,7 @@ impl App {
 
     pub(super) fn gesture_demo_command(&mut self, command: &NetCommand) -> bool {
         match command {
-            NetCommand::LoadGesture { item, asset } => {
+            NetCommand::LoadGesture { item, asset, .. } => {
                 let definition = self
                     .demo_documents
                     .get(item)
@@ -1428,6 +1547,62 @@ mod tests {
         state.queue_load(item, new, true, false, None, false);
         assert!(state.take_load(item, old).is_none());
         assert_eq!(state.take_load(item, new).expect("new load").asset, new);
+    }
+
+    /// #3683: the gesture the resident opens or plays goes out first, however
+    /// long the list the Gestures window reads.
+    #[test]
+    fn an_opened_gesture_is_requested_before_the_list() {
+        let mut state = State::default();
+        let asset = |n: u128| Uuid::from_u128(1000 + n);
+        for n in 1..=40 {
+            state.queue_load(Uuid::from_u128(n), asset(n), false, false, None, false);
+        }
+        let restored = Uuid::from_u128(50);
+        state.queue_load(restored, asset(50), false, false, Some(true), false);
+        let reads = state.advance(Stage::Queued, Stage::Reading);
+        assert_eq!(reads.len(), BACKGROUND_LOADS);
+        assert_eq!(reads[0], (restored, asset(50), false), "the active gestures before the list");
+        let opened = Uuid::from_u128(99);
+        state.queue_load(opened, asset(99), true, false, None, false);
+        assert_eq!(
+            state.advance(Stage::Queued, Stage::Reading),
+            [(opened, asset(99), true)],
+            "though the list takes every place"
+        );
+        assert!(
+            state.next_requests().is_empty(),
+            "nothing is downloaded before the disk has answered"
+        );
+        for (item, asset, _) in reads.iter().copied().chain([(opened, asset(99), true)]) {
+            state.disk_missed(item, asset);
+        }
+        let requests = state.next_requests();
+        assert_eq!(requests[0], (opened, asset(99), true));
+        assert_eq!(requests.len(), 1 + BACKGROUND_LOADS);
+        assert!(requests[1..].iter().all(|(_, _, urgent)| !urgent));
+        assert!(state.next_requests().is_empty(), "each is asked once");
+
+        // one of the list, already requested, then played
+        let listed = requests[5].0;
+        state.queue_load(listed, requests[5].1, false, true, None, false);
+        assert_eq!(state.next_requests(), [(listed, requests[5].1, true)]);
+        assert!(state.next_requests().is_empty(), "ahead only once");
+    }
+
+    /// A read of the asset an item had before does not move its new load on.
+    #[test]
+    fn a_stale_read_leaves_the_new_load_alone() {
+        let mut state = State::default();
+        let (item, old, new) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        state.queue_load(item, old, true, false, None, false);
+        state.advance(Stage::Queued, Stage::Reading);
+        state.queue_load(item, new, true, false, None, false);
+        state.disk_missed(item, old);
+        assert!(state.next_requests().is_empty());
+        assert_eq!(state.advance(Stage::Queued, Stage::Reading), [(item, new, true)]);
+        state.disk_missed(item, new);
+        assert_eq!(state.next_requests(), [(item, new, true)]);
     }
 
     /// LLGestureMgr::playGesture: @sendgesture stops the editor's Preview

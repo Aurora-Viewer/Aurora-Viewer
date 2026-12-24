@@ -3626,7 +3626,7 @@ impl Session<'_> {
                     });
                 });
             }
-            NetCommand::LoadGesture { item, asset } => self.load_gesture(item, asset),
+            NetCommand::LoadGesture { item, asset, urgent } => self.load_gesture(item, asset, urgent),
             NetCommand::SetGestureActive { item, asset, active } => self.set_gesture_active(item, asset, active),
             NetCommand::GestureSound { asset, position } => self.gesture_sound(asset, position),
             NetCommand::PreviewTaskNotecard { handle, object, item } => self.preview_task_notecard(handle, object, *item),

@@ -1482,6 +1482,9 @@ pub enum NetEvent {
     GestureLoaded {
         item: Uuid,
         asset: Uuid,
+        /// The asset as downloaded, for the disk cache; empty when the
+        /// download failed.
+        raw: Vec<u8>,
         result: Result<aurora_assets::gesture::Gesture, String>,
     },
     TaskNotecardPreview {
@@ -2716,6 +2719,8 @@ pub enum NetCommand {
     LoadGesture {
         item: Uuid,
         asset: Uuid,
+        /// The resident opened or plays it: ahead of the loads nobody waits for.
+        urgent: bool,
     },
     SetGestureActive {
         item: Uuid,

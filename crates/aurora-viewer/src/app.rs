@@ -5011,8 +5011,8 @@ impl App {
             self.inventory_preview(item, asset, result);
             return;
         }
-        if let NetEvent::GestureLoaded { item, asset, result } = ev {
-            self.gesture_loaded(item, asset, result);
+        if let NetEvent::GestureLoaded { item, asset, raw, result } = ev {
+            self.gesture_downloaded(item, asset, raw, result);
             return;
         }
         if let NetEvent::WearableSaved { request, result } = ev {
