@@ -1387,7 +1387,6 @@ inventory-tile-small = Маленькие
 inventory-tile-medium = Средние
 inventory-tile-large = Большие
 inventory-folder-empty = Папка пуста.
-inventory-column-modified = Изменено
 inventory-pill-link = Ссылка
 inventory-pill-protected = Заблокировано
 inventory-take-off = Снять
@@ -4895,7 +4894,6 @@ media-plugins-page-waiting = Загрузка медиаплагинов: { $per
 media-plugins-page-failed = Медиаплагины пока не удалось загрузить («Настройки → Звук и голос → Медиа»)
 media-plugins-page-offer = Для веб-страниц и медиа нужны плагины Aurora, около { $size } МБ.
 media-plugins-consent-title = Загрузить поддержку веб-страниц и медиа?
-media-plugins-consent = Для веб-страниц (профилей, поиска, браузера) и медиа на объектах нужны плагины Aurora. Один раз загрузится около { $size } МБ с GitHub, затем плагины будут храниться на компьютере.
 media-plugins-consent-later = Не сейчас
 media-plugins-consent-later-hint = Плагины можно загрузить позже в разделе «Настройки → Звук и голос → Медиа» или при открытии веб-страницы или медиа.
 common-inventory = Инвентарь
@@ -6751,7 +6749,6 @@ ui-options-network = Сеть
 ui-options-maximum-bandwidth = Максимальная пропускная способность
 ui-options-maximum-bandwidth-hint = Ограничивает объём данных от симуляторов. При большем значении объекты, аватары и надетые предметы загружаются быстрее. При потерях пакетов вьюер автоматически запрашивает меньше.
 ui-options-download-connections = Подключения для загрузки
-ui-options-download-connections-hint = Сколько текстур и мешей скачивается одновременно. Автоматический режим подстраивается под подключение. Ограниченный помогает, если при загрузке региона пропадает сеть. Если обнаружен адаптер, который теряет связь при большом числе загрузок, ограничение действует всегда. Применяется при следующем запуске.
 ui-options-download-connections-detected = На этом компьютере действует ограничение загрузок, поскольку обнаружен { $adapter }.
 ui-options-download-connections-blocked = Недоступно. Адаптер { $adapter } теряет связь при большом числе одновременных загрузок.
 ui-options-download-connections-automatic = Автоматически
@@ -6822,13 +6819,6 @@ appearance-xml-export-failed = Не удалось сохранить файл �
 appearance-xml-export-refused = Для экспорта нужно право изменения предмета.
 appearance-xml-export-mine = Экспортировать мою внешность в XML…
 appearance-xml-saved = Внешность сохранена в { $file }.
-appearance-xml-left-out =
-    { $count ->
-        [one] Пропущен { $count } надетый предмет. Для экспорта нужно право изменения.
-        [few] Пропущены { $count } надетых предмета. Для экспорта нужно право изменения.
-        [many] Пропущено { $count } надетых предметов. Для экспорта нужно право изменения.
-       *[other] Пропущено надетых предметов: { $count }. Для экспорта нужно право изменения.
-    }
 common-unmute = Включить звук
 ui-options-restore-default-shortcuts = Восстановить стандартные сочетания клавиш
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Восстановить локальную среду (выбранное небо, воду и суточный цикл) при следующем входе
@@ -11508,8 +11498,6 @@ search-aurora-remind = Напомнить
 ui-context-do-not-show-again = Больше не показывать
 ui-options-confirm-teleports = Подтверждать телепорты
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Спрашивать перед телепортом по закладке, записи истории или ссылке
-ui-options-confirm-inventory-delete = Подтверждать удаление предметов инвентаря
-ui-options-confirm-inventory-delete-help = Спрашивать перед перемещением в корзину. Окончательное удаление из корзины всегда требует подтверждения.
 ui-options-warn-hypergrid-suitcase = Предупреждать о надетых предметах, которые останутся здесь
 ui-options-warn-hypergrid-suitcase-help = Перед телепортом через Hypergrid перечислить надетые предметы вне папки My Suitcase. Другой грид не сможет их загрузить.
 ui-hypergrid-suitcase-title = Некоторые надетые предметы останутся здесь

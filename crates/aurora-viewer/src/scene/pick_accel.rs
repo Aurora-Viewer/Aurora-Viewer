@@ -1,5 +1,6 @@
 //! The triangles of a picking face in a bounding volume hierarchy, for the
-//! hover search and foot placement.
+//! hover search, the foot placement and every other `face_hit_in` mode
+//! (picking.rs).
 //!
 //! `pick::ray_faces` tests every triangle of an object once the ray meets
 //! its box: 20,000 to 100,000 for a mesh body, a building or a landscape,
@@ -13,9 +14,16 @@
 //! rules out those whose box the ray misses or meets farther than the
 //! nearest hit), a few dozen triangles tested instead of all. It is built
 //! by a background job when a ray meets a large face and the pool has
-//! room ([`PickAccel::for_ray`]). Until it is there,
-//! every triangle is tested as before. Indexed left-click queries reuse
-//! ready hierarchies; AURORA_HOVER_CHECK independently tests every triangle.
+//! room ([`PickAccel::for_ray`]). Until it is there, every triangle is
+//! tested as before. A click over a many-triangle build pays it again
+//! per candidate until then, which is why the click searches
+//! go through the hierarchies too; the tests below compare them with
+//! testing every triangle.
+//!
+//! A built hierarchy keeps its nodes and triangle order (about
+//! 20 bytes per triangle) for its geometry's lifetime; living inside
+//! the geometry-cache entry, that retention is bounded by the same
+//! eviction as the triangles themselves.
 
 use super::{GpuGeom, jobs::Jobs};
 use crate::media::pick::{TriangleHit, ray_triangle};
@@ -159,72 +167,18 @@ impl Accel {
         o: Vec3,
         d: Vec3,
         two_sided: bool,
-        mut best: f32,
+        best: f32,
         accepts: impl Fn([u16; 3], &TriangleHit) -> bool,
     ) -> f32 {
-        // The triangle test accepts a ray that passes a hair outside a
-        // triangle, by rounding: up to about 1e-6 of the distances it
-        // handles. The boxes are widened by a hundred times that, so that a
-        // triangle it would accept is never ruled out by its box.
-        let pad = 1e-4 * (o.abs().max_element() + self.extent);
-        let inv = d.recip();
-        let mut stack = [0u32; 64];
-        let mut top = 1;
-        while top > 0 {
-            top -= 1;
-            let Some(node) = self.nodes.get(stack[top] as usize) else {
-                continue;
-            };
-            let (mut near, mut far) = (0.0f32, best);
-            let mut miss = false;
-            for axis in 0..3 {
-                let (lo, hi) = (node.min[axis] - pad, node.max[axis] + pad);
-                if d[axis] == 0.0 {
-                    miss |= o[axis] < lo || o[axis] > hi;
-                } else {
-                    let (a, b) = ((lo - o[axis]) * inv[axis], (hi - o[axis]) * inv[axis]);
-                    near = near.max(a.min(b));
-                    far = far.min(a.max(b));
-                }
-            }
-            if miss || far < near {
-                continue;
-            }
-            if node.count == INNER {
-                // (the depth is bounded: a node holds half its parent's
-                // triangles)
-                if top + 2 <= stack.len() {
-                    stack[top] = node.first;
-                    stack[top + 1] = node.first + 1;
-                    top += 2;
-                }
-                continue;
-            }
-            let leaf = self.order.get(node.first as usize..(node.first + node.count) as usize);
-            for &number in leaf.unwrap_or_default() {
-                let Some(t) = indices.get(number as usize * 3..number as usize * 3 + 3) else {
-                    continue;
-                };
-                let p = |i: u16| positions.get(i as usize).map(|p| Vec3::from_array(*p));
-                let (Some(p0), Some(p1), Some(p2)) = (p(t[0]), p(t[1]), p(t[2])) else {
-                    continue;
-                };
-                if let Some(hit) = ray_triangle(o, d, p0, p1, p2, two_sided)
-                    && hit.t > 0.0
-                    && hit.t < best
-                    && accepts([t[0], t[1], t[2]], &hit)
-                {
-                    best = hit.t;
-                }
-            }
-        }
-        best
+        self.search_filtered(positions, indices, o, d, two_sided, best, accepts)
+            .map_or(best, |(hit, _)| hit.t)
     }
 
     /// The nearest triangle the ray `o + t d` (object space) meets
     /// nearer than `best`, with its hit and indices: `nearest_filtered`
-    /// without a filter, keeping the hit (the support traces need its
-    /// barycentric coordinates for the uv and the normal).
+    /// without a filter, keeping the hit (the support traces and the
+    /// other `face_hit_in` modes need its barycentric coordinates for
+    /// the uv and the normal).
     pub fn nearest_hit(
         &self,
         positions: &[[f32; 3]],
@@ -234,10 +188,60 @@ impl Accel {
         two_sided: bool,
         best: f32,
     ) -> Option<(TriangleHit, [u16; 3])> {
-        // (the traversal of `nearest_filtered`, tracking the hit)
+        self.nearest_hit_filtered(positions, indices, o, d, two_sided, best, |_, _| true)
+    }
+
+    /// `nearest_hit` keeping only hits `accepts` takes: a rejected hit
+    /// tightens nothing, so the search goes on behind it, including
+    /// folds of the same face (as `nearest_filtered` and the full
+    /// search's filter do).
+    #[allow(clippy::too_many_arguments)]
+    pub fn nearest_hit_filtered(
+        &self,
+        positions: &[[f32; 3]],
+        indices: &[u16],
+        o: Vec3,
+        d: Vec3,
+        two_sided: bool,
+        best: f32,
+        accepts: impl Fn([u16; 3], &TriangleHit) -> bool,
+    ) -> Option<(TriangleHit, [u16; 3])> {
+        self.search_filtered(positions, indices, o, d, two_sided, best, accepts)
+    }
+
+    /// The shared hierarchy walk behind `nearest_filtered` and
+    /// `nearest_hit_filtered`: each node's box is tested once, when its
+    /// parent is expanded (the root's on entry), and the entry distance
+    /// travels with the node on the stack, so a pop only compares it
+    /// with the bound the walk has since tightened. Children are pushed
+    /// far-first so the nearer one is visited first and its hit prunes
+    /// the farther side; a hit `accepts` rejects tightens nothing, so
+    /// the search continues behind it, folds included. Of two triangles
+    /// at the same distance the earlier in the face wins (by number, so
+    /// the visit order cannot change the winner, and a node entered
+    /// exactly at the bound is still visited).
+    #[allow(clippy::too_many_arguments)]
+    fn search_filtered<A: Fn([u16; 3], &TriangleHit) -> bool>(
+        &self,
+        positions: &[[f32; 3]],
+        indices: &[u16],
+        o: Vec3,
+        d: Vec3,
+        two_sided: bool,
+        best: f32,
+        accepts: A,
+    ) -> Option<(TriangleHit, [u16; 3])> {
+        // The triangle test accepts a ray that passes a hair outside a
+        // triangle, by rounding: up to about 1e-6 of the distances it
+        // handles. The boxes are widened by a hundred times that, so that a
+        // triangle it would accept is never ruled out by its box.
         let pad = 1e-4 * (o.abs().max_element() + self.extent);
         let inv = d.recip();
-        let mut stack = [0u32; 64];
+        let (root_entry, _) = Self::ray_interval(self.nodes.first()?, o, d, inv, pad)?;
+        if root_entry > best {
+            return None;
+        }
+        let mut stack = [(0u32, root_entry); 64];
         let mut top = 1;
         let mut bound = best;
         // of two triangles at the same distance the earlier in the
@@ -247,29 +251,41 @@ impl Accel {
         let mut found: Option<(TriangleHit, [u16; 3])> = None;
         while top > 0 {
             top -= 1;
-            let Some(node) = self.nodes.get(stack[top] as usize) else {
+            let (index, entry) = stack[top];
+            if entry > bound {
+                continue;
+            }
+            let Some(node) = self.nodes.get(index as usize).copied() else {
                 continue;
             };
-            let (mut near, mut far) = (0.0f32, bound);
-            let mut miss = false;
-            for axis in 0..3 {
-                let (lo, hi) = (node.min[axis] - pad, node.max[axis] + pad);
-                if d[axis] == 0.0 {
-                    miss |= o[axis] < lo || o[axis] > hi;
-                } else {
-                    let (a, b) = ((lo - o[axis]) * inv[axis], (hi - o[axis]) * inv[axis]);
-                    near = near.max(a.min(b));
-                    far = far.min(a.max(b));
-                }
-            }
-            if miss || far < near {
-                continue;
-            }
             if node.count == INNER {
+                // (the depth is bounded: a node holds half its parent's
+                // triangles)
                 if top + 2 <= stack.len() {
-                    stack[top] = node.first;
-                    stack[top + 1] = node.first + 1;
-                    top += 2;
+                    let mut children = [(0u32, f32::MAX); 2];
+                    let mut count = 0;
+                    for child in [node.first, node.first + 1] {
+                        let Some(child_node) = self.nodes.get(child as usize) else {
+                            continue;
+                        };
+                        let Some((child_entry, _)) = Self::ray_interval(child_node, o, d, inv, pad) else {
+                            continue;
+                        };
+                        if child_entry > bound {
+                            continue;
+                        }
+                        children[count] = (child, child_entry);
+                        count += 1;
+                    }
+                    // far first, so the nearer child pops first (the
+                    // first child wins an equal entry, as before)
+                    if count == 2 && children[0].1 > children[1].1 {
+                        children.swap(0, 1);
+                    }
+                    for &(child, child_entry) in children[..count].iter().rev() {
+                        stack[top] = (child, child_entry);
+                        top += 1;
+                    }
                 }
                 continue;
             }
@@ -285,6 +301,7 @@ impl Accel {
                 if let Some(hit) = ray_triangle(o, d, p0, p1, p2, two_sided)
                     && hit.t > 0.0
                     && (hit.t < bound || (hit.t == bound && number < best_number))
+                    && accepts([t[0], t[1], t[2]], &hit)
                 {
                     bound = hit.t;
                     best_number = number;
@@ -293,6 +310,27 @@ impl Accel {
             }
         }
         found
+    }
+
+    /// The interval `(entry, exit)` of the ray `o + t d` through `node`'s
+    /// box widened by `pad`, entry clamped at 0; `None` when the ray
+    /// misses the box (outside a slab its direction is parallel to, or
+    /// the box entirely behind it).
+    fn ray_interval(node: &Node, o: Vec3, d: Vec3, inv: Vec3, pad: f32) -> Option<(f32, f32)> {
+        let (mut near, mut far) = (0.0f32, f32::INFINITY);
+        for axis in 0..3 {
+            let (lo, hi) = (node.min[axis] - pad, node.max[axis] + pad);
+            if d[axis] == 0.0 {
+                if o[axis] < lo || o[axis] > hi {
+                    return None;
+                }
+            } else {
+                let (a, b) = ((lo - o[axis]) * inv[axis], (hi - o[axis]) * inv[axis]);
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+            }
+        }
+        (far >= near).then_some((near, far))
     }
 
     /// Where the segment `o + t d`, `t0 < t < t1` (object space), crosses
@@ -394,9 +432,13 @@ impl PickAccel {
 
     /// A frame never waits for a slot. Both ray paths keep their exact
     /// linear fallback and the next ray can ask again if the pool was full.
+    /// While admission is paused (`Jobs::pick_paused`, the demo
+    /// benchmark's saturated round) nothing is asked for at all, however
+    /// many slots completed builds hand back meanwhile.
     pub(super) fn for_ray(&self, jobs: &Jobs, geom: &Arc<GpuGeom>, face: usize) -> Option<&Accel> {
         let built = self.ready();
         if built.is_none()
+            && !jobs.pick_paused.load(Ordering::Relaxed)
             && let Some(build) = self.reserve(&jobs.pick_slots, geom, face)
         {
             jobs.run_skipped_at_quit(move || build.run());
@@ -705,6 +747,51 @@ mod tests {
         let face = PickAccel::default();
         let built = face.get_or_build(&positions, &indices) as *const Accel;
         assert!(std::ptr::eq(face.ready().unwrap(), built));
+    }
+
+    #[test]
+    fn nearest_hit_filtered_skips_rejected_front_triangles() {
+        // two layers, the front one (met first on this ray, from above)
+        // rejected: the kept hit is the rear layer's at t=4, as testing
+        // every triangle with the same filter finds. The traversal also
+        // visits the nearer layer first here, so a rejected hit that
+        // wrongly tightened the bound would lose the rear hit.
+        let positions = [
+            [-1.0, -1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [-1.0, -1.0, 2.0],
+            [1.0, -1.0, 2.0],
+            [0.0, 1.0, 2.0],
+        ];
+        // (enough copies to put the layers in different leaves)
+        let indices: Vec<u16> = (0..20).flat_map(|_| [0, 1, 2, 3, 4, 5]).collect();
+        let accel = Accel::build(&positions, &indices);
+        let (o, d) = (Vec3::new(0.0, 0.0, 5.0), -Vec3::Z);
+        let kept = accel.nearest_hit_filtered(&positions, &indices, o, d, true, f32::INFINITY, |tri, hit| {
+            assert!(hit.u >= 0.0 && hit.v >= 0.0);
+            tri[0] < 3
+        });
+        assert_eq!(kept.map(|(h, _)| h.t), Some(4.0));
+        // nothing accepted: no hit. A bound beyond the rear layer
+        // still finds it (the rejected front layer tightens nothing),
+        // and one before it finds nothing nearer than the bound.
+        assert!(
+            accel
+                .nearest_hit_filtered(&positions, &indices, o, d, true, f32::INFINITY, |_, _| false)
+                .is_none()
+        );
+        assert_eq!(
+            accel
+                .nearest_hit_filtered(&positions, &indices, o, d, true, 4.5, |tri, _| tri[0] < 3)
+                .map(|(h, _)| h.t),
+            Some(4.0)
+        );
+        assert!(
+            accel
+                .nearest_hit_filtered(&positions, &indices, o, d, true, 3.5, |tri, _| tri[0] < 3)
+                .is_none()
+        );
     }
 
     #[test]
