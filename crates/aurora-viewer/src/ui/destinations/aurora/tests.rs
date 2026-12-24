@@ -223,6 +223,9 @@ struct Bench {
     size: Vec2,
     start: Instant,
     time: f64,
+    /// The grid, whose regions are kept on the PC if `keep`.
+    grid: &'static str,
+    keep: bool,
     /// The world map is drawn; the agent is in a region, and where on the
     /// grid.
     map_drawn: bool,
@@ -248,6 +251,8 @@ impl Bench {
             size,
             start: Instant::now(),
             time: 0.0,
+            grid: "test",
+            keep: false,
             map_drawn: false,
             in_region: true,
             me: None,
@@ -287,8 +292,8 @@ impl Bench {
     /// What the app does each frame, the window drawn or not.
     fn serve(&mut self) {
         let frame = lookup::Frame {
-            grid: "test",
-            keep: false,
+            grid: self.grid,
+            keep: self.keep,
             map_drawn: self.map_drawn,
             in_region: self.in_region,
             me: self.me,
@@ -669,6 +674,56 @@ fn the_places_shown_are_looked_up_a_few_a_second_the_busiest_first() {
     }
     // each once: the grid did not answer, nothing asks again
     assert!(b.looked_up(20).is_empty());
+}
+
+#[test]
+fn a_closed_planet_looks_nothing_up() {
+    let mut b = Bench::new(SIZES[0]);
+    b.click(aurora_i18n::tr!("planet-all"));
+    assert!(!b.looked_up(5).is_empty());
+    // the app goes on, the window closed or minimized (the frame it was last
+    // drawn in is over)
+    for _ in 0..20 {
+        b.time += 0.1;
+        b.serve();
+    }
+    assert!(b.map.take_commands().is_empty());
+    assert!(!b.looked_up(5).is_empty(), "drawn again, it goes on");
+}
+
+/// The regions kept on the PC are read off the frame: none of the places
+/// shown is looked up before, the file may have it.
+#[test]
+fn nothing_is_looked_up_while_the_regions_kept_are_read() {
+    const GRID: &str = "lookup-test";
+    let folder = crate::settings::cache_dir().join("planet");
+    let files = [folder.join("lookup-test-regions.txt"), folder.join("lookup-test.bin")];
+    let settled = || assert!(files.iter().all(|f| crate::saves::wait_for(f, crate::saves::BEFORE_READ)));
+    let mut b = Bench::new(SIZES[0]);
+    let regions = b.regions(|p| p.rating < 42);
+    let mut earlier = KeptRegions::default();
+    crate::place_search::until(|| earlier.open(GRID, today()));
+    earlier.learn(&regions[0], (1000, 1000), today());
+    earlier.save_now(Instant::now());
+    settled();
+    // the disk is slow
+    let (release, held) = crossbeam_channel::bounded::<()>(0);
+    crate::saves::in_turn(files[0].clone(), move || {
+        let _ = held.recv();
+    });
+    (b.grid, b.keep) = (GRID, true);
+    b.click(aurora_i18n::tr!("planet-all"));
+    assert!(b.looked_up(20).is_empty());
+    assert!(b.state.squares.by_name.is_empty());
+    drop(release);
+    settled();
+    let asked: Vec<String> = b.looked_up(60).into_iter().map(|(_, name)| name).collect();
+    assert_eq!(asked, regions[1..]);
+    assert_eq!(b.state.squares.by_name[&regions[0]], (1000, 1000));
+    settled();
+    for file in files {
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 #[test]

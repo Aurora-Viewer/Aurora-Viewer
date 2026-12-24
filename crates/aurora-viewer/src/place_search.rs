@@ -39,6 +39,7 @@
 //! texts folded; a keystroke only matches them (a few hundred places).
 
 pub mod fuzzy;
+pub mod kept;
 pub mod planet;
 pub mod regions;
 #[cfg(test)]
@@ -712,6 +713,16 @@ impl Index {
 
     pub fn search(&self, text: &str, limits: &Limits) -> Results {
         search(&self.candidates, text, limits)
+    }
+}
+
+/// Waits in a test for what one of our threads does, though not for ever.
+#[cfg(test)]
+pub fn until(mut done: impl FnMut() -> bool) {
+    let since = Instant::now();
+    while !done() {
+        assert!(since.elapsed() < Duration::from_secs(30), "it never came");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

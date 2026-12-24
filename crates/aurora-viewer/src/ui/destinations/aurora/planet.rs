@@ -25,24 +25,22 @@
 
 use super::lookup::{Frame, Squares};
 use super::{Category, Place, guide, teleport};
+use crate::place_search::kept;
 use crate::place_search::planet::{self, CELL, Heat, Land, MAP_H, MAP_W, Spread, TILE_LEVEL, TILE_SPAN, TILES, View};
 use crate::theme::Palette;
 use crate::ui::{place_card, widgets};
+use aurora_net::search::AgentAccess;
 use egui::{Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The planet is let go this long after it was last drawn.
-const IDLE: Duration = Duration::from_secs(3);
 /// Tiles looked at, and decoded, per frame.
 const TILES_PER_FRAME: usize = 24;
 const DECODES_PER_FRAME: usize = 2;
 /// The shader's map is made again at most this often: the places come in
 /// several a second while their regions are looked up.
 const MAP_EVERY: Duration = Duration::from_secs(1);
-/// The land is written at most this often while it grows.
-const SAVE_EVERY: Duration = Duration::from_secs(5);
 /// The most regions "Live crowds" lights up, the busiest first (the map may
 /// know the people of thousands).
 const MAX_CROWDS: usize = 512;
@@ -72,19 +70,19 @@ pub struct PlanetUi {
     keep: bool,
     land_read: bool,
     /// The file being read, off the frame.
-    reading: Option<crossbeam_channel::Receiver<Option<Land>>>,
-    /// How many cells the file holds, and when it was last written.
+    reading: Option<crossbeam_channel::Receiver<Land>>,
+    /// How many cells the file holds, and its writes.
     land_saved: usize,
-    land_saved_at: Option<Instant>,
+    land_writes: kept::Writes,
     tiles: Vec<TileState>,
     tiles_done: usize,
     cursor: usize,
     /// The regions known (lower case): grid square and people (none for a
     /// region whose rating the account may not see, or found earlier).
     regions: HashMap<String, (u32, u32, Option<u32>)>,
-    /// The map's `regions_stamp` and the squares' revision they were taken
-    /// at.
-    regions_seen: Option<((u64, usize, usize), usize)>,
+    /// The map's `regions_stamp`, the squares' revision and the ratings the
+    /// account may see they were taken at.
+    regions_seen: Option<((u64, usize, usize), usize, AgentAccess)>,
     /// "Live crowds": the busiest of these regions with people, by square,
     /// and their hash (the map is made again when they change).
     crowds: Arc<[Crowd]>,
@@ -98,7 +96,8 @@ pub struct PlanetUi {
     show_destinations: bool,
     show_events: bool,
     show_crowds: bool,
-    last_paint: Option<Instant>,
+    /// Drawn since `take_drawn` last asked.
+    drawn: bool,
     last_tick: Option<Instant>,
     /// Where the agent is, in grid squares.
     me: Option<(f64, f64)>,
@@ -131,7 +130,7 @@ impl Default for PlanetUi {
             land_read: false,
             reading: None,
             land_saved: 0,
-            land_saved_at: None,
+            land_writes: kept::Writes::default(),
             tiles: vec![TileState::New; (TILES * TILES) as usize],
             tiles_done: 0,
             cursor: 0,
@@ -145,7 +144,7 @@ impl Default for PlanetUi {
             show_destinations: true,
             show_events: true,
             show_crowds: false,
-            last_paint: None,
+            drawn: false,
             last_tick: None,
             me: None,
             marks: Vec::new(),
@@ -330,10 +329,7 @@ fn land_file(grid: &str) -> std::path::PathBuf {
 /// The regions the map knows, by lower-case name: square and people. The
 /// people of a region rated above what the account may see are left out
 /// (no crowd lights there), as the place search leaves such regions out.
-fn region_table(
-    map: &crate::world::worldmap::WorldMap,
-    access: aurora_net::search::AgentAccess,
-) -> HashMap<String, (u32, u32, Option<u32>)> {
+fn region_table(map: &crate::world::worldmap::WorldMap, access: AgentAccess) -> HashMap<String, (u32, u32, Option<u32>)> {
     map.sims
         .iter()
         .map(|(&(gx, gy), sim)| {
@@ -412,9 +408,10 @@ impl PlanetUi {
         self.tiles_done = self.tiles.len();
     }
 
-    /// Drawn lately: the app serves it.
-    pub fn visible(&self) -> bool {
-        self.last_paint.is_some_and(|at| at.elapsed() < IDLE)
+    /// Whether it was drawn since this was last asked (each frame, before or
+    /// after its window).
+    pub fn take_drawn(&mut self) -> bool {
+        std::mem::take(&mut self.drawn)
     }
 
     /// The grid the planet shows: its land file, unless nothing is kept
@@ -450,30 +447,21 @@ impl PlanetUi {
             return;
         }
         let grid = &self.grid;
-        let reading = self.reading.get_or_insert_with(|| {
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            let file = land_file(grid);
-            crate::saves::in_turn(file.clone(), move || {
-                let _ = tx.send(std::fs::read(&file).ok().and_then(|bytes| Land::from_bytes(&bytes)));
-            });
-            rx
-        });
-        let kept = match reading.try_recv() {
-            Ok(kept) => kept,
-            Err(crossbeam_channel::TryRecvError::Empty) => return,
-            Err(crossbeam_channel::TryRecvError::Disconnected) => None,
-        };
+        let parse = |bytes: &[u8]| Land::from_bytes(bytes).unwrap_or_default();
+        let reading = self.reading.get_or_insert_with(|| kept::read(land_file(grid), parse));
+        let Some(kept) = kept::answer(reading) else { return };
         self.reading = None;
         self.land_read = true;
-        if let Some(kept) = kept {
-            self.land_saved = kept.count();
-            self.land.add(&kept);
-        }
+        self.land_saved = kept.count();
+        self.land.add(&kept);
     }
 
     /// Writes the land for the next start, now and then while it grows.
     fn save_land(&mut self, now: Instant) {
-        if self.land_saved_at.is_none_or(|t| now.saturating_duration_since(t) >= SAVE_EVERY) {
+        if self.land_writes.failed(now) {
+            self.land_saved = 0;
+        }
+        if self.land_writes.due(now) {
             self.save_land_now(now);
         }
     }
@@ -486,15 +474,7 @@ impl PlanetUi {
             return;
         }
         self.land_saved = self.land.count();
-        self.land_saved_at = Some(now);
-        let file = land_file(&self.grid);
-        let bytes = self.land.to_bytes();
-        crate::saves::replace(file.clone(), move || {
-            let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
-            if let Err(e) = folder.and_then(|()| crate::atomic_file::write(&file, &bytes)) {
-                log::warn!("planet: the land could not be kept: {e}");
-            }
-        });
+        self.land_writes.write(land_file(&self.grid), self.land.to_bytes(), now);
     }
 
     /// The regions and tiles it needs, each frame while it is drawn: the
@@ -502,24 +482,25 @@ impl PlanetUi {
     /// (again whenever one is learnt), the picked place's region looked up,
     /// the next tiles read. `frame.me`: the agent's grid position (none
     /// under RLVa @showloc); `frame.access`: the ratings the account may
-    /// see, for the regions' crowds.
+    /// see, for the regions' crowds. `drawn`: `take_drawn`.
     pub fn serve(
         &mut self,
         map: &mut crate::world::worldmap::WorldMap,
         squares: &Squares,
         tiles: &mut crate::ui::map_tiles::MapTiles,
         frame: &Frame,
+        drawn: bool,
     ) {
         // once it is closed too: the land its last seconds found
         self.save_land(frame.now);
-        if !self.visible() {
+        if !drawn {
             return;
         }
         self.me = frame.me;
         self.read_land();
         // the regions known: land, where the places are, and their people,
-        // taken again whenever a reply changed them
-        let stamp = (map.regions_stamp(), squares.revision);
+        // taken again whenever a reply changed them, or the ratings shown
+        let stamp = (map.regions_stamp(), squares.revision, frame.access);
         if self.regions_seen != Some(stamp) {
             self.regions_seen = Some(stamp);
             self.regions = region_table(map, frame.access);
@@ -534,9 +515,11 @@ impl PlanetUi {
             self.crowds = crowds(&self.regions).into();
             self.crowds_key = hash_of(&self.crowds);
         }
-        // the picked place's region, once (the map keeps it a minute); not one
-        // the map already holds, picked before the planet first read it
-        if let Some(region) = self.lookup.take()
+        // the picked place's region, once (the map keeps it a minute) and not
+        // on the way elsewhere, where nobody answers; not one the map already
+        // holds, picked before the planet first read it
+        if frame.in_region
+            && let Some(region) = self.lookup.take()
             && !self.regions.contains_key(&region.trim().to_lowercase())
         {
             map.want_named_region(&region);
@@ -742,7 +725,7 @@ impl PlanetUi {
         sky: bool,
     ) {
         let now = Instant::now();
-        self.last_paint = Some(now);
+        self.drawn = true;
         let dt = self.last_tick.map_or(0.0, |t| now.duration_since(t).as_secs_f64());
         self.last_tick = Some(now);
         // Reduce motion (Preferences, egui's animation time at 0): the lights
@@ -1138,7 +1121,6 @@ mod tests {
     use super::*;
     use crate::ui::map_tiles::MapTiles;
     use crate::world::worldmap::{SimInfo, WorldMap};
-    use aurora_net::search::AgentAccess;
 
     const ADULT: AgentAccess = AgentAccess { max: 42, preferred: 42 };
 
@@ -1179,6 +1161,15 @@ mod tests {
         assert_eq!(t["night"], (2, 2, None), "the land is drawn, its crowd is not");
         let adult = aurora_net::search::AgentAccess::from_login("A", "A");
         assert_eq!(region_table(&map, adult)["night"].2, Some(7));
+        // chosen while the planet is open: its crowds go, and come back
+        let mut ui = PlanetUi::default();
+        ui.land_read = true;
+        ui.tiles_done = ui.tiles.len();
+        for (access, crowd) in [(adult, Some(7)), (general, None), (adult, Some(7))] {
+            let frame = Frame { access, ..frame() };
+            ui.serve(&mut map, &Squares::default(), &mut MapTiles::new(), &frame, true);
+            assert_eq!(ui.regions["night"].2, crowd);
+        }
     }
 
     #[test]
@@ -1187,12 +1178,11 @@ mod tests {
         let mut ui = PlanetUi::default();
         ui.land_read = true;
         ui.tiles_done = ui.tiles.len();
-        ui.last_paint = Some(Instant::now());
         let mut map = WorldMap::default();
         let mut tiles = MapTiles::new();
         map.sims.insert((1, 1), sim("Calm", 13));
         map.agents.insert((1, 1), vec![(300, 300, 2)]);
-        ui.serve(&mut map, &none, &mut tiles, &frame());
+        ui.serve(&mut map, &none, &mut tiles, &frame(), true);
         assert_eq!(ui.regions["calm"].2, Some(2));
         // the same region, more people (a MapItemReply)
         map.apply_items(
@@ -1206,7 +1196,7 @@ mod tests {
                 name: String::new(),
             }],
         );
-        ui.serve(&mut map, &none, &mut tiles, &frame());
+        ui.serve(&mut map, &none, &mut tiles, &frame(), true);
         assert_eq!(ui.regions["calm"].2, Some(11));
         assert!(map.take_commands().is_empty(), "the planet itself looks nothing up");
         // a place picked whose region is unknown: one lookup, once
@@ -1224,8 +1214,14 @@ mod tests {
             photo: None,
         };
         ui.pick(&place);
-        ui.serve(&mut map, &none, &mut tiles, &frame());
-        ui.serve(&mut map, &none, &mut tiles, &frame());
+        let away = Frame {
+            in_region: false,
+            ..frame()
+        };
+        ui.serve(&mut map, &none, &mut tiles, &away, true);
+        assert!(map.take_commands().is_empty(), "between two regions it waits");
+        ui.serve(&mut map, &none, &mut tiles, &frame(), true);
+        ui.serve(&mut map, &none, &mut tiles, &frame(), true);
         let asked = map.take_commands();
         assert!(matches!(asked.as_slice(), [aurora_net::NetCommand::MapNameRequest { name }] if name == "faraway"));
         // picked from a list before the planet read the map: nothing asked
@@ -1233,14 +1229,13 @@ mod tests {
         let mut fresh = PlanetUi {
             land_read: true,
             tiles_done: ui.tiles.len(),
-            last_paint: Some(Instant::now()),
             ..PlanetUi::default()
         };
         fresh.pick(&Place {
             region: "Calm".into(),
             ..place.clone()
         });
-        fresh.serve(&mut map, &none, &mut tiles, &frame());
+        fresh.serve(&mut map, &none, &mut tiles, &frame(), true);
         assert!(map.take_commands().is_empty());
         // nor for one found earlier: it is drawn where it was, with no crowd,
         // and where the map says once it has it
@@ -1249,7 +1244,7 @@ mod tests {
         found.by_name.insert("faraway".into(), (7, 8));
         found.by_name.insert("calm".into(), (9, 9));
         fresh.pick(&place);
-        fresh.serve(&mut map, &found, &mut tiles, &frame());
+        fresh.serve(&mut map, &found, &mut tiles, &frame(), true);
         assert!(map.take_commands().is_empty());
         assert_eq!(fresh.regions["faraway"], (7, 8, None));
         assert_eq!(fresh.regions["calm"], (1, 1, Some(11)));
@@ -1311,18 +1306,17 @@ mod tests {
         let t0 = Instant::now();
         let mut map = WorldMap::default();
         let mut tiles = MapTiles::new();
-        let mut serve = |ui: &mut PlanetUi, map: &mut WorldMap, second: u64| {
+        let mut serve = |ui: &mut PlanetUi, map: &mut WorldMap, second: u64, drawn: bool| {
             let frame = Frame {
                 keep: true,
                 now: t0 + Duration::from_secs(second),
                 ..frame()
             };
-            ui.serve(map, &Squares::default(), &mut tiles, &frame);
+            ui.serve(map, &Squares::default(), &mut tiles, &frame, drawn);
         };
         let opened = || {
             let mut ui = PlanetUi::default();
             ui.tiles_done = ui.tiles.len();
-            ui.last_paint = Some(Instant::now());
             ui.set_grid(GRID, true);
             ui
         };
@@ -1335,28 +1329,27 @@ mod tests {
         };
         let mut ui = opened();
         map.sims.insert((1000, 1000), sim("Calm", 13));
-        serve(&mut ui, &mut map, 0);
+        serve(&mut ui, &mut map, 0, true);
         assert_eq!((ui.land.count(), kept(GRID)), (1, None), "nothing written before it was read");
-        serve(&mut ui, &mut map, 1);
+        serve(&mut ui, &mut map, 1, true);
         assert!(ui.land_read && ui.reading.is_none());
-        serve(&mut ui, &mut map, 2);
+        serve(&mut ui, &mut map, 2, true);
         assert_eq!(kept(GRID), Some(1));
         // every tile is done: another region is kept, a few seconds later
         map.sims.insert((1200, 900), sim("Night", 42));
-        serve(&mut ui, &mut map, 3);
+        serve(&mut ui, &mut map, 3, true);
         assert_eq!(ui.land.count(), 2);
-        ui.last_paint = None;
-        serve(&mut ui, &mut map, 4);
+        serve(&mut ui, &mut map, 4, false);
         assert_eq!(kept(GRID), Some(1));
-        serve(&mut ui, &mut map, 7);
+        serve(&mut ui, &mut map, 7, false);
         assert_eq!(kept(GRID), Some(2));
         // the next start, with land found before the file is read
         let mut next = opened();
         next.land.mark_region(700, 700);
         let mut unknown = WorldMap::default();
-        serve(&mut next, &mut unknown, 10);
+        serve(&mut next, &mut unknown, 10, true);
         assert_eq!(kept(GRID), Some(2));
-        serve(&mut next, &mut unknown, 11);
+        serve(&mut next, &mut unknown, 11, true);
         assert_eq!((next.land.count(), next.land_saved), (3, 2));
         // another grid: this one's land is written first
         next.set_grid(OTHER, true);
@@ -1365,7 +1358,7 @@ mod tests {
         let mut demo = PlanetUi::default();
         demo.demo_land(vec![(10, 10)]);
         demo.set_grid(OTHER, false);
-        serve(&mut demo, &mut unknown, 20);
+        serve(&mut demo, &mut unknown, 20, true);
         assert_eq!((demo.land.count(), kept(OTHER)), (1, None));
         for grid in [GRID, OTHER] {
             let _ = std::fs::remove_file(land_file(grid));
@@ -1425,8 +1418,7 @@ mod tests {
             map.sims.insert(at, sim(name, 13));
         }
         map.agents.insert(squares[2], vec![(squares[2].0 * 256, squares[2].1 * 256, 50)]);
-        ui.last_paint = Some(Instant::now());
-        ui.serve(&mut map, &Squares::default(), &mut MapTiles::new(), &frame());
+        ui.serve(&mut map, &Squares::default(), &mut MapTiles::new(), &frame(), true);
 
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0));
         let draw = |ui: &mut PlanetUi, events: Vec<egui::Event>| {
@@ -1486,7 +1478,7 @@ mod tests {
         assert_eq!(lit(&mut ui), [false, false, true]);
         // nobody is there any more
         map.agents.clear();
-        ui.serve(&mut map, &Squares::default(), &mut MapTiles::new(), &frame());
+        ui.serve(&mut map, &Squares::default(), &mut MapTiles::new(), &frame(), true);
         ui.map_asked_at = None;
         assert_eq!(lit(&mut ui), [false; 3]);
         click(&mut ui, events);

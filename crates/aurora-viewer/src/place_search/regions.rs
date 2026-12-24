@@ -13,9 +13,10 @@
 //! and asks only for the missing ones. Only regions of the guide are kept, so
 //! the file does not tell where the user has been.
 
+use super::kept;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// A square is looked up again this many days after the map last had its
 /// region (a region may move or close). It is shown until the answer comes.
@@ -25,8 +26,6 @@ const FRESH_DAYS: u64 = 30;
 const DROP_DAYS: u64 = 90;
 /// The most regions kept (the guide has about 460 places).
 const MAX_KEPT: usize = 4096;
-/// The file is written at most this often while regions come in.
-const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Kept {
@@ -40,12 +39,14 @@ struct Kept {
 pub struct KeptRegions {
     /// None: held for the session only (the demo).
     grid: Option<String>,
+    /// Its file being read.
+    reading: Option<crossbeam_channel::Receiver<HashMap<String, Kept>>>,
     kept: HashMap<String, Kept>,
     /// Raised when a file is read or a region dropped: a square used so far
     /// may have changed.
     pub revision: u64,
     unsaved: bool,
-    saved_at: Option<Instant>,
+    writes: kept::Writes,
 }
 
 /// Today, in days since 1970.
@@ -59,22 +60,25 @@ fn file(grid: &str) -> PathBuf {
 }
 
 impl KeptRegions {
-    /// The regions of this grid, read once. Those of another one are written
-    /// and let go.
-    pub fn open(&mut self, grid: &str, today: u64) {
-        if self.grid.as_deref() == Some(grid) {
-            return;
+    /// The regions of this grid, read once, off the frame: whether they are
+    /// there. Those of another grid are written and let go.
+    pub fn open(&mut self, grid: &str, today: u64) -> bool {
+        if self.grid.as_deref() != Some(grid) {
+            self.save_now(Instant::now());
+            let parse = move |bytes: &[u8]| read(&String::from_utf8_lossy(bytes), today);
+            *self = KeptRegions {
+                grid: Some(grid.to_owned()),
+                reading: Some(kept::read(file(grid), parse)),
+                revision: self.revision,
+                ..KeptRegions::default()
+            };
         }
-        self.save_now(Instant::now());
-        let file = file(grid);
-        crate::saves::wait_for(&file, crate::saves::BEFORE_READ);
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        *self = KeptRegions {
-            grid: Some(grid.to_owned()),
-            kept: read(&text, today),
-            revision: self.revision + 1,
-            ..KeptRegions::default()
-        };
+        if let Some(kept) = self.reading.as_ref().and_then(kept::answer) {
+            self.reading = None;
+            self.kept = kept;
+            self.revision += 1;
+        }
+        self.reading.is_none()
     }
 
     pub fn get(&self, region: &str) -> Option<(u32, u32)> {
@@ -110,26 +114,21 @@ impl KeptRegions {
 
     /// Writes what is new now and then, while regions come in.
     pub fn save(&mut self, now: Instant) {
-        if self.saved_at.is_none_or(|t| now.saturating_duration_since(t) >= SAVE_EVERY) {
+        self.unsaved |= self.writes.failed(now);
+        if self.writes.due(now) {
             self.save_now(now);
         }
     }
 
-    /// Writes what is new, off the frame.
+    /// Writes what is new, off the frame. Never before the file was read: it
+    /// would lose the regions it holds.
     pub fn save_now(&mut self, now: Instant) {
-        if !self.unsaved {
+        if !self.unsaved || self.reading.is_some() {
             return;
         }
         let Some(file) = self.grid.as_deref().map(file) else { return };
         self.unsaved = false;
-        self.saved_at = Some(now);
-        let text = write(&self.kept);
-        crate::saves::replace(file.clone(), move || {
-            let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
-            if let Err(e) = folder.and_then(|()| crate::atomic_file::write(&file, text.as_bytes())) {
-                log::warn!("planet: the places' regions could not be kept: {e}");
-            }
-        });
+        self.writes.write(file, write(&self.kept).into_bytes(), now);
     }
 }
 
@@ -161,15 +160,21 @@ fn read(text: &str, today: u64) -> HashMap<String, Kept> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const DAY: u64 = 20_000;
+
+    /// `KeptRegions::open`, frame after frame until the file is read.
+    fn open(kept: &mut KeptRegions, grid: &str, today: u64) {
+        crate::place_search::until(|| kept.open(grid, today));
+    }
 
     #[test]
     fn the_regions_found_are_there_at_the_next_start() {
         const GRID: &str = "kept-regions-test";
         let _ = std::fs::remove_file(file(GRID));
         let mut first = KeptRegions::default();
-        first.open(GRID, DAY);
+        open(&mut first, GRID, DAY);
         assert_eq!(first.squares().count(), 0);
         first.learn("lantern isle", (1240, 1150), DAY);
         first.learn("neonvale", (1006, 998), DAY);
@@ -179,25 +184,68 @@ mod tests {
         // a region that comes in moments later waits, or is written at the
         // end of the lookups
         first.learn("saikomori", (1560, 1180), DAY);
-        first.save(t0 + SAVE_EVERY / 2);
+        let t1 = t0 + Duration::from_secs(2);
+        first.save(t1);
         assert!(first.unsaved);
-        first.save_now(t0 + SAVE_EVERY / 2);
+        first.save_now(t1);
         assert!(!first.unsaved);
         let mut next = KeptRegions::default();
-        next.open(GRID, DAY + 1);
+        open(&mut next, GRID, DAY + 1);
         assert_eq!(next.kept, first.kept);
         assert!(!next.unsaved && next.fresh("saikomori", DAY + 1));
         // the same file again reads nothing; another grid's lets these go
         next.learn("pixelreach", (1010, 1012), DAY + 1);
-        next.open(GRID, DAY + 1);
+        assert!(next.open(GRID, DAY + 1));
         assert_eq!(next.get("pixelreach"), Some((1010, 1012)));
         let revision = next.revision;
-        next.open("kept-regions-other-grid", DAY + 1);
+        open(&mut next, "kept-regions-other-grid", DAY + 1);
         assert!(next.squares().count() == 0 && next.revision > revision);
         // which were written first
-        next.open(GRID, DAY + 1);
+        open(&mut next, GRID, DAY + 1);
         assert_eq!(next.squares().count(), 4);
         let _ = std::fs::remove_file(file(GRID));
+    }
+
+    /// Nothing is written over a file still being read, and what a write
+    /// could not keep is written again later.
+    #[test]
+    fn no_region_is_lost_to_a_slow_or_a_failed_file() {
+        const GRID: &str = "kept-regions-slow-test/grid";
+        let path = file(GRID);
+        let folder = path.parent().expect("a folder");
+        let settled = || assert!(crate::saves::wait_for(&path, crate::saves::BEFORE_READ));
+        let _ = std::fs::remove_dir_all(folder);
+        let _ = std::fs::remove_file(folder);
+        // the file is held: its read waits
+        let (release, held) = crossbeam_channel::bounded::<()>(0);
+        crate::saves::in_turn(path.clone(), move || {
+            let _ = held.recv();
+        });
+        let mut kept = KeptRegions::default();
+        assert!(!kept.open(GRID, DAY));
+        kept.unsaved = true;
+        kept.save_now(Instant::now());
+        assert!(kept.unsaved);
+        kept.unsaved = false;
+        drop(release);
+        settled();
+        assert!(kept.open(GRID, DAY));
+        assert!(!path.exists());
+        // a file in its folder's place: the write fails
+        std::fs::create_dir_all(folder.parent().expect("a folder")).expect("the tests' folder");
+        std::fs::write(folder, b"").expect("written");
+        let t0 = Instant::now();
+        kept.learn("neonvale", (1006, 998), DAY);
+        kept.save(t0);
+        settled();
+        std::fs::remove_file(folder).expect("removed");
+        kept.save(t0 + Duration::from_secs(10));
+        settled();
+        assert!(kept.unsaved && !path.exists());
+        kept.save(t0 + Duration::from_secs(80));
+        settled();
+        assert!(!kept.unsaved && path.exists());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -244,7 +292,7 @@ mod tests {
         let mut kept = KeptRegions::default();
         kept.learn("neonvale", (1006, 998), DAY);
         kept.save_now(Instant::now());
-        assert!(kept.unsaved && kept.saved_at.is_none());
+        assert!(kept.unsaved && kept.writes.due(Instant::now()));
         assert_ne!(file("agni"), file("aditi"));
     }
 }

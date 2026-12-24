@@ -83,18 +83,20 @@ impl AuroraState {
     /// Each frame, after the window is drawn: the places' regions, and what
     /// the planet draws.
     pub fn serve(&mut self, ctx: &egui::Context, map: &mut WorldMap, tiles: &mut MapTiles, guide: &DestinationGuide, frame: &Frame) {
+        // closed or minimized, nothing more is asked for it
+        let on_planet = self.planet.take_drawn();
         self.planet.set_grid(frame.grid, frame.keep);
-        self.look_up_places(ctx, map, guide, frame);
-        self.planet.serve(map, &self.squares, tiles, frame);
+        self.look_up_places(ctx, map, guide, frame, on_planet);
+        self.planet.serve(map, &self.squares, tiles, frame, on_planet);
     }
 
     /// What the map learnt goes into the list and its pins, and the next
     /// region of the places shown is looked up when the pace allows.
-    fn look_up_places(&mut self, ctx: &egui::Context, map: &mut WorldMap, guide: &DestinationGuide, frame: &Frame) {
+    fn look_up_places(&mut self, ctx: &egui::Context, map: &mut WorldMap, guide: &DestinationGuide, frame: &Frame, on_planet: bool) {
         let marks = crate::place_search::map_marks(ctx);
         self.on_map &= marks.is_some();
         let on_map = self.on_map && frame.map_drawn;
-        let shown = on_map || self.planet.visible();
+        let shown = on_map || on_planet;
         self.regions.save(frame.now);
         if !shown {
             self.end_run("closed", frame.now);
@@ -110,11 +112,19 @@ impl AuroraState {
         if !std::mem::take(&mut self.drawn) && !shown {
             return;
         }
-        self.lookups.seen = Some(frame.now);
         let today = regions::today();
-        if frame.keep {
-            self.regions.open(frame.grid, today);
+        if frame.keep && !self.regions.open(frame.grid, today) {
+            // while the file is read nothing is learnt nor looked up, and
+            // nothing of another grid is shown
+            if self.squares.of.is_some() {
+                self.squares = Squares {
+                    revision: self.squares.revision + 1,
+                    ..Squares::default()
+                };
+            }
+            return;
         }
+        self.lookups.seen = Some(frame.now);
         self.take_squares(map, guide, today);
         // the marks follow the list (another category, a filter, a region
         // just found) until the world map closes and drops them
@@ -131,7 +141,7 @@ impl AuroraState {
         if !shown || !frame.in_region || !map.may_look_up(frame.now) {
             return;
         }
-        if let Some(region) = self.next_lookup(map, guide, on_map, today) {
+        if let Some(region) = self.next_lookup(map, guide, on_map, on_planet, today) {
             map.look_up_place(&region, frame.now);
             self.lookups.asked.insert(region, frame.now);
             self.lookups.run.get_or_insert((frame.now, 0)).1 += 1;
@@ -142,11 +152,11 @@ impl AuroraState {
 
     /// The region to look up next: the busiest place's shown whose region
     /// was neither had lately nor looked up this session.
-    fn next_lookup(&self, map: &WorldMap, guide: &DestinationGuide, on_map: bool, today: u64) -> Option<String> {
+    fn next_lookup(&self, map: &WorldMap, guide: &DestinationGuide, on_map: bool, on_planet: bool, today: u64) -> Option<String> {
         let cache = self.listed(guide)?;
-        let on_planet = self.planet.visible().then(|| self.planet_places(&guide.categories, cache));
+        let drawn = on_planet.then(|| self.planet_places(&guide.categories, cache));
         let marked = on_map.then(|| listed_places(guide, cache));
-        on_planet
+        drawn
             .into_iter()
             .flatten()
             .chain(marked.into_iter().flatten())
