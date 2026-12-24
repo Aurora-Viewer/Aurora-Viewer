@@ -246,27 +246,15 @@ fn parse_fps_limit(value: &str) -> Option<u32> {
 /// The window title, ending with the build profile ("(Dev)", "(Release)",
 /// "(Debug)"): test windows of different builds can be told apart.
 pub fn window_title() -> String {
-    let title = get().title.as_deref();
-    title_with(
-        aurora_i18n::language(),
-        title,
-        env!("AURORA_BUILD_PROFILE"),
-        aurora_version::version(),
-    )
-    .render(None)
+    window_title_parts().render(None)
 }
 
-pub(crate) fn window_title_parts(language: &str) -> TitleParts<'_> {
-    title_with(
-        language,
-        get().title.as_deref(),
-        env!("AURORA_BUILD_PROFILE"),
-        aurora_version::version(),
-    )
+/// The parts of the window title, for the account's name to be added.
+pub(crate) fn window_title_parts() -> TitleParts<'static> {
+    title_with(get().title.as_deref(), env!("AURORA_BUILD_PROFILE"), aurora_version::version())
 }
 
 pub(crate) struct TitleParts<'a> {
-    language: &'a str,
     version: &'a str,
     custom: Option<&'a str>,
     profile: Option<&'static str>,
@@ -283,14 +271,13 @@ impl TitleParts<'_> {
         } else {
             self.version
         };
-        let language = self.language;
         let mut base = match self.custom {
-            Some(t) => aurora_i18n::tr_in!(language, "cli-aurora-viewer-2", version = version, t = t),
-            None => aurora_i18n::tr_in!(language, "cli-aurora-viewer", version = version),
+            Some(t) => aurora_i18n::tr!("cli-aurora-viewer-2", version = version, t = t),
+            None => aurora_i18n::tr!("cli-aurora-viewer", version = version),
         };
         match (account, self.profile) {
             (Some(account), _) => {
-                base.push_str(aurora_i18n::tr_in!(language, "window-title-account-separator"));
+                base.push_str(aurora_i18n::tr!("window-title-account-separator"));
                 base.push_str(account);
                 base
             }
@@ -323,26 +310,21 @@ pub fn with_desktop_id(attrs: winit::window::WindowAttributes) -> winit::window:
     attrs
 }
 
-pub(crate) fn title_with<'a>(language: &'a str, custom: Option<&'a str>, profile_dir: &str, version: &'a str) -> TitleParts<'a> {
+pub(crate) fn title_with<'a>(custom: Option<&'a str>, profile_dir: &str, version: &'a str) -> TitleParts<'a> {
     TitleParts {
-        language,
         version,
         custom,
-        profile: profile_label_in(language, profile_dir),
+        profile: profile_label(profile_dir),
     }
 }
 
 /// Label of a cargo profile from its target directory (`dev` builds into
 /// `debug`; `debugging` is aurora-tools' debug viewer).
 pub fn profile_label(dir: &str) -> Option<&'static str> {
-    profile_label_in(aurora_i18n::language(), dir)
-}
-
-fn profile_label_in(language: &str, dir: &str) -> Option<&'static str> {
     match dir {
         "release" => Some("Release"),
         "debug" => Some("Dev"),
-        "debugging" => Some(aurora_i18n::tr_in!(language, "common-debug")),
+        "debugging" => Some(aurora_i18n::tr!("common-debug")),
         "ci" => Some("CI"),
         _ => None,
     }
@@ -406,9 +388,7 @@ mod tests {
 
     #[test]
     fn title_ends_with_the_build_profile() {
-        let title_with = |title: Option<&str>, profile: &str, version: &str| {
-            super::title_with(aurora_i18n::language(), title, profile, version).render(None)
-        };
+        let title_with = |title: Option<&str>, profile: &str, version: &str| super::title_with(title, profile, version).render(None);
         // the catalogue's own words: a language may join the name, the
         // version and the title another way than " - " (Japanese does), and
         // translate "Debug"
